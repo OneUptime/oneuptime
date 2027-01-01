@@ -11,6 +11,7 @@
 use super::run::Run;
 use super::sender::ReportSender;
 use chrono::{DateTime, Utc};
+use ou_db_pg::StoredJson;
 use ou_model_hooks::report_schedule::{date_value, next_send_after_due};
 use ou_runtime::faults::caught;
 use ou_runtime::job_failures::one_failed;
@@ -37,10 +38,11 @@ struct DueReport {
 impl DueReport {
     /// The report a row of the job's query holds.
     fn of(row: &PgRow) -> Result<Self, sqlx::Error> {
+        let interval: Option<StoredJson> = row.try_get("recurringInterval")?;
         Ok(Self {
             id: row.try_get("_id")?,
             next_send_at: row.try_get("nextSendAt")?,
-            recurring_interval: row.try_get("recurringInterval")?,
+            recurring_interval: interval.map(|StoredJson(interval)| interval),
             send_first_report_at: row.try_get("sendFirstReportAt")?,
             timezone: row.try_get("timezone")?,
         })

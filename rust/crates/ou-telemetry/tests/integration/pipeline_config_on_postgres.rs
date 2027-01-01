@@ -31,6 +31,7 @@ use ou_telemetry::telemetry_config::{TelemetryConfigKind, TelemetryConfigVersion
 use ou_telemetry::ttl_cache::ManualClock;
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use ou_testkit::TestPgDatabase;
+use ou_wire::SERDE_JSON_KEY;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -1096,6 +1097,51 @@ async fn metric_rules_are_read_as_node_saved_them() -> TestResult {
     assert_eq!(rename.redact_replacement.as_deref(), Some("[REDACTED]"));
     assert_eq!(rename.sample_percentage, Some(100.0));
     assert_eq!(rules[2].sample_percentage, Some(25.0));
+    Ok(())
+}
+
+/// What a rule says is saved as JSON, in which a person may give any name: also the one that
+/// serde_json keeps for itself.
+#[tokio::test]
+async fn a_rule_is_read_whatever_names_its_json_has() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let project = db.project_id.as_str();
+    let note = json!({ SERDE_JSON_KEY: 5 });
+    let row = PipelineRow::of("logs", 0);
+    let logs = pipeline(&db.pool, "LogPipeline", project, &row).await?;
+    let named = ("remap", "AttributeRemapper");
+    let settings = json!({ "sourceKey": "a", "targetKey": "b", "note": note });
+    processor(&db.pool, project, Of::Log(&logs), named, settings, 0, true).await?;
+    let filters = json!([{
+        "checkOn": "Metric Name", "conditionType": "Equal To", "value": "cpu", "note": note,
+    }]);
+    metric_rule(&db.pool, project, "Drop", 0, &[("filters", filters)]).await?;
+
+    let (provider, _) = provider_on(&db.pool, &ManualClock::new());
+    let config = provider
+        .get_project_config(project, BudgetSignal::Logs)
+        .await?;
+    let processors: Vec<_> = config
+        .log_pipelines
+        .iter()
+        .map(|one| &one.processors)
+        .collect();
+    assert_eq!(processors, [&vec![remapper("a", "b")]]);
+    let config = provider
+        .get_project_config(project, BudgetSignal::Metrics)
+        .await?;
+    let filters: Vec<_> = config.metric_rules.iter().map(|one| &one.filters).collect();
+    assert_eq!(
+        filters,
+        [&vec![MetricRuleFilter {
+            check_on: MetricFilterCheckOn::MetricName,
+            attribute_key: None,
+            condition_type: MetricFilterConditionType::Equals,
+            value: Some("cpu".to_string()),
+        }]]
+    );
     Ok(())
 }
 

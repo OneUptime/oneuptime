@@ -21,6 +21,7 @@ use std::error::Error;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod beside_others;
 mod started_again;
 
 type TestResult = Result<(), Box<dyn Error>>;

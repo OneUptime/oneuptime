@@ -35,7 +35,7 @@ use async_trait::async_trait;
 use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{
-    find_table, DbError, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    find_table, DbError, StoredJson, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
     LAST_MODIFIED_COLUMNS,
 };
 use ou_runtime::requests::spawn;
@@ -395,7 +395,7 @@ impl PgWorkflowTriggerEmitter {
         project_id: &str,
         trigger_ids: &[String],
     ) -> Result<Vec<ListeningWorkflow>, sqlx::Error> {
-        let rows: Vec<(String, String, Option<Value>)> = sqlx::query_as(
+        let rows: Vec<(String, String, Option<StoredJson>)> = sqlx::query_as(
             "SELECT \"_id\"::text, \"triggerId\", \"triggerArguments\" FROM \"Workflow\" \
              WHERE \"projectId\" = $1::uuid AND \"isEnabled\" = true AND \"isArchived\" = false \
              AND \"deletedAt\" IS NULL AND \"triggerId\" = ANY($2) ORDER BY \"_id\" LIMIT $3",
@@ -411,7 +411,7 @@ impl PgWorkflowTriggerEmitter {
                 id,
                 trigger_id,
                 trigger_arguments: match trigger_arguments {
-                    Some(Value::Object(arguments)) => arguments,
+                    Some(StoredJson(Value::Object(arguments))) => arguments,
                     _ => Map::new(),
                 },
             })

@@ -18,6 +18,7 @@ use crate::run_record::RunRecorder;
 use crate::test_support::{allow, migrated, refuse, TestResult};
 use chrono::{DateTime, TimeZone, Utc};
 use ou_db_ch::{ClickHouseBaseline, ClusterTarget};
+use ou_db_pg::testing::UnreadableRows;
 use ou_tz::Tz;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1083,6 +1084,7 @@ async fn postgres_18x_migrations_execute_end_to_end_and_idempotently() -> TestRe
         "BackfillInventoryCoarseLastSeenAt",
         "AddCustomCertificateExpiresAt",
     ];
+    let unreadable = UnreadableRows::beside(&pool).await?;
     for name in pg_18x {
         run_18x_data_migration(name, &pool, None).await?;
     }
@@ -1202,6 +1204,7 @@ async fn postgres_18x_migrations_execute_end_to_end_and_idempotently() -> TestRe
     for name in pg_18x {
         run_18x_data_migration(name, &pool, None).await?;
     }
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
 
     Ok(())
 }

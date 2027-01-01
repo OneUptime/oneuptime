@@ -1,8 +1,9 @@
 //! How long a project keeps its telemetry, and the longest it may: for ingest, and for what
 //! writes telemetry of its own into a project or says how far back it goes.
 
+use ou_db_pg::{one_of_many, StoredJson};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::service_resolution::{
@@ -41,25 +42,28 @@ impl Default for ProjectRetention {
 }
 
 impl ProjectRetention {
-    /// The retention `project` has now.
+    /// The retention `project` has now: its days of everything alone, where those it gives a type
+    /// of telemetry cannot be read.
     ///
     /// # Errors
     ///
     /// When PostgreSQL cannot be read.
     pub async fn read(pool: &PgPool, project: Uuid) -> Result<Self, sqlx::Error> {
-        let found: Option<(Option<i32>, Option<Value>, Option<i32>)> =
-            sqlx::query_as(PROJECT_RETENTION_SQL)
-                .bind(project)
-                .fetch_optional(pool)
-                .await?;
-        let Some((days, config, max_days)) = found else {
+        let found = sqlx::query(PROJECT_RETENTION_SQL)
+            .bind(project)
+            .fetch_optional(pool)
+            .await?;
+        let Some(row) = found else {
             return Ok(Self::default());
         };
+        let config = row.try_get::<Option<StoredJson>, _>(1);
+        let config = one_of_many("project's telemetry retention", Some(project), config).flatten();
         let positive = |days: Option<i32>| days.map(i64::from).filter(|days| *days > 0);
         Ok(Self {
-            default_days: positive(days).unwrap_or(HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS),
-            config,
-            max_days: positive(max_days),
+            default_days: positive(row.try_get(0)?)
+                .unwrap_or(HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS),
+            config: config.map(|StoredJson(config)| config),
+            max_days: positive(row.try_get(2)?),
         })
     }
 

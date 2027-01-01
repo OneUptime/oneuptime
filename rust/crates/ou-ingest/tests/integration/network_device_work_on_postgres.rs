@@ -13,6 +13,7 @@ use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgE
 use ou_ingest::probe_work::{DevicePollCapabilities, PgProbeWorkStore};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::hydrate_network_device_monitors;
+use ou_wire::SERDE_JSON_KEY;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -368,6 +369,72 @@ async fn credentials_that_cannot_be_read_hold_back_only_what_needs_them() -> Tes
             "This device's SNMP credential profile could not be read just now. Try the walk again in a moment."
         );
     }
+    Ok(())
+}
+
+/// One of the instance's probes polls the devices of several projects. What one project has saved
+/// of a device, or of a template, keeps no device of another from its poll.
+#[tokio::test]
+async fn a_device_that_cannot_be_read_keeps_no_other_from_its_poll() -> TestResult {
+    let Some((_database, pool, ..)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let probe = insert_probe(&pool, None, "key", true).await?;
+    let now = Utc::now();
+    let saved = |beside: &str| format!(r#"[{{ "oid": "1.3.6.1.2.1.1.3.0", {beside} }}]"#);
+    let named = saved(&format!(r#""{SERDE_JSON_KEY}": 5"#));
+    let too_large = saved(r#""note": 1e400"#);
+    let login = format!(r#"{{ "username": "reader", "{SERDE_JSON_KEY}": 5 }}"#);
+    let mut devices = Vec::new();
+    for (oids, of_template, login, is_polled) in [
+        (Some(named.clone()), None, None, true),
+        (None, Some(named), None, true),
+        (None, None, Some(login), true),
+        (Some(too_large.clone()), None, None, false),
+        (None, Some(too_large), None, false),
+        (None, None, None, true),
+    ] {
+        let project = insert_project(&pool).await?;
+        let device: Uuid = sqlx::query_scalar(
+            r#"WITH "template" AS (
+                 INSERT INTO "NetworkDeviceOidTemplate" ("version", "projectId", "name", "slug",
+                     "oids")
+                 SELECT 1, $1, 'Uptime', 'uptime', $5::jsonb WHERE $5 IS NOT NULL
+                 RETURNING "_id"
+               )
+               INSERT INTO "NetworkDevice" ("version", "projectId", "probeId", "name", "slug",
+                   "hostname", "nextPollAt", "snmpVersion", "snmpCommunityString", "snmpOids",
+                   "oidTemplateId", "snmpV3Auth")
+               VALUES (1, $1, $2, 'Switch', gen_random_uuid()::text, '10.20.0.1', $3,
+                   CASE WHEN $6 IS NULL THEN 'v2c' ELSE 'v3' END, 'read', $4::jsonb,
+                   (SELECT "_id" FROM "template"), $6::jsonb)
+               RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(probe)
+        .bind(now)
+        .bind(oids)
+        .bind(of_template)
+        .bind(login)
+        .fetch_one(&pool)
+        .await?;
+        if is_polled {
+            devices.push(device.to_string());
+        }
+    }
+    let work = PgProbeWorkStore::new(pool, KeySecrets::new(test_secret(), None));
+    let can = DevicePollCapabilities {
+        pings_devices: true,
+        reads_snmp_v3_contexts: true,
+    };
+    let claimed = work
+        .claim_network_devices(&probe.to_string(), 100, can, now)
+        .await?;
+    // A probe of any release reads what it is handed.
+    let handed_out: Value = serde_json::from_str(&json!(claimed.devices).to_string())?;
+    let handed_out = by_id(&handed_out, "networkDeviceId")?;
+    devices.sort();
+    assert_eq!(handed_out.into_keys().collect::<Vec<_>>(), devices);
     Ok(())
 }
 

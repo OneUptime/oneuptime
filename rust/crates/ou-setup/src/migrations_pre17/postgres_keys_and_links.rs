@@ -14,6 +14,7 @@ use crate::error_text;
 use chrono::{DateTime, Utc};
 use ou_crypto::{legacy_hash_bare, sha256_hex, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::rule_emptied_limits::switch_off_rules_limited_only_to_deleted_records as pg_switch_off_emptied_rules;
+use ou_db_pg::whole_json;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -625,7 +626,7 @@ pub(super) async fn record_approvers_asked_about_waiting_public_notes(
                 let is_published: bool = row.try_get("isPublished").map_err(error_text)?;
                 let approval_status: Option<String> =
                     row.try_get("approvalStatus").map_err(error_text)?;
-                let approval: Option<Value> = row.try_get("approval").map_err(error_text)?;
+                let approval = whole_json(&row, "approval", source.table, note_id);
 
                 if !is_waiting_public_note(is_published, approval_status.as_deref()) {
                     continue;
@@ -960,7 +961,7 @@ pub(super) async fn move_legacy_snmp_v3_auth_to_columns(pool: &PgPool) -> Result
         for row in rows {
             let id: Uuid = row.try_get("_id").map_err(error_text)?;
             last_id = Some(id);
-            let legacy_auth: Option<Value> = row.try_get("snmpV3Auth").map_err(error_text)?;
+            let legacy_auth = whole_json(&row, "snmpV3Auth", "NetworkDevice", id);
             let existing_username: Option<String> =
                 row.try_get("snmpV3Username").map_err(error_text)?;
             let Some(legacy_auth) = legacy_auth else {

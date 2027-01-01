@@ -365,6 +365,13 @@ async fn events_an_earlier_build_kept_for_30_days_stay_as_long_as_their_project_
     clickhouse
         .insert_json_each_row_bytes("SecurityEventItemV1Local", events.as_bytes())
         .await?;
+    // What one of them keeps of each type cannot be read: it keeps its 15 days.
+    sqlx::query(
+        r#"UPDATE "Project" SET "telemetryRetentionConfig" = '{"securityEvents": 1e400}' WHERE "_id" = $1"#,
+    )
+    .bind(default)
+    .execute(&pool)
+    .await?;
 
     let env = services.env(&[]);
     let runner = AppDomainDataMigrationRunner::new(

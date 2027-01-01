@@ -34,8 +34,8 @@
 //!   meanwhile stays as its write stored it, and two runs at once encrypt it once.
 //! - A value that is our ciphertext is never encrypted again. In a JSON column the fields it
 //!   keeps encrypted are, and its shape stays (`ou_db_pg::encrypted_json`).
-//! - A page that cannot be read ends its column's pass, and a row that cannot be written costs
-//!   the others nothing. Each says so in the log with the row's id, never with the value.
+//! - A page that cannot be read ends its column's pass, and a row that cannot be read or written
+//!   costs the others nothing. Each says so in the log with the row's id, never with the value.
 //!
 //! Every reader reads the same value before, during and after. Bounded by the run's deadline:
 //! what is left waits for the next run.
@@ -46,9 +46,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use ou_crypto::{encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::encrypted_json::{encrypt_json, encrypted_fields, plaintexts_of};
+use ou_db_pg::whole_json;
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::cron::HandlerError;
@@ -292,7 +293,7 @@ struct ColumnPass {
     read: u64,
     /// Rows written back encrypted, each held to the value read.
     written: u64,
-    /// Rows that could not be written, or pages that could not be read.
+    /// Rows that could not be read or written, or pages that could not be read.
     failed: u64,
     /// Whether it stopped at the deadline, with rows left to read.
     is_cut_short: bool,
@@ -517,15 +518,27 @@ async fn encrypt_json_column(
             pass.is_cut_short = true;
             return pass;
         }
-        let rows: Vec<(Uuid, Value)> = match sqlx::query_as(sqlx::AssertSqlSafe(select.as_str()))
+        let page = sqlx::query(sqlx::AssertSqlSafe(select.as_str()))
             .bind(after)
             .fetch_all(pool)
-            .await
-        {
+            .await;
+        let rows: Result<Vec<(Uuid, Option<Value>)>, sqlx::Error> = page.and_then(|page| {
+            let rows = page.iter().map(|row| {
+                let id = row.try_get("_id")?;
+                Ok((id, whole_json(row, column, target.kind, id)))
+            });
+            rows.collect()
+        });
+        let rows = match rows {
             Ok(rows) => rows,
             Err(error) => return could_not_read(pass, migration, target, &error),
         };
         for (id, stored) in &rows {
+            let Some(stored) = stored else {
+                pass.failed += 1;
+                one_failed("credentials", &"a row cannot be read");
+                continue;
+            };
             let plaintexts = plaintexts_of(stored, Some(fields));
             if plaintexts.is_empty() {
                 continue;

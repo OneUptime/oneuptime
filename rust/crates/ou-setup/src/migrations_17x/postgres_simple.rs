@@ -17,6 +17,7 @@ use crate::error_text;
 use crate::migrations_18x::postgres_simple::migrate_metric_scrub_rules_for_patterns;
 #[cfg(test)]
 use crate::migrations_18x::postgres_simple::move_metric_filters_for_patterns;
+use ou_db_pg::whole_json;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -517,7 +518,7 @@ pub(crate) async fn keep_managed_device_check_in_monitors_on_android(
             let id: Uuid = row.try_get("_id").map_err(error_text)?;
             page_last = Some(id);
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
-            let stored: Option<Value> = row.try_get("monitorSteps").map_err(error_text)?;
+            let stored = whole_json(&row, "monitorSteps", "Monitor", id);
             let (Some(project_id), Some(before)) = (project_id, stored) else {
                 continue;
             };
@@ -877,7 +878,7 @@ pub(crate) async fn restore_container_app_request_monitor_totals(
             let id: Uuid = row.try_get("_id").map_err(error_text)?;
             page_last = Some(id);
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
-            let stored: Option<Value> = row.try_get("monitorSteps").map_err(error_text)?;
+            let stored = whole_json(&row, "monitorSteps", "Monitor", id);
             let (Some(project_id), Some(before)) = (project_id, stored) else {
                 continue;
             };

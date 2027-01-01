@@ -8,9 +8,11 @@ use ou_auth::default_notification_settings::seed_default_notification_settings_f
 use ou_auth::member_set_up::SET_UP_JOB;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, ClickHouseClient};
+use ou_db_pg::testing::UnreadableRows;
 use ou_jobs::PgJobQueue;
 use ou_setup::data_migrations::{
-    run_data_migrations, DataMigrationStep, GlobalConfigUpdate, DATA_MIGRATION_LOCK_WAIT, REPAIRS,
+    run_data_migrations, DataMigrationReport, DataMigrationStep, GlobalConfigUpdate,
+    DATA_MIGRATION_LOCK_WAIT, REPAIRS,
 };
 use ou_setup::global_config::CapacitySeed;
 use ou_setup::migrations_17x::DomainDataMigrationRunner;
@@ -350,20 +352,12 @@ async fn the_stored_metrics_of_private_records_lose_their_fields() -> TestResult
     Ok(())
 }
 
-/// A server that starts while ClickHouse is away runs every repair that does not read it, and
-/// leaves the others until it answers (#17777).
-#[tokio::test]
-async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> TestResult {
-    let Some(services) = Services::start().await? else {
-        return Ok(());
-    };
-    let pool = services.db.connect().await?;
-    workers::ensure_queue(&pool).await?;
-    let names = REPAIRS.map(str::to_string);
-    sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = ANY($1)"#)
-        .bind(&names)
-        .execute(&pool)
-        .await?;
+/// The data migrations and repairs that did not run yet, as a server runs them that starts while
+/// ClickHouse is away.
+async fn start_without_clickhouse(
+    services: &Services,
+    pool: &PgPool,
+) -> Result<DataMigrationReport, String> {
     let runner = AppDomainDataMigrationRunner::new(
         pool.clone(),
         None,
@@ -386,8 +380,25 @@ async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> Te
         without_clickhouse: true,
         lock_wait: DATA_MIGRATION_LOCK_WAIT,
     };
+    run_data_migrations(pool, &RunRecorder::begin_job(version), &step).await
+}
+
+/// A server that starts while ClickHouse is away runs every repair that does not read it, and
+/// leaves the others until it answers (#17777).
+#[tokio::test]
+async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    workers::ensure_queue(&pool).await?;
+    let names = REPAIRS.map(str::to_string);
+    sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = ANY($1)"#)
+        .bind(&names)
+        .execute(&pool)
+        .await?;
     // One that reads ClickHouse fails here if the list of those that wait for it lacks it.
-    let report = run_data_migrations(&pool, &RunRecorder::begin_job(version), &step).await?;
+    let report = start_without_clickhouse(&services, &pool).await?;
     let (mut ran, mut left) = (0, 0);
     for name in names {
         ran += usize::from(report.ran.contains(&name));
@@ -395,6 +406,42 @@ async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> Te
     }
     assert!(ran > 0 && left > 0, "{ran} ran, {left} left");
     assert_eq!(ran + left, REPAIRS.len());
+    pool.close().await;
+    Ok(())
+}
+
+/// One project's monitors that cannot be read keep no server from its update: all of it runs, and
+/// leaves them as they are.
+#[tokio::test]
+async fn an_update_runs_to_its_end_beside_monitors_that_cannot_be_read() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    workers::ensure_queue(&pool).await?;
+    let [project, status] = [(); 2].map(|()| Uuid::new_v4());
+    let steps = json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [
+        { "_type": "MonitorStep", "value": { "id": "1", "requestHeaders": { "x-shop": "1" } } },
+    ] } });
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Acme', 'acme-{project}');
+           INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ('{status}', 1, '{project}', 'Up', 'up', '#22c55e', 1);
+           INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType",
+             "currentMonitorStatusId", "monitorSteps")
+           SELECT 1, '{project}', "type", "type", "type", '{status}', '{steps}'
+           FROM unnest(ARRAY['Website', 'OpenStack', 'Metrics']) AS "type";
+           DELETE FROM "DataMigrations" WHERE "name" <> 'UpdateGlobalConfigFromEnv';"#
+    )))
+    .execute(&pool)
+    .await?;
+    let unreadable = UnreadableRows::beside(&pool).await?;
+
+    let report = start_without_clickhouse(&services, &pool).await?;
+    let repair = "Repair:OpenStackMonitorsWaitForTheCause".to_string();
+    assert!(report.ran.contains(&repair), "{report:?}");
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
     pool.close().await;
     Ok(())
 }

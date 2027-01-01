@@ -434,6 +434,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
+        migration!(timestamp: 1_809_359_205_000, name: "RenameReservedJsonKey"),
         migration!(timestamp: 1_809_359_210_000, name: "RemovePermissionsOfDeletedLabels"),
         migration!(timestamp: 1_809_359_215_000, name: "KeepWhoseKeysAre"),
         migration!(timestamp: 1_809_359_220_000, name: "KeepWhoseAddressNobodyProved"),

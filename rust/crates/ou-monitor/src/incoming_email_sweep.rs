@@ -9,6 +9,7 @@ use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::records::{criteria_of_steps, steps_of_row};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::one_of_many;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use serde_json::{json, Value};
@@ -127,10 +128,10 @@ impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
                 let project_id: Uuid = row
                     .try_get("projectId")
                     .map_err(|e| HandlerError::caused_by(&e))?;
-                let steps = steps_of_row(row).map_err(|e| HandlerError::caused_by(&e))?;
-                if steps.is_null() {
+                let steps = one_of_many("monitor", Some(monitor_id), steps_of_row(row));
+                let Some(steps) = steps.filter(|steps| !steps.is_null()) else {
                     continue;
-                }
+                };
                 let last_checked: Option<DateTime<Utc>> = row
                     .try_get("incomingEmailMonitorHeartbeatCheckedAt")
                     .ok()

@@ -3,6 +3,7 @@
 //! with the code the Dashboard's form uses (#17033).
 
 use super::*;
+use ou_wire::SERDE_JSON_KEY;
 use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -320,6 +321,30 @@ fn a_bare_port_is_saved_as_the_object_the_dashboard_reads() -> TestResult {
         let refusal = "Port is not in valid format.".to_string();
         let read = read_at("monitorDestinationPort", &written)?;
         assert_eq!(read, (None, Some(refusal)), "{written}");
+    }
+    Ok(())
+}
+
+/// A probe is handed all of its monitors at once, and reads none of them when it cannot read one:
+/// with a name in it that the probe's reader of JSON keeps for itself, or with more than 124 levels.
+#[test]
+fn steps_that_no_probe_could_read_are_refused() -> TestResult {
+    let fixture = fixture()?;
+    // What a step says is the sixth level of the steps, and what a criteria says the eleventh.
+    let (in_step, in_criteria) = (6, 11);
+    let down_to = |level: usize, from: usize| json!({ "note": (from..level).fold(json!([]), |inner, _| json!([inner])) });
+    let named = json!({ "note": [{ "name": 1, SERDE_JSON_KEY: 5 }] });
+    let too_deep = "Monitor steps can have at most 100 levels of lists and objects inside each other, and these have more. Save them with fewer.";
+    let reserved = "Monitor steps cannot have a key named \"$serde_json::private::RawValue\". Give it another name.";
+    for (step, criteria, refusal) in [
+        (down_to(100, in_step), down_to(100, in_criteria), None),
+        (down_to(101, in_step), json!({}), Some(too_deep)),
+        (json!({}), down_to(101, in_criteria), Some(too_deep)),
+        (named.clone(), json!({}), Some(reserved)),
+        (json!({}), named, Some(reserved)),
+    ] {
+        let mut steps = steps_with(&fixture, &step, &criteria);
+        assert_eq!(refusal_of("API", &mut steps)?.as_deref(), refusal);
     }
     Ok(())
 }

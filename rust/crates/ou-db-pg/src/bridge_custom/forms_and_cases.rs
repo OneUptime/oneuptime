@@ -3,6 +3,7 @@
 
 use crate::key_from_name::CUSTOM_FIELD_KEY;
 use crate::schema_migrations::MigrationAttemptError;
+use crate::storable::{one_of_many, whole_json, StoredJson};
 use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -334,8 +335,14 @@ pub(crate) async fn convert_legacy_incident_forms(
         let allow_sev: Option<bool> = row.try_get("allowReporterToChooseSeverity")?;
         let incident_template_id: Option<Uuid> = row.try_get("incidentTemplateId")?;
         let description_setting: Option<String> = row.try_get("descriptionSetting")?;
-        let custom_field_settings: Option<serde_json::Value> =
-            row.try_get("customFieldSettings")?;
+        // The form moves without them where they cannot be read: its submissions follow it.
+        let custom_field_settings = one_of_many(
+            "custom field settings of an incident form",
+            Some(id),
+            row.try_get::<Option<StoredJson>, _>("customFieldSettings"),
+        )
+        .flatten()
+        .map(|StoredJson(settings)| settings);
         let is_reporter_details_required: Option<bool> =
             row.try_get("isReporterDetailsRequired")?;
         let success_message: Option<String> = row.try_get("successMessage")?;
@@ -665,14 +672,17 @@ pub(crate) async fn convert_security_case_value_references(
                     OR "steps"::text LIKE '%Set Case Status%'
                     OR "steps"::text LIKE '%Check Threat Intel%')"#
         );
-        let rows: Vec<(Uuid, Uuid, serde_json::Value)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(select_sql.as_str()))
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|err| MigrationAttemptError::of_statement(migration, &select_sql, err))?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|err| MigrationAttemptError::of_statement(migration, &select_sql, err))?;
 
         let update_sql = format!(r#"UPDATE "{table}" SET "steps" = $1::jsonb WHERE "_id" = $2"#);
-        for (id, project_id, steps) in rows {
+        for row in rows {
+            let (id, project_id): (Uuid, Uuid) = (row.try_get("_id")?, row.try_get("projectId")?);
+            let Some(steps) = whole_json(&row, "steps", table, id) else {
+                continue;
+            };
             let ids = load_project_security_case_ids(tx, &mut cache, project_id).await?;
             let (converted, changed) = convert_playbook_steps(&steps, &ids);
             if changed {
@@ -688,7 +698,7 @@ pub(crate) async fn convert_security_case_value_references(
         }
     }
 
-    let rules: Vec<(Uuid, Uuid, serde_json::Value)> = sqlx::query_as(
+    let rules = sqlx::query(
         r#"SELECT "_id", "projectId", "notificationRule"
              FROM "WorkspaceNotificationRule"
             WHERE "eventType" = 'Security Case' AND "notificationRule" IS NOT NULL"#,
@@ -698,7 +708,12 @@ pub(crate) async fn convert_security_case_value_references(
 
     let update_rule_sql =
         r#"UPDATE "WorkspaceNotificationRule" SET "notificationRule" = $1::jsonb WHERE "_id" = $2"#;
-    for (id, project_id, rule) in rules {
+    for row in rules {
+        let (id, project_id): (Uuid, Uuid) = (row.try_get("_id")?, row.try_get("projectId")?);
+        let rule = whole_json(&row, "notificationRule", "WorkspaceNotificationRule", id);
+        let Some(rule) = rule else {
+            continue;
+        };
         let ids = load_project_security_case_ids(tx, &mut cache, project_id).await?;
         let (converted, changed) = convert_notification_rule(&rule, &ids);
         if changed {
@@ -714,12 +729,7 @@ pub(crate) async fn convert_security_case_value_references(
     }
 
     let table_ids = ["security-cases-table"];
-    let views: Vec<(
-        Uuid,
-        Uuid,
-        Option<serde_json::Value>,
-        Option<serde_json::Value>,
-    )> = sqlx::query_as(
+    let views = sqlx::query(
         r#"SELECT "_id", "projectId", "query", "sort"
                  FROM "TableView"
                 WHERE "tableId" = ANY($1)"#,
@@ -730,7 +740,13 @@ pub(crate) async fn convert_security_case_value_references(
 
     let update_view_sql =
         r#"UPDATE "TableView" SET "query" = $1::jsonb, "sort" = $2::jsonb WHERE "_id" = $3"#;
-    for (id, project_id, query, sort) in views {
+    for row in views {
+        let (id, project_id): (Uuid, Uuid) = (row.try_get("_id")?, row.try_get("projectId")?);
+        let query = whole_json(&row, "query", "TableView", id);
+        let sort = whole_json(&row, "sort", "TableView", id);
+        if query.is_none() || sort.is_none() {
+            continue;
+        }
         let ids = load_project_security_case_ids(tx, &mut cache, project_id).await?;
         let (new_query, new_sort, changed) =
             convert_case_list_view(query.as_ref(), sort.as_ref(), &ids);

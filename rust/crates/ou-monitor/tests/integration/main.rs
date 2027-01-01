@@ -104,6 +104,7 @@ mod unread_history;
 mod unread_silence;
 mod unread_windows;
 mod unreadable_answers;
+mod unreadable_monitors;
 mod waiting_telemetry;
 mod watched_resource;
 mod wave3_monitor_metrics_and_server;

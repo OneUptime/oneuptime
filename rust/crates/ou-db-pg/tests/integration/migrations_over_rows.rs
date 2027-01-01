@@ -9,6 +9,7 @@ use ou_db_pg::testing::{any_record, store_record};
 use ou_db_pg::{run_schema_migrations, rust_schema_migrations, SqlMigration};
 use ou_schema_ir::find_pg_table;
 use ou_testkit::quote_pg_ident;
+use ou_wire::SERDE_JSON_KEY;
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
@@ -454,6 +455,56 @@ async fn everyone_subscribed_before_goes_on_getting_the_reports() -> TestResult 
     .await?;
     run().await?;
     assert_eq!(gets_them().await?, [true, false, true, true]);
+    Ok(())
+}
+
+/// JSON with the key that serde_json keeps for itself is read again after an update, wherever in it
+/// the key stands. A text that says the same stays as it is, and so does every other row.
+#[tokio::test]
+async fn json_with_the_key_that_serde_json_keeps_is_read_after_an_update() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let said = format!(r#""{SERDE_JSON_KEY}": 1"#);
+    let graph = |key: &str| {
+        let beside = json!({ key: 2, "a name that is longer than the key, which is": "first" });
+        json!({ "nodes": [{ key: "{}" }, beside], "note": said })
+    };
+    let (with_it, without) = (Uuid::from_u128(2), Uuid::from_u128(3));
+    sqlx::raw_sql(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           VALUES (lpad('1', 32, '0')::uuid, 1, 'Shop', 'shop')"#,
+    )
+    .execute(&pool)
+    .await?;
+    for (id, graph) in [(with_it, graph(SERDE_JSON_KEY)), (without, graph("key"))] {
+        sqlx::query(
+            r#"INSERT INTO public."Workflow" ("_id", "version", "projectId", "name", "slug", "graph")
+               VALUES ($1, 1, lpad('1', 32, '0')::uuid, 'Tills', $1::text, $2)"#,
+        )
+        .bind(id)
+        .bind(graph)
+        .execute(&pool)
+        .await?;
+    }
+    // The graph, and the change of the row that wrote it last.
+    let kept = |id: Uuid| {
+        let sql = r#"SELECT "graph", xmin::text FROM public."Workflow" WHERE "_id" = $1"#;
+        sqlx::query_as::<_, (Value, String)>(sql)
+            .bind(id)
+            .fetch_one(&pool)
+    };
+    assert!(kept(with_it).await.is_err());
+    let before = kept(without).await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "RenameReservedJsonKey")
+        .ok_or("no such migration")?;
+    sqlx::raw_sql(AssertSqlSafe(migration.sql))
+        .execute(&pool)
+        .await?;
+    let renamed = SERDE_JSON_KEY.trim_start_matches('$');
+    assert_eq!(kept(with_it).await?.0, graph(renamed));
+    assert_eq!(kept(without).await?, before);
     Ok(())
 }
 

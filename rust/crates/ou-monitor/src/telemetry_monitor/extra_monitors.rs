@@ -26,11 +26,13 @@ use crate::records::{steps_of_row, MessageKey};
 use crate::waiting_messages::{id_of_message, MessagePlace};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::one_of_many;
 use ou_jobs::JobError;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workflow::{run_id_of, PgRunQueue, RunRequest};
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -756,12 +758,14 @@ impl ProbeStatusMonitorEvaluator {
         self.evaluate(&monitor, now).await
     }
 
-    /// A page of the Probe Status monitors that may be evaluated.
+    /// A page of the Probe Status monitors that may be evaluated, and the id that the next one
+    /// starts after; `None` when this is the last. It is that of a monitor which cannot be read,
+    /// too.
     async fn monitor_page(
         &self,
         project_id: Option<Uuid>,
         after: Option<Uuid>,
-    ) -> Result<Vec<ProbeStatusMonitor>, sqlx::Error> {
+    ) -> Result<(Vec<ProbeStatusMonitor>, Option<Uuid>), sqlx::Error> {
         let rows = sqlx::query(PROBE_STATUS_MONITORS_SQL)
             .bind(monitor_type::PROBE_STATUS)
             .bind(project_id)
@@ -775,15 +779,20 @@ impl ProbeStatusMonitorEvaluator {
             )
             .fetch_all(&self.pool)
             .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(ProbeStatusMonitor {
-                    id: row.try_get("_id")?,
-                    project_id: row.try_get("projectId")?,
-                    steps: steps_of_row(row)?,
-                })
+        let is_last = (rows.len() as i64) < PROBE_STATUS_MONITOR_PAGE_SIZE;
+        let last = rows.last().filter(|_| !is_last);
+        let next_after = last.map(|row| row.try_get("_id")).transpose()?;
+        let read = |row: &PgRow| {
+            Ok(ProbeStatusMonitor {
+                id: row.try_get("_id")?,
+                project_id: row.try_get("projectId")?,
+                steps: steps_of_row(row)?,
             })
-            .collect()
+        };
+        let monitors = rows
+            .iter()
+            .filter_map(|row| one_of_many("monitor", row.try_get("_id").ok(), read(row)));
+        Ok((monitors.collect(), next_after))
     }
 
     /// Evaluates every Probe Status monitor that may be evaluated, a page at a time,
@@ -801,7 +810,7 @@ impl ProbeStatusMonitorEvaluator {
             if deadline.has_passed() {
                 break;
             }
-            let page = self.monitor_page(None, after).await?;
+            let (page, next_after) = self.monitor_page(None, after).await?;
             for monitor in &page {
                 if deadline.has_passed() {
                     break;
@@ -819,10 +828,10 @@ impl ProbeStatusMonitorEvaluator {
                     }
                 }
             }
-            if page.len() < PROBE_STATUS_MONITOR_PAGE_SIZE as usize {
+            if next_after.is_none() {
                 break;
             }
-            after = page.last().map(|monitor| monitor.id);
+            after = next_after;
         }
         Ok((evaluated, failed))
     }
@@ -851,9 +860,8 @@ impl ProbeStatusMonitorEvaluator {
         let mut watchers = Vec::new();
         let mut after = None;
         loop {
-            let page = self.monitor_page(scope, after).await?;
-            let is_last = page.len() < PROBE_STATUS_MONITOR_PAGE_SIZE as usize;
-            after = page.last().map(|monitor| monitor.id);
+            let (page, next_after) = self.monitor_page(scope, after).await?;
+            after = next_after;
             watchers.extend(page.into_iter().filter(|monitor| {
                 monitor_step_list(&monitor.steps).iter().any(|step| {
                     watched_probe_ids(step)
@@ -861,7 +869,7 @@ impl ProbeStatusMonitorEvaluator {
                         .any(|id| id.eq_ignore_ascii_case(&key))
                 })
             }));
-            if is_last || after.is_none() {
+            if after.is_none() {
                 return Ok(watchers);
             }
         }

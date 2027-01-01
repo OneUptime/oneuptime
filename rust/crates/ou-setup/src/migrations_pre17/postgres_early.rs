@@ -6,7 +6,7 @@ use crate::error_text;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Months, NaiveDate, Timelike, Utc};
 use ou_auth::default_notification_settings::DEFAULT_NOTIFICATION_SETTING_EVENTS;
 use ou_db_pg::list_order::{collision_changes, ListOrderItem, SortOrder};
-use ou_db_pg::Slug;
+use ou_db_pg::{whole_json, Slug};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -1338,9 +1338,15 @@ async fn update_reminder_date_in_scheduled_event(pool: &PgPool) -> Result<(), St
             let id: Uuid = row.try_get("_id").map_err(error_text)?;
             after = Some(id);
             let starts_at: DateTime<Utc> = row.try_get("startsAt").map_err(error_text)?;
-            let send_before: Option<Value> = row
-                .try_get("sendSubscriberNotificationsOnBeforeTheEvent")
-                .map_err(error_text)?;
+            let send_before = whole_json(
+                &row,
+                "sendSubscriberNotificationsOnBeforeTheEvent",
+                "ScheduledMaintenance",
+                id,
+            );
+            if send_before.is_none() {
+                continue;
+            }
             let next_at = next_subscriber_notification_before_event(
                 starts_at,
                 send_before.as_ref(),

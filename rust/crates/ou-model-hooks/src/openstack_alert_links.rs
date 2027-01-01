@@ -14,10 +14,10 @@
 use crate::monitor_fingerprint::step_fingerprint;
 use crate::monitor_steps_identity::steps_in;
 use crate::resource_rules::{database, table};
-use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_db_pg::{one_of_many, DbError, InteractionProps, PgService, StoredJson};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{FromRow, PgPool, Row};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 use uuid::Uuid;
@@ -109,7 +109,7 @@ pub(crate) async fn link_new_monitor(
 pub async fn link_older_monitors(pool: &PgPool, service: &PgService) -> Result<usize, DbError> {
     let (mut found, mut last) = (0, Uuid::nil());
     loop {
-        let monitors: Vec<(Uuid, Uuid, Value)> = sqlx::query_as(
+        let monitors = sqlx::query(
             r#"SELECT "_id", "projectId", "monitorSteps" FROM "Monitor"
                WHERE "_id" > $1 AND "monitorType" = 'OpenStack' AND "monitorSteps" IS NOT NULL
                  AND "deletedAt" IS NULL
@@ -120,14 +120,20 @@ pub async fn link_older_monitors(pool: &PgPool, service: &PgService) -> Result<u
         .fetch_all(pool)
         .await
         .map_err(|error| database(&error))?;
-        let Some((id, ..)) = monitors.last() else {
+        if monitors.is_empty() {
             return Ok(found);
-        };
-        last = *id;
-        for (monitor, project, steps) in &monitors {
-            let alert = steps_in(steps).find_map(alert_of);
+        }
+        for row in &monitors {
+            last = row.try_get("_id").map_err(|error| database(&error))?;
+            let read = <(Uuid, Uuid, StoredJson)>::from_row(row);
+            let Some((monitor, project, StoredJson(steps))) =
+                one_of_many("monitor", Some(last), read)
+            else {
+                continue;
+            };
+            let alert = steps_in(&steps).find_map(alert_of);
             if let Some((alert, cloud)) = alert.filter(|(alert, _)| LISTED_LATER.contains(alert)) {
-                link(pool, service, (*project, *monitor), (alert, &cloud)).await?;
+                link(pool, service, (project, monitor), (alert, &cloud)).await?;
                 found += 1;
             }
         }
@@ -140,7 +146,7 @@ async fn link(
     (project, monitor): (Uuid, Uuid),
     (alert, cloud): (&str, &str),
 ) -> Result<(), DbError> {
-    let others: Vec<(Uuid, Value)> = sqlx::query_as(
+    let others = sqlx::query(
         r#"SELECT "_id", "monitorSteps" FROM "Monitor"
            WHERE "projectId" = $1 AND "_id" <> $2 AND "deletedAt" IS NULL
              AND "monitorType" = ANY($3)
@@ -156,10 +162,15 @@ async fn link(
     .map_err(|error| database(&error))?;
     // The newest monitor of each alert.
     let mut monitors: HashMap<&str, Uuid> = HashMap::new();
-    for (other, steps) in &others {
-        for (its_alert, its_cloud) in steps_in(steps).filter_map(alert_of) {
+    for row in &others {
+        let other: Uuid = row.try_get("_id").map_err(|error| database(&error))?;
+        let steps = one_of_many("monitor", Some(other), row.try_get("monitorSteps"));
+        let Some(StoredJson(steps)) = steps else {
+            continue;
+        };
+        for (its_alert, its_cloud) in steps_in(&steps).filter_map(alert_of) {
             if its_cloud == cloud {
-                monitors.entry(its_alert).or_insert(*other);
+                monitors.entry(its_alert).or_insert(other);
             }
         }
     }

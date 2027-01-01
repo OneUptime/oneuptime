@@ -60,8 +60,9 @@ pub use sanitize::{
     copy_safe_json_value, flatten_object, is_unsafe_path_segment, UNSAFE_PATH_SEGMENTS,
 };
 pub use stored_json::{
-    contains_nul, read_stored_json, read_stored_row, storable_json, storable_text, strip_nul,
-    strip_nul_json, with_signed_year, SERDE_JSON_KEY, STORED_JSON_LEVELS,
+    contains_nul, has_serde_json_key, nests_deeper_than, read_stored_json, read_stored_row,
+    storable_json, storable_text, strip_nul, strip_nul_json, with_signed_year, SERDE_JSON_KEY,
+    STORED_JSON_LEVELS,
 };
 pub use written_order::{keys_as_written, order_as_written};
 

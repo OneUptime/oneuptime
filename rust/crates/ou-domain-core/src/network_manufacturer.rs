@@ -6,6 +6,7 @@
 use crate::network_import::vendor::vendor_name;
 use crate::system_description::parse_system_description;
 use chrono::{DateTime, Utc};
+use ou_db_pg::{one_of_many, StoredJson};
 use ou_model_hooks::js;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -151,8 +152,8 @@ pub fn changes_manufacturer<'a>(details: impl IntoIterator<Item = &'a String>) -
 const FINGERPRINT: &str = r#"md5(jsonb_build_array(nd."vendor", nd."sysDescr", nd."sysObjectId", extract(epoch from nd."lastSnmpSeenAt"), nd."discoveredDetails")::text)"#;
 
 /// Works the devices' manufacturers out again and writes those that changed. One whose answers
-/// changed meanwhile is read again: what is written is always of what is stored. Returns how
-/// many were written.
+/// changed meanwhile is read again: what is written is always of what is stored. One whose details
+/// cannot be read keeps the maker it has. Returns how many were written.
 pub async fn refresh_manufacturer(pool: &PgPool, device_ids: &[Uuid]) -> Result<u64, sqlx::Error> {
     let mut written = 0u64;
     for chunk in device_ids.chunks(REFRESH_CHUNK_SIZE) {
@@ -177,13 +178,16 @@ pub async fn refresh_manufacturer(pool: &PgPool, device_ids: &[Uuid]) -> Result<
                 let vendor: Option<String> = row.try_get("vendor")?;
                 let sys_descr: Option<String> = row.try_get("sysDescr")?;
                 let sys_object_id: Option<String> = row.try_get("sysObjectId")?;
-                let details: Option<Value> = row.try_get("discoveredDetails")?;
+                let details = row.try_get::<Option<StoredJson>, _>("discoveredDetails");
+                let Some(details) = one_of_many("network device", Some(id), details) else {
+                    continue;
+                };
                 let manufacturer = ManufacturerInputs {
                     vendor: vendor.as_deref(),
                     sys_descr: sys_descr.as_deref(),
                     sys_object_id: sys_object_id.as_deref(),
                     last_polled_at: row.try_get("lastSnmpSeenAt")?,
-                    details: details.as_ref(),
+                    details: details.as_ref().map(|StoredJson(details)| details),
                 }
                 .manufacturer();
                 let stored: Option<String> = row.try_get("manufacturer")?;

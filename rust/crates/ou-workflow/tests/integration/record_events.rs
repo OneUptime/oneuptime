@@ -17,6 +17,7 @@ use ou_db_pg::{
     WorkflowTriggerEvent,
 };
 use ou_testkit::TestPgDatabase;
+use ou_wire::SERDE_JSON_KEY;
 use ou_workers::queues::QueueName;
 use ou_workers::{
     JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerQueueBackend, WorkerRuntime,
@@ -413,6 +414,26 @@ async fn a_records_create_starts_the_workflows_listening_for_it() -> TestResult 
     assert_scheduled(run, &created_or_updated)?;
     assert_queued(job_of(&jobs, run)?, run, &created_or_updated)?;
     assert!(run_logs(pool, &other_project).await?.is_empty());
+    Ok(())
+}
+
+/// What a trigger is set to is saved as JSON, in which a person may give any name: also the one that
+/// serde_json keeps for itself. The project's workflows start all the same.
+#[tokio::test]
+async fn workflows_start_whatever_names_the_settings_of_a_trigger_have() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let settings = Some(json!({ "note": { SERDE_JSON_KEY: 5 } }));
+    let noted = seed_workflow(pool, &project, "label-on-create", settings, ON).await?;
+    let ordinary = seed_workflow(pool, &project, "label-on-create", None, ON).await?;
+    create_label(&app, &project, "Production").await?;
+    let logs = run_logs(pool, &project).await?;
+    for workflow in [&noted, &ordinary] {
+        assert_eq!(run_of(&logs, workflow)?.status, STATUS_SCHEDULED);
+    }
     Ok(())
 }
 

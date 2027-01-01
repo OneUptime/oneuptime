@@ -34,6 +34,29 @@ pub fn read_stored_json(text: &str) -> Result<Value, serde_json::Error> {
     Ok(value)
 }
 
+/// Whether lists and objects nest more than `levels` deep in `value`.
+pub fn nests_deeper_than(value: &Value, levels: usize) -> bool {
+    let inside = |left: usize| move |value: &Value| nests_deeper_than(value, left);
+    match (value, levels.checked_sub(1)) {
+        (Value::Array(_) | Value::Object(_), None) => true,
+        (Value::Array(items), Some(left)) => items.iter().any(inside(left)),
+        (Value::Object(fields), Some(left)) => fields.values().any(inside(left)),
+        _ => false,
+    }
+}
+
+/// Whether an object in `value` has the key that serde_json keeps for itself
+/// ([`SERDE_JSON_KEY`]): only [`read_stored_json`] gives back what was written.
+pub fn has_serde_json_key(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(has_serde_json_key),
+        Value::Object(fields) => {
+            fields.contains_key(SERDE_JSON_KEY) || fields.values().any(has_serde_json_key)
+        }
+        _ => false,
+    }
+}
+
 /// A row that a query answered as JSON, as its record reads it, moments after the year 9999
 /// too ([`with_signed_year`]).
 pub fn read_stored_row<T: DeserializeOwned>(mut row: Value) -> Result<T, serde_json::Error> {
@@ -390,6 +413,18 @@ mod tests {
                 assert_eq!(serde_json::to_string(&read)?, text);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn what_serde_json_cannot_read_again_is_told() -> TestResult {
+        let (flat, deep) = (json!([1, {}]), serde_json::from_str(&nested(124, "[]"))?);
+        assert!(!nests_deeper_than(&json!("text"), 0));
+        assert!(nests_deeper_than(&flat, 1) && !nests_deeper_than(&flat, 2));
+        assert!(nests_deeper_than(&deep, 124) && !nests_deeper_than(&deep, 125));
+        let named = |key: &str| json!([{ "a": 1, "z": [{ "a": {}, key: null }] }]);
+        assert!(has_serde_json_key(&named(SERDE_JSON_KEY)));
+        assert!(!has_serde_json_key(&named("$serde_json::private::Number")));
         Ok(())
     }
 

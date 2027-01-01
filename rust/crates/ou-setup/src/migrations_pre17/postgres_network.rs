@@ -9,7 +9,7 @@
 //! - `NormalizeNetworkDeviceMonitoringMethod`
 
 use crate::error_text;
-use ou_db_pg::Slug;
+use ou_db_pg::{whole_json, Slug};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -116,7 +116,7 @@ pub(super) async fn move_network_device_monitor_collection_to_devices(
             last_id = Some(monitor_id);
             monitor_ids.push(monitor_id);
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
-            let steps: Option<Value> = row.try_get("monitorSteps").map_err(error_text)?;
+            let steps = whole_json(&row, "monitorSteps", "Monitor", monitor_id);
             let (Some(project_id), Some(steps)) = (project_id, steps) else {
                 continue;
             };
@@ -189,7 +189,11 @@ pub(super) async fn move_network_device_monitor_collection_to_devices(
         if !acc.project_ids.contains(&project_id) {
             continue;
         }
-        let existing_oids: Option<Value> = device_row.try_get("snmpOids").ok().flatten();
+        // Written anew below, where those that cannot be read would be lost.
+        let existing_oids = whole_json(&device_row, "snmpOids", "NetworkDevice", device_id);
+        if existing_oids.is_none() {
+            continue;
+        }
         let mut merged: Vec<Value> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         if let Some(arr) = existing_oids.as_ref().and_then(Value::as_array) {

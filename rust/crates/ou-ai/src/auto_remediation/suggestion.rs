@@ -6,6 +6,7 @@
 //! acts on it, exactly one wins, and the others write and say nothing.
 
 use chrono::{DateTime, Utc};
+use ou_db_pg::{one_of_many, StoredJson};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -136,6 +137,11 @@ impl Suggestion {
     /// The fix `row` holds, read with [`COLUMNS`].
     pub fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         let suggestion_type: Option<String> = row.try_get("suggestionType")?;
+        // What a model gives to a tool is any JSON.
+        let plan = |column: &str| -> Result<Option<Value>, sqlx::Error> {
+            let plan: Option<StoredJson> = row.try_get(column)?;
+            Ok(plan.map(|StoredJson(plan)| plan))
+        };
         Ok(Self {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
@@ -149,8 +155,8 @@ impl Suggestion {
                 .as_deref()
                 .and_then(SuggestionType::from_value)
                 .unwrap_or(SuggestionType::Runbook),
-            command_plan: row.try_get("commandPlan")?,
-            mcp_tool_call_plan: row.try_get("mcpToolCallPlan")?,
+            command_plan: plan("commandPlan")?,
+            mcp_tool_call_plan: plan("mcpToolCallPlan")?,
             verification_window_minutes: row.try_get("verificationWindowMinutes")?,
             resource_type: row.try_get("resourceType")?,
             resource_id: row.try_get("resourceId")?,
@@ -168,6 +174,12 @@ impl Suggestion {
                 .try_get::<Option<bool>, _>("autoResolveOnRecovery")?
                 .unwrap_or(false),
         })
+    }
+
+    /// The fix `row` holds, read with those of other projects. One that cannot be read is logged
+    /// and left out, and the others have their turn.
+    pub fn of_one_row(row: &PgRow) -> Option<Self> {
+        one_of_many("AI fix", row.try_get("_id").ok(), Self::of_row(row))
     }
 
     /// The incident it is for, else the alert.

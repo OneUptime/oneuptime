@@ -29,6 +29,7 @@ use crate::records::steps_of_row;
 use crate::snmp_trap_routing::steps_naming;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
+use ou_db_pg::one_of_many;
 use ou_runtime::job_failures::one_failed;
 use ou_workers::executors::monitors::DevicePollsBehind;
 use serde_json::{json, Value};
@@ -548,7 +549,10 @@ impl Sweep<'_> {
         let spell = spell_of(Some(device));
         let mut waits_for = None;
         for monitor in monitors {
-            let steps = steps_of_row(&monitor)?;
+            let id = monitor.try_get("_id")?;
+            let Some(steps) = one_of_many("monitor", Some(id), steps_of_row(&monitor)) else {
+                continue;
+            };
             let steps = steps_to_judge(&steps, device.id);
             if steps.is_empty() {
                 continue;
@@ -574,8 +578,7 @@ impl Sweep<'_> {
                 spell: &spell,
                 why,
             };
-            self.judge(monitor.try_get("_id")?, &steps, &silence, summary)
-                .await;
+            self.judge(id, &steps, &silence, summary).await;
         }
         if let Some(probe) = waits_for {
             summary.count_waiting(probe);
@@ -632,10 +635,12 @@ impl Sweep<'_> {
                     spell: &spell,
                     why: DEVICE_IS_GONE,
                 };
-                let steps = steps_of_row(row)?;
+                let id = row.try_get("monitorId")?;
+                let Some(steps) = one_of_many("monitor", Some(id), steps_of_row(row)) else {
+                    continue;
+                };
                 let steps = steps_to_judge(&steps, silence.device_id);
-                self.judge(row.try_get("monitorId")?, &steps, &silence, summary)
-                    .await;
+                self.judge(id, &steps, &silence, summary).await;
             }
             if is_last_page {
                 return Ok(());

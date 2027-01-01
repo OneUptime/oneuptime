@@ -10,6 +10,7 @@ use crate::migrations_17x::{run_17x_data_migration, MIGRATIONS_17X};
 use crate::test_support::{allow, migrated, refuse, TestResult};
 use chrono::{Duration, Utc};
 use ou_auth::default_notification_settings::DEFAULT_NOTIFICATION_SETTING_EVENTS;
+use ou_db_pg::testing::UnreadableRows;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -451,11 +452,13 @@ async fn pre17_access_files_and_keys_links_migrations_execute_end_to_end() -> Te
         "MoveLegacySnmpV3AuthToColumns",
         "HashPresentedKeysForLookup",
     ];
+    let unreadable = UnreadableRows::beside(&pool).await?;
     for name in migrations {
         run_pre17_data_migration(name, &pool, "enc-secret-1", None, None)
             .await
             .ok_or("expected Some")??;
     }
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
 
     // Verify outcomes!
     let team_perm: String =

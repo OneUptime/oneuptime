@@ -8,7 +8,7 @@ use crate::support::{keyless, run_waiting, signed_in, AnyError, TestResult};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::testing::Outage;
+use ou_db_pg::testing::{Outage, UnreadableRows};
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
@@ -761,6 +761,10 @@ async fn what_servers_before_left_open_of_connections_is_closed_after_an_upgrade
     let retail = Retail::on(&db, pool).await?;
     assert_eq!(queue_what_was_left_open(&retail.pool).await?, 0);
 
+    let _ = UnreadableRows::that_nobody_reads(&retail.pool).await?;
+    let copies_off = r#"UPDATE "DeviceManagementConnection" SET "isEnabled" = false WHERE "_id"::text LIKE '0000000%'"#;
+    let copies_off = sqlx::query(copies_off).execute(&retail.pool).await?;
+    assert!(copies_off.rows_affected() > 0);
     // Written round the hooks, as a change leaves it whose monitors could not be read.
     let off = r#"UPDATE "DeviceManagementConnection" SET "isEnabled" = false WHERE "_id" = $1"#;
     let deleted = r#"DELETE FROM "DeviceManagementConnection" WHERE "_id" = $1"#;

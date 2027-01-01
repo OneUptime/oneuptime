@@ -55,6 +55,7 @@ use crate::waiting_messages::{id_of_message, MessagePlace};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
+use ou_db_pg::one_of_many;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -1302,12 +1303,13 @@ impl CheckHeartbeat {
                         current_status_id: row.try_get("currentMonitorStatusId")?,
                     })
                 })
-                .collect::<Result<Vec<_>, sqlx::Error>>()
-                .map_err(failed)?;
-            let Some(last) = page.last() else {
+                .zip(&rows)
+                .filter_map(|(read, row)| one_of_many("monitor", row.try_get("_id").ok(), read))
+                .collect::<Vec<_>>();
+            let Some(last) = rows.last() else {
                 break;
             };
-            cursor = Some(last.monitor_id);
+            cursor = Some(last.try_get("_id").map_err(failed)?);
             self.remember_keys(&page, clock).await;
             let (page_judged, page_dispatched) = self.check_page(ctx, &page, clock).await;
             judged += page_judged;

@@ -7,10 +7,12 @@
 
 use super::{active_statuses, parse_uuid, PgProbeWorkStore};
 use chrono::{DateTime, Utc};
+use ou_db_pg::{one_of_many, StoredJson};
 use ou_domain_core::claim_set_aside::{
     claim_set_aside_statement, run_set_aside_rounds, ClaimRowSource, ClaimSetAside, SetAsideCounts,
     SET_ASIDE_FOR_MINUTES, SET_ASIDE_PER_CLAIM, SET_ASIDE_SPREAD_IN_MINUTES,
 };
+use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::{
     build_snmp_monitor_config, InheritedSnmpCredentials, SnmpCredentialCarrier, SnmpDevice,
 };
@@ -18,6 +20,7 @@ use ou_monitor::probe_step_gate::{is_capability_declared, probe_capability};
 use ou_monitor::snmp_oid_list::oids_to_poll;
 use ou_monitor::snmp_tables::{tables_to_walk, to_walk_requests};
 use serde_json::{json, Value};
+use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -64,11 +67,38 @@ struct DueDevice {
     tables: Vec<Value>,
 }
 
+impl DueDevice {
+    fn from_row(row: &PgRow, secrets: &KeySecrets) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            snmp: SnmpDevice::from_row(row, secrets)?,
+            template_id: row.try_get("oidTemplateId")?,
+            walk_interfaces: row
+                .try_get::<Option<bool>, _>("walkInterfaces")?
+                .unwrap_or(true),
+            collect_endpoints: row
+                .try_get::<Option<bool>, _>("collectEndpoints")?
+                .unwrap_or(false),
+            oids: list_of(row.try_get("snmpOids")?),
+            tables: list_of(row.try_get("snmpTables")?),
+        })
+    }
+}
+
 /// An OID Collection Template: what every device linked to it is asked for.
 struct OidTemplate {
     project_id: Uuid,
     oids: Vec<Value>,
     tables: Vec<Value>,
+}
+
+impl OidTemplate {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            project_id: row.try_get("projectId")?,
+            oids: list_of(row.try_get("oids")?),
+            tables: list_of(row.try_get("tables")?),
+        })
+    }
 }
 
 /// How many claimed devices are not handed out as they are configured, and why.
@@ -171,13 +201,17 @@ impl PgProbeWorkStore {
                 }
                 continue;
             };
-            if templates.is_none() && device.template_id.is_some() {
+            let is_unreadable = |id: Uuid| match &templates {
+                Some(templates) => matches!(templates.get(&id), Some(None)),
+                None => true,
+            };
+            if device.template_id.is_some_and(is_unreadable) {
                 held_back.unreadable += 1;
                 continue;
             }
             let template = device
                 .template_id
-                .and_then(|id| templates.as_ref()?.get(&id))
+                .and_then(|id| templates.as_ref()?.get(&id)?.as_ref())
                 .filter(|template| template.project_id == device.snmp.project_id);
             devices.push(device_to_read(device, &credentials, template));
         }
@@ -290,6 +324,8 @@ impl PgProbeWorkStore {
         .await;
     }
 
+    /// Reads the devices `ids`. One whose row cannot be read is left out: the others may be other
+    /// projects'.
     async fn load_due_devices(&self, ids: &[Uuid]) -> Result<Vec<DueDevice>, sqlx::Error> {
         let rows = sqlx::query(
             r#"SELECT "_id", "projectId", "hostname", "siteId", "snmpCredentialProfileId",
@@ -304,29 +340,19 @@ impl PgProbeWorkStore {
         .bind(ids)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(DueDevice {
-                    snmp: SnmpDevice::from_row(row, &self.secrets)?,
-                    template_id: row.try_get("oidTemplateId")?,
-                    walk_interfaces: row
-                        .try_get::<Option<bool>, _>("walkInterfaces")?
-                        .unwrap_or(true),
-                    collect_endpoints: row
-                        .try_get::<Option<bool>, _>("collectEndpoints")?
-                        .unwrap_or(false),
-                    oids: list_of(row.try_get("snmpOids")?),
-                    tables: list_of(row.try_get("snmpTables")?),
-                })
-            })
-            .collect()
+        let due = rows.iter().filter_map(|row| {
+            let read = DueDevice::from_row(row, &self.secrets);
+            one_of_many("network device", row.try_get("_id").ok(), read)
+        });
+        Ok(due.collect())
     }
 
-    /// Reads the OID Collection Templates that `devices` are linked to, by id.
+    /// Reads the OID Collection Templates that `devices` are linked to, by id. One whose row
+    /// cannot be read is there without what it holds.
     async fn load_oid_templates(
         &self,
         devices: &[DueDevice],
-    ) -> Result<HashMap<Uuid, OidTemplate>, sqlx::Error> {
+    ) -> Result<HashMap<Uuid, Option<OidTemplate>>, sqlx::Error> {
         let ids: HashSet<Uuid> = devices
             .iter()
             .filter_map(|device| device.template_id)
@@ -345,14 +371,9 @@ impl PgProbeWorkStore {
         .await?;
         rows.iter()
             .map(|row| {
-                Ok((
-                    row.try_get("_id")?,
-                    OidTemplate {
-                        project_id: row.try_get("projectId")?,
-                        oids: list_of(row.try_get("oids")?),
-                        tables: list_of(row.try_get("tables")?),
-                    },
-                ))
+                let id = row.try_get("_id")?;
+                let read = OidTemplate::from_row(row);
+                Ok((id, one_of_many("OID Collection Template", Some(id), read)))
             })
             .collect()
     }
@@ -400,9 +421,9 @@ fn found_or_reported<T>(looked_up: Result<T, sqlx::Error>) -> Option<T> {
         .ok()
 }
 
-fn list_of(stored: Option<Value>) -> Vec<Value> {
+fn list_of(stored: Option<StoredJson>) -> Vec<Value> {
     match stored {
-        Some(Value::Array(entries)) => entries,
+        Some(StoredJson(Value::Array(entries))) => entries,
         _ => Vec::new(),
     }
 }

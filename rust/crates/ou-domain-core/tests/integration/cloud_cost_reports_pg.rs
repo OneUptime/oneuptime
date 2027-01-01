@@ -27,6 +27,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::testing::UnreadableRows;
 use ou_db_pg::{
     find_table, InteractionProps, PermissionScope, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -771,6 +772,7 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
         .await?;
     let (fake, slack_url) = start_slack().await?;
     let sender = w.sender(&clickhouse, &slack_url)?;
+    let _ = UnreadableRows::that_nobody_reads(&pool).await?;
 
     // A minute after it fell due, the job sends it once.
     let now = due() + Duration::seconds(45);

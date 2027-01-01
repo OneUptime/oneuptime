@@ -3,9 +3,9 @@
 //! stayed there until somebody took it, and stayed as it was while the schedule could not be read.
 
 use chrono::{DateTime, Utc};
+use ou_db_pg::{one_of_many, StoredJson};
 use ou_model_hooks::cron::CronExpression;
-use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{FromRow, PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::scheduler::schedule_named;
@@ -51,10 +51,10 @@ impl KeptSchedule {
 
 /// A row as [`FIND_SQL`] reads it.
 type Row = (
+    Uuid,
     String,
-    String,
-    Option<Value>,
-    Option<Value>,
+    Option<StoredJson>,
+    Option<StoredJson>,
     bool,
     DateTime<Utc>,
     Option<String>,
@@ -68,7 +68,7 @@ const IS_LIVE: &str = r#"workflow."triggerId" = 'schedule' AND workflow."isEnabl
 
 /// The graph is large, and read only where the schedule is nowhere else: in a workflow saved before
 /// its trigger's settings had a column of their own.
-const FIND_SQL: &str = r#"SELECT workflow."_id"::text, workflow."projectId"::text,
+const FIND_SQL: &str = r#"SELECT workflow."_id", workflow."projectId"::text,
     workflow."triggerArguments",
     CASE WHEN btrim(COALESCE(workflow."triggerArguments" ->> 'schedule', '')) = ''
         THEN workflow."graph" END,
@@ -80,10 +80,15 @@ const FIND_SQL: &str = r#"SELECT workflow."_id"::text, workflow."projectId"::tex
 fn scheduled_workflow(row: Row) -> ScheduledWorkflow {
     let (id, project_id, arguments, graph, withholds, saved_at, schedule, next_run_at, unread) =
         row;
-    let arguments = arguments.as_ref().and_then(Value::as_object);
-    let graph = graph.as_ref().map(workflow_graph).unwrap_or_default();
+    let arguments = arguments
+        .as_ref()
+        .and_then(|StoredJson(read)| read.as_object());
+    let graph = graph
+        .as_ref()
+        .map(|StoredJson(read)| workflow_graph(read))
+        .unwrap_or_default();
     ScheduledWorkflow {
-        id,
+        id: id.to_string(),
         project_id,
         schedule: schedule_named(arguments, &graph),
         withholds_global_variables: withholds,
@@ -97,7 +102,8 @@ fn scheduled_workflow(row: Row) -> ScheduledWorkflow {
 }
 
 /// At most `limit` of the workflows that a schedule starts, in the order of their ids, after the
-/// id `after`; from the first one where that is none.
+/// id `after`; from the first one where that is none. Fewer are the last ones: one that cannot be
+/// read is logged, and the next takes its place.
 pub(crate) async fn page_after(
     pool: &PgPool,
     after: &str,
@@ -106,12 +112,24 @@ pub(crate) async fn page_after(
     let sql = format!(
         r#"{FIND_SQL} WHERE {IS_LIVE} AND workflow."_id" > $1 ORDER BY workflow."_id" LIMIT $2"#
     );
-    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(Uuid::parse_str(after).unwrap_or_default())
-        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-        .fetch_all(pool)
-        .await?;
-    Ok(rows.into_iter().map(scheduled_workflow).collect())
+    let mut last = Uuid::parse_str(after).unwrap_or_default();
+    let mut page = Vec::new();
+    loop {
+        let wanted = limit - page.len();
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(last)
+            .bind(i64::try_from(wanted).unwrap_or(i64::MAX))
+            .fetch_all(pool)
+            .await?;
+        for row in &rows {
+            last = row.try_get(0)?;
+            let read = one_of_many("scheduled workflow", Some(last), Row::from_row(row));
+            page.extend(read.map(scheduled_workflow));
+        }
+        if rows.len() < wanted || page.len() == limit {
+            return Ok(page);
+        }
+    }
 }
 
 /// The workflow `workflow_id`, if a schedule starts it.

@@ -22,7 +22,8 @@ use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::testing::{fresh_pool, UnreadableRows};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::retired_cloud_metrics::job::{
     move_charts_and_slos, move_monitors, MOVE_OFF_RETIRED_CLOUD_METRICS_JOB,
 };
@@ -329,6 +330,7 @@ async fn a_pub_sub_monitor_reads_the_messages_published_and_its_feed_says_what_c
     let monitor = seed_monitor(&pool, project, "Metrics", &steps).await?;
     // A monitor of another type is no Metrics monitor: left alone.
     let logs = seed_monitor(&pool, project, "Logs", &steps).await?;
+    let unreadable = UnreadableRows::that_nobody_reads_whole(&pool).await?;
     let deps = deps_of(&pool, None);
 
     let result = run_job(&deps).await??;
@@ -371,6 +373,7 @@ async fn a_pub_sub_monitor_reads_the_messages_published_and_its_feed_says_what_c
     let again = run_job(&deps).await??;
     assert_eq!(again.records_processed, 0, "{}", again.summary);
     assert_eq!(monitor_feed(&pool, monitor).await?.len(), 1);
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
     Ok(())
 }
 
@@ -688,6 +691,7 @@ async fn a_dashboard_s_chart_moves_and_an_slo_moves_with_its_feed() -> TestResul
         "goodFilter": "@response_code:success",
     });
     let counter = seed_slo(&pool, project_id, &one_code).await?;
+    let unreadable = UnreadableRows::that_nobody_reads_whole(&pool).await?;
     let deps = deps_of(&pool, None);
 
     let result = run_job(&deps).await??;
@@ -751,6 +755,7 @@ async fn a_dashboard_s_chart_moves_and_an_slo_moves_with_its_feed() -> TestResul
     // As the data migration told it once: why it stays, and what to count instead.
     let counts = move_charts_and_slos(&deps, Utc::now(), true).await?;
     assert_eq!((counts.slos.moved, counts.slos.kept), (0, 1));
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
     assert_eq!(
         slo_feed(counter).await?,
         vec![(

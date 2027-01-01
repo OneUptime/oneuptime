@@ -424,7 +424,8 @@ pub fn steps_reference_secrets(monitor_steps: &Value) -> bool {
     steps.iter().any(value_references_secrets)
 }
 
-fn value_references_secrets(val: &Value) -> bool {
+/// Whether a text in `val`, or a key, names a secret ([`steps_reference_secrets`]).
+pub(crate) fn value_references_secrets(val: &Value) -> bool {
     match val {
         Value::String(s) => has_secret_reference(s) || calls_totp_code_function(s),
         Value::Array(items) => items.iter().any(value_references_secrets),

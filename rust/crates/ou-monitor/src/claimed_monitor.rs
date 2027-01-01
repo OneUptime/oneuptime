@@ -8,6 +8,7 @@
 use crate::criteria_filter_values::read_criteria_values;
 use crate::json::{items, object_id};
 use crate::retry_hints::{check_on, read_ranges, retry_hints_of};
+use ou_wire::{has_serde_json_key, nests_deeper_than};
 use serde_json::{json, Map, Value};
 
 /// The release of the probe steps a monitor row keeps (`probeMonitorStepsVersion`):
@@ -17,6 +18,10 @@ use serde_json::{json, Map, Value};
 /// checked with `HEAD`, which answers no body.
 /// Release 4 also reads `recoveryFilters` when computing `useHeadRequest` and `checkDnssec`.
 pub const PROBE_MONITOR_STEPS_VERSION: i32 = 4;
+
+/// How many levels of lists and objects the steps of a monitor have at most for its probe. A probe
+/// reads 127 levels of an answer and refuses all of one with more; the steps are inside three.
+pub(crate) const MAX_LEVELS_OF_STEPS: usize = 124;
 
 /// `MonitorType.Website`.
 pub const WEBSITE: &str = "Website";
@@ -75,6 +80,20 @@ pub fn monitor_for_probe(row: &ClaimedMonitorRow) -> Value {
             .map_or(Value::Null, Value::String),
     );
     Value::Object(monitor)
+}
+
+/// Puts one step that measures nothing in the place of the steps of `item`, a monitor or a monitor
+/// test as its probe is to get it, where no probe could read them: it is handed many at once, of
+/// several projects, and reads all of them or none. Whether it did.
+pub(crate) fn replace_steps_no_probe_reads(item: &mut Value) -> bool {
+    let Some(steps) = item.get_mut("monitorSteps") else {
+        return false;
+    };
+    let is_unreadable = nests_deeper_than(steps, MAX_LEVELS_OF_STEPS) || has_serde_json_key(steps);
+    if is_unreadable {
+        *steps = unreadable_monitor_steps();
+    }
+    is_unreadable
 }
 
 /// What Node reads stored steps it cannot read as (the column's lenient read

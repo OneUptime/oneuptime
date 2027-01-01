@@ -27,6 +27,7 @@ use crate::ttl_cache::{CacheClock, TtlCache};
 use async_trait::async_trait;
 use futures::{FutureExt, TryStreamExt};
 use ou_config::{js, TextRoom};
+use ou_db_pg::StoredJson;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
@@ -637,7 +638,7 @@ async fn read_pipeline_rows(
             pipeline_id: row.try_get("pipeline_id")?,
             name: text_column(row, "name")?,
             processor_type: text_column(row, "processor_type")?,
-            configuration: row.try_get("configuration")?,
+            configuration: row.try_get::<StoredJson, _>("configuration")?.0,
         };
         if room.take_value(&processor.configuration).is_ok() {
             in_order.insert(place, processor);
@@ -999,8 +1000,8 @@ fn metric_rule(row: &PgRow) -> Result<Option<MetricPipelineRule>, sqlx::Error> {
         "RedactAttribute" => MetricPipelineRuleType::RedactAttribute,
         _ => return Ok(None),
     };
-    let filters = match row.try_get::<Option<Value>, _>("filters")? {
-        Some(Value::Array(filters)) => filters.iter().map(metric_filter).collect(),
+    let filters = match row.try_get::<Option<StoredJson>, _>("filters")? {
+        Some(StoredJson(Value::Array(filters))) => filters.iter().map(metric_filter).collect(),
         _ => Vec::new(),
     };
     Ok(Some(MetricPipelineRule {

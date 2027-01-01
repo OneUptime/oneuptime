@@ -5,6 +5,7 @@ use super::postgres_platform::move_runbook_approvals_raw_json;
 use super::run_pre17_data_migration;
 use crate::test_support::{allow, migrated, refuse, TestResult};
 use chrono::{Duration, Utc};
+use ou_db_pg::testing::UnreadableRows;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -428,11 +429,13 @@ async fn pre17_platform_migrations_execute_end_to_end() -> TestResult {
         "MoveRunbookApprovalsBeforeTheirSteps",
         "RestoreCutMicrosoftTeamsChatIds",
     ];
+    let unreadable = UnreadableRows::beside(&pool).await?;
     for name in migrations {
         run_pre17_data_migration(name, &pool, "plat-secret", None, None)
             .await
             .ok_or("expected Some")??;
     }
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
 
     // Verify outcomes!
     let dropped: bool = sqlx::query_scalar(r#"SELECT to_regclass('"HuntressConnection"') IS NULL"#)

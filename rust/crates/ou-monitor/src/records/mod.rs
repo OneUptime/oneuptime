@@ -365,8 +365,8 @@ impl ProjectStates {
 /// its criteria read ([`read_criteria_values`]); `Null` when it has none.
 pub(crate) fn steps_of_row(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
     let mut steps = row
-        .try_get::<Option<Value>, _>("monitorSteps")?
-        .unwrap_or(Value::Null);
+        .try_get::<Option<ou_db_pg::StoredJson>, _>("monitorSteps")?
+        .map_or(Value::Null, |steps| steps.0);
     read_criteria_values(&mut steps);
     Ok(steps)
 }

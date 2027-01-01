@@ -29,6 +29,7 @@ use ou_telemetry::telemetry_config::{TelemetryConfigKind, TelemetryConfigVersion
 use ou_telemetry::ttl_cache::ManualClock;
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use ou_testkit::TestPgDatabase;
+use ou_wire::SERDE_JSON_KEY;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -352,6 +353,26 @@ async fn a_projects_enabled_log_rules_are_read_in_the_lists_order() -> TestResul
     );
     // No row's project is anything but an id.
     assert_eq!(store.load_log_scrub_rules("not-an-id").await?, []);
+    Ok(())
+}
+
+/// The keys of a rule are saved as JSON, in which a person may give any name: also the one that
+/// serde_json keeps for itself.
+#[tokio::test]
+async fn a_rule_is_read_whatever_names_its_json_has() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let row = RuleRow {
+        attribute_keys: Some(json!({ SERDE_JSON_KEY: 5 })),
+        ..RuleRow::of("email", "email")
+    };
+    insert(&db.pool, "LogScrubRule", &db.project_id, &row).await?;
+    let (store, _) = store_on(&db.pool, local(), &ManualClock::new());
+    assert_eq!(
+        store.load_log_scrub_rules(&db.project_id).await?,
+        [rule(&row, ScrubPatternType::Email, ScrubFieldsTarget::Both)]
+    );
     Ok(())
 }
 

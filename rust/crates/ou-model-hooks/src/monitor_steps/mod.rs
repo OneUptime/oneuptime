@@ -18,6 +18,7 @@ mod windows;
 use crate::js;
 use crate::service_references::{create_project, project_to_check_row_in};
 use ou_db_pg::{relation_id, CreateBy, DbError, PgRow, PgService, UpdateBy};
+use ou_wire::{has_serde_json_key, nests_deeper_than, SERDE_JSON_KEY};
 use serde_json::{Map, Value};
 
 const STEPS: &str = "monitorSteps";
@@ -68,10 +69,30 @@ fn list_in<'a>(object: &'a mut Map<String, Value>, key: &str) -> Option<&'a mut 
     object.get_mut(key)?.as_array_mut()
 }
 
+/// How many levels of lists and objects steps may have: what people make has about twenty. A probe
+/// reads 124 of them, and refuses all the monitors it is handed for one that has more.
+const MAX_LEVELS: usize = 100;
+
+/// Refuses steps that no probe could read, nor with them any other monitor that it is handed.
+fn check_probes_read(steps: &Value) -> Result<(), DbError> {
+    if nests_deeper_than(steps, MAX_LEVELS) {
+        return Err(refused(format!(
+            "Monitor steps can have at most {MAX_LEVELS} levels of lists and objects inside each other, and these have more. Save them with fewer."
+        )));
+    }
+    if has_serde_json_key(steps) {
+        return Err(refused(format!(
+            "Monitor steps cannot have a key named \"{SERDE_JSON_KEY}\". Give it another name."
+        )));
+    }
+    Ok(())
+}
+
 /// Reads steps as they are to be saved: every value in them that is written another way becomes
 /// the one it means. What is no step, criteria or list of filters is refused
-/// (`MonitorSteps.fromJSON`).
+/// (`MonitorSteps.fromJSON`), and what no probe could read.
 pub(crate) fn read_steps(steps: &mut Value) -> Result<(), DbError> {
+    check_probes_read(steps)?;
     let steps = opened(steps, "MonitorSteps")
         .and_then(|steps| list_in(steps, "monitorStepsInstanceArray"))
         .ok_or_else(|| refused("Invalid monitor steps"))?;

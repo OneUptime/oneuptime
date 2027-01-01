@@ -12,6 +12,7 @@
 
 use crate::error_text;
 use chrono::{DateTime, Utc};
+use ou_db_pg::whole_json;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -543,7 +544,9 @@ pub(crate) async fn migrate_metric_scrub_rules_for_patterns(
             let id: Uuid = row.try_get("_id").map_err(error_text)?;
             page_last = Some(id);
             let attr_key: Option<String> = row.try_get("addAttributeKey").map_err(error_text)?;
-            let stored: Value = row.try_get("filters").map_err(error_text)?;
+            let Some(stored) = whole_json(&row, "filters", "MetricPipelineRule", id) else {
+                continue;
+            };
 
             let Some(updated) =
                 move_metric_filters_for_patterns(&stored, attr_key.as_deref(), patterns)

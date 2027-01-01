@@ -34,6 +34,7 @@ use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_probe::openstack::types::OpenStackCollectionJob;
 use ou_telemetry::auth::TelemetryIngestionSwitch;
+use ou_wire::SERDE_JSON_KEY;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1415,6 +1416,68 @@ async fn an_archived_host_vcenter_or_cloud_is_collected_as_before() -> TestResul
             work["collections"][0][id_field],
             id.to_string(),
             "{path}: {work}"
+        );
+    }
+    Ok(())
+}
+
+/// On a server that does not bill its projects, one of the instance's probes collects for several
+/// of them. What one project has saved of a host keeps nobody else's from being collected.
+#[tokio::test]
+async fn a_record_that_cannot_be_read_keeps_no_other_from_being_collected() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let probe_id = insert_probe(&pool, None, "key-of-the-probe", true).await?;
+    for (path, table, id_field, column) in [
+        ("/probe/host/work", "Host", "hostId", "hostIdentifier"),
+        (
+            "/probe/vmware/work",
+            "VMwareVCenter",
+            "vmwareVCenterId",
+            "vcenterUrl",
+        ),
+        (
+            "/probe/openstack/work",
+            "OpenStackCloud",
+            "openStackCloudId",
+            "authUrl",
+        ),
+    ] {
+        let mut collected = BTreeSet::new();
+        for (retention, is_collected) in [
+            (format!(r#"{{ "{SERDE_JSON_KEY}": 5 }}"#), true),
+            (r#"{ "logs": { "default": 1e400 } }"#.to_string(), false),
+            (r#"{ "logs": { "default": 5 } }"#.to_string(), true),
+        ] {
+            let id = Uuid::new_v4();
+            let sql = format!(
+                r#"INSERT INTO "{table}"
+                     ("_id", "version", "projectId", "name", "slug", "{column}",
+                      "collectionProbeId", "collectionMethod", "telemetryRetentionConfig")
+                   VALUES ($1, 1, $2, 'Berlin', $1::text, 'berlin.example.com', $3, 'Probe',
+                      $4::jsonb)"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(id)
+                .bind(insert_project(&pool).await?)
+                .bind(probe_id)
+                .bind(retention)
+                .execute(&pool)
+                .await?;
+            if is_collected {
+                collected.insert(id.to_string());
+            }
+        }
+        let body = json!({ "probeId": probe_id, "probeKey": "key-of-the-probe" });
+        let (status, work) = post_json(&router, path, body).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {work}");
+        let handed_out = work["collections"].as_array().ok_or("collections")?;
+        let ids = handed_out.iter().filter_map(|one| one[id_field].as_str());
+        assert_eq!(
+            ids.map(str::to_string).collect::<BTreeSet<_>>(),
+            collected,
+            "{path}"
         );
     }
     Ok(())

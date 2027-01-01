@@ -38,7 +38,7 @@ use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, StepsLeft};
+use ou_db_pg::{one_of_many, DbError, InteractionProps, PgRow, PgService, StepsLeft, StoredJson};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, user_markdown, FeedItem, GRAY_500};
 use ou_model_hooks::managed_devices::CONNECTION_ID;
@@ -295,8 +295,8 @@ pub async fn queue_what_was_left_open(pool: &PgPool) -> Result<usize, sqlx::Erro
         .keys()
         .map(|column| format!(r#""{column}""#))
         .collect();
-    let off: Vec<Value> = sqlx::query_scalar(AssertSqlSafe(format!(
-        r#"SELECT to_jsonb(c) FROM (
+    let off = sqlx::query(AssertSqlSafe(format!(
+        r#"SELECT "_id", to_jsonb(c) AS "connection" FROM (
                SELECT {} FROM "DeviceManagementConnection"
                WHERE "isEnabled" = false AND "deletedAt" IS NULL) c"#,
         columns.join(", ")
@@ -304,21 +304,23 @@ pub async fn queue_what_was_left_open(pool: &PgPool) -> Result<usize, sqlx::Erro
     .fetch_all(pool)
     .await?;
     // Of a connection that is gone only its monitors are left to name it.
-    let monitors: Vec<(Uuid, Value)> = sqlx::query_as(
-        r#"SELECT "projectId", "monitorSteps" FROM "Monitor"
+    let monitors = sqlx::query(
+        r#"SELECT "_id", "projectId", "monitorSteps" FROM "Monitor"
            WHERE "monitorType" = 'Metrics' AND "deletedAt" IS NULL
              AND strpos("monitorSteps"::text, $1) > 0"#,
     )
     .bind(CONNECTION_ID)
     .fetch_all(pool)
     .await?;
-    let named: BTreeSet<(Uuid, Uuid)> = monitors
-        .iter()
-        .flat_map(|(project_id, steps)| {
-            let connections = connections_of(steps).into_iter();
-            connections.map(move |connection_id| (*project_id, connection_id))
-        })
-        .collect();
+    let mut named: BTreeSet<(Uuid, Uuid)> = BTreeSet::new();
+    for row in &monitors {
+        let (monitor, project_id): (Uuid, Uuid) = (row.try_get("_id")?, row.try_get("projectId")?);
+        let steps = one_of_many("monitor", Some(monitor), row.try_get("monitorSteps"));
+        if let Some(StoredJson(steps)) = steps {
+            let connections = connections_of(&steps).into_iter();
+            named.extend(connections.map(|connection_id| (project_id, connection_id)));
+        }
+    }
     let ids: Vec<Uuid> = named.iter().map(|(_, id)| *id).collect();
     let there: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id" FROM "DeviceManagementConnection"
@@ -328,11 +330,13 @@ pub async fn queue_what_was_left_open(pool: &PgPool) -> Result<usize, sqlx::Erro
     .fetch_all(pool)
     .await?;
 
-    let mut left: Vec<(ReadConnection, Went)> = off
-        .iter()
-        .filter_map(|row| connection_of(row.as_object()?))
-        .map(|connection| (connection, Went::TurnedOff))
-        .collect();
+    let mut left: Vec<(ReadConnection, Went)> = Vec::new();
+    for row in &off {
+        let (id, read) = (row.try_get("_id")?, row.try_get("connection"));
+        let read = one_of_many("device management connection", Some(id), read);
+        let connection = read.and_then(|StoredJson(row)| connection_of(row.as_object()?));
+        left.extend(connection.map(|connection| (connection, Went::TurnedOff)));
+    }
     for (project_id, connection_id) in named {
         if there.contains(&connection_id) {
             continue;

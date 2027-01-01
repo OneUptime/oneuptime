@@ -10,15 +10,19 @@
 //! `ProbeService.create` / `updateOneById` make them, with the hooks a crate
 //! registers for `Probe`.
 
-use crate::claimed_monitor::{monitor_for_probe, read_test_steps, ClaimedMonitorRow};
+use crate::claimed_monitor::{
+    monitor_for_probe, read_test_steps, replace_steps_no_probe_reads, ClaimedMonitorRow,
+    MAX_LEVELS_OF_STEPS,
+};
 use crate::criteria::stored_id;
+use crate::criteria_types::monitor_type::NETWORK_DEVICE;
 use crate::handed_out_secrets::{note_handed_out, FilledIn};
 use crate::monitor_keys::KeySecrets;
-use crate::network_device_hydration::hydrate_network_device_monitors_on;
+use crate::network_device_hydration::CheckedDevices;
 use crate::probe_extras::{pending_work_feature, ProbeAuthCache, ProbePendingWorkHints};
 use crate::probe_secrets::{
     load_secrets_for_monitors_on, populate_secrets_in_monitor_steps, steps_reference_secrets,
-    MonitorSecretCache,
+    DecryptedMonitorSecret, MonitorSecretCache,
 };
 use crate::probe_step_gate::{
     is_capability_declared, keep_steps_from_probes_too_old, probe_capability, release_of,
@@ -28,21 +32,24 @@ use crate::schedule::MonitorProbeSchedules;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::ServerCache;
 use ou_crypto::timing_safe_equal;
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::{find_table, one_of_many, DbError, InteractionProps, PgService, StoredJson};
 use ou_http_kit::is_shipped_secret_value;
 use ou_model_hooks::monitoring_interval::{interval_in_ms, number_of_sql};
-use ou_wire::{ErrorField, WireErrorResponse};
+use ou_runtime::turns::{out_of_the_way, Turns};
+use ou_wire::{ErrorField, WireErrorResponse, SERDE_JSON_KEY};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
 mod no_browser;
 mod tests_and_scheduling;
+
+use tests_and_scheduling::ClaimedSteps;
 
 /// The probe steps made for a monitor, and the version of its row they were made from.
 type StepsMade = (Uuid, String, Value);
@@ -1343,33 +1350,27 @@ impl PgProbeStore {
                 .flatten()
                 .unwrap_or(false)
         });
-        let claimed = match claimed_rows(&rows) {
-            Ok(claimed) => claimed,
+        let claimed = claimed_rows(&rows);
+        let read = match self
+            .read_for_claim(&mut claiming, &claimed, now, fallback)
+            .await
+        {
+            Ok(read) => read,
             Err(error) => {
-                // The claim stands: see `is_unreadable`.
-                claiming.commit().await?;
-                return Err(error.into());
-            }
-        };
-        let handed_out = self
-            .hand_out(
-                &mut claiming,
-                &claimed,
-                now,
-                fallback,
-                hand_secret_values_to_hide,
-            )
-            .await;
-        match &handed_out {
-            // They are due again at once, as PostgreSQL makes them itself when it is out of reach.
-            Err(error) if !is_unreadable(error) => {
+                // They are due again at once, as PostgreSQL makes them itself when it is out of
+                // reach.
                 if let Err(error) = claiming.rollback().await {
                     tracing::debug!(%error, "A claim of monitors was not taken back by name.");
                 }
+                return Err(error);
             }
-            _ => claiming.commit().await?,
-        }
-        let (claim, steps_made, filled_in) = handed_out?;
+        };
+        // What is made of what was read takes as long as the monitors are large. Their rows are not
+        // held for it, and no monitor can take its turn from the others by being slow to make.
+        claiming.commit().await?;
+        let (claim, steps_made, filled_in) = self
+            .hand_out(&claimed, read, now, hand_secret_values_to_hide)
+            .await;
 
         self.note_filled_in(probe, &filled_in, now).await;
         self.keep_steps_made(&steps_made).await;
@@ -1404,28 +1405,95 @@ impl PgProbeStore {
         }
     }
 
-    /// The `claimed` monitors as their probe gets them, the probe steps made for them that are to
-    /// be kept, and the values of secrets that were filled in.
-    async fn hand_out(
+    /// Reads what the probe is handed with the `claimed` monitors, and writes the next run of those
+    /// whose schedule is new.
+    async fn read_for_claim(
         &self,
         claiming: &mut PgConnection,
         claimed: &[ClaimedRow],
         now: DateTime<Utc>,
         fallback: DateTime<Utc>,
-        hand_secret_values_to_hide: bool,
-    ) -> Result<(MonitorClaim, Vec<StepsMade>, Vec<FilledIn>), ProbeStoreError> {
-        let (steps, steps_made) = self.monitor_steps_of(claiming, claimed).await?;
+    ) -> Result<ReadForClaim, ProbeStoreError> {
+        let steps = self.monitor_steps_of(claiming, claimed).await?;
         self.schedule_new_intervals(claiming, claimed, now, fallback)
             .await?;
+
+        let steps_of = |row: &ClaimedRow| steps.get(&row.monitor_id);
+        let checks_devices = |row: &ClaimedRow| row.monitor_type.as_deref() == Some(NETWORK_DEVICE);
+        let device_ids: HashSet<Uuid> = claimed
+            .iter()
+            .filter(|row| checks_devices(row))
+            .filter_map(steps_of)
+            .flat_map(|read| read.devices.iter().copied())
+            .collect();
+        let devices = CheckedDevices::read(claiming, &self.secrets, device_ids).await?;
+
+        // The address and the credentials of a device may name secrets too.
+        let devices_name_secrets = devices.name_secrets();
+        let name_secrets: Vec<Uuid> = claimed
+            .iter()
+            .filter(|row| {
+                steps_of(row).is_some_and(|read| read.name_secrets)
+                    || (devices_name_secrets && checks_devices(row))
+            })
+            .map(|row| row.monitor_id)
+            .collect();
+        let secrets = if name_secrets.is_empty() {
+            HashMap::new()
+        } else {
+            load_secrets_for_monitors_on(claiming, &self.secrets, &self.secret_cache, &name_secrets)
+                .await?
+        };
+        Ok(ReadForClaim {
+            steps,
+            devices,
+            secrets,
+        })
+    }
+
+    /// The `claimed` monitors as their probe gets them, the probe steps made for them that are to
+    /// be kept, and the values of secrets that were filled in.
+    async fn hand_out(
+        &self,
+        claimed: &[ClaimedRow],
+        mut read: ReadForClaim,
+        now: DateTime<Utc>,
+        hand_secret_values_to_hide: bool,
+    ) -> (MonitorClaim, Vec<StepsMade>, Vec<FilledIn>) {
         let mut claim = MonitorClaim::default();
+        let mut steps_made = Vec::new();
+        let mut filled_in = Vec::new();
+        let mut turns = Turns::start();
         for row in claimed {
-            let monitor = ClaimedMonitorRow {
-                monitor_id: row.monitor_id.to_string(),
-                project_id: row.project_id.map(|id| id.to_string()),
-                monitor_type: row.monitor_type.clone(),
-                monitoring_interval: row.monitoring_interval.clone(),
-                monitor_steps: steps.get(&row.monitor_id).cloned(),
-            };
+            let mut steps = read.steps.get_mut(&row.monitor_id);
+            let bytes = steps.as_ref().map_or(0, |steps| steps.bytes);
+            let secrets = read.secrets.get(&row.monitor_id);
+            let (monitor, values) = out_of_the_way(bytes, || {
+                if let Some(steps) = &mut steps {
+                    let kept_on = steps.make_probe_steps();
+                    let kept_on = kept_on.filter(|_| self.steps_pace.take(1) == 1);
+                    steps_made.extend(
+                        kept_on.map(|version| (row.monitor_id, version, steps.steps.clone())),
+                    );
+                }
+                let mut monitor = monitor_for_probe(&ClaimedMonitorRow {
+                    monitor_id: row.monitor_id.to_string(),
+                    project_id: row.project_id.map(|id| id.to_string()),
+                    monitor_type: row.monitor_type.clone(),
+                    monitoring_interval: row.monitoring_interval.clone(),
+                    monitor_steps: steps.map(|steps| steps.steps.clone()),
+                });
+                read.devices.put_into(&mut monitor);
+                let values = secrets.and_then(|secrets| {
+                    fill_in_secrets(&mut monitor, secrets, hand_secret_values_to_hide)
+                });
+                leave_out_unreadable_steps(&mut monitor);
+                (monitor, values)
+            })
+            .await;
+            turns.next().await;
+
+            filled_in.extend(values.map(|values| (row.monitor_id, values)));
             if row.monitor_type.as_deref() == Some(SYNTHETIC_MONITOR) {
                 claim.synthetic_claimed += 1;
                 // One that is pinged is checked again when its probe has an answer to it.
@@ -1433,7 +1501,7 @@ impl PgProbeStore {
                     claim.checked_again.push(row.monitor_id);
                 }
             }
-            claim.monitors.push(monitor_for_probe(&monitor));
+            claim.monitors.push(monitor);
             claim.monitor_probe_ids.push(row.id.to_string());
             claim.handed_out.push((
                 row.due_at,
@@ -1442,82 +1510,62 @@ impl PgProbeStore {
                     .and_then(|interval| interval_in_ms(interval, now)),
             ));
         }
-
-        // Hydrate Network Device SNMP credentials and substitute `{{monitorSecrets.*}}`
-        // + attach TOTP parameters before handing monitors to probes (#14055).
-        let filled_in = self
-            .hydrate_and_populate_monitors(
-                claiming,
-                &mut claim.monitors,
-                hand_secret_values_to_hide,
-            )
-            .await?;
-        Ok((claim, steps_made, filled_in))
+        (claim, steps_made, filled_in)
     }
+}
 
-    /// Hydrates Network Device credentials and substitutes `{{monitorSecrets.*}}`
-    /// and TOTP parameters onto claimed monitors (batch-loaded, zero extra DB queries
-    /// when no monitor references secrets or network devices). Answers which values were filled in.
-    async fn hydrate_and_populate_monitors(
-        &self,
-        claiming: &mut PgConnection,
-        monitors: &mut [Value],
-        hand_secret_values_to_hide: bool,
-    ) -> Result<Vec<FilledIn>, ProbeStoreError> {
-        let mut filled_in = Vec::new();
-        if monitors.is_empty() {
-            return Ok(filled_in);
-        }
-        hydrate_network_device_monitors_on(claiming, &self.secrets, monitors).await?;
+/// What a claim reads, with the monitors that it takes, of what their probe is handed.
+struct ReadForClaim {
+    /// The steps of each monitor.
+    steps: HashMap<Uuid, ClaimedSteps>,
+    /// The network devices that they check.
+    devices: CheckedDevices,
+    /// The secrets that each monitor may use which names any.
+    secrets: HashMap<Uuid, Vec<DecryptedMonitorSecret>>,
+}
 
-        let mut monitor_ids_needing_secrets: Vec<Uuid> = Vec::new();
-        for m in monitors.iter() {
-            if let Some(steps) = m.get("monitorSteps") {
-                if steps_reference_secrets(steps) {
-                    if let Some(mid) =
-                        stored_id(m.get("_id")).and_then(|s| Uuid::parse_str(&s).ok())
-                    {
-                        monitor_ids_needing_secrets.push(mid);
-                    }
-                }
-            }
-        }
-
-        if monitor_ids_needing_secrets.is_empty() {
-            return Ok(filled_in);
-        }
-
-        let secrets_by_monitor = load_secrets_for_monitors_on(
-            claiming,
-            &self.secrets,
-            &self.secret_cache,
-            &monitor_ids_needing_secrets,
+/// Substitutes `{{monitorSecrets.*}}` in the steps of `item`, a monitor or a monitor test as its
+/// probe gets it, and attaches TOTP parameters (#14055). Answers which values were filled in;
+/// `None` when it names no secret.
+fn fill_in_secrets(
+    item: &mut Value,
+    secrets: &[DecryptedMonitorSecret],
+    hand_secret_values_to_hide: bool,
+) -> Option<BTreeSet<String>> {
+    let monitor_type = item
+        .get("monitorType")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let steps = item.get_mut("monitorSteps")?;
+    steps_reference_secrets(steps).then(|| {
+        populate_secrets_in_monitor_steps(
+            steps,
+            monitor_type.as_deref(),
+            secrets,
+            hand_secret_values_to_hide,
         )
-        .await?;
+    })
+}
 
-        for m in monitors.iter_mut() {
-            let Some(mid) = stored_id(m.get("_id")).and_then(|s| Uuid::parse_str(&s).ok()) else {
-                continue;
-            };
-            let Some(secrets) = secrets_by_monitor.get(&mid) else {
-                continue;
-            };
-            let mtype = m
-                .get("monitorType")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            if let Some(steps) = m.get_mut("monitorSteps") {
-                let values = populate_secrets_in_monitor_steps(
-                    steps,
-                    mtype.as_deref(),
-                    secrets,
-                    hand_secret_values_to_hide,
-                );
-                filled_in.push((mid, values));
-            }
-        }
-        Ok(filled_in)
+/// Has `item`, a monitor or a monitor test with all that its probe is handed, measure nothing
+/// where its steps are some that no probe can read: none of the others would be checked either.
+fn leave_out_unreadable_steps(item: &mut Value) {
+    if replace_steps_no_probe_reads(item) {
+        let id = item.get("_id").and_then(Value::as_str);
+        tracing::error!(
+            id,
+            "A monitor, or a monitor test, is not checked: no probe could read its steps, nor with them any other monitor that it is handed. They have lists and objects more than {MAX_LEVELS_OF_STEPS} levels deep inside each other, or a key named \"{SERDE_JSON_KEY}\". Save it with other steps."
+        );
     }
+}
+
+/// How many bytes of JSON `row` has in `columns`.
+fn json_bytes(row: &PgRow, columns: &[&str]) -> usize {
+    let bytes = |column: &&str| {
+        let sent = row.try_get_raw(*column).ok()?;
+        Some(sent.as_bytes().ok()?.len())
+    };
+    columns.iter().filter_map(bytes).sum()
 }
 
 /// A same-named global probe a registration may take over.
@@ -1555,19 +1603,14 @@ fn pick_probe_to_take_over(candidates: &[TakeoverCandidate], presented_key: &str
         .map(|candidate| candidate.id)
 }
 
-/// Whether `error` is a row that cannot be read next time either. What was claimed with it then
-/// waits for its next turn, so that it does not hold up the other monitors of the probe for good.
-fn is_unreadable(error: &ProbeStoreError) -> bool {
-    matches!(
-        error,
-        ProbeStoreError::Database(sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_))
-    )
-}
-
-/// The claimed rows a claim's answer holds, in its order.
-fn claimed_rows(rows: &[PgRow]) -> Result<Vec<ClaimedRow>, sqlx::Error> {
+/// The claimed rows a claim's answer holds, in its order. One that cannot be read has had its turn:
+/// the others do not wait for it.
+fn claimed_rows(rows: &[PgRow]) -> Vec<ClaimedRow> {
     rows.iter()
-        .filter_map(|row| claimed_row(row).transpose())
+        .filter_map(|row| {
+            let id = row.try_get("monitorId").ok();
+            one_of_many("claimed monitor", id, claimed_row(row)).flatten()
+        })
         .collect()
 }
 
@@ -1600,20 +1643,20 @@ fn claimed_row(row: &PgRow) -> Result<Option<ClaimedRow>, sqlx::Error> {
 
 /// A monitor test as its probe gets it (`BaseModel.toJSON` of the test read
 /// with `_id`, `projectId`, `monitorId`, `monitorType` and `monitorSteps`).
-pub(super) fn monitor_test_for_probe(row: &PgRow) -> Result<Value, ProbeStoreError> {
+pub(super) fn monitor_test_for_probe(row: &PgRow) -> Result<Value, sqlx::Error> {
     let object_id = |id: Option<Uuid>| {
         id.map_or(
             Value::Null,
             |id| json!({"_type": "ObjectID", "value": id.to_string()}),
         )
     };
-    let steps: Option<Value> = row.try_get("monitorSteps")?;
+    let steps: Option<StoredJson> = row.try_get("monitorSteps")?;
     Ok(json!({
         "_id": row.try_get::<Uuid, _>("_id")?.to_string(),
         "projectId": object_id(row.try_get("projectId")?),
         "monitorId": object_id(row.try_get("monitorId")?),
         "monitorType": row.try_get::<Option<String>, _>("monitorType")?,
-        "monitorSteps": steps.map_or(Value::Null, |steps| read_test_steps(&steps)),
+        "monitorSteps": steps.map_or(Value::Null, |steps| read_test_steps(&steps.0)),
     }))
 }
 

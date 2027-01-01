@@ -28,6 +28,7 @@ use crate::records::{criteria_of_steps, steps_of_row};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
+use ou_db_pg::one_of_many;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::rotation::{read_cursor, RotationRun};
@@ -251,14 +252,11 @@ impl CheckServerOnlineStatusExecutor {
             let Some(range) = left.front_mut() else {
                 break;
             };
-            let servers = self.page(silent_since, *range).await?;
-            match servers.last() {
-                Some(last) if servers.len() as i64 >= self.page_size => {
-                    range.after = Some(last.monitor_id);
-                }
-                _ => {
-                    left.pop_front();
-                }
+            let (servers, next_after) = self.page(silent_since, *range).await?;
+            if next_after.is_some() {
+                range.after = next_after;
+            } else {
+                left.pop_front();
             }
             let page = self
                 .judge_page(ctx, clock, &mut place, silent_since, servers)
@@ -286,11 +284,13 @@ impl CheckServerOnlineStatusExecutor {
         }
     }
 
+    /// A page of the silent servers, and the id that the next one starts after; `None` when this
+    /// is the last. It is that of a server which cannot be read, too.
     async fn page(
         &self,
         silent_since: DateTime<Utc>,
         range: IdRange,
-    ) -> Result<Vec<SilentServer>, sqlx::Error> {
+    ) -> Result<(Vec<SilentServer>, Option<Uuid>), sqlx::Error> {
         let rows = sqlx::query(PAGE_SQL)
             .bind(monitor_type::SERVER)
             .bind(active_statuses())
@@ -300,7 +300,13 @@ impl CheckServerOnlineStatusExecutor {
             .bind(self.page_size)
             .fetch_all(&self.pool)
             .await?;
-        rows.iter().map(SilentServer::of_row).collect()
+        let last = rows.last().filter(|_| rows.len() as i64 >= self.page_size);
+        let next_after = last.map(|row| row.try_get("_id")).transpose()?;
+        let servers = rows.iter().filter_map(|row| {
+            let id = row.try_get("_id").ok();
+            one_of_many("monitor", id, SilentServer::of_row(row))
+        });
+        Ok((servers.collect(), next_after))
     }
 
     async fn count(&self, silent_since: DateTime<Utc>, range: IdRange) -> Result<u64, sqlx::Error> {

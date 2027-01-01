@@ -21,9 +21,10 @@ use crate::json::items;
 use crate::step_metrics::view_of_step;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_config::js;
+use ou_db_pg::whole_json;
 use serde_json::{json, Map, Value};
 use sqlx::types::Json;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 /// What is called what on the metrics of a host, a container and a fleet, and on its logs.
@@ -426,6 +427,7 @@ pub async fn repair_former_telemetry_queries(pool: &PgPool) -> Result<u64, sqlx:
         let read = format!(
             r#"SELECT "_id", "projectId", "telemetryQuery",
                       coalesce("createdStateLog"->>'evaluatedAt', to_json("createdAt")#>>'{{}}')
+                          AS "evaluatedAt"
                FROM "{table}"
                WHERE "telemetryQuery" IS NOT NULL AND NOT "telemetryQuery" ? 'telemetryType'
                  AND "_id" > $1
@@ -434,19 +436,22 @@ pub async fn repair_former_telemetry_queries(pool: &PgPool) -> Result<u64, sqlx:
         let write = format!(r#"UPDATE "{table}" SET "telemetryQuery" = $2 WHERE "_id" = $1"#);
         let mut after = Uuid::nil();
         loop {
-            type Row = (Uuid, Uuid, Json<Value>, String);
-            let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(read.clone()))
+            let rows = sqlx::query(sqlx::AssertSqlSafe(read.clone()))
                 .bind(after)
                 .fetch_all(pool)
                 .await?;
-            let Some((last, ..)) = rows.last() else {
+            if rows.is_empty() {
                 break;
-            };
-            after = *last;
-            for (id, project_id, Json(former), at) in &rows {
+            }
+            for row in &rows {
+                after = row.try_get("_id")?;
+                let Some(former) = whole_json(row, "telemetryQuery", table, after) else {
+                    continue;
+                };
+                let (project_id, at) = (row.try_get("projectId")?, row.try_get("evaluatedAt")?);
                 sqlx::query(sqlx::AssertSqlSafe(write.clone()))
-                    .bind(id)
-                    .bind(in_place_of(former, *project_id, at).map(Json))
+                    .bind(after)
+                    .bind(in_place_of(&former, project_id, at).map(Json))
                     .execute(pool)
                     .await?;
                 repaired += 1;

@@ -6,6 +6,7 @@
 //! with the records that hold it, which the probe sends back with every trap it signed.
 
 use super::{active_statuses, PgProbeWorkStore};
+use ou_db_pg::one_of_many;
 use ou_monitor::device_names::resolve_hostnames;
 use ou_monitor::network_device_hydration::{
     InheritedSnmpCredentials, SnmpCredentialCarrier, SnmpDevice, SnmpV3Login,
@@ -261,20 +262,24 @@ impl PgProbeWorkStore {
         for row in &default_rows {
             default_profile_ids.insert(row.try_get("snmpCredentialProfileId")?);
         }
-        let rows_as_devices = device_rows
+        let read: Vec<(&PgRow, SnmpDevice)> = device_rows
             .iter()
-            .map(|row| SnmpDevice::from_row(row, &self.secrets))
-            .collect::<Result<Vec<_>, _>>()?;
+            .filter_map(|row| {
+                let device = SnmpDevice::from_row(row, &self.secrets);
+                let id = row.try_get("_id").ok();
+                Some((row, one_of_many("network device", id, device)?))
+            })
+            .collect();
         let inherited = InheritedSnmpCredentials::load_all(
             &self.pool,
             &self.secrets,
-            &rows_as_devices,
+            read.iter().map(|(_, device)| device),
             default_profile_ids,
         )
         .await?;
 
-        let mut devices: Vec<TrapDevice<'_>> = Vec::with_capacity(rows_as_devices.len());
-        for (row, device) in device_rows.iter().zip(&rows_as_devices) {
+        let mut devices: Vec<TrapDevice<'_>> = Vec::with_capacity(read.len());
+        for (row, device) in &read {
             let mut logins = inherited.all_credentials_of(device);
             logins.retain(|credentials| credentials.is_v3());
             if logins.is_empty() {

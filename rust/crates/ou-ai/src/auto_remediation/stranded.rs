@@ -148,8 +148,8 @@ async fn read_stranded(
     .fetch_all(&services.pool)
     .await?;
     rows.iter()
-        .map(|row| {
-            let suggestion = Suggestion::of_row(row)?;
+        .filter_map(|row| Some((row, Suggestion::of_one_row(row)?)))
+        .map(|(row, suggestion)| {
             let run_status: Option<String> = row.try_get("runStatus")?;
             let reason = match (suggestion.ai_run_id, run_status.as_deref()) {
                 (None, _) => "planning never started",

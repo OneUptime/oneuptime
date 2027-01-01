@@ -10,6 +10,7 @@ use std::time::Duration;
 use chrono::{
     DateTime, Datelike, DurationRound, NaiveDate, TimeDelta, TimeZone, Timelike, Utc, Weekday,
 };
+use ou_db_pg::testing::UnreadableRows;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
@@ -688,7 +689,32 @@ async fn a_time_that_a_node_release_did_not_run_for_is_run_for_once() -> TestRes
     Ok(())
 }
 
-/// The scheduled workflows are read some at a time, each once and none left out.
+/// A workflow that cannot be read holds up no other, of its project or of another.
+#[tokio::test]
+async fn the_workflows_beside_one_that_cannot_be_read_start() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&store.pool).await?;
+    let schedule = json!({ "schedule": "* * * * *" });
+    let columns = json!({ "triggerId": "schedule", "triggerArguments": schedule });
+    let workflow = seed_workflow(&store.pool, &project, columns).await?;
+    let unreadable = UnreadableRows::beside(&store.pool).await?;
+
+    let queue = InMemoryWorkflowQueue::default();
+    let now = Utc::now() + TimeDelta::minutes(2);
+    let report = WorkflowScheduler::tick(&store.store, &queue, now).await?;
+    let jobs = queue.queued_jobs().into_iter();
+    let started: Vec<String> = jobs.map(|job| job.request.workflow_id).collect();
+    // Three of the four beside it can be read, though not as serde_json reads.
+    assert_eq!((report.failed, started.len()), (0, 4));
+    assert_eq!(started.last(), Some(&workflow));
+    assert_eq!(unreadable.lost(&store.pool).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// The scheduled workflows are read some at a time, each once and none left out but those that
+/// cannot be read: no page is shorter for them but the last.
 #[tokio::test]
 async fn the_scheduled_workflows_are_read_page_by_page() -> TestResult {
     let Some(store) = start().await? else {
@@ -724,6 +750,7 @@ async fn the_scheduled_workflows_are_read_page_by_page() -> TestResult {
         let other = seed_workflow(pool, &project, with(columns)).await?;
         assert_eq!(store.store.scheduled_workflow(&other).await?, None);
     }
+    let _ = UnreadableRows::that_nobody_reads(pool).await?;
 
     let (mut pages, mut found) = (Vec::new(), Vec::new());
     let mut after = String::new();

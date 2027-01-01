@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::claimed_monitor::{derive_probe_monitor_steps, PROBE_MONITOR_STEPS_VERSION};
-use crate::network_device_hydration::hydrate_network_device_monitors;
+use crate::json::items;
+use crate::network_device_hydration::{devices_of_steps, hydrate_network_device_monitors};
 use crate::probe_extras::pending_work_feature;
 use crate::probe_secrets::{
     load_project_all_monitor_secrets, load_secrets_for_monitors, populate_secrets_in_monitor_steps,
@@ -19,26 +20,83 @@ use sqlx::{PgConnection, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+/// The steps of a claimed monitor, as its row has them.
+#[derive(Debug, Default)]
+pub(super) struct ClaimedSteps {
+    pub(super) steps: Value,
+    /// How long they are as JSON, for those who go over them.
+    pub(super) bytes: usize,
+    /// The network devices that they check, when it is a monitor of these.
+    pub(super) devices: Vec<Uuid>,
+    /// Whether they name a secret.
+    pub(super) name_secrets: bool,
+    /// What comes with them while they are the stored ones: their probe steps are to be made.
+    stored: Option<StoredSteps>,
+}
+
+#[derive(Debug)]
+struct StoredSteps {
+    monitor_type: Option<String>,
+    /// The version of the row that is to keep the probe steps made of them. None is when a newer
+    /// release of OneUptime made those that it has.
+    row_version: Option<String>,
+}
+
+impl ClaimedSteps {
+    fn of_row(row: &PgRow, bytes: usize) -> Result<Self, sqlx::Error> {
+        let (steps, stored) = match row.try_get::<Option<StoredJson>, _>("probeMonitorSteps")? {
+            Some(kept) => (kept.0, None),
+            None => {
+                let Some(stored) = row.try_get::<Option<StoredJson>, _>("monitorSteps")? else {
+                    return Ok(Self::default());
+                };
+                let made_by = row.try_get::<Option<i32>, _>("probeMonitorStepsVersion")?;
+                let is_older = made_by.is_none_or(|version| version <= PROBE_MONITOR_STEPS_VERSION);
+                let row_version: Option<String> = row.try_get("rowVersion")?;
+                let with = StoredSteps {
+                    monitor_type: row.try_get("monitorType")?,
+                    row_version: row_version.filter(|_| is_older),
+                };
+                (stored.0, Some(with))
+            }
+        };
+        let step_list = items(steps.pointer("/value/monitorStepsInstanceArray"));
+        Ok(Self {
+            bytes,
+            devices: devices_of_steps(step_list).collect(),
+            name_secrets: steps_reference_secrets(&steps),
+            stored,
+            steps,
+        })
+    }
+
+    /// Makes the probe steps of stored steps, in their place, and answers the version of the row
+    /// that is to keep them.
+    pub(super) fn make_probe_steps(&mut self) -> Option<String> {
+        let stored = self.stored.take()?;
+        self.steps = derive_probe_monitor_steps(&self.steps, stored.monitor_type.as_deref())?;
+        stored.row_version
+    }
+}
+
 impl PgProbeStore {
-    /// The steps of each claimed monitor (`attachMonitorStepsToClaimedRows`):
-    /// the probe steps it keeps when this release made them, else its stored
-    /// steps, from which the probe steps are made (paced). With them those that
-    /// were made, for [`Self::keep_steps_made`].
+    /// The steps of each claimed monitor (`attachMonitorStepsToClaimedRows`): the probe steps it
+    /// keeps when this release made them, else its stored steps. Steps that cannot be read are
+    /// none, and the others are handed out.
     pub(super) async fn monitor_steps_of(
         &self,
         claiming: &mut PgConnection,
         claimed: &[ClaimedRow],
-    ) -> Result<(HashMap<Uuid, Value>, Vec<StepsMade>), ProbeStoreError> {
+    ) -> Result<HashMap<Uuid, ClaimedSteps>, ProbeStoreError> {
         let ids: Vec<Uuid> = claimed
             .iter()
             .map(|row| row.monitor_id)
             .collect::<HashSet<Uuid>>()
             .into_iter()
             .collect();
-        let mut steps = HashMap::new();
-        let mut made: Vec<StepsMade> = Vec::new();
+        let mut steps = HashMap::with_capacity(ids.len());
         if ids.is_empty() {
-            return Ok((steps, made));
+            return Ok(steps);
         }
         let ready = r#"(m."probeMonitorSteps" IS NOT NULL AND m."probeMonitorStepsVersion" = $2)"#;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -56,34 +114,16 @@ impl PgProbeStore {
         .fetch_all(claiming)
         .await?;
 
-        let mut to_make: Vec<(Uuid, String, Value, Option<String>)> = Vec::new();
-        for row in rows {
+        let mut turns = Turns::start();
+        for row in &rows {
             let monitor_id: Uuid = row.try_get("monitorId")?;
-            if let Some(kept) = row.try_get::<Option<Value>, _>("probeMonitorSteps")? {
-                steps.insert(monitor_id, kept);
-                continue;
-            }
-            let stored: Option<Value> = row.try_get("monitorSteps")?;
-            steps.insert(monitor_id, stored.clone().unwrap_or(Value::Null));
-            let made_by_newer_release = row
-                .try_get::<Option<i32>, _>("probeMonitorStepsVersion")?
-                .is_some_and(|version| version > PROBE_MONITOR_STEPS_VERSION);
-            let row_version: Option<String> = row.try_get("rowVersion")?;
-            if let (false, Some(row_version), Some(stored)) =
-                (made_by_newer_release, row_version, stored)
-            {
-                to_make.push((monitor_id, row_version, stored, row.try_get("monitorType")?));
-            }
+            let bytes = json_bytes(row, &["probeMonitorSteps", "monitorSteps"]);
+            let read = out_of_the_way(bytes, || ClaimedSteps::of_row(row, bytes)).await;
+            let read = one_of_many("monitor", Some(monitor_id), read);
+            steps.insert(monitor_id, read.unwrap_or_default());
+            turns.next().await;
         }
-
-        let paced = self.steps_pace.take(to_make.len());
-        for (monitor_id, row_version, stored, monitor_type) in to_make.into_iter().take(paced) {
-            if let Some(derived) = derive_probe_monitor_steps(&stored, monitor_type.as_deref()) {
-                steps.insert(monitor_id, derived.clone());
-                made.push((monitor_id, row_version, derived));
-            }
-        }
-        Ok((steps, made))
+        Ok(steps)
     }
 
     /// Keeps the probe steps made for claimed monitors. A failure is logged:
@@ -112,10 +152,12 @@ impl PgProbeStore {
             .iter()
             .map(|(_, version, _)| version.clone())
             .collect();
-        let steps: Vec<String> = to_keep
-            .iter()
-            .map(|(_, _, steps)| steps.to_string())
-            .collect();
+        let mut steps = Vec::with_capacity(to_keep.len());
+        let mut turns = Turns::start();
+        for (_, _, made) in to_keep {
+            steps.push(made.to_string());
+            turns.next().await;
+        }
         let done = sqlx::query(
             r#"WITH "candidate" AS (
                  SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[])
@@ -492,13 +534,18 @@ impl PgProbeStore {
             .iter()
             .filter_map(|row| row.try_get::<DateTime<Utc>, _>("createdAt").ok())
             .collect();
-        let mut tests: Vec<Value> = rows
-            .iter()
-            .map(monitor_test_for_probe)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut tests: Vec<Value> = Vec::with_capacity(rows.len());
+        let mut turns = Turns::start();
+        for row in &rows {
+            let bytes = json_bytes(row, &["monitorSteps"]);
+            let read = out_of_the_way(bytes, || monitor_test_for_probe(row)).await;
+            tests.extend(one_of_many("monitor test", row.try_get("_id").ok(), read));
+            turns.next().await;
+        }
         let filled_in = self
             .hydrate_and_populate_monitor_tests(&mut tests, hand_secret_values_to_hide)
             .await?;
+        tests.iter_mut().for_each(leave_out_unreadable_steps);
         self.note_filled_in(probe, &filled_in, poll_started_at)
             .await;
         if let Some(hints) = &self.pending_work_hints {
@@ -515,7 +562,8 @@ impl PgProbeStore {
         Ok((tests, asked_at))
     }
 
-    /// As [`Self::hydrate_and_populate_monitors`], for monitor tests.
+    /// Hydrates Network Device credentials, and substitutes `{{monitorSecrets.*}}` and TOTP
+    /// parameters, in claimed monitor tests. Answers which values were filled in.
     async fn hydrate_and_populate_monitor_tests(
         &self,
         tests: &mut [Value],

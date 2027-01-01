@@ -2,7 +2,7 @@
 
 use super::*;
 use chrono::SecondsFormat;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{one_of_many, InteractionProps, StoredJson};
 use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
 use ou_model_hooks::runbook::FiveFieldCron;
 use ou_model_hooks::runbook_execution::{record_run_failed, record_run_started};
@@ -159,6 +159,13 @@ pub(super) async fn start_scheduled_runbook_execution(
     Ok(true)
 }
 
+/// The steps of a runbook whose time has come. One whose steps cannot be read is logged and has no
+/// run, and its time passes: it would stay due, ahead of the runbooks of other projects.
+fn saved_steps(runbook: &PgRow, id: Uuid) -> Option<Value> {
+    let steps = runbook.try_get::<Option<StoredJson>, _>("steps");
+    one_of_many("runbook", Some(id), steps)?.map(|StoredJson(steps)| steps)
+}
+
 /// Sets when a schedule that has no next time runs next.
 async fn plan_schedule(
     mut look: Transaction<'_, Postgres>,
@@ -200,7 +207,7 @@ async fn start_due_run(
     let runbook_id: Uuid = runbook.try_get("_id").map_err(failed)?;
     let project_id: Uuid = runbook.try_get("projectId").map_err(failed)?;
     let name: String = runbook.try_get("name").map_err(failed)?;
-    let steps: Option<Value> = runbook.try_get("steps").map_err(failed)?;
+    let steps = saved_steps(runbook, runbook_id);
     let cron: Option<String> = runbook.try_get("scheduleCron").map_err(failed)?;
     let tz: Option<String> = runbook.try_get("scheduleTimezone").map_err(failed)?;
     let overlap_policy: Option<String> =
@@ -306,7 +313,7 @@ async fn start_waiting_run(
         return Ok(false);
     }
     let name: String = runbook.try_get("name").map_err(failed)?;
-    let steps: Option<Value> = runbook.try_get("steps").map_err(failed)?;
+    let steps = saved_steps(&runbook, runbook_id);
     let run = ScheduledRun {
         project_id: runbook.try_get("projectId").map_err(failed)?,
         runbook_id,

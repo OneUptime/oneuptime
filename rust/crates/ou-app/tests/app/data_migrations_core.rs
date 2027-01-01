@@ -8,6 +8,7 @@ use chrono::{Duration, Utc};
 use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
 use ou_app::datastores::Datastores;
 use ou_config::EnvSource;
+use ou_db_pg::testing::UnreadableRows;
 use ou_domain_platform::security_rule_library::{library_rule_by_id, recommended_library_rules};
 use ou_setup::migrations_17x::DomainDataMigrationRunner;
 use ou_telemetry_jobs::merge_back_splits::{MERGE_BACK_SPLITS_MIGRATION_NAME, SWEPT_MARKER_NAME};
@@ -1023,6 +1024,7 @@ async fn stored_page_paths_that_match_no_page_are_put_right_at_the_upgrade() -> 
         .await?;
         applications.push(id);
     }
+    let unreadable = UnreadableRows::that_nobody_reads(pool).await?;
     for run in ["the first run", "a second run"] {
         runner
             .run_domain_migration("Repair:ReplayPagePathsThatMatchNoPage")
@@ -1041,6 +1043,7 @@ async fn stored_page_paths_that_match_no_page_are_put_right_at_the_upgrade() -> 
             assert_eq!((is_new, version > 1), (*changes, *changes), "{run}");
         }
     }
+    assert_eq!(unreadable.lost(pool).await?, Vec::<String>::new());
     Ok(())
 }
 

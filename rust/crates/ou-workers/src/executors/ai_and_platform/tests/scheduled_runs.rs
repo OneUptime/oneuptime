@@ -157,3 +157,38 @@ async fn a_runbook_that_cannot_be_looked_at_holds_up_no_other() -> TestResult {
     }
     Ok(())
 }
+
+/// The steps of as many runbooks of one project as a look takes cannot be read, and these are due
+/// the longest. Their times pass, and the next look starts the runbook of another project.
+#[tokio::test]
+async fn runbooks_that_cannot_be_read_hold_up_no_other() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let (deps, deadline) = (test_deps(&pool), JobDeadline::none());
+    let minutes_ago = |minutes| Some(Utc::now() - ChronoDuration::minutes(minutes));
+    let project = insert_project(&pool, "Unreadable", false, false).await?;
+    for n in 0..RUNBOOK_SCHEDULER_BATCH_SIZE {
+        let name = format!("Unreadable {n}");
+        scheduled(&pool, project, &name, minutes_ago(3), None).await?;
+    }
+    let next = compute_next_runbook_run(Some(YEARLY), None, Utc::now());
+    scheduled(&pool, project, "Waiting", next, minutes_ago(3)).await?;
+    sqlx::query(r#"UPDATE "Runbook" SET "steps" = '[1e400]'"#)
+        .execute(&pool)
+        .await?;
+    let project = insert_project(&pool, "Acme", false, false).await?;
+    scheduled(&pool, project, "Due", minutes_ago(2), None).await?;
+
+    for started in [0, 1, 0] {
+        let look = start_scheduled_runbooks(&deps, &deadline).await?;
+        assert_eq!(look, started);
+    }
+    let still_to_do: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "Runbook"
+           WHERE "scheduleNextRunAt" <= now() OR "scheduleQueuedRunAt" IS NOT NULL"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(still_to_do, 0);
+    Ok(())
+}

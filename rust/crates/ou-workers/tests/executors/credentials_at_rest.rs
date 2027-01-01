@@ -8,6 +8,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_config::EnvSource;
 use ou_crypto::{encrypt, read_stored_value, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::encrypted_json::{encrypted_fields, plaintexts_of};
+use ou_db_pg::testing::UnreadableRows;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::executors::credentials_at_rest::{
     protected_marker, run, ColumnToEncrypt, CredentialsAtRestOutcome, Kept, GROUPS,
@@ -384,6 +385,28 @@ async fn a_ciphertext_is_never_encrypted_again_and_two_runs_at_once_encrypt_a_va
         assert!(is_protected(target, &value));
         assert_eq!(read(&value), as_written(target, "left"));
     }
+    Ok(())
+}
+
+/// A row that cannot be read holds up no other. Nobody knows whether it holds a credential as
+/// written, so its group is not recorded as done.
+#[tokio::test]
+async fn the_credentials_beside_a_row_that_cannot_be_read_are_encrypted() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let left = seed(&pool, false, |target| as_written(target, "left")).await?;
+    let unreadable = UnreadableRows::that_nobody_reads(&pool).await?;
+    upgraded(&pool, Duration::hours(25)).await?;
+    for _ in 0..2 {
+        run(&pool, SECRET, Utc::now(), &JobDeadline::none()).await?;
+    }
+    for target in columns() {
+        let value = stored(&pool, &target, left[target.table]).await?;
+        assert!(is_protected(&target, &value), "{}", target.column);
+    }
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
+    let mut done = every_marker();
+    done.retain(|marker| *marker != protected_marker("EncryptSnmpCredentials"));
+    assert_eq!(markers(&pool).await?, done);
     Ok(())
 }
 

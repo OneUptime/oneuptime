@@ -26,6 +26,7 @@ use crate::telemetry_config::{
 use crate::ttl_cache::CacheClock;
 use async_trait::async_trait;
 use futures::FutureExt;
+use ou_db_pg::StoredJson;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -258,7 +259,9 @@ fn scrub_rule(row: &PgRow, signal: Signal) -> Result<Option<ScrubRule>, sqlx::Er
             .try_get::<Option<String>, _>("service_name")?
             .map(|name| same_text(&name)),
         attribute_keys: read_scrub_rule_keys(
-            row.try_get::<Option<Value>, _>("attribute_keys")?.as_ref(),
+            row.try_get::<Option<StoredJson>, _>("attribute_keys")?
+                .map(|keys| keys.0)
+                .as_ref(),
         ),
         // The rows come in the list's order, which a stable sort keeps.
         sort_order: row
