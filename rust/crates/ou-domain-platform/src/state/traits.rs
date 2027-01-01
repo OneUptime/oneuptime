@@ -519,7 +519,8 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<SecurityCaseRecord>>;
     /// Lists security cases in a project.
     async fn list_security_cases(&self, project_id: &str) -> StoreResult<Vec<SecurityCaseRecord>>;
-    /// Upserts a security case.
+    /// Inserts or overwrites a security case with all that hangs on it (test seeding only).
+    #[cfg(any(test, feature = "testkit"))]
     async fn upsert_security_case(&self, record: SecurityCaseRecord) -> StoreResult<()>;
     /// Looks up a playbook run by project & ID.
     async fn get_playbook_run(

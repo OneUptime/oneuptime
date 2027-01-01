@@ -8,10 +8,13 @@ use crate::state::{
     SecurityCaseRecord, SecurityPlaybookRunRecord, StoreResult,
 };
 use chrono::{DateTime, Utc};
+#[cfg(any(test, feature = "testkit"))]
 use ou_db_pg::list_order::in_list_order;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
+#[cfg(any(test, feature = "testkit"))]
+use sqlx::{Postgres, Transaction};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
@@ -19,6 +22,7 @@ use uuid::Uuid;
 // Security Cases
 // ============================================================================
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn resolve_or_create_case_status(
     tx: &mut Transaction<'_, Postgres>,
     project_id: Uuid,
@@ -75,6 +79,7 @@ pub(super) async fn resolve_or_create_case_status(
     Ok(id)
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn resolve_or_create_case_priority(
     tx: &mut Transaction<'_, Postgres>,
     project_id: Uuid,
@@ -294,6 +299,7 @@ impl PgPlatformStore {
         Ok(cases)
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) async fn pg_upsert_security_case(
         &self,
         record: SecurityCaseRecord,
@@ -444,6 +450,7 @@ impl PgPlatformStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 async fn pg_sync_security_case_evidence_files(
     tx: &mut Transaction<'_, Postgres>,
     project_uuid: Uuid,
@@ -572,6 +579,7 @@ async fn pg_sync_security_case_evidence_files(
     Ok(())
 }
 
+#[cfg(any(test, feature = "testkit"))]
 async fn pg_sync_security_case_attached_events(
     tx: &mut Transaction<'_, Postgres>,
     project_uuid: Uuid,

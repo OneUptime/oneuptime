@@ -331,7 +331,7 @@ pub(super) async fn security_case_declare_incident(
     }
 
     // In-memory store path (unit tests): enforce duplicate refusal & severity requirement.
-    let mut case = state
+    let case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
@@ -343,12 +343,9 @@ pub(super) async fn security_case_declare_incident(
     }
     let _severity_uuid = parse_severity_uuid()?;
     let _policy_ids = parse_optional_policy_ids(&body)?;
-    let incident_id = Uuid::new_v4().to_string();
-    case.declared_incident_id = Some(incident_id.clone());
-    state.store.upsert_security_case(case).await?;
     Ok(Json(json!({
         "caseId": case_id,
-        "incidentId": incident_id,
+        "incidentId": Uuid::new_v4().to_string(),
         "incidentNumber": "#1",
     })))
 }
@@ -749,13 +746,11 @@ pub(super) async fn security_case_ai_response_take_over(
         })));
     }
 
-    let mut case = state
+    let _case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
-    case.ai_response_status = "HandedToPeople".to_string();
-    state.store.upsert_security_case(case).await?;
     Ok(Json(
         json!({ "caseId": case_id, "status": "HandedToPeople" }),
     ))

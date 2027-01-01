@@ -1251,6 +1251,7 @@ impl PlatformStore for PgPlatformStore {
         self.pg_list_security_cases(project_id).await
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     async fn upsert_security_case(&self, record: SecurityCaseRecord) -> StoreResult<()> {
         self.pg_upsert_security_case(record).await
     }
