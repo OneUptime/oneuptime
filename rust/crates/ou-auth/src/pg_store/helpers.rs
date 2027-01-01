@@ -81,6 +81,9 @@ pub(super) async fn write_account(
             r#", "newUnverifiedTemporaryEmail" = NULL, "newUnverifiedTemporaryEmailExpires" = NULL"#,
         );
     }
+    if changed.is_email_verified && !read.is_email_verified {
+        update.push(r#", "isEmailUnproved" = NULL"#);
+    }
     update
         .push(r#" WHERE "_id" = "#)
         .push_bind(id)
@@ -88,6 +91,51 @@ pub(super) async fn write_account(
     update.build().execute(&mut *conn).await.map_err(failed)?;
     if changed.is_email_verified && !(read.is_email_verified && read.email == changed.email) {
         verified_address_on(conn, id).await.map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// Notes that the address of the account `user` is proved, and says whether nobody had proved it
+/// until now ([`IdentityStore::is_address_unproved`]). An account with two-factor authentication
+/// is left as it is, unless `also_with_two_factor`.
+pub(super) async fn note_proved(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+    also_with_two_factor: bool,
+) -> Result<bool, AuthError> {
+    let done = sqlx::query(
+        r#"UPDATE "User" SET "isEmailUnproved" = NULL
+           WHERE "_id" = $1 AND "isEmailUnproved" AND "deletedAt" IS NULL
+             AND ($2 OR "enableTwoFactorAuth" IS NOT TRUE)"#,
+    )
+    .bind(user)
+    .bind(also_with_two_factor)
+    .execute(executor)
+    .await
+    .map_err(failed)?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Removes what else than its password and its sessions opens the account `user`: passkeys and
+/// security keys, authenticator apps other than `own_app`, backup codes, and the MCP clients
+/// connected to it.
+pub(super) async fn remove_other_ways_in(
+    conn: &mut PgConnection,
+    user: Uuid,
+    own_app: Option<Uuid>,
+) -> Result<(), AuthError> {
+    let other_apps = sqlx::query(
+        r#"DELETE FROM "UserTotpAuth" WHERE "userId" = $1 AND "_id" IS DISTINCT FROM $2"#,
+    );
+    let removed = other_apps.bind(user).bind(own_app).execute(&mut *conn);
+    removed.await.map_err(failed)?;
+    for statement in [
+        r#"DELETE FROM "UserWebAuthn" WHERE "userId" = $1"#,
+        r#"DELETE FROM "UserTwoFactorBackupCode" WHERE "userId" = $1"#,
+        r#"DELETE FROM "McpOAuthGrant" WHERE "userId" = $1"#,
+    ] {
+        let removed = sqlx::query(statement).bind(user).execute(&mut *conn).await;
+        removed.map_err(failed)?;
     }
     Ok(())
 }
@@ -118,10 +166,10 @@ pub(super) async fn insert_account(
            "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
            "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
            "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution",
-           "createdAt", "updatedAt")
+           "isEmailUnproved", "createdAt", "updatedAt")
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
            $17, 1, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31,
-           $32, $33, $34, now(), now())"#,
+           $32, $33, $34, $35, now(), now())"#,
     )
     .bind(id)
     .bind(&user.email)
@@ -157,6 +205,7 @@ pub(super) async fn insert_account(
     .bind(&attr.utm.gad_campaign_id)
     .bind(click_ids)
     .bind(first_touch)
+    .bind(user.starts_with_unproved_address().then_some(true))
     .execute(executor)
     .await
     .map_err(failed)?;
@@ -1114,6 +1163,15 @@ impl PgIdentityStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(failed)
+    }
+
+    /// Whether the server's email is set up, also while nobody can decrypt its secret. Fails only
+    /// while the settings cannot be read.
+    pub async fn is_email_set_up(&self) -> Result<bool, AuthError> {
+        let stored = self.read_server_email_row().await?;
+        let config = self.server_email_config_of(stored.as_ref(), "unreadable")?;
+        let env = &self.environment;
+        Ok(eval_can_send_email_publicly(config.as_ref(), env))
     }
 
     /// The email settings of [`Self::read_server_email_row`]. A secret that cannot be

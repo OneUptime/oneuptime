@@ -59,6 +59,14 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// address that `read` had not, its owner gets with it, in every project they
     /// are in, what a member starts with ([`crate::member_set_up`]).
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError>;
+    /// [`IdentityStore::update_user`] of an account whose address nobody has proved
+    /// ([`IdentityStore::is_address_unproved`]), also where it counts as verified from now on: the
+    /// own provider of a project vouches for it.
+    async fn update_unproved_user(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+    ) -> Result<(), AuthError>;
     /// Gives the account `read` its new password, written as [`IdentityStore::update_user`]
     /// writes it, and ends all its live sessions as a reset password ends them: both, or after
     /// an error neither. `spends` is the registration token that is spent with it; when that
@@ -85,6 +93,29 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Whether anybody has ever signed in to `user_id`'s account, a session that has ended
     /// since included.
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError>;
+    /// Whether the address of `user_id`'s account counts as verified although nobody has proved
+    /// it: a server that could not email it a link signed it up, or only the own provider of a
+    /// project vouched for it, which whoever signs up may have. Whoever has used the account since
+    /// need not be who reads the mailbox. It ends with the first proof: a new password by an
+    /// emailed link, a link that verifies the address or changes it, or one of the two below.
+    async fn is_address_unproved(&self, user_id: &str) -> Result<bool, AuthError>;
+    /// Notes that who uses `user_id`'s account reads the mailbox of its address.
+    async fn note_address_proved(&self, user_id: &str) -> Result<(), AuthError>;
+    /// Gives the account `read`, whose address nobody had proved, to who proves it now: writes
+    /// what `changed` changes of it, as [`IdentityStore::update_user`] does, ends its sessions,
+    /// and removes what else whoever used it may have added to sign in with: its passkeys,
+    /// authenticator apps, backup codes and connected MCP clients. The app `own_app` stays, as who
+    /// proves the address has just set it up. All of it, or nothing and `false` where somebody
+    /// proved the address first.
+    async fn give_to_owner_of_address(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        own_app: Option<&str>,
+    ) -> Result<bool, AuthError>;
+    /// Ends the live sessions of `user_id`'s account that were signed in to without single
+    /// sign-on, and removes the MCP clients that were connected to it without.
+    async fn end_sign_ins_without_sso(&self, user_id: &str) -> Result<(), AuthError>;
     /// Where the sessions kept of `user_id`'s account were signed in to from, those that have
     /// ended included: each device and place once.
     async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError>;
@@ -98,7 +129,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         attribution: Option<&SignUpAttribution>,
     ) -> Result<Option<UserRecord>, AuthError>;
     /// Creates a new user record and persists any sanitized visitor attribution
-    /// columns (`utm*`, `gad*`, `clickIds`, `firstTouchAttribution`) (#14045).
+    /// columns (`utm*`, `gad*`, `clickIds`, `firstTouchAttribution`) (#14045). A verified address
+    /// with a password that somebody chose is one that nobody proved
+    /// ([`IdentityStore::is_address_unproved`]).
     async fn create_user_with_attribution(
         &self,
         user: UserRecord,

@@ -118,10 +118,10 @@ Vad du ska ställa in i Okta, Microsoft Entra ID, Keycloak och Google Workspace 
 
 ## Kräv SSO
 
-Att konfigurera en global leverantör tvingar ingen att använda den; inloggning med lösenord fungerar fortfarande. För att kräva SSO slår du på kravet för ett projekt eller för hela instansen:
+Att konfigurera en global leverantör tvingar ingen att använda den; inloggning med lösenord fungerar fortfarande. På en server som inte kan skicka e-post tar en persons första inloggning med leverantören dock bort kontots lösenord, passnycklar, tvåfaktorsautentisering och anslutna MCP-klienter och loggar ut det överallt annars, eftersom någon annan kan ha konfigurerat dem. Detsamma gäller ett konto som ett projekts egen SSO har skapat. För att kräva SSO slår du på kravet för ett projekt eller för hela instansen:
 
 - **Per projekt:** ett projekt kan kräva SSO, och eventuellt kräva en _specifik_ leverantör (projekt eller global). Med **Hantera inloggning med SSO** också påslaget får personer vars alla projekt hanterar inloggningen så inget lösenord, ingen passnyckel och ingen tvåfaktorsautentisering i OneUptime. Se [Kräv SSO för ditt projekt](/docs/identity/sso#kräv-sso-för-ditt-projekt).
-- **Hela instansen:** kortet **Kräv SSO** längst ned på **Admin** > **Inställningar** > **Enkel inloggning** har ett reglage **Kräv SSO för inloggning** som tvingar fram SSO för alla användare på instansen. Det ber om bekräftelse innan det slås på och sparas så snart du bekräftar. Master admins förblir undantagna så att de inte kan stängas ute.
+- **Hela instansen:** kortet **Kräv SSO** längst ned på **Admin** > **Inställningar** > **Enkel inloggning** har ett reglage **Kräv SSO för inloggning** som tvingar fram SSO för alla användare på instansen. Det ber om bekräftelse innan det slås på och sparas så snart du bekräftar. Master admins förblir undantagna så att de inte kan stängas ute. På en server som inte kan skicka e-post bör den som har blivit master admin efter sin registrering ange ett nytt lösenord efter sin första inloggning med leverantören, som tar bort det tidigare.
 
 Så länge hela instansen kräver SSO:
 

@@ -118,10 +118,10 @@ Qué configurar en Okta, Microsoft Entra ID, Keycloak y Google Workspace se expl
 
 ## Imponer SSO
 
-Configurar un proveedor global no obliga a nadie a usarlo; el inicio de sesión con contraseña sigue funcionando. Para exigir SSO, activa la exigencia en un proyecto o en toda la instancia:
+Configurar un proveedor global no obliga a nadie a usarlo; el inicio de sesión con contraseña sigue funcionando. Sin embargo, en un servidor que no puede enviar correo, el primer inicio de sesión de una persona con el proveedor elimina la contraseña, las llaves de acceso, la autenticación de dos factores y los clientes MCP conectados de su cuenta, y cierra su sesión en todos los demás lugares, porque podría haberlos configurado otra persona. Lo mismo vale para una cuenta que creó el SSO propio de un proyecto. Para exigir SSO, activa la exigencia en un proyecto o en toda la instancia:
 
 - **Por proyecto:** un proyecto puede exigir SSO y, opcionalmente, un proveedor *concreto* (de proyecto o global). Si además está activado **Gestionar el inicio de sesión con SSO**, las personas cuyos proyectos gestionan todos el inicio de sesión así no obtienen en OneUptime ninguna contraseña, llave de acceso ni autenticación de dos factores. Consulta [Exigir SSO en tu proyecto](/docs/identity/sso#exigir-sso-en-tu-proyecto).
-- **En toda la instancia:** la tarjeta **Exigir SSO** al final de **Admin** > **Ajustes** > **Inicio de sesión único** tiene un interruptor **Exigir SSO para iniciar sesión** que impone el SSO a todos los usuarios de la instancia. Pide confirmación antes de activarse y se guarda en cuanto confirmas. Los administradores maestros quedan exentos para que nunca se queden fuera.
+- **En toda la instancia:** la tarjeta **Exigir SSO** al final de **Admin** > **Ajustes** > **Inicio de sesión único** tiene un interruptor **Exigir SSO para iniciar sesión** que impone el SSO a todos los usuarios de la instancia. Pide confirmación antes de activarse y se guarda en cuanto confirmas. Los administradores maestros quedan exentos para que nunca se queden fuera. En un servidor que no puede enviar correo, quien se convirtió en administrador maestro después de registrarse debería definir una contraseña nueva tras su primer inicio de sesión con el proveedor, que elimina la que tenía.
 
 Mientras toda la instancia exige SSO:
 

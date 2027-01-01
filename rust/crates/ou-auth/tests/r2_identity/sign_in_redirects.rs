@@ -18,6 +18,7 @@ use uuid::Uuid;
 /// whichever host the request came in on.
 async fn a_sign_in_lands_on_the_dashboard_at_the_servers_address() -> TestResult {
     let app = App::new()?;
+    app.knows("ada@example.com").await?;
     let idp = Idp::new()?;
     app.seed_project_saml(&idp, 10);
     let global = Uuid::new_v4().to_string();

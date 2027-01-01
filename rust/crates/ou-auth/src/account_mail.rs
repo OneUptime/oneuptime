@@ -28,6 +28,19 @@ pub enum AccountMailError {
     DeliveryFailed(String),
 }
 
+/// What the owner of an account whose old password is gone is told of a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewPassword {
+    /// Nothing: single sign-on manages how they sign in.
+    NotTheirs,
+    /// How to set one, if they want one.
+    IfWanted,
+    /// To set one now: a master admin's gets them in when single sign-on does not work.
+    Now,
+    /// That the one they have just set, through an emailed link, signs them in.
+    JustSet,
+}
+
 /// Which of Node's emails this is (`EmailTemplateType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountMailKind {
@@ -67,6 +80,12 @@ pub enum AccountMailKind {
     /// The password an account got before its address was confirmed was removed when its owner
     /// first signed in, another way than with it: how to set a new one.
     SignUpPasswordRemoved,
+    /// Whatever there was to sign in to an account with was removed when its owner proved the
+    /// address, which nobody is known to have done before.
+    SignInSettingsRemoved {
+        /// What they are told of a new password.
+        new_password: NewPassword,
+    },
     /// `StatusPageForgotPassword`: a link for a status page's private user
     /// to choose a new password, for a day.
     StatusPageForgotPassword,

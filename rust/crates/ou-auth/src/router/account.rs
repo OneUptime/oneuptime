@@ -359,11 +359,15 @@ async fn claim_invited_account(
             .update_user_signup_profile(&read.id, &account.profile)
             .await?;
     }
+    let ends_more = ends_other_ways_in(store, &read).await?;
     let is_claimed = store
         .set_password_and_end_sessions(&read, &claimed, Some(&live.token))
         .await?;
     if !is_claimed {
         return Ok(None);
+    }
+    if ends_more {
+        tell_of_other_ways_in(state, &claimed);
     }
     if let Some(project_id) = invitation_project_id {
         let accepted = store.accept_pending_project_invitations(project_id, &claimed.id);
@@ -1116,6 +1120,7 @@ pub(super) async fn handle_reset_password(
         language: None,
     });
     let job = told.as_ref().and_then(|mail| state.mailer.job_of(mail));
+    let ends_more = ends_other_ways_in(state.store.as_ref(), &read).await?;
     let consumed = state
         .store
         .set_password_and_tell(&read, &user, job.as_ref())
@@ -1129,6 +1134,9 @@ pub(super) async fn handle_reset_password(
     // password was changed, never when an account without one sets its first password.
     if let Some(mail) = told.filter(|_| job.is_none()) {
         state.mailer.send_security(mail).await;
+    }
+    if ends_more {
+        tell_of_other_ways_in(&state, &user);
     }
     Ok(empty_success())
 }

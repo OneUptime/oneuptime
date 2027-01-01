@@ -118,10 +118,10 @@ Hvad du skal indstille i Okta, Microsoft Entra ID, Keycloak og Google Workspace,
 
 ## Gennemtving SSO
 
-At opsætte en global udbyder tvinger ingen til at bruge den; login med adgangskode virker stadig. For at kræve SSO skal du slå kravet til for et projekt eller for hele instansen:
+At opsætte en global udbyder tvinger ingen til at bruge den; login med adgangskode virker stadig. På en server, der ikke kan sende e-mail, fjerner en persons første login med udbyderen dog kontoens adgangskode, adgangsnøgler, tofaktorgodkendelse og forbundne MCP-klienter og logger den ud alle andre steder, fordi en anden kan have opsat dem. Det samme gælder en konto, som et projekts egen SSO har oprettet. For at kræve SSO skal du slå kravet til for et projekt eller for hele instansen:
 
 - **Pr. projekt:** et projekt kan kræve SSO og eventuelt en *bestemt* udbyder (projekt eller global). Er **Styr login med SSO** også slået til, får personer, hvis projekter alle styrer login på den måde, ingen adgangskode, adgangsnøgle eller tofaktorgodkendelse i OneUptime. Se [Kræv SSO for dit projekt](/docs/identity/sso#kræv-sso-for-dit-projekt).
-- **Hele instansen:** kortet **Kræv SSO** nederst på **Admin** > **Indstillinger** > **Single sign-on** har en kontakt **Kræv SSO for at logge ind**, der gennemtvinger SSO for alle brugere på instansen. Den beder om bekræftelse, før den slås til, og gemmer, så snart du bekræfter. Master-admins forbliver undtaget, så de ikke kan blive udelukket.
+- **Hele instansen:** kortet **Kræv SSO** nederst på **Admin** > **Indstillinger** > **Single sign-on** har en kontakt **Kræv SSO for at logge ind**, der gennemtvinger SSO for alle brugere på instansen. Den beder om bekræftelse, før den slås til, og gemmer, så snart du bekræfter. Master-admins forbliver undtaget, så de ikke kan blive udelukket. På en server, der ikke kan sende e-mail, bør den, der er blevet master-admin efter sin tilmelding, angive en ny adgangskode efter sit første login med udbyderen, som fjerner den hidtidige.
 
 Så længe hele instansen kræver SSO:
 

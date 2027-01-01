@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "Afgemeld na te veel verkeerde pogingen om de eigen identiteit te bevestigen",
   "Signed out by a server admin because single sign-on is required": "Afgemeld door een serverbeheerder omdat single sign-on (SSO) vereist is",
   "Signed out by a server admin who cleared their sign-in settings": "Afgemeld door een serverbeheerder die de aanmeldinstellingen heeft gewist",
+  "Signed out when the owner of the email address first confirmed it": "Afgemeld toen de eigenaar van het e-mailadres het voor het eerst bevestigde",
   "Signed out when they were made a server admin": "Afgemeld toen de persoon serverbeheerder werd",
   "Signed out {{count}} other sessions.": "{{count}} andere sessies afgemeld.",
   "Signed out {{count}} other sessions._one": "{{count}} andere sessie afgemeld.",

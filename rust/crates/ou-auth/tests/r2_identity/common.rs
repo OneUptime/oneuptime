@@ -352,6 +352,14 @@ impl App {
             .seed_saml_provider(saml_provider(PROVIDER, idp, &[TEAM]));
     }
 
+    /// Has an account at `email` from before single sign-on first signs in to it. What was added to
+    /// one that a project's provider makes ends with the first sign-in through the server's own.
+    pub async fn knows(&self, email: &str) -> TestResult {
+        let account = user(email, "Known-For-Long-1")?;
+        self.store.upsert_user(account).await?;
+        Ok(())
+    }
+
     /// A SAML provider of each kind a server has, on and set up to believe `idp`: `PROJECT`'s, the
     /// server's own, and a status page's, a dashboard's and a form's, in that order.
     pub fn seed_saml_of_every_kind(&self, idp: &Idp) -> Vec<SamlPlace> {

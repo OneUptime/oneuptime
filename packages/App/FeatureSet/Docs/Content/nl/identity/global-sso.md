@@ -118,10 +118,10 @@ Wat u instelt in Okta, Microsoft Entra ID, Keycloak en Google Workspace, staat o
 
 ## SSO afdwingen
 
-Een globale provider instellen dwingt niemand om hem te gebruiken; aanmelden met een wachtwoord blijft werken. Om SSO te verplichten, zet u de verplichting aan voor een project of voor de hele instantie:
+Een globale provider instellen dwingt niemand om hem te gebruiken; aanmelden met een wachtwoord blijft werken. Op een server die geen e-mail kan versturen, verwijdert iemands eerste aanmelding met de provider echter het wachtwoord, de passkeys, de tweefactorauthenticatie en de gekoppelde MCP-clients van het account en meldt het overal elders af, omdat iemand anders ze kan hebben ingesteld. Hetzelfde geldt voor een account dat de eigen SSO van een project heeft gemaakt. Om SSO te verplichten, zet u de verplichting aan voor een project of voor de hele instantie:
 
 - **Per project:** een project kan SSO verplichten, en optioneel een *specifieke* provider (van het project of globaal). Staat **Aanmelden beheren met SSO** ook aan, dan krijgen mensen van wie elk project het aanmelden zo beheert in OneUptime geen wachtwoord, passkey of tweefactorauthenticatie. Zie [SSO verplichten voor uw project](/docs/identity/sso#sso-verplichten-voor-uw-project).
-- **Instantiebreed:** de kaart **SSO vereisen** onderaan **Admin** > **Instellingen** > **Single sign-on** heeft een schakelaar **SSO vereisen om aan te melden** die SSO afdwingt voor elke gebruiker op de instantie. Hij vraagt om bevestiging voordat hij aangaat en slaat op zodra u bevestigt. Master-admins blijven uitgezonderd, zodat ze niet buitengesloten kunnen worden.
+- **Instantiebreed:** de kaart **SSO vereisen** onderaan **Admin** > **Instellingen** > **Single sign-on** heeft een schakelaar **SSO vereisen om aan te melden** die SSO afdwingt voor elke gebruiker op de instantie. Hij vraagt om bevestiging voordat hij aangaat en slaat op zodra u bevestigt. Master-admins blijven uitgezonderd, zodat ze niet buitengesloten kunnen worden. Wie op een server die geen e-mail kan versturen pas na de registratie master-admin is geworden, stelt na de eerste aanmelding met de provider het best een nieuw wachtwoord in, want die aanmelding verwijdert het oude.
 
 Zolang de hele instantie SSO verplicht:
 

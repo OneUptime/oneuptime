@@ -9,6 +9,7 @@ use crate::common::{
 };
 use crate::first_sign_ins::{oidc_sign_in, LONG_NAME, SHORTENED};
 use crate::oidc_checks::{project_provider, Es256, Provider};
+use crate::proved_address::is_signed_in;
 use crate::sso_links_and_sign_up_invitation::unclaimed_user;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -678,6 +679,10 @@ async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult
     // Not stored, so not spent: it works until it expires, as Node's does.
     let page = confirm_page(&app, "saml", PROVIDER, body).await?;
     assert_eq!(page["title"], "Single sign-on confirmed.");
+    // The link proved the address, which a project's own provider alone does not.
+    let (_, headers, _) = app.saml_sign_in(&idp, "grace@example.com").await?;
+    assert!(is_signed_in(&headers), "{headers:?}");
+    assert!(!app.store.is_address_unproved(&grace.id).await?);
 
     // A claim read for its own link only, and one past its 24 hours.
     let expired = new_account_claim(&app, "late@example.com", PROVIDER, Duration::hours(25))?;

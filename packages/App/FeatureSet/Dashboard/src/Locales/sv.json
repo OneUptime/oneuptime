@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "Utloggad efter för många felaktiga försök att bekräfta sin identitet",
   "Signed out by a server admin because single sign-on is required": "Utloggad av en serveradministratör eftersom enkel inloggning (SSO) krävs",
   "Signed out by a server admin who cleared their sign-in settings": "Utloggad av en serveradministratör som rensade inloggningsinställningarna",
+  "Signed out when the owner of the email address first confirmed it": "Utloggad när e-postadressens ägare bekräftade den för första gången",
   "Signed out when they were made a server admin": "Utloggad när personen gjordes till serveradministratör",
   "Signed out {{count}} other sessions.": "Loggade ut {{count}} andra sessioner.",
   "Signed out {{count}} other sessions._one": "Loggade ut {{count}} annan session.",

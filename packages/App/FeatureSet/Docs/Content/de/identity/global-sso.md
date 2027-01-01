@@ -118,10 +118,10 @@ Was Sie in Okta, Microsoft Entra ID, Keycloak und Google Workspace einstellen, s
 
 ## SSO durchsetzen
 
-Einen globalen Anbieter einzurichten zwingt niemanden, ihn zu nutzen; die Anmeldung mit Passwort funktioniert weiter. Um SSO zu verlangen, schalten Sie die Anforderung für ein Projekt oder für die ganze Instanz ein:
+Einen globalen Anbieter einzurichten zwingt niemanden, ihn zu nutzen; die Anmeldung mit Passwort funktioniert weiter. Auf einem Server, der keine E-Mails senden kann, entfernt die erste Anmeldung einer Person mit dem Anbieter allerdings das Passwort, die Passkeys, die Zwei-Faktor-Authentifizierung und die verbundenen MCP-Clients ihres Kontos und meldet es überall sonst ab, denn jemand anderes könnte sie eingerichtet haben. Dasselbe gilt für ein Konto, das das eigene SSO eines Projekts angelegt hat. Um SSO zu verlangen, schalten Sie die Anforderung für ein Projekt oder für die ganze Instanz ein:
 
 - **Pro Projekt:** Ein Projekt kann SSO verlangen und optional einen *bestimmten* Anbieter (Projekt- oder globalen Anbieter). Ist zusätzlich **Anmeldung mit SSO verwalten** eingeschaltet, erhalten Personen, deren Projekte die Anmeldung alle so verwalten, in OneUptime kein Passwort, keinen Passkey und keine Zwei-Faktor-Authentifizierung. Siehe [SSO für Ihr Projekt verlangen](/docs/identity/sso#sso-für-ihr-projekt-verlangen).
-- **Instanzweit:** Die Karte **SSO erfordern** unten auf **Admin** > **Einstellungen** > **Single Sign-On** hat einen Schalter **SSO für die Anmeldung erfordern**, der SSO für jeden Benutzer der Instanz erzwingt. Er fragt vor dem Einschalten nach einer Bestätigung und speichert, sobald Sie bestätigen. Master-Admins bleiben ausgenommen, damit sie nicht ausgesperrt werden können.
+- **Instanzweit:** Die Karte **SSO erfordern** unten auf **Admin** > **Einstellungen** > **Single Sign-On** hat einen Schalter **SSO für die Anmeldung erfordern**, der SSO für jeden Benutzer der Instanz erzwingt. Er fragt vor dem Einschalten nach einer Bestätigung und speichert, sobald Sie bestätigen. Master-Admins bleiben ausgenommen, damit sie nicht ausgesperrt werden können. Wer auf einem Server, der keine E-Mails senden kann, erst nach der Registrierung zum Master-Admin gemacht wurde, sollte nach der ersten Anmeldung mit dem Anbieter ein neues Passwort festlegen, denn sie entfernt das bisherige.
 
 Solange die ganze Instanz SSO verlangt:
 

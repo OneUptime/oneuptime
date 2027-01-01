@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "پس از تلاش‌های نادرست بیش از حد برای تأیید هویت، خارج شد",
   "Signed out by a server admin because single sign-on is required": "به دست یک مدیر سرور خارج شد، چون ورود یکپارچه (SSO) الزامی است",
   "Signed out by a server admin who cleared their sign-in settings": "به دست یک مدیر سرور که تنظیمات ورود را پاک کرد خارج شد",
+  "Signed out when the owner of the email address first confirmed it": "هنگامی که صاحب نشانی ایمیل برای نخستین بار آن را تأیید کرد، خارج شد",
   "Signed out when they were made a server admin": "هنگامی که مدیر سرور شد، خارج شد",
   "Signed out {{count}} other sessions.": "{{count}} نشست دیگر خارج شدند.",
   "Signed out {{count}} other sessions._one": "{{count}} نشست دیگر خارج شد.",

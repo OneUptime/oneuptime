@@ -126,6 +126,7 @@ describe("what a session's end is recorded as", () => {
       // A master admin cleared their sign-in settings (#9762).
       SessionEndCause.SignInSettingsCleared,
       SessionEndCause.MadeMasterAdmin,
+      SessionEndCause.AddressProved,
       SessionEndCause.Other,
     ]) {
       expect(getSessionEndAuditLogAction(cause)).toBe(
@@ -155,6 +156,9 @@ describe("what a session's end is recorded as", () => {
         readSessionEndCause("Made a master admin")
       ],
     ).toBe("Signed out when they were made a server admin");
+    expect(
+      SESSION_END_CAUSE_DESCRIPTIONS[readSessionEndCause("Address proved")],
+    ).toBe("Signed out when the owner of the email address first confirmed it");
   });
 });
 

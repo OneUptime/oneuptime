@@ -18,12 +18,12 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 const GLOBAL: &str = "6f4a5b7c-8d9e-4f0a-a1b2-3c4d5e6f7a8b";
-const EXPIRED: &str =
+pub const EXPIRED: &str =
     "This sign-in has expired or was already used. Sign in with single sign-on again in the app.";
 
 /// The phone's browser: it keeps cookies, and gives up those an answer takes away.
 #[derive(Clone, Default)]
-struct Browser(BTreeMap<String, String>);
+pub struct Browser(BTreeMap<String, String>);
 
 impl Browser {
     fn keep(&mut self, headers: &HeaderMap) -> TestResult {
@@ -41,13 +41,26 @@ impl Browser {
     }
 
     /// Where a request sends the browser; empty when it shows a page.
-    async fn goes(
+    pub async fn goes(
         &mut self,
         app: &App,
         method: Method,
         path: &str,
         form: &[(&str, &str)],
     ) -> Result<String, Box<dyn std::error::Error>> {
+        let (_, headers, _) = self.asks(app, method, path, form).await?;
+        let location = headers.get(header::LOCATION).map(|v| v.to_str());
+        Ok(location.transpose()?.unwrap_or_default().to_string())
+    }
+
+    /// What a request answers the browser.
+    pub async fn asks(
+        &mut self,
+        app: &App,
+        method: Method,
+        path: &str,
+        form: &[(&str, &str)],
+    ) -> Result<(StatusCode, HeaderMap, String), Box<dyn std::error::Error>> {
         let cookies: Vec<String> = self.0.iter().map(|(n, v)| format!("{n}={v}")).collect();
         let body = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(form)
@@ -59,22 +72,21 @@ impl Browser {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::COOKIE, cookies.join("; "))
             .body(Body::from(body))?;
-        let (_, headers, _) = app.send(request).await?;
+        let (status, headers, page) = app.send(request).await?;
         self.keep(&headers)?;
-        let location = headers.get(header::LOCATION).map(|v| v.to_str());
-        Ok(location.transpose()?.unwrap_or_default().to_string())
+        Ok((status, headers, String::from_utf8(page)?))
     }
 }
 
 /// One of the two kinds of SAML provider, with its two addresses.
-struct Provider {
+pub struct Provider {
     id: &'static str,
-    start: String,
-    callback: String,
-    sp: SamlServiceProvider,
+    pub start: String,
+    pub callback: String,
+    pub sp: SamlServiceProvider,
 }
 
-fn providers(app: &App, idp: &Idp) -> [Provider; 2] {
+pub fn providers(app: &App, idp: &Idp) -> [Provider; 2] {
     app.seed_project_saml(idp, 10);
     app.store.seed_saml_provider(SamlProviderConfig {
         owner_id: None,
@@ -102,7 +114,7 @@ fn providers(app: &App, idp: &Idp) -> [Provider; 2] {
 }
 
 /// The app opens the browser at `provider`'s start: the RelayState it is sent on with.
-async fn app_starts(
+pub async fn app_starts(
     app: &App,
     browser: &mut Browser,
     provider: &Provider,
@@ -126,6 +138,7 @@ async fn after_the_apps_sign_in_the_browsers_own_stays_in_the_browser() -> TestR
     let mut blocked = user("blocked@example.com", "Blocked-Password-1")?;
     blocked.is_blocked = true;
     app.store.upsert_user(blocked).await?;
+    app.knows("ann@example.com").await?;
     let (verifier, state) = ("v".repeat(64), "s".repeat(48));
     for provider in providers(&app, &idp) {
         let intent = MobileSsoHandOff::intent_cookie_name(provider.id);

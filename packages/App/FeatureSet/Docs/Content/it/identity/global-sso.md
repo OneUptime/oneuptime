@@ -118,10 +118,10 @@ Cosa impostare in Okta, Microsoft Entra ID, Keycloak e Google Workspace è spieg
 
 ## Imporre l'SSO
 
-Configurare un provider globale non obbliga nessuno a usarlo; l'accesso con password continua a funzionare. Per richiedere l'SSO, attiva l'obbligo per un progetto o per l'intera istanza:
+Configurare un provider globale non obbliga nessuno a usarlo; l'accesso con password continua a funzionare. Su un server che non può inviare email, però, il primo accesso di una persona con il provider rimuove la password, le passkey, l'autenticazione a due fattori e i client MCP collegati del suo account e lo disconnette ovunque altrove, perché potrebbe averli configurati qualcun altro. Lo stesso vale per un account creato dall'SSO di un progetto. Per richiedere l'SSO, attiva l'obbligo per un progetto o per l'intera istanza:
 
 - **Per progetto:** un progetto può richiedere l'SSO e, facoltativamente, un provider *specifico* (di progetto o globale). Se è attivo anche **Gestisci l'accesso con l'SSO**, le persone i cui progetti gestiscono tutti l'accesso in questo modo non ottengono in OneUptime password, passkey né autenticazione a due fattori. Vedi [Richiedere l'SSO per il progetto](/docs/identity/sso#richiedere-lsso-per-il-progetto).
-- **Per tutta l'istanza:** la scheda **Richiedi l'SSO** in fondo a **Admin** > **Impostazioni** > **Single sign-on** ha un interruttore **Richiedi l'SSO per l'accesso** che impone l'SSO a ogni utente dell'istanza. Chiede conferma prima di attivarsi e salva non appena confermi. Gli amministratori principali restano esenti, così non possono rimanere esclusi.
+- **Per tutta l'istanza:** la scheda **Richiedi l'SSO** in fondo a **Admin** > **Impostazioni** > **Single sign-on** ha un interruttore **Richiedi l'SSO per l'accesso** che impone l'SSO a ogni utente dell'istanza. Chiede conferma prima di attivarsi e salva non appena confermi. Gli amministratori principali restano esenti, così non possono rimanere esclusi. Su un server che non può inviare email, chi è diventato amministratore principale dopo essersi registrato dovrebbe impostare una nuova password dopo il primo accesso con il provider, che rimuove quella che aveva.
 
 Finché l'intera istanza richiede l'SSO:
 

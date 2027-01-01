@@ -335,6 +335,22 @@ async fn a_password_waits_for_a_confirmation_and_ends_what_was_given_under_the_o
         .change(&person, &person.id, new_password.clone())
         .await?;
     assert!(asked.asks_to_confirm("OwnSignIn"), "{asked:?}");
+    // A Sign In Again does not stand for the password of an account that has one: it may have come
+    // through the own provider of a project, which vouches for anybody.
+    sqlx::query(
+        r#"UPDATE "UserSession" SET "additionalInfo" = jsonb_build_object(
+             'signInMethod', 'SAML single sign-on', 'projectId', gen_random_uuid(),
+             'signInAgain', jsonb_build_object('reauthenticatedAt', $2::text))
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&person.session)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&world.pool)
+    .await?;
+    let asked = world
+        .change(&person, &person.id, new_password.clone())
+        .await?;
+    assert!(asked.asks_to_confirm("OwnSignIn"), "{asked:?}");
     assert_eq!(world.password_and_links(&person.id).await?, (true, 2));
     assert_eq!(world.ends(&person.id).await?, [None, None]);
 

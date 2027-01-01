@@ -223,6 +223,21 @@ async fn a_persons_sessions_are_recorded_from_sign_in_to_end(world: &World) -> T
         ]
     );
     assert_eq!(world.last()?.session_id.to_string(), second);
+
+    // The first proof of the address ends every session too, and says that it was that.
+    let third = world.sign_in().await?;
+    world.store.update_unproved_user(&person, &person).await?;
+    let given = world.store.give_to_owner_of_address(&person, &person, None);
+    assert!(given.await?);
+    let proved = world.last()?;
+    assert_eq!(proved.session_id.to_string(), third);
+    assert_eq!(
+        (proved.action, proved.reason.as_deref()),
+        (
+            SessionAuditAction::SessionRevoked,
+            Some("Signed out when the owner of the email address first confirmed it")
+        )
+    );
     Ok(())
 }
 

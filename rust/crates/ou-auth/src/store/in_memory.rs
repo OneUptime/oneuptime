@@ -69,6 +69,8 @@ pub(super) struct MemState {
     pub(super) user_attributions: HashMap<String, SignUpAttribution>,
     pub(super) user_signup_profiles: HashMap<String, SignUpProfile>,
     pub(super) pending_email_changes: HashMap<String, String>,
+    /// The accounts whose address nobody has proved (`isEmailUnproved`).
+    pub(super) unproved_addresses: HashSet<String>,
     pub(super) email_verified_events: Vec<String>,
     pub(super) server_email_config: Option<ServerEmailConfig>,
     pub(super) environment: EnvSource,
@@ -81,19 +83,37 @@ pub(super) struct MemState {
     pub(super) is_webauthn_counter_miss: bool,
 }
 
-/// Saves `user` as a new account, with the visitor attribution its sign-up
-/// carried.
-pub(super) fn insert_account(
+/// Saves `user` as it is: nothing where another account has the address, which is unique in
+/// PostgreSQL.
+pub(super) fn save_account(
     state: &mut MemState,
     mut user: UserRecord,
-    attribution: Option<&SignUpAttribution>,
 ) -> Result<UserRecord, AuthError> {
     if state.is_account_store_down {
         let refusal = "The account could not be saved.".to_string();
         return Err(AuthError::ServiceUnavailable(refusal));
     }
     user.email = user.email.trim().to_ascii_lowercase();
+    let mut others = state.users.values().filter(|kept| kept.id != user.id);
+    if others.any(|kept| kept.email == user.email) {
+        let refusal = "Another account has this address.".to_string();
+        return Err(AuthError::BadData(refusal));
+    }
     state.users.insert(user.id.clone(), user.clone());
+    Ok(user)
+}
+
+/// Saves `user` as a new account, with the visitor attribution its sign-up
+/// carried.
+pub(super) fn insert_account(
+    state: &mut MemState,
+    user: UserRecord,
+    attribution: Option<&SignUpAttribution>,
+) -> Result<UserRecord, AuthError> {
+    let user = save_account(state, user)?;
+    if user.starts_with_unproved_address() {
+        state.unproved_addresses.insert(user.id.clone());
+    }
     if let Some(attr) = attribution.filter(|a| a.has_stored_values()) {
         state
             .user_attributions
@@ -143,10 +163,23 @@ pub(super) fn write_account(
     if read.password_hash != changed.password_hash {
         state.pending_email_changes.remove(&read.id);
     }
+    if changed.is_email_verified && !read.is_email_verified {
+        state.unproved_addresses.remove(&read.id);
+    }
     if changed.is_email_verified && !(read.is_email_verified && read.email == changed.email) {
         state.email_verified_events.push(read.id.clone());
     }
     Ok(())
+}
+
+/// Removes what else than its password and its sessions opens the account `user_id`, but for the
+/// authenticator app `own_app`.
+pub(super) fn remove_other_ways_in(state: &mut MemState, user_id: &str, own_app: Option<&str>) {
+    state.webauthn.retain(|key| key.user_id != user_id);
+    state
+        .totp_authenticators
+        .retain(|app| app.user_id != user_id || Some(app.id.as_str()) == own_app);
+    state.backup_codes.retain(|code| code.user_id != user_id);
 }
 
 /// Thread-safe in-memory `IdentityStore` test implementation (production servers use

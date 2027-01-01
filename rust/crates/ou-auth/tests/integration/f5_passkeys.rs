@@ -323,6 +323,47 @@ async fn a_blocked_person_signs_in_with_no_passkey() -> TestResult {
     Ok(())
 }
 
+/// The app has a while to trade its code in. The code is for the passkey that its person signed in
+/// with, and signs nobody in once the account has lost that one: a stranger's goes as the owner
+/// first proves the address. No passkey that the owner adds makes the code good again.
+async fn a_code_for_a_passkey_that_is_gone_signs_nobody_in() -> TestResult {
+    let app = App::new()?;
+    // As a sign-up makes it on a server that cannot send email.
+    let account = app
+        .store
+        .create_user_with_attribution(user("key@example.com", "Key-Password-1")?, None)
+        .await?;
+    let authenticator = Authenticator::new()?;
+    let person = (&authenticator, account.id.as_str());
+    let adds_a_passkey = || {
+        let passkey = authenticator.credential(&account.id);
+        app.store.save_webauthn_credential(passkey)
+    };
+    adds_a_passkey().await?;
+    let first = handed_to_the_app(&app, person, 1).await?;
+    let second = handed_to_the_app(&app, person, 2).await?;
+
+    // A new password, by a link that was emailed to the owner.
+    let mut changed = account.clone();
+    changed.password_hash = user("key@example.com", "Key-Password-2")?.password_hash;
+    let store = &app.store;
+    let is_set = store.set_password_and_end_sessions(&account, &changed, None);
+    assert!(is_set.await?);
+    let keys = store.list_webauthn_credentials(&account.id).await?;
+    assert!(keys.is_empty(), "{keys:?}");
+
+    let refused = json!({ "error": PASSKEY_LOGIN_ERROR });
+    let (status, _, answer) = app.post(MOBILE_EXCHANGE, first, &[]).await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused.clone()));
+    adds_a_passkey().await?;
+    let (status, _, answer) = app.post(MOBILE_EXCHANGE, second, &[]).await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+    let owners = handed_to_the_app(&app, person, 1).await?;
+    let (status, _, answer) = app.post(MOBILE_EXCHANGE, owners, &[]).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
 /// A passkey sign-in builds its person's permissions before it makes their
 /// session (`refreshUserAllPermissions`); the mobile app's hand-off builds
 /// none when it hands the app its code, and builds them once the app
@@ -574,13 +615,14 @@ async fn the_mobile_hand_off_refuses_what_it_cannot_keep_or_read() -> TestResult
     let http = RelyingPartyConfig::from_host(HttpProtocol::Http, HOST)?;
     let store = InMemoryChallengeStore::new();
     let create = MobilePasskeyLogin::create_authorization_code;
-    assert!(create(&store, "u", &context, &http).await.is_err());
-    assert!(create(&FullStore, "u", &context, &rp).await.is_err());
-    let (_, callback) = create(&store, "u", &context, &rp).await?;
+    let signed_in = ("u", "the-passkey");
+    assert!(create(&store, signed_in, &context, &http).await.is_err());
+    assert!(create(&FullStore, signed_in, &context, &rp).await.is_err());
+    let (_, callback) = create(&store, signed_in, &context, &rp).await?;
     assert!(callback.starts_with("oneuptime://passkey?code="));
 
     // A code redeemed: over https only, matching its record, which must
-    // name a person by id.
+    // name a person by id and the passkey they signed in with.
     let exchange = MobilePasskeyLogin::exchange_authorization_code;
     let (code_verifier, state) = ("v".repeat(43), "s".repeat(43));
     let request = |byte: u8| MobilePasskeyExchangeRequest {
@@ -588,15 +630,23 @@ async fn the_mobile_hand_off_refuses_what_it_cannot_keep_or_read() -> TestResult
         code_verifier: code_verifier.clone(),
         state: state.clone(),
     };
-    for (byte, user_id) in [(1u8, None), (2, Some("not-an-id")), (3, Some(PERSON))] {
+    for (byte, names) in [
+        (1u8, json!({ "passkeyId": "the-passkey" })),
+        (
+            2,
+            json!({ "userId": "not-an-id", "passkeyId": "the-passkey" }),
+        ),
+        (3, json!({ "userId": PERSON, "passkeyId": "the-passkey" })),
+        (4, json!({ "userId": PERSON })),
+    ] {
         let mut record = json!({
             "codeChallenge": challenge_keys::sha256_b64url(&code_verifier),
             "codeChallengeMethod": "S256",
             "state": state,
             "serverOrigin": rp.origin,
         });
-        if let (Some(user_id), Some(fields)) = (user_id, record.as_object_mut()) {
-            fields.insert("userId".to_string(), json!(user_id));
+        if let (Value::Object(names), Some(fields)) = (names, record.as_object_mut()) {
+            fields.extend(names);
         }
         let key = challenge_keys::mobile_passkey_code(&request(byte).code);
         store
@@ -607,7 +657,12 @@ async fn the_mobile_hand_off_refuses_what_it_cannot_keep_or_read() -> TestResult
     assert!(exchange(&store, &request(9), &rp).await.is_err());
     assert!(exchange(&store, &request(1), &rp).await.is_err());
     assert!(exchange(&store, &request(2), &rp).await.is_err());
-    assert_eq!(exchange(&store, &request(3), &rp).await?, PERSON);
+    assert!(exchange(&store, &request(4), &rp).await.is_err());
+    let (user_id, passkey_id) = exchange(&store, &request(3), &rp).await?;
+    assert_eq!(
+        (user_id.as_str(), passkey_id.as_str()),
+        (PERSON, "the-passkey")
+    );
     Ok(())
 }
 
@@ -646,6 +701,7 @@ async fn options_name_each_keys_transports() -> TestResult {
 
 ou_auth::twin_tests!(
     a_blocked_person_signs_in_with_no_passkey,
+    a_code_for_a_passkey_that_is_gone_signs_nobody_in,
     a_key_signs_in_on_its_own_whatever_it_was_registered_as,
     a_page_of_another_site_does_not_finish_the_apps_sign_in,
     a_passkey_sign_in_is_the_apps_or_the_browsers_and_never_the_other,

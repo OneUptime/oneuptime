@@ -1,6 +1,9 @@
 //! `IdentityStore` trait implementation for [`InMemoryIdentityStore`].
 
-use super::in_memory::{insert_account, write_account, BackupCodeRecord, InMemoryInvitationMeta};
+use super::in_memory::{
+    insert_account, remove_other_ways_in, save_account, write_account, BackupCodeRecord,
+    InMemoryInvitationMeta,
+};
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
 use crate::crypto_tokens::{
@@ -134,19 +137,23 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(is_live)
     }
 
-    async fn upsert_user(&self, mut user: UserRecord) -> Result<UserRecord, AuthError> {
-        user.email = user.email.trim().to_ascii_lowercase();
-        let mut inner = self.inner.write();
-        if inner.is_account_store_down {
-            let refusal = "The account could not be saved.".to_string();
-            return Err(AuthError::ServiceUnavailable(refusal));
-        }
-        inner.users.insert(user.id.clone(), user.clone());
-        Ok(user)
+    async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
+        save_account(&mut self.inner.write(), user)
     }
 
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
         write_account(&mut self.inner.write(), read, changed)
+    }
+
+    async fn update_unproved_user(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        write_account(&mut inner, read, changed)?;
+        inner.unproved_addresses.insert(read.id.clone());
+        Ok(())
     }
 
     async fn set_password_and_end_sessions(
@@ -185,6 +192,9 @@ impl IdentityStore for InMemoryIdentityStore {
         if let Some(token) = &token {
             inner.email_verification_tokens.remove(token);
         }
+        if !read.enable_two_factor_auth && inner.unproved_addresses.remove(&read.id) {
+            remove_other_ways_in(&mut inner, &read.id, None);
+        }
         for session in inner.sessions.values_mut() {
             session.is_revoked |= session.user_id == read.id;
         }
@@ -194,6 +204,41 @@ impl IdentityStore for InMemoryIdentityStore {
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
         let inner = self.inner.read();
         Ok(inner.sessions.values().any(|s| s.user_id == user_id))
+    }
+
+    async fn is_address_unproved(&self, user_id: &str) -> Result<bool, AuthError> {
+        Ok(self.inner.read().unproved_addresses.contains(user_id))
+    }
+
+    async fn note_address_proved(&self, user_id: &str) -> Result<(), AuthError> {
+        self.inner.write().unproved_addresses.remove(user_id);
+        Ok(())
+    }
+
+    async fn give_to_owner_of_address(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        own_app: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        if !inner.unproved_addresses.contains(&read.id) {
+            return Ok(false);
+        }
+        write_account(&mut inner, read, changed)?;
+        inner.unproved_addresses.remove(&read.id);
+        remove_other_ways_in(&mut inner, &read.id, own_app);
+        for session in inner.sessions.values_mut() {
+            session.is_revoked |= session.user_id == read.id;
+        }
+        Ok(true)
+    }
+
+    async fn end_sign_ins_without_sso(&self, user_id: &str) -> Result<(), AuthError> {
+        for session in self.inner.write().sessions.values_mut() {
+            session.is_revoked |= session.user_id == user_id && session.is_global_login;
+        }
+        Ok(())
     }
 
     async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {
@@ -314,6 +359,7 @@ impl IdentityStore for InMemoryIdentityStore {
         user.is_email_verified = true;
         let user = user.clone();
         inner.pending_email_changes.remove(user_id);
+        inner.unproved_addresses.remove(user_id);
         inner.email_verified_events.push(user.id.clone());
         Ok(Some(ConfirmedEmailChange {
             previous_email,

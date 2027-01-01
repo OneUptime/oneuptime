@@ -81,7 +81,7 @@ Ett nytt lösenord loggar ut alla enheter från ditt konto, och varje återstäl
 
 Alla sidor som anger ett lösenord kräver samma sak: registreringen, återställningslänken från **Glömt lösenord?**, den här sidan och en serveradministratörs **Ange lösenord**. Ett lösenord som du angav före den här regeln fortsätter att fungera tills du ändrar det.
 
-Innan adressen till ett nytt konto har bekräftats kan ingen logga in med dess lösenord. I webbläsaren där du registrerade dig bekräftar länken i mejlet från OneUptime den direkt. I alla andra webbläsare frågar sidan efter lösenordet du valde: ange det, eller klicka på **Verifiera utan lösenord**, som tar bort det. Loggar du först in på ett annat sätt, till exempel med Google, Microsoft, SSO eller en inloggningslänk, bekräftar det din adress och tar också bort lösenordet, eftersom någon annan kan ha valt det. OneUptime mejlar dig när det händer, och med **Glömt lösenord?** anger du ett nytt.
+Innan adressen till ett nytt konto har bekräftats kan ingen logga in med dess lösenord. I webbläsaren där du registrerade dig bekräftar länken i mejlet från OneUptime den direkt. I alla andra webbläsare frågar sidan efter lösenordet du valde: ange det, eller klicka på **Verifiera utan lösenord**, som tar bort det. Loggar du först in på ett annat sätt, till exempel med Google, Microsoft, SSO eller en inloggningslänk, bekräftar det din adress och tar också bort lösenordet, eftersom någon annan kan ha valt det. OneUptime mejlar dig när det händer, och med **Glömt lösenord?** anger du ett nytt. På en server som inte kan skicka e-post fungerar lösenordet direkt. Där tas det bort första gången du loggar in med Google, Microsoft eller serverns egen SSO, och med det kontots passnycklar, tvåfaktorsautentisering och anslutna MCP-klienter. Kontot loggas också ut överallt annars, och en sida berättar det för dig. En inloggning med ett projekts egen SSO tar inte bort något.
 
 ### Lägg till en passnyckel
 
@@ -144,12 +144,12 @@ Har du inga reservkoder ännu visar OneUptime dem sedan en gång, och du är inl
 
 På en server som kräver enkel inloggning loggar du bara in via organisationens identitetsleverantör, till exempel Okta eller Microsoft Entra ID, och OneUptime konfigurerar inget lösenord, ingen passnyckel och ingen tvåfaktorsautentisering åt dig. **Användarprofil** har då ingen del som heter **Säkerhet**, och dess **Översikt** visar din leverantör under **Enkel inloggning**. Byt lösenord och andra steg hos din identitetsleverantör. Det du konfigurerade tidigare finns kvar: det fungerar igen först om servern slutar kräva enkel inloggning, om inte en serveradministratör rensar det, och då får du ett e-postmeddelande. Huvudadministratörer behåller sina egna inställningar under **Säkerhet**.
 
-Samma sak händer när alla projekt du tillhör kräver enkel inloggning och har **Hantera inloggning med SSO** påslaget. Ditt lösenord loggar fortfarande in dig i OneUptime, men alla projekt ber om SSO, så OneUptime konfigurerar inget nytt lösenord, ingen ny passnyckel och inget nytt andra steg åt dig:
+Samma sak händer när alla projekt du tillhör kräver enkel inloggning och har **Hantera inloggning med SSO** påslaget. Ett lösenord som du redan har loggar fortfarande in dig i OneUptime, men alla projekt ber om SSO, så OneUptime konfigurerar inget nytt lösenord, ingen ny passnyckel och inget nytt andra steg åt dig:
 
 - **Ett projekt som inte gör det**: så snart du är medlem i, eller inbjuden till, ett projekt som inte kräver SSO eller inte har **Hantera inloggning med SSO** påslaget, kommer din del **Säkerhet** tillbaka. **Översikt** visar då de projekten under **Enkel inloggning**, som skälet till att inställningarna är dina. Lämnar du det projektet förlorar du dem igen.
 - **Projekt med olika leverantörer**: om alla dina projekt hanterar inloggningen, vart och ett med sin egen identitetsleverantör, visar **Översikt** varje leverantör.
-- **Huvudadministratörer** behåller alltid sina egna inställningar under **Säkerhet**.
-- **Det du konfigurerade tidigare** finns kvar. En serveradministratör kan rensa det, och det kan även en ägare till alla projekt du tillhör; du får ett e-postmeddelande när det sker.
+- **Huvudadministratörer** behåller alltid sina egna inställningar under **Säkerhet**, med ett undantag: har du på en server som inte kan skicka e-post blivit huvudadministratör efter din registrering, tar din första inloggning med serverns egen SSO bort det du hade konfigurerat. Ange då ett nytt lösenord: det är din väg in när leverantören inte fungerar.
+- **Det du konfigurerade tidigare** finns kvar, utom på en server som inte kan skicka e-post: där tar din första inloggning med serverns egen SSO, Google eller Microsoft bort det, eftersom någon annan kan ha konfigurerat det. En serveradministratör kan rensa det, och det kan även en ägare till alla projekt du tillhör; du får ett e-postmeddelande när det sker.
 
 ### Bekräfta att det är du
 

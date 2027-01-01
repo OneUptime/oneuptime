@@ -35,7 +35,9 @@ pub(super) async fn handle_verify_totp_auth(
         }
         return Err(refusal);
     }
-    spend_link_carried(&state, &mut user, data).await?;
+    if spend_link_carried(&state, &mut user, data).await? {
+        confirm_after_own_second_step(&state, &mut user).await?;
+    }
     finish_second_step(&state, &mut user).await;
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
@@ -129,7 +131,7 @@ pub(super) async fn handle_verify_totp_enrolment(
         return Err(refusal);
     }
     // Spend any carried sign-in link BEFORE mutating TOTP enrolment or backup codes (#14490).
-    spend_link_carried(&state, &mut user, data).await?;
+    let by_link = spend_link_carried(&state, &mut user, data).await?;
     // An admin may have removed the app while its code was checked: then it stays removed, and the
     // code finishes nothing.
     let confirmed = state
@@ -137,6 +139,11 @@ pub(super) async fn handle_verify_totp_enrolment(
         .confirm_totp_authenticator(&user.id, &pending.id);
     if !confirmed.await? {
         return Err(gone());
+    }
+    // A link is all that they have proved: not that they made the account. Where nobody had proved
+    // its address, what was there before goes, but for the app they have just set up.
+    if by_link {
+        confirm_address_with_app(&state, &mut user, &pending.id).await?;
     }
     state
         .store
@@ -191,7 +198,7 @@ pub(super) async fn handle_verify_backup_code(
         Err(refusal) => return Ok(*refusal),
     };
     // Spend any carried sign-in link BEFORE burning a one-time backup code (#14490).
-    spend_link_carried(&state, &mut user, data).await?;
+    let by_link = spend_link_carried(&state, &mut user, data).await?;
     let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
     // Its owner is told that it signed somebody in, from where, and how many are left.
     let used = |left: &usize| {
@@ -220,6 +227,11 @@ pub(super) async fn handle_verify_backup_code(
     // it bought but the session itself.
     if let Some(left) = spent.left {
         send_unless_queued(&state, used(&left));
+    }
+    if by_link {
+        if let Err(error) = confirm_after_own_second_step(&state, &mut user).await {
+            tracing::error!(%error, user_id = %user.id, "The address of an account that signed in with a link and a backup code could not be confirmed.");
+        }
     }
     finish_second_step(&state, &mut user).await;
     let device = extract_device_info(&headers, Some(&body));
@@ -296,11 +308,14 @@ pub(super) async fn handle_verify_webauthn_auth(
         }
     };
     // Spend any carried sign-in link BEFORE persisting the updated authenticator counter (#14490).
-    spend_link_carried(&state, &mut user, data).await?;
+    let by_link = spend_link_carried(&state, &mut user, data).await?;
     if !state.store.set_webauthn_counter(&cred.id, new_cnt).await? {
         return Err(AuthError::BadData(
             "Security key not registered for user.".to_string(),
         ));
+    }
+    if by_link {
+        confirm_after_own_second_step(&state, &mut user).await?;
     }
     finish_second_step(&state, &mut user).await;
 
@@ -396,7 +411,10 @@ pub(super) async fn handle_verify_security_key_enrolment(
     };
 
     // Spend any carried sign-in link BEFORE persisting the credential or minting backup codes (#14490).
-    spend_link_carried(&state, &mut user, data).await?;
+    if spend_link_carried(&state, &mut user, data).await? {
+        // Before the key is saved: what was there before goes where nobody had proved the address.
+        confirm_proved_address(&state, &mut user).await?;
+    }
     state
         .store
         .save_webauthn_credential(StoredWebAuthnCredential {
@@ -571,7 +589,7 @@ async fn sign_in_with_passkey(
     if let Some(mobile_ctx) = mobile_ctx {
         let (_, callback_url) = MobilePasskeyLogin::create_authorization_code(
             state.challenges.as_ref(),
-            &user.id,
+            (&user.id, &cred.id),
             &mobile_ctx,
             &state.rp,
         )
@@ -622,7 +640,7 @@ pub(super) async fn handle_mobile_passkey_exchange(
     let req: MobilePasskeyExchangeRequest = serde_json::from_value(body.clone()).map_err(|_| {
         AuthError::BadData(crate::passkeys::MOBILE_PASSKEY_HANDOFF_ERROR.to_string())
     })?;
-    let user_id =
+    let (user_id, passkey_id) =
         MobilePasskeyLogin::exchange_authorization_code(state.challenges.as_ref(), &req, &state.rp)
             .await?;
     let user = state
@@ -631,6 +649,11 @@ pub(super) async fn handle_mobile_passkey_exchange(
         .await?
         .filter(|u| u.is_email_verified && !u.is_blocked)
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
+    // The passkey may have been removed since, and a code for it signs nobody in then.
+    let keys = state.store.list_webauthn_credentials(&user.id).await?;
+    if !keys.iter().any(|key| key.id == passkey_id) {
+        return Err(AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()).into());
+    }
     // Or the server may have come to require SSO since.
     assert_non_sso_sign_in_allowed(&state, &user).await?;
     refresh_all_permissions(&state, &user).await?;

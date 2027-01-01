@@ -757,3 +757,99 @@ async fn invited_members_without_billing_are_verified_and_set_up() -> TestResult
     pool.close().await;
     Ok(())
 }
+
+/// A self-hosted server that cannot send email knows, after `Repair:AddressesNobodyProvedAreKnown`,
+/// whose address nobody has proved: of the accounts that somebody chose a password for, all but
+/// the master admins'. Where email is set up, and on the cloud, nothing changes. While nobody can
+/// say whether it is, the repair fails and is left for the next start.
+#[tokio::test]
+async fn addresses_nobody_proved_are_known_where_no_email_is_sent() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let chosen = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "password",
+               "isPasswordGenerated", "isMasterAdmin", "deletedAt")
+           SELECT CASE WHEN a."of" = 'chosen' THEN $1 ELSE gen_random_uuid() END, 1,
+               a."of" || '@example.com', a."of", a."isVerified", a."password", a."isGenerated",
+               a."isAdmin", CASE WHEN a."of" = 'deleted' THEN now() END
+           FROM (VALUES
+               ('chosen', true, 'hashed', false, false),
+               ('generated', true, 'hashed', true, false),
+               ('invited', true, NULL, false, false),
+               ('claimable', true, '', false, false),
+               ('waiting', false, 'hashed', false, false),
+               ('admin', true, 'hashed', false, true),
+               ('deleted', true, 'hashed', false, false)
+           ) AS a ("of", "isVerified", "password", "isGenerated", "isAdmin")"#,
+    )
+    .bind(chosen)
+    .execute(&pool)
+    .await?;
+
+    let smtp = [
+        ("GLOBAL_EMAIL_SERVER_TYPE", "Custom SMTP"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.example.com"),
+        ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "oneuptime@example.com"),
+        ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+    ];
+    let cloud = [("BILLING_ENABLED", "true")];
+    let repaired = async |env: &[(&str, &str)]| {
+        let runner = AppDomainDataMigrationRunner::new(
+            pool.clone(),
+            None,
+            None,
+            &services.env(env),
+            ENCRYPTION_SECRET.to_string(),
+            None,
+        );
+        let ran = runner
+            .run_domain_migration("Repair:AddressesNobodyProvedAreKnown")
+            .await;
+        let unproved: Vec<Uuid> =
+            sqlx::query_scalar(r#"SELECT "_id" FROM "User" WHERE "isEmailUnproved""#)
+                .fetch_all(&pool)
+                .await?;
+        Ok::<_, sqlx::Error>((ran.is_ok(), unproved))
+    };
+    assert_eq!(repaired(&smtp).await?, (true, vec![]));
+    assert_eq!(repaired(&cloud).await?, (true, vec![]));
+
+    // Set up, but for a secret that nobody can decrypt any more: no reason to hold up an update.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "emailServerType", "sendgridApiKey",
+               "sendgridFromEmail", "sendgridFromName")
+           VALUES ($1, 1, 'Sendgrid', $2, 'oneuptime@example.com', 'OneUptime')
+           ON CONFLICT ("_id") DO UPDATE SET "emailServerType" = EXCLUDED."emailServerType",
+               "sendgridApiKey" = EXCLUDED."sendgridApiKey",
+               "sendgridFromEmail" = EXCLUDED."sendgridFromEmail",
+               "sendgridFromName" = EXCLUDED."sendgridFromName""#,
+    )
+    .bind(Uuid::nil())
+    .bind(ou_crypto::encrypt("a-key", "a-secret-of-before"))
+    .execute(&pool)
+    .await?;
+    assert_eq!(repaired(&[]).await?, (true, vec![]));
+
+    let rename = |from: &str, to: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"ALTER TABLE "{from}" RENAME TO "{to}""#
+        )))
+    };
+    rename("GlobalConfig", "Away").execute(&pool).await?;
+    assert_eq!(repaired(&[]).await?, (false, vec![]));
+    rename("Away", "GlobalConfig").execute(&pool).await?;
+
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "emailServerType" = NULL, "sendgridApiKey" = NULL"#)
+        .execute(&pool)
+        .await?;
+    // Twice, as an interrupted upgrade does.
+    for _ in 0..2 {
+        assert_eq!(repaired(&[]).await?, (true, vec![chosen]));
+    }
+    pool.close().await;
+    Ok(())
+}

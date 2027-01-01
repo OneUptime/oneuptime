@@ -18,6 +18,7 @@ const ELSEWHERE: &str = "https://elsewhere.example.com";
 /// certificate's holder named was taken.
 async fn an_assertion_from_another_issuer_is_refused_in_every_scope() -> TestResult {
     let app = App::new()?;
+    app.knows("ada@example.com").await?;
     let idp = Idp::new()?;
     let issuer_url = "Issuer URL does not match";
     let dashboard_words = "The identity provider that signed this response is not the one this dashboard trusts. Ask the dashboard's team to check the provider's Issuer URL.";

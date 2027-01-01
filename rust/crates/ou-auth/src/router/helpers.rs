@@ -463,16 +463,31 @@ pub(super) async fn find_sign_in_link_account(
 }
 
 /// Spends the sign-in link a second step carries again, if it carries one,
-/// before the session the step finishes is issued.
+/// before the session the step finishes is issued, and says whether it did. The address it proved
+/// is confirmed once nothing can refuse the step any more ([`confirm_proved_address`],
+/// [`confirm_after_own_second_step`]).
 pub(super) async fn spend_link_carried(
     state: &IdentityAppState,
     user: &mut UserRecord,
     data: &Value,
+) -> Result<bool, AuthError> {
+    let Some(token) = read_magic_link_token(data) else {
+        return Ok(false);
+    };
+    let secret = &state.config.encryption_secret;
+    spend_link_in(state.store.as_ref(), secret, user, &token).await?;
+    Ok(true)
+}
+
+/// Confirms the address of `user`'s account, which a sign-in link has proved, once the account's
+/// own second step has passed: who passed that made the account, so nothing of it goes.
+pub(super) async fn confirm_after_own_second_step(
+    state: &IdentityAppState,
+    user: &mut UserRecord,
 ) -> Result<(), AuthError> {
-    match read_magic_link_token(data) {
-        Some(token) => spend_sign_in_link(state, user, &token).await,
-        None => Ok(()),
-    }
+    state.store.note_address_proved(&user.id).await?;
+    confirm_proved_address(state, user).await?;
+    Ok(())
 }
 
 /// Spends the sign-in link `token` that signs `user` in, so it signs in
@@ -485,7 +500,8 @@ pub(super) async fn spend_sign_in_link(
 ) -> Result<(), AuthError> {
     let secret = &state.config.encryption_secret;
     spend_link_in(state.store.as_ref(), secret, user, token).await?;
-    confirm_proved_address(state, user).await.map(drop)
+    confirm_proved_address(state, user).await?;
+    Ok(())
 }
 
 /// [`spend_sign_in_link`] in `store`, whose links are hashed with `secret`.

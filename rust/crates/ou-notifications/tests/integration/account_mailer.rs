@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
     AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
-    ExtendedAccountMailKind, SsoSignInProjectLink, StatusPageEmailDelivery,
+    ExtendedAccountMailKind, NewPassword, SsoSignInProjectLink, StatusPageEmailDelivery,
 };
 use ou_auth::message_limits::MessageLimits;
 use ou_auth::passkeys::InMemoryChallengeStore;
@@ -236,6 +236,38 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
             r#"<a href="https://oneuptime.test/accounts/forgot-password">Set a new password</a>"#,
         ),
         (
+            AccountMailKind::SignInSettingsRemoved {
+                new_password: NewPassword::IfWanted,
+            },
+            "Your OneUptime sign-in settings were removed",
+            None,
+            r#"set a new one:<br/><br/><a href="https://oneuptime.test/accounts/forgot-password">Set a new password</a>"#,
+        ),
+        (
+            AccountMailKind::SignInSettingsRemoved {
+                new_password: NewPassword::NotTheirs,
+            },
+            "Your OneUptime sign-in settings were removed",
+            None,
+            "signed it out everywhere else.<br/><br/>Phone numbers, webhooks and other notification methods are still there. In each of your projects, look through them in User Settings &gt; Notification Methods, and remove any that you did not add.<br/><br/>You can go on signing in the way you just did.",
+        ),
+        (
+            AccountMailKind::SignInSettingsRemoved {
+                new_password: NewPassword::Now,
+            },
+            "Your OneUptime sign-in settings were removed",
+            None,
+            r#"You are a master admin of this server and need a password to get in when single sign-on does not work, so set a new one now:<br/><br/><a href="https://oneuptime.test/accounts/forgot-password">Set a new password</a>"#,
+        ),
+        (
+            AccountMailKind::SignInSettingsRemoved {
+                new_password: NewPassword::JustSet,
+            },
+            "Your OneUptime sign-in settings were removed",
+            None,
+            "We removed any passkeys, security keys, authenticator apps, backup codes and connected MCP clients it had, and signed out every device that was signed in to it.",
+        ),
+        (
             AccountMailKind::StatusPageForgotPassword,
             "Password Reset Request for Acme Status",
             Some("https://status.acme.test/reset-password/tok-sp-reset"),
@@ -275,7 +307,15 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
         );
     }
 
-    assert_eq!(sent.lock().len(), 12);
+    let sent = sent.lock();
+    assert_eq!(sent.len(), 16);
+    // Nobody is asked to set a password whom single sign-on signs in, or who has just set one.
+    let removed = "Your OneUptime sign-in settings were removed";
+    let mut advised = Vec::new();
+    for mail in sent.iter().filter(|mail| mail.subject == removed) {
+        advised.push(mail.html.contains("/accounts/forgot-password"));
+    }
+    assert_eq!(advised, [true, false, true, false]);
     Ok(())
 }
 

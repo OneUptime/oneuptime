@@ -97,6 +97,10 @@ pub const SIGN_IN_NO_LONGER_ACCEPTED_REASON: &str =
 const SIGNED_OUT: &str = "User logout";
 const PASSWORD_RESET: &str = "Password reset";
 
+/// The same (`SessionEndCause.AddressProved`): a session from before somebody first proved the
+/// account's address ([`IdentityStore::give_to_owner_of_address`]).
+const ADDRESS_PROVED: &str = "Address proved";
+
 /// The same, a private page's reader who signed out (`STATUS_PAGE_SESSION_SIGNED_OUT_REASON`).
 const READER_SIGNED_OUT: &str = "User logged out";
 

@@ -36,6 +36,7 @@ fn ways(xml: &str) -> [(&'static str, String); 7] {
 /// none that was changed on its way.
 async fn an_answer_is_read_however_its_base64_is_written() -> TestResult {
     let app = App::new()?;
+    app.knows("ada@example.com").await?;
     let idp = Idp::new()?;
     for place in app.seed_saml_of_every_kind(&idp) {
         let acs = &place.acs;

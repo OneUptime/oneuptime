@@ -118,10 +118,10 @@ What to set in Okta, Microsoft Entra ID, Keycloak and Google Workspace is on the
 
 ## Enforcing SSO
 
-Configuring a global provider does not force anyone to use it; password login still works. To require SSO, turn the requirement on for a project or for the whole instance:
+Configuring a global provider does not force anyone to use it; password login still works. On a server that cannot send email, though, someone's first sign-in with the provider removes their account's password, passkeys, two-factor authentication and connected MCP clients and signs it out everywhere else, because somebody else could have set them up. The same goes for an account that a project's own SSO made. To require SSO, turn the requirement on for a project or for the whole instance:
 
 - **Per project:** a project can require SSO, and optionally require a _specific_ provider (project or global). With **Manage Sign-In with SSO** also on, people whose every project manages sign-in this way get no password, passkey or two-factor authentication in OneUptime. See [Requiring SSO for Your Project](/docs/identity/sso#requiring-sso-for-your-project).
-- **Instance-wide:** the **Require SSO** card at the bottom of **Admin** > **Settings** > **Single Sign-On** has a **Require SSO to Sign In** switch that forces SSO for every user across the instance. It asks you to confirm before it turns on, and saves as soon as you do. Master admins remain exempt so they cannot be locked out.
+- **Instance-wide:** the **Require SSO** card at the bottom of **Admin** > **Settings** > **Single Sign-On** has a **Require SSO to Sign In** switch that forces SSO for every user across the instance. It asks you to confirm before it turns on, and saves as soon as you do. Master admins remain exempt so they cannot be locked out. On a server that cannot send email, someone who was made a master admin after signing up should set a new password after their first sign-in with the provider, which removes the one they had.
 
 While the whole instance requires SSO:
 

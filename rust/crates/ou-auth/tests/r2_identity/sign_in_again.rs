@@ -257,6 +257,7 @@ async fn an_oidc_sign_in_again_keeps_why_it_confirmed_nothing() -> TestResult {
     let es256 = Es256::new(&idp)?;
     let config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
     let app = App::with_fetcher(config, idp.clone())?;
+    app.knows("ada@example.com").await?;
     app.store
         .seed_project(PROJECT, vec![TEAM.to_string()], None);
     app.store.seed_oidc_provider(oidc_provider());
@@ -343,6 +344,7 @@ async fn an_oidc_sign_in_again_keeps_why_it_confirmed_nothing() -> TestResult {
 /// answer names.
 async fn a_saml_sign_in_again_keeps_why_it_confirmed_nothing() -> TestResult {
     let app = App::new()?;
+    app.knows("ada@example.com").await?;
     let idp = Idp::new()?;
     app.store
         .seed_project(PROJECT, vec![TEAM.to_string()], None);

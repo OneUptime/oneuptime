@@ -118,10 +118,10 @@ Les réglages à faire dans Okta, Microsoft Entra ID, Keycloak et Google Workspa
 
 ## Imposer le SSO
 
-Configurer un fournisseur global n'oblige personne à l'utiliser ; la connexion par mot de passe fonctionne toujours. Pour exiger le SSO, activez l'exigence pour un projet ou pour toute l'instance :
+Configurer un fournisseur global n'oblige personne à l'utiliser ; la connexion par mot de passe fonctionne toujours. Toutefois, sur un serveur qui ne peut pas envoyer d'e-mails, la première connexion d'une personne avec le fournisseur supprime le mot de passe, les clés d'accès, l'authentification à deux facteurs et les clients MCP connectés de son compte, et le déconnecte partout ailleurs, car quelqu'un d'autre a pu les configurer. Il en va de même pour un compte créé par le SSO propre à un projet. Pour exiger le SSO, activez l'exigence pour un projet ou pour toute l'instance :
 
 - **Par projet :** un projet peut exiger le SSO, et éventuellement un fournisseur *précis* (de projet ou global). Si **Gérer la connexion avec le SSO** est aussi activé, les personnes dont tous les projets gèrent ainsi la connexion n'obtiennent dans OneUptime ni mot de passe, ni clé d'accès, ni authentification à deux facteurs. Consultez [Exiger le SSO pour votre projet](/docs/identity/sso#exiger-le-sso-pour-votre-projet).
-- **Pour toute l'instance :** la carte **Exiger le SSO** en bas de **Admin** > **Paramètres** > **Authentification unique** comporte un interrupteur **Exiger le SSO pour la connexion** qui impose le SSO à chaque utilisateur de l'instance. Il demande une confirmation avant de s'activer et enregistre dès que vous confirmez. Les administrateurs principaux en restent exemptés pour ne jamais être exclus.
+- **Pour toute l'instance :** la carte **Exiger le SSO** en bas de **Admin** > **Paramètres** > **Authentification unique** comporte un interrupteur **Exiger le SSO pour la connexion** qui impose le SSO à chaque utilisateur de l'instance. Il demande une confirmation avant de s'activer et enregistre dès que vous confirmez. Les administrateurs principaux en restent exemptés pour ne jamais être exclus. Sur un serveur qui ne peut pas envoyer d'e-mails, toute personne devenue administrateur principal après son inscription devrait définir un nouveau mot de passe après sa première connexion avec le fournisseur, qui supprime celui qu'elle avait.
 
 Tant que toute l'instance exige le SSO :
 

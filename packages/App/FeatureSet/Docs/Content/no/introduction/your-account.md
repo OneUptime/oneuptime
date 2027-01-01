@@ -81,7 +81,7 @@ Et nytt passord logger alle enheter ut av kontoen din, og enhver tilbakestilling
 
 Alle sider som angir et passord, krever det samme: registrering, tilbakestillingslenken fra **Glemt passord?**, denne siden og en serveradministrators **Angi passord**. Et passord du anga før denne regelen, fortsetter å virke til du endrer det.
 
-Inntil adressen til en ny konto er bekreftet, kan ingen logge inn med passordet. I nettleseren du registrerte deg i, bekrefter lenken i e-posten fra OneUptime den med en gang. I alle andre nettlesere ber siden om passordet du valgte: Skriv det inn, eller klikk på **Bekreft uten passord**, som fjerner det. Logger du først inn på en annen måte, for eksempel med Google, Microsoft, SSO eller en innloggingslenke, bekrefter det adressen din og fjerner også passordet, fordi noen andre kan ha valgt det. OneUptime sender deg en e-post når det skjer, og med **Glemt passord?** angir du et nytt.
+Inntil adressen til en ny konto er bekreftet, kan ingen logge inn med passordet. I nettleseren du registrerte deg i, bekrefter lenken i e-posten fra OneUptime den med en gang. I alle andre nettlesere ber siden om passordet du valgte: Skriv det inn, eller klikk på **Bekreft uten passord**, som fjerner det. Logger du først inn på en annen måte, for eksempel med Google, Microsoft, SSO eller en innloggingslenke, bekrefter det adressen din og fjerner også passordet, fordi noen andre kan ha valgt det. OneUptime sender deg en e-post når det skjer, og med **Glemt passord?** angir du et nytt. På en server som ikke kan sende e-post, virker passordet med en gang. Der fjernes det første gang du logger inn med Google, Microsoft eller serverens egen SSO, og med det kontoens passnøkler, tofaktorautentisering og tilkoblede MCP-klienter. Kontoen logges også ut alle andre steder, og en side forteller deg det. En innlogging med et prosjekts egen SSO fjerner ingenting.
 
 ### Legg til en passnøkkel
 
@@ -144,12 +144,12 @@ Har du ingen reservekoder ennå, viser OneUptime dem deretter én gang, og du er
 
 På en server som krever enkel pålogging, logger du bare på gjennom organisasjonens identitetsleverandør, for eksempel Okta eller Microsoft Entra ID, og OneUptime setter ikke opp passord, passnøkkel eller tofaktorautentisering for deg. **Brukerprofil** har da ingen del som heter **Sikkerhet**, og **Oversikt** der viser leverandøren din under **Enkel pålogging**. Endre passordet og det andre trinnet hos identitetsleverandøren din. Det du har satt opp før, blir lagret: Det virker først igjen hvis serveren slutter å kreve enkel pålogging, med mindre en serveradministrator fjerner det, og da får du en e-post. Hovedadministratorer beholder sine egne innstillinger under **Sikkerhet**.
 
-Det samme skjer når alle prosjektene du hører til, krever enkel pålogging og har **Styr pålogging med SSO** slått på. Passordet ditt logger deg fortsatt på OneUptime, men alle prosjektene ber om SSO, så OneUptime setter ikke opp nytt passord, ny passnøkkel eller nytt andre trinn for deg:
+Det samme skjer når alle prosjektene du hører til, krever enkel pålogging og har **Styr pålogging med SSO** slått på. Et passord du allerede har, logger deg fortsatt på OneUptime, men alle prosjektene ber om SSO, så OneUptime setter ikke opp nytt passord, ny passnøkkel eller nytt andre trinn for deg:
 
 - **Et prosjekt som ikke gjør det**: Så snart du er medlem av eller invitert til et prosjekt som ikke krever SSO eller ikke har **Styr pålogging med SSO** slått på, kommer delen **Sikkerhet** tilbake. **Oversikt** viser da disse prosjektene under **Enkel pålogging**, som grunnen til at innstillingene er dine. Forlater du det prosjektet, mister du dem igjen.
 - **Prosjekter med ulike leverandører**: Styrer alle prosjektene dine påloggingen, hvert med sin egen identitetsleverandør, viser **Oversikt** hver leverandør.
-- **Hovedadministratorer** beholder alltid sine egne innstillinger under **Sikkerhet**.
-- **Det du har satt opp før**, blir lagret. En serveradministrator kan fjerne det, og det kan også en eier av alle prosjektene du hører til; du får en e-post når det skjer.
+- **Hovedadministratorer** beholder alltid sine egne innstillinger under **Sikkerhet**, med ett unntak: Er du på en server som ikke kan sende e-post, blitt hovedadministrator etter registreringen, fjerner den første påloggingen din med serverens egen SSO det du hadde satt opp. Angi da et nytt passord: Det er veien inn når leverandøren ikke virker.
+- **Det du har satt opp før**, blir lagret, bortsett fra på en server som ikke kan sende e-post: Der fjerner den første påloggingen din med serverens egen SSO, Google eller Microsoft det, fordi noen andre kan ha satt det opp. En serveradministrator kan fjerne det, og det kan også en eier av alle prosjektene du hører til; du får en e-post når det skjer.
 
 ### Bekreft at det er deg
 

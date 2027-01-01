@@ -1139,12 +1139,9 @@ pub(super) async fn complete_project_sso_login(
 
     // Past the gate, an account that exists signs in as itself and an
     // address with none gets one (should_provision_new_user).
-    let (mut user, _under_way) = if let Some(mut u) = existing {
-        let under_way = confirm_proved_address(state, &mut u).await?;
-        (u, Some(under_way))
-    } else {
-        let new = create_sso_or_provider_user(state, email, name, None).await?;
-        (new, None)
+    let mut user = match existing {
+        Some(user) => user,
+        None => create_sso_or_provider_user(state, email, name, None).await?,
     };
 
     if let Some(oid) = object_id {
@@ -1214,6 +1211,19 @@ pub(super) async fn complete_project_sso_login(
         sign_in_again,
     };
     let device = extract_device_info(headers, None);
+    let asked = app_request_of_callback(
+        state,
+        provider_id,
+        headers,
+        meta.cookie_protocol,
+        relay_state,
+        oidc_mobile_flow,
+    );
+    let app = match asked.await {
+        Ok(app) => app,
+        Err(link) => return found(&link),
+    };
+    let gone = confirm_address_for_project(state, &mut user).await?;
     let (session, access_token, mut cookies, lengths) =
         issue_user_session_with_lengths(state, &user, false, headers, meta, device, Some(sign_in))
             .await?;
@@ -1235,16 +1245,10 @@ pub(super) async fn complete_project_sso_login(
         None,
     )?;
 
-    if let Some(resp) = maybe_complete_mobile_sso(
-        state,
-        provider_id,
-        headers,
-        meta.cookie_protocol,
-        relay_state,
-        oidc_mobile_flow,
-        MobileSsoSignIn {
-            access_token: access_token.clone(),
-            refresh_token: session.refresh_token.clone(),
+    if let Some(asked) = app {
+        let sign_in = MobileSsoSignIn {
+            access_token,
+            refresh_token: session.refresh_token,
             refresh_token_expires_at: session
                 .refresh_token_expires_at
                 .to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -1253,13 +1257,10 @@ pub(super) async fn complete_project_sso_login(
             name: user.name.clone(),
             is_master_admin: user.is_master_admin,
             global_sso_token: None,
-            sso_token: Some(sso_token.clone()),
+            sso_token: Some(sso_token),
             project_id: Some(project_id.to_string()),
-        },
-    )
-    .await?
-    {
-        return Ok(resp);
+        };
+        return respond_to_mobile_sso_success(state, &asked, gone, &user, &sign_in).await;
     }
 
     // A browser's sign-in, which the provider's own sign-out may end, or which signing out of
@@ -1273,7 +1274,7 @@ pub(super) async fn complete_project_sso_login(
     ));
     // The project's dashboard, at the server's address.
     let dashboard = format!("{}/dashboard/{project_id}", state.config.server_address());
-    redirect_with_cookies(&dashboard, &cookies)
+    arrive(state, gone, &user, &dashboard, &cookies).await
 }
 
 pub(super) struct GlobalSsoCompletion<'a> {
@@ -1328,8 +1329,8 @@ pub(super) async fn complete_global_sso_login(
         let sign_in = AttemptedSignIn::through(method, Some(provider_name), None);
         state.record_failed_sign_in(user_id, reason, sign_in, &meta.origin);
     };
-    let (user, _under_way) = match state.store.find_user_by_email(email).await? {
-        Some(mut u) => {
+    let mut user = match state.store.find_user_by_email(email).await? {
+        Some(u) => {
             if u.is_blocked {
                 refused(&u.id, SignInFailureReason::AccountBlocked);
                 return Ok(sso_message_response(
@@ -1339,9 +1340,7 @@ pub(super) async fn complete_global_sso_login(
                     is_mobile,
                 ));
             }
-            // The server's own provider vouches for the address, as it does for a new account's.
-            let under_way = confirm_proved_address(state, &mut u).await?;
-            (u, Some(under_way))
+            u
         }
         None => {
             if let Some(refusal) =
@@ -1357,8 +1356,7 @@ pub(super) async fn complete_global_sso_login(
                 )
                 .await);
             }
-            let new = create_sso_or_provider_user(state, email, name, None).await?;
-            (new, None)
+            create_sso_or_provider_user(state, email, name, None).await?
         }
     };
 
@@ -1428,6 +1426,20 @@ pub(super) async fn complete_global_sso_login(
         sign_in_again,
     };
     let device = extract_device_info(headers, None);
+    let asked = app_request_of_callback(
+        state,
+        provider_id,
+        headers,
+        meta.cookie_protocol,
+        relay_state,
+        oidc_mobile_flow,
+    );
+    let app = match asked.await {
+        Ok(app) => app,
+        Err(link) => return found(&link),
+    };
+    // The server's own provider vouches for the address, as it does for a new account's.
+    let gone = confirm_proved_address(state, &mut user).await?;
     // A sign-in through the server's provider is an SSO sign-in (Node's `isGlobalLogin: false`):
     // the SSO session lengths apply to it, and ending the sessions without SSO leaves it.
     let (session, access_token, mut cookies, lengths) =
@@ -1451,16 +1463,10 @@ pub(super) async fn complete_global_sso_login(
         None,
     )?;
 
-    if let Some(resp) = maybe_complete_mobile_sso(
-        state,
-        provider_id,
-        headers,
-        meta.cookie_protocol,
-        relay_state,
-        oidc_mobile_flow,
-        MobileSsoSignIn {
-            access_token: access_token.clone(),
-            refresh_token: session.refresh_token.clone(),
+    if let Some(asked) = app {
+        let sign_in = MobileSsoSignIn {
+            access_token,
+            refresh_token: session.refresh_token,
             refresh_token_expires_at: session
                 .refresh_token_expires_at
                 .to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -1468,14 +1474,11 @@ pub(super) async fn complete_global_sso_login(
             email: user.email.clone(),
             name: user.name.clone(),
             is_master_admin: user.is_master_admin,
-            global_sso_token: Some(global_sso_token.clone()),
+            global_sso_token: Some(global_sso_token),
             sso_token: None,
             project_id: None,
-        },
-    )
-    .await?
-    {
-        return Ok(resp);
+        };
+        return respond_to_mobile_sso_success(state, &asked, gone, &user, &sign_in).await;
     }
 
     // A browser's sign-in, which the provider's own sign-out may end, or which signing out of
@@ -1488,36 +1491,48 @@ pub(super) async fn complete_global_sso_login(
     ));
     // A global sign-in spans projects: the dashboard, at the server's address.
     let dashboard = format!("{}/dashboard", state.config.server_address());
-    redirect_with_cookies(&dashboard, &cookies)
+    arrive(state, gone, &user, &dashboard, &cookies).await
 }
 
-pub(super) async fn maybe_complete_mobile_sso(
+/// What the mobile app asked with when it started the sign-in that a provider's callback answers,
+/// if that is one of the app's ([`take_app_request`]).
+async fn app_request_of_callback(
     state: &IdentityAppState,
     provider_id: &str,
     headers: &HeaderMap,
     cookie_protocol: HttpProtocol,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
-    sign_in: MobileSsoSignIn,
-) -> Result<Option<Response>, AuthError> {
-    let cookies = request_cookies(headers);
-    let intent_val = cookies
-        .get(&MobileSsoHandOff::intent_cookie_name(provider_id))
-        .map(String::as_str);
-    let is_mobile = oidc_mobile_flow.is_some()
-        || relay_state.is_some_and(|rs| rs == "mobile" || rs.starts_with("mobile:"))
-        || intent_val.is_some();
-    if !is_mobile {
+) -> Result<Option<MobileSsoHandOffRequest>, String> {
+    if !is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow) {
         return Ok(None);
     }
+    let flow_id = mobile_flow_id(
+        provider_id,
+        headers,
+        cookie_protocol,
+        relay_state,
+        oidc_mobile_flow,
+    );
+    let asked = take_app_request(state, flow_id.as_deref()).await?;
+    Ok(Some(asked))
+}
 
-    let flow_id = MobileSsoHandOff::resolve_flow_id(
+/// The app's sign-in that a callback answers, as far as its browser can say
+/// ([`MobileSsoHandOff::resolve_flow_id`]).
+fn mobile_flow_id(
+    provider_id: &str,
+    headers: &HeaderMap,
+    cookie_protocol: HttpProtocol,
+    relay_state: Option<&str>,
+    oidc_mobile_flow: Option<Option<&str>>,
+) -> Option<String> {
+    let cookies = request_cookies(headers);
+    let intent = cookies.get(&MobileSsoHandOff::intent_cookie_name(provider_id));
+    MobileSsoHandOff::resolve_flow_id(
         oidc_mobile_flow.flatten(),
         relay_state,
-        intent_val,
+        intent.map(String::as_str),
         cookie_protocol,
-    );
-    respond_to_mobile_sso_success(state, flow_id.as_deref(), sign_in)
-        .await
-        .map(Some)
+    )
 }

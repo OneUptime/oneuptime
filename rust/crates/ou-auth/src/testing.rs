@@ -583,6 +583,19 @@ impl IdentityStore for TwinStore {
         self.ready().await?.update_user(read, changed).await
     }
 
+    async fn update_unproved_user(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+    ) -> Result<(), AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        let store = self.ready().await?;
+        store.update_unproved_user(read, changed).await
+    }
+
     async fn set_password_and_end_sessions(
         &self,
         read: &UserRecord,
@@ -604,6 +617,32 @@ impl IdentityStore for TwinStore {
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
         self.ready().await?.has_been_signed_in_to(user_id).await
+    }
+
+    async fn is_address_unproved(&self, user_id: &str) -> Result<bool, AuthError> {
+        self.ready().await?.is_address_unproved(user_id).await
+    }
+
+    async fn note_address_proved(&self, user_id: &str) -> Result<(), AuthError> {
+        self.ready().await?.note_address_proved(user_id).await
+    }
+
+    async fn give_to_owner_of_address(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        own_app: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        let store = self.ready().await?;
+        store.give_to_owner_of_address(read, changed, own_app).await
+    }
+
+    async fn end_sign_ins_without_sso(&self, user_id: &str) -> Result<(), AuthError> {
+        self.ready().await?.end_sign_ins_without_sso(user_id).await
     }
 
     async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {

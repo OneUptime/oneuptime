@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
     AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
-    ExtendedAccountMailKind, PRODUCT_NAME,
+    ExtendedAccountMailKind, NewPassword, PRODUCT_NAME,
 };
 use ou_auth::account_mail::{PageAddressChangedMail, StatusPageEmailDelivery};
 use ou_auth::request_origin::RequestOriginEmailVars;
@@ -41,6 +41,44 @@ const DEFAULT_PROJECT_SSO_CONFIRMATION_HOURS: &str = "24";
 /// What the email that confirms a new account's address tells whoever did not sign up. The
 /// address's owner gets it too when somebody else signed up with it.
 const NOT_SIGNED_UP_NOTE: &str = "<strong>Didn't sign up?</strong> Ignore this email, and do not click the button. Until this address is confirmed, nobody can sign in to the account.";
+
+/// What the owner of an account on the server at `home` reads once whatever there was to sign in to
+/// it with was removed ([`AccountMailKind::SignInSettingsRemoved`]).
+fn sign_in_settings_removed(home: &str, new_password: NewPassword) -> SafeHtml {
+    let (just, how, removed) = if new_password == NewPassword::JustSet {
+        (
+            "set a password for",
+            " through a link we emailed you",
+            "passkeys, security keys, authenticator apps, backup codes and connected MCP clients it had, and signed out every device that was signed in to it",
+        )
+    } else {
+        (
+            "signed in to",
+            "",
+            "password, passkeys, two-factor authentication and connected MCP clients it had, and signed it out everywhere else",
+        )
+    };
+    let message = SafeHtml::new()
+        .text(&format!(
+            "You just {just} your {PRODUCT_NAME} account{how}, which confirmed that this email address is yours. We have no record that anybody confirmed it before, so somebody else could have set up the account's sign-in settings. We removed any {removed}."
+        ))
+        .lit("<br/><br/>Phone numbers, webhooks and other notification methods are still there. In each of your projects, look through them in User Settings &gt; Notification Methods, and remove any that you did not add.<br/><br/>");
+    let go_on = "You can go on signing in the way you just did.";
+    let advice = match new_password {
+        NewPassword::JustSet => {
+            return message.lit("You can sign in with the password you just set.");
+        }
+        NewPassword::NotTheirs => return message.lit(go_on),
+        NewPassword::IfWanted => " If you want to sign in with a password too, set a new one:",
+        NewPassword::Now => " You are a master admin of this server and need a password to get in when single sign-on does not work, so set a new one now:",
+    };
+    let settings = format!("{home}/accounts/forgot-password");
+    message
+        .lit(go_on)
+        .lit(advice)
+        .lit("<br/><br/>")
+        .link(&settings, "Set a new password")
+}
 
 /// Sends account emails from `ou-auth` and `ou-domain-core` through
 /// [`MailService`], rendering Node's Handlebars templates with Node's template
@@ -152,6 +190,14 @@ impl NotificationAccountMailer {
                     ))
                     .lit("<br/><br/>You can go on signing in the way you just did. If you want to sign in with a password too, set a new one:<br/><br/>")
                     .link(&new_password, "Set a new password");
+                let mut envelope = EmailEnvelope::simple_message(&mail.subject, &message);
+                envelope
+                    .vars
+                    .insert("homeUrl".to_string(), Value::String(home));
+                return envelope;
+            }
+            AccountMailKind::SignInSettingsRemoved { new_password } => {
+                let message = sign_in_settings_removed(&home, new_password);
                 let mut envelope = EmailEnvelope::simple_message(&mail.subject, &message);
                 envelope
                     .vars

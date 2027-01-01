@@ -81,7 +81,7 @@ A new password signs every device out of your account, and any password reset li
 
 Every page that sets a password asks the same: signing up, the reset link from **Forgot password?**, this page, and a server admin's **Set Password**. A password you set before this rule keeps working until you change it.
 
-Until the address of a new account is confirmed, nobody can sign in with its password. In the browser you signed up in, the link OneUptime emails you confirms it at once. In any other browser, the page asks for the password you chose: enter it, or click **Verify Without Password**, which removes it. If you sign in another way first, such as with Google, Microsoft, SSO or a sign-in link, that confirms your address and removes the password too, because somebody else could have chosen it. OneUptime emails you when it does, and **Forgot password?** sets a new one.
+Until the address of a new account is confirmed, nobody can sign in with its password. In the browser you signed up in, the link OneUptime emails you confirms it at once. In any other browser, the page asks for the password you chose: enter it, or click **Verify Without Password**, which removes it. If you sign in another way first, such as with Google, Microsoft, SSO or a sign-in link, that confirms your address and removes the password too, because somebody else could have chosen it. OneUptime emails you when it does, and **Forgot password?** sets a new one. On a server that cannot send email, the password works at once. There, your first sign-in with Google, Microsoft or the server's own SSO removes it, and with it the account's passkeys, two-factor authentication and connected MCP clients. It also signs the account out everywhere else, and a page tells you. Signing in with a project's own SSO removes nothing.
 
 ### Add a passkey
 
@@ -144,12 +144,12 @@ If you have no backup codes yet, OneUptime then shows them once, and you are sig
 
 On a server that requires single sign-on, you sign in only through your organization's identity provider, such as Okta or Microsoft Entra ID, and OneUptime sets no password, passkey or two-factor authentication for you. **User Profile** then has no **Security** section, and its **Overview** names your provider under **Single Sign-On**. Change your password and your second step with your identity provider. Anything you set up before stays saved: it works again only if the server stops requiring single sign-on, unless a server admin clears it, and you are emailed if they do. Master admins keep their own **Security** settings.
 
-The same happens when every project you belong to requires single sign-on and has **Manage Sign-In with SSO** on. Your password still signs you in to OneUptime, but every project asks for SSO, so OneUptime sets no new password, passkey or second step for you:
+The same happens when every project you belong to requires single sign-on and has **Manage Sign-In with SSO** on. A password you already have still signs you in to OneUptime, but every project asks for SSO, so OneUptime sets no new password, passkey or second step for you:
 
 - **A project that does not**: as soon as you are a member of, or invited to, a project that does not require SSO, or does not have **Manage Sign-In with SSO** on, your **Security** section comes back. **Overview** then names those projects under **Single Sign-On**, as the reason your settings are yours. Leaving that project takes them away again.
 - **Projects with different providers**: if all your projects manage sign-in, each with its own identity provider, **Overview** names every provider.
-- **Master admins** always keep their own **Security** settings.
-- **What you set up before** stays saved. A server admin can clear it, and so can an owner of every project you belong to; you are emailed when they do.
+- **Master admins** always keep their own **Security** settings, with one exception: on a server that cannot send email, if you were made a master admin after signing up, your first sign-in with the server's own SSO removes what you had set up. Set a new password then: it is your way in when the provider is not working.
+- **What you set up before** stays saved, except on a server that cannot send email: there, your first sign-in with the server's own SSO, Google or Microsoft removes it, because somebody else could have set it up. A server admin can clear it, and so can an owner of every project you belong to; you are emailed when they do.
 
 ### Confirm it's you
 

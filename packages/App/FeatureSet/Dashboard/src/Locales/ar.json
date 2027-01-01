@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "سُجّل الخروج بعد محاولات خاطئة كثيرة جدًا لتأكيد الهوية",
   "Signed out by a server admin because single sign-on is required": "سجّل مسؤول الخادم الخروج لأن تسجيل الدخول الموحّد (SSO) مطلوب",
   "Signed out by a server admin who cleared their sign-in settings": "سجّل مسؤول الخادم الخروج بعد مسح إعدادات تسجيل الدخول",
+  "Signed out when the owner of the email address first confirmed it": "سُجّل الخروج عندما أكّد صاحب عنوان البريد الإلكتروني ملكيته له لأول مرة",
   "Signed out when they were made a server admin": "سُجّل الخروج عند تعيينه مسؤولًا للخادم",
   "Signed out {{count}} other sessions.": "عدد الجلسات الأخرى التي تم تسجيل الخروج منها: {{count}}.",
   "Signed out {{count}} other sessions._one": "تم تسجيل الخروج من جلسة أخرى واحدة ({{count}}).",

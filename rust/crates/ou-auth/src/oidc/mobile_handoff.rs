@@ -1,8 +1,8 @@
 //! Mobile SSO hand-off (PKCE `S256` + AES-256-GCM sealed one-time code payload).
 
 use super::{
-    MOBILE_SSO_CALLBACK_URL, MOBILE_SSO_CODE_TTL, MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER,
-    MOBILE_SSO_FLOW_TTL, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE, MOBILE_SSO_INTENT_TTL_SECONDS,
+    MOBILE_SSO_CALLBACK_URL, MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER, MOBILE_SSO_FLOW_TTL,
+    MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE, MOBILE_SSO_INTENT_TTL_SECONDS,
     MOBILE_SSO_SEALING_KEY_LABEL,
 };
 use crate::crypto_tokens::{BuiltCookie, SameSite};
@@ -18,6 +18,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 use uuid::Uuid;
 
 // ============================================================================
@@ -236,7 +237,7 @@ impl MobileSsoHandOff {
     }
 
     /// Seals `sign_in` with AES-256-GCM keyed by `SHA256("oneuptime-mobile-sso-sealing-key:" || code)`,
-    /// stores under `mobile-sso-code-<s256(code)>` (120s TTL), and returns `(code, deep_link)`.
+    /// stores under `mobile-sso-code-<s256(code)>` for `ttl`, and returns `(code, deep_link)`.
     /// The link names its server, `server_origin`, so that the app gives the code to no other
     /// server, which could trade it in here.
     pub async fn create_authorization_code(
@@ -244,6 +245,7 @@ impl MobileSsoHandOff {
         request: &MobileSsoHandOffRequest,
         sign_in: &MobileSsoSignIn,
         server_origin: &str,
+        ttl: Duration,
     ) -> Result<(String, String), AuthError> {
         let validated = Self::validate_request(request)?;
         let code = generate_webauthn_challenge();
@@ -255,9 +257,7 @@ impl MobileSsoHandOff {
             "state": validated.state,
             "sealed": sealed,
         });
-        let ok = store
-            .set_nx(&key, stored.to_string(), MOBILE_SSO_CODE_TTL)
-            .await?;
+        let ok = store.set_nx(&key, stored.to_string(), ttl).await?;
         if !ok {
             return Err(AuthError::BadData(
                 MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string(),

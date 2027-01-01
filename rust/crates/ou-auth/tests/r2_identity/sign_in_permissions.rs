@@ -5,7 +5,8 @@
 //! be built fails, as Node's does, and makes no session.
 
 use crate::common::{
-    query_value, saml_provider, user, App, Idp, TestResult, HOST, PROJECT, PROVIDER, TEAM,
+    query_value, saml_provider, sends_email, user, App, Idp, TestResult, HOST, PROJECT, PROVIDER,
+    TEAM,
 };
 use axum::http::{header, StatusCode};
 use base64::engine::general_purpose::STANDARD;
@@ -23,7 +24,7 @@ use uuid::Uuid;
 const UNEXPLAINED: &str =
     "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
 /// A second project, which the server's provider is attached to.
-const ATTACHED: &str = "8b4c0d2e-1f3a-4b5c-9d6e-7f8091a2b3c4";
+pub const ATTACHED: &str = "8b4c0d2e-1f3a-4b5c-9d6e-7f8091a2b3c4";
 const ATTACHED_TEAM: &str = "9c5d1e3f-2a4b-4c6d-8e7f-8091a2b3c4d5";
 
 fn password() -> String {
@@ -337,6 +338,7 @@ async fn a_server_wide_sign_in_is_kept_as_a_single_sign_on() -> TestResult {
 /// its person is signed in at once, and in the projects the provider is attached to.
 async fn a_server_wide_sign_in_proves_the_address() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let idp = Idp::new()?;
     let (sp, acs) = attached_global_provider(&app, &idp);
     let mut unproved = user("ada@example.com", &password())?;

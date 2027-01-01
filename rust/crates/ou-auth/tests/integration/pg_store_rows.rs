@@ -164,6 +164,7 @@ async fn a_secret_nobody_can_decrypt_is_not_a_server_without_email() -> TestResu
     };
     let store = store(&pool);
     assert!(!store.can_send_email_publicly().await?);
+    assert!(!store.is_email_set_up().await?);
     let set_up = |provider: &'static str, key: String| {
         sqlx::query(
             r#"INSERT INTO "GlobalConfig" ("_id", "emailServerType", "sendgridApiKey",
@@ -194,6 +195,7 @@ async fn a_secret_nobody_can_decrypt_is_not_a_server_without_email() -> TestResu
         matches!(answer, Err(AuthError::ServiceUnavailable(_))),
         "{answer:?}"
     );
+    assert!(store.is_email_set_up().await?);
     // No email can be sent, which a page that would send one still says.
     assert!(store.is_email_known_not_set_up().await?);
 

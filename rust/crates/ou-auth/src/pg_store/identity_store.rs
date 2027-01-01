@@ -62,6 +62,12 @@ impl PgIdentityStore {
             }
         }
         write_account(&mut write, read, changed).await?;
+        // The link proved the address too. Where nobody had, whoever chose the last password may
+        // have added more to sign in with. Two-factor authentication stays: a mailbox alone does
+        // not get past it.
+        if note_proved(&mut *write, user, false).await? {
+            remove_other_ways_in(&mut write, user, None).await?;
+        }
         let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], PASSWORD_RESET).await?;
         if let Some(job) = told {
             job.queue_on(&mut write).await.map_err(failed)?;
@@ -292,6 +298,24 @@ impl IdentityStore for PgIdentityStore {
         write.commit().await.map_err(failed)
     }
 
+    async fn update_unproved_user(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+    ) -> Result<(), AuthError> {
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        write_account(&mut write, read, changed).await?;
+        sqlx::query(
+            r#"UPDATE "User" SET "isEmailUnproved" = true
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id_of(&read.id))
+        .execute(&mut *write)
+        .await
+        .map_err(failed)?;
+        write.commit().await.map_err(failed)
+    }
+
     async fn set_password_and_end_sessions(
         &self,
         read: &UserRecord,
@@ -323,6 +347,69 @@ impl IdentityStore for PgIdentityStore {
         .fetch_one(&self.pool)
         .await
         .map_err(failed)
+    }
+
+    async fn is_address_unproved(&self, user_id: &str) -> Result<bool, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "User"
+                   WHERE "_id" = $1 AND "isEmailUnproved" AND "deletedAt" IS NULL)"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    async fn note_address_proved(&self, user_id: &str) -> Result<(), AuthError> {
+        match id_of(user_id) {
+            Some(user) => note_proved(&self.pool, user, true).await.map(drop),
+            None => Ok(()),
+        }
+    }
+
+    async fn give_to_owner_of_address(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        own_app: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let Some(user) = id_of(&read.id) else {
+            return Ok(false);
+        };
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if !note_proved(&mut *write, user, true).await? {
+            return Ok(false);
+        }
+        write_account(&mut write, read, changed).await?;
+        remove_other_ways_in(&mut write, user, own_app.and_then(id_of)).await?;
+        let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], ADDRESS_PROVED).await?;
+        write.commit().await.map_err(failed)?;
+        self.end_sessions_everywhere(ended, None).await;
+        Ok(true)
+    }
+
+    async fn end_sign_ins_without_sso(&self, user_id: &str) -> Result<(), AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(());
+        };
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        sqlx::query(
+            r#"DELETE FROM "McpOAuthGrant"
+               WHERE "userId" = $1 AND ("ssoProviderType" IS NULL OR "ssoExpiresAt" IS NULL)"#,
+        )
+        .bind(user)
+        .execute(&mut *write)
+        .await
+        .map_err(failed)?;
+        let without_sso = r#""userId" = $1
+             AND ("additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false'"#;
+        let ended = end_sessions(&mut *write, without_sso, &[user], ADDRESS_PROVED).await?;
+        write.commit().await.map_err(failed)?;
+        self.end_sessions_everywhere(ended, None).await;
+        Ok(())
     }
 
     async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {
@@ -507,6 +594,7 @@ impl IdentityStore for PgIdentityStore {
                    "newUnverifiedTemporaryEmail" = NULL,
                    "newUnverifiedTemporaryEmailExpires" = NULL,
                    "isEmailVerified" = true,
+                   "isEmailUnproved" = NULL,
                    "updatedAt" = now()
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                  AND lower(trim("newUnverifiedTemporaryEmail")) = $2"#,

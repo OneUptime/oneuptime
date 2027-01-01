@@ -81,7 +81,7 @@ En ny adgangskode logger alle enheder ud af din konto, og ethvert nulstillingsli
 
 Alle sider, der angiver en adgangskode, kræver det samme: tilmelding, nulstillingslinket fra **Glemt adgangskode?**, denne side og en serveradministrators **Angiv adgangskode**. En adgangskode, du har angivet før denne regel, virker fortsat, indtil du ændrer den.
 
-Indtil en ny kontos adresse er bekræftet, kan ingen logge ind med dens adgangskode. I den browser, du tilmeldte dig i, bekræfter linket i e-mailen fra OneUptime den med det samme. I alle andre browsere beder siden om den adgangskode, du valgte: indtast den, eller klik på **Bekræft uden adgangskode**, som fjerner den. Logger du først ind på en anden måde, f.eks. med Google, Microsoft, SSO eller et login-link, bekræfter det din adresse og fjerner også adgangskoden, fordi en anden kan have valgt den. OneUptime sender dig en e-mail, når det sker, og med **Glemt adgangskode?** angiver du en ny.
+Indtil en ny kontos adresse er bekræftet, kan ingen logge ind med dens adgangskode. I den browser, du tilmeldte dig i, bekræfter linket i e-mailen fra OneUptime den med det samme. I alle andre browsere beder siden om den adgangskode, du valgte: indtast den, eller klik på **Bekræft uden adgangskode**, som fjerner den. Logger du først ind på en anden måde, f.eks. med Google, Microsoft, SSO eller et login-link, bekræfter det din adresse og fjerner også adgangskoden, fordi en anden kan have valgt den. OneUptime sender dig en e-mail, når det sker, og med **Glemt adgangskode?** angiver du en ny. På en server, der ikke kan sende e-mail, virker adgangskoden med det samme. Dér fjernes den, første gang du logger ind med Google, Microsoft eller serverens egen SSO, og med den kontoens adgangsnøgler, tofaktorgodkendelse og forbundne MCP-klienter. Kontoen logges også ud alle andre steder, og en side fortæller dig det. Et login med et projekts egen SSO fjerner intet.
 
 ### Tilføj en adgangsnøgle
 
@@ -144,12 +144,12 @@ Har du endnu ingen backupkoder, viser OneUptime dem derefter én gang, og du er 
 
 På en server, der kræver single sign-on, logger du kun ind gennem din organisations identitetsudbyder, fx Okta eller Microsoft Entra ID, og OneUptime opsætter ingen adgangskode, adgangsnøgle eller tofaktorgodkendelse for dig. **Brugerprofil** har så ingen sektion **Sikkerhed**, og dens **Oversigt** nævner din udbyder under **Single sign-on**. Skift din adgangskode og dit andet trin hos din identitetsudbyder. Det, du har opsat før, forbliver gemt: Det virker først igen, hvis serveren holder op med at kræve single sign-on, medmindre en serveradministrator rydder det, og så får du en e-mail. Hovedadministratorer beholder deres egne indstillinger under **Sikkerhed**.
 
-Det samme sker, når alle de projekter, du hører til, kræver single sign-on og har **Styr login med SSO** slået til. Din adgangskode logger dig stadig ind i OneUptime, men alle projekter beder om SSO, så OneUptime opsætter ingen ny adgangskode, adgangsnøgle eller andet trin for dig:
+Det samme sker, når alle de projekter, du hører til, kræver single sign-on og har **Styr login med SSO** slået til. En adgangskode, du allerede har, logger dig stadig ind i OneUptime, men alle projekter beder om SSO, så OneUptime opsætter ingen ny adgangskode, adgangsnøgle eller andet trin for dig:
 
 - **Et projekt, der ikke gør det**: Så snart du er medlem af eller inviteret til et projekt, der ikke kræver SSO eller ikke har **Styr login med SSO** slået til, kommer din sektion **Sikkerhed** tilbage. **Oversigt** nævner så de projekter under **Single sign-on** som grunden til, at dine indstillinger er dine egne. Forlader du det projekt, mister du dem igen.
 - **Projekter med forskellige udbydere**: Styrer alle dine projekter login, hver med sin egen identitetsudbyder, nævner **Oversigt** hver udbyder.
-- **Hovedadministratorer** beholder altid deres egne indstillinger under **Sikkerhed**.
-- **Det, du har opsat før**, forbliver gemt. En serveradministrator kan rydde det, og det kan en ejer af alle de projekter, du hører til, også; du får en e-mail, når det sker.
+- **Hovedadministratorer** beholder altid deres egne indstillinger under **Sikkerhed**, med én undtagelse: Er du på en server, der ikke kan sende e-mail, blevet hovedadministrator efter din tilmelding, fjerner dit første login med serverens egen SSO det, du havde opsat. Angiv så en ny adgangskode: Den er din vej ind, når udbyderen ikke virker.
+- **Det, du har opsat før**, forbliver gemt, undtagen på en server, der ikke kan sende e-mail: Dér fjerner dit første login med serverens egen SSO, Google eller Microsoft det, fordi en anden kan have opsat det. En serveradministrator kan rydde det, og det kan en ejer af alle de projekter, du hører til, også; du får en e-mail, når det sker.
 
 ### Bekræft, at det er dig
 

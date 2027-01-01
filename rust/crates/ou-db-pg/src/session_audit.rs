@@ -236,6 +236,10 @@ pub fn user_session_end(revoked_reason: Option<&str>) -> (SessionAuditAction, &'
             SessionRevoked,
             "Signed out when they were made a server admin",
         ),
+        "Address proved" => (
+            SessionRevoked,
+            "Signed out when the owner of the email address first confirmed it",
+        ),
         _ => (SessionRevoked, "Session ended"),
     }
 }
@@ -406,6 +410,11 @@ mod tests {
                 Some("Made a master admin"),
                 SessionRevoked,
                 "Signed out when they were made a server admin",
+            ),
+            (
+                Some("Address proved"),
+                SessionRevoked,
+                "Signed out when the owner of the email address first confirmed it",
             ),
         ] {
             assert_eq!(user_session_end(reason), (action, desc), "{reason:?}");

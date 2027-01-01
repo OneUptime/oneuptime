@@ -118,10 +118,10 @@ O que configurar no Okta, no Microsoft Entra ID, no Keycloak e no Google Workspa
 
 ## Impor o SSO
 
-Configurar um provedor global não obriga ninguém a usá-lo; o login com senha continua funcionando. Para exigir SSO, ligue a exigência em um projeto ou na instância inteira:
+Configurar um provedor global não obriga ninguém a usá-lo; o login com senha continua funcionando. Em um servidor que não pode enviar e-mails, porém, o primeiro login de uma pessoa com o provedor remove a senha, as chaves de acesso, a autenticação de dois fatores e os clientes MCP conectados da conta dela e a desconecta em todos os outros lugares, porque outra pessoa pode tê-los configurado. O mesmo vale para uma conta criada pelo SSO próprio de um projeto. Para exigir SSO, ligue a exigência em um projeto ou na instância inteira:
 
 - **Por projeto:** um projeto pode exigir SSO e, opcionalmente, um provedor *específico* (de projeto ou global). Com **Gerenciar o login com SSO** também ligado, as pessoas cujos projetos gerenciam todos o login assim não recebem no OneUptime senha, chave de acesso nem autenticação de dois fatores. Veja [Exigir SSO no seu projeto](/docs/identity/sso#exigir-sso-no-seu-projeto).
-- **Na instância inteira:** o cartão **Exigir SSO** no fim de **Admin** > **Configurações** > **Login único** tem um interruptor **Exigir SSO para entrar** que impõe o SSO a todos os usuários da instância. Ele pede confirmação antes de ligar e salva assim que você confirma. Os administradores mestres continuam isentos para nunca ficarem sem acesso.
+- **Na instância inteira:** o cartão **Exigir SSO** no fim de **Admin** > **Configurações** > **Login único** tem um interruptor **Exigir SSO para entrar** que impõe o SSO a todos os usuários da instância. Ele pede confirmação antes de ligar e salva assim que você confirma. Os administradores mestres continuam isentos para nunca ficarem sem acesso. Em um servidor que não pode enviar e-mails, quem se tornou administrador mestre depois de se cadastrar deve definir uma nova senha após o primeiro login com o provedor, que remove a que tinha.
 
 Enquanto a instância inteira exige SSO:
 

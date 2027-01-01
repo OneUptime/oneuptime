@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "Disconnesso dopo troppi tentativi errati di confermare la propria identità",
   "Signed out by a server admin because single sign-on is required": "Disconnesso da un amministratore del server perché è richiesto il single sign-on (SSO)",
   "Signed out by a server admin who cleared their sign-in settings": "Disconnesso da un amministratore del server che ha cancellato le sue impostazioni di accesso",
+  "Signed out when the owner of the email address first confirmed it": "Disconnesso quando il proprietario dell'indirizzo email lo ha confermato per la prima volta",
   "Signed out when they were made a server admin": "Disconnesso quando è diventato amministratore del server",
   "Signed out {{count}} other sessions.": "{{count}} altre sessioni disconnesse.",
   "Signed out {{count}} other sessions._one": "{{count}} altra sessione disconnessa.",

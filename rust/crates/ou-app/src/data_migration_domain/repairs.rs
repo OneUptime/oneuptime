@@ -11,6 +11,7 @@ mod private_metrics;
 mod record_actors;
 mod rum_recordings;
 mod scrub_rule_keys;
+mod unproved_addresses;
 
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::data_check_health::refresh_every_check;
@@ -114,6 +115,7 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
                 tracing::info!(checks, "Data checks stand as their alerts do.");
             }))
         }
+        "Repair:AddressesNobodyProvedAreKnown" => Some(unproved_addresses::note(deps).await),
         "Repair:TablesNobodyReadsAreNotJudged" => Some(
             stop_judging_tables_nobody_reads(&deps.pool)
                 .await

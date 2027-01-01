@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "Sessão encerrada após tentativas incorretas demais de confirmar a identidade",
   "Signed out by a server admin because single sign-on is required": "Sessão encerrada por um administrador do servidor porque o login único (SSO) é obrigatório",
   "Signed out by a server admin who cleared their sign-in settings": "Sessão encerrada por um administrador do servidor que apagou as configurações de login",
+  "Signed out when the owner of the email address first confirmed it": "Sessão encerrada quando o dono do endereço de e-mail o confirmou pela primeira vez",
   "Signed out when they were made a server admin": "Sessão encerrada ao se tornar administrador do servidor",
   "Signed out {{count}} other sessions.": "{{count}} outras sessões encerradas.",
   "Signed out {{count}} other sessions._one": "{{count}} outra sessão encerrada.",

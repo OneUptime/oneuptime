@@ -398,8 +398,9 @@ async fn mobile_passkey_pkce_handoff_and_failing_store() -> Result<(), Box<dyn s
     );
 
     let user_id = Uuid::new_v4().to_string();
+    let signed_in = (user_id.as_str(), "the-passkey");
     let (code, deep_link) =
-        MobilePasskeyLogin::create_authorization_code(&store, &user_id, &consumed, &rp).await?;
+        MobilePasskeyLogin::create_authorization_code(&store, signed_in, &consumed, &rp).await?;
     assert!(deep_link.starts_with("oneuptime://passkey?"));
     assert!(deep_link.contains(&code));
 
@@ -417,7 +418,7 @@ async fn mobile_passkey_pkce_handoff_and_failing_store() -> Result<(), Box<dyn s
     .is_err());
 
     // Legitimate app still succeeds with the right verifier
-    let redeemed_user_id = MobilePasskeyLogin::exchange_authorization_code(
+    let (redeemed_user_id, passkey_id) = MobilePasskeyLogin::exchange_authorization_code(
         &store,
         &MobilePasskeyExchangeRequest {
             code: code.clone(),
@@ -427,7 +428,7 @@ async fn mobile_passkey_pkce_handoff_and_failing_store() -> Result<(), Box<dyn s
         &rp,
     )
     .await?;
-    assert_eq!(redeemed_user_id, user_id);
+    assert_eq!((redeemed_user_id.as_str(), passkey_id.as_str()), signed_in);
 
     // Second redemption fails (one-time use)
     assert!(MobilePasskeyLogin::exchange_authorization_code(
@@ -1022,7 +1023,7 @@ async fn passkeys_rs256_cose_cache_store_expiry_and_error_branches(
     );
     assert!(MobilePasskeyLogin::create_authorization_code(
         &mem,
-        &Uuid::new_v4().to_string(),
+        (&Uuid::new_v4().to_string(), "the-passkey"),
         &valid_ctx,
         &http_rp
     )
@@ -1030,7 +1031,7 @@ async fn passkeys_rs256_cose_cache_store_expiry_and_error_branches(
     .is_err());
     assert!(MobilePasskeyLogin::create_authorization_code(
         &mem,
-        &Uuid::new_v4().to_string(),
+        (&Uuid::new_v4().to_string(), "the-passkey"),
         &valid_ctx,
         &other_rp
     )
@@ -1058,6 +1059,7 @@ async fn passkeys_rs256_cose_cache_store_expiry_and_error_branches(
             "state": valid_ctx.state,
             "serverOrigin": rp.origin,
             "userId": "not-a-uuid",
+            "passkeyId": "the-passkey",
         })
         .to_string(),
         Duration::from_secs(60),

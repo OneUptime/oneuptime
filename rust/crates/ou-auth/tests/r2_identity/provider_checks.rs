@@ -273,6 +273,7 @@ async fn an_id_in_capital_letters_names_the_same_provider() -> TestResult {
     let idp = Arc::new(Provider::default());
     let es256 = Es256::new(&idp)?;
     let app = app_with(idp.clone())?;
+    app.knows("ada@example.com").await?;
     let mut starts = seed_oidc_of_every_kind(&app, |_| {});
     let saml = Idp::new()?;
     for place in app.seed_saml_of_every_kind(&saml) {
@@ -471,6 +472,7 @@ async fn a_session_keeps_what_its_provider_gave_only_to_sign_out_there() -> Test
     let idp = Idp::new()?;
     let places = app.seed_saml_of_every_kind(&idp);
     let email = "ada@example.com";
+    app.knows(email).await?;
     let mut known = HashSet::new();
     // A project's provider, which joins her to the project, and the server's own sign people in to
     // the Dashboard.
