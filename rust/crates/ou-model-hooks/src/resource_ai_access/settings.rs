@@ -19,7 +19,9 @@ use crate::cloud_cost_report::holds_any_of;
 use crate::deps::DashboardUrl;
 use crate::feed::{user_markdown, FeedItem, FeedTable, GRAY_500, YELLOW_500};
 use crate::owner_feeds::OWNED_RESOURCES;
+use async_trait::async_trait;
 use chrono::Utc;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{
     find_table, relation_id, CreateBy, DbError, HookContext, InteractionProps, PgRow, PgService,
     UpdateBy,
@@ -27,7 +29,9 @@ use ou_db_pg::{
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Whether OneUptime AI may look around with read-only commands.
@@ -502,11 +506,51 @@ pub async fn check_update(
         if let Some(refusal) = refusal {
             return Err(DbError::NotAuthorized(refusal));
         }
+        update_by.writes.push(Arc::new(LetsNoMore {
+            place,
+            props: update_by.props.clone(),
+        }));
     }
     if place == Place::KubernetesCluster {
         binding::check_update(ctx.service, &update_by.data, &rows).await?;
     }
     Ok(Some(AccessWrite { before }))
+}
+
+/// Holds the write of somebody who may not let AI do more to the settings that are there when it
+/// is written: what an admin has turned down since the write was checked is not taken back.
+#[derive(Debug)]
+struct LetsNoMore {
+    place: Place,
+    props: InteractionProps,
+}
+
+#[async_trait]
+impl WritesWithRecord for LetsNoMore {
+    fn columns(&self) -> &'static [&'static str] {
+        match self.place {
+            Place::Resource(_) => &["projectId", FIXES_MODE, "aiCommandAllowlist"],
+            Place::KubernetesCluster => &[
+                "projectId",
+                FIXES_MODE,
+                "aiKubectlCommandAllowlist",
+                RUNNER_KEYS[0],
+            ],
+        }
+    }
+
+    async fn write(
+        &self,
+        _connection: &mut PgConnection,
+        before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        let found = Settings::of_row(self.place, before);
+        match loosening_refusal(self.place, after, &self.props, std::iter::once(&found)) {
+            Some(refusal) => Err(DbError::NotAuthorized(refusal)),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Whether an agent's `posture` says its settings were told to it, or nothing when it reports

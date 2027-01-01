@@ -23,6 +23,7 @@ use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::future::Future;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -924,6 +925,127 @@ async fn a_kubernetes_cluster_is_held_to_the_same_rules_in_its_own_words() -> Te
         ]
     );
     Ok(())
+}
+
+/// An admin lets AI do less while the save of somebody who may not let it do more is on its way,
+/// checked against what the admin is changing: what the admin wrote stands. A save that lets it do
+/// no more than that goes through.
+#[tokio::test]
+async fn a_save_on_its_way_takes_back_nothing_of_what_an_admin_has_just_turned_down() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service(&pool)?;
+    let runner = insert_runner(&pool, "kubernetes-agent/prod", None).await?;
+    let host = insert_resource(&pool, AiResourceType::Host, "web").await?;
+    let cluster = insert_cluster(&pool, "prod", Some(runner)).await?;
+    let restart = AiResourceType::Host.allowlist_example();
+    let rollout = "kubectl rollout restart deployment/web -n web";
+    for (place, id, list, command) in [
+        (
+            Place::Resource(AiResourceType::Host),
+            host,
+            "aiCommandAllowlist",
+            restart,
+        ),
+        (
+            Place::KubernetesCluster,
+            cluster,
+            "aiKubectlCommandAllowlist",
+            rollout,
+        ),
+    ] {
+        let name = place.table();
+        for (saved, turned_down, is_refused) in [
+            // A form posts what it shows: the setting as it was, with what was changed.
+            (
+                json!({ "name": "renamed", "aiRemediationMode": "BypassApproval" }),
+                ("Disabled", json!([command])),
+                true,
+            ),
+            // Less than it was, and more than the admin made it.
+            (
+                json!({ "aiRemediationMode": "Automatic" }),
+                ("RequireApproval", json!([command])),
+                true,
+            ),
+            (
+                json!({ list: [command] }),
+                ("BypassApproval", json!([])),
+                true,
+            ),
+            (
+                json!({ "aiRemediationMode": "Disabled", list: [] }),
+                ("RequireApproval", json!([command])),
+                false,
+            ),
+        ] {
+            let case = format!("{name}: {saved} after {turned_down:?}");
+            let set = |mode: &'static str, commands: Value| {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE \"{name}\" SET \"aiRemediationMode\" = $2, \"{list}\" = $3, name = 'web' WHERE _id = $1"
+                )))
+                .bind(id)
+                .bind(mode)
+                .bind(commands)
+            };
+            set("BypassApproval", json!([command]))
+                .execute(&pool)
+                .await?;
+            let admin = set(turned_down.0, turned_down.1.clone());
+            let update = UpdateBy::by_id(id, row(saved), member());
+            let saved =
+                written_after(&pool, admin, service.update_by(table(name)?, update)).await?;
+            let read = format!(
+                "SELECT \"aiRemediationMode\", \"{list}\", name FROM \"{name}\" WHERE _id = $1"
+            );
+            let stands: (String, Value, String) = sqlx::query_as(sqlx::AssertSqlSafe(read))
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+            let (mode, commands) = if is_refused {
+                assert!(
+                    matches!(&saved, Err(DbError::NotAuthorized(why)) if *why == admin_refusal(place)),
+                    "{case}: {saved:?}"
+                );
+                turned_down
+            } else {
+                assert_eq!(saved?, 1, "{case}");
+                ("Disabled", json!([]))
+            };
+            assert_eq!(stands, (mode.into(), commands, "web".into()), "{case}");
+        }
+    }
+
+    // Nor is a Runner bound again that an admin has just taken away.
+    let unbind = r#"UPDATE "KubernetesCluster" SET "aiAccessRunnerId" = NULL WHERE _id = $1"#;
+    let saved = row(json!({ "aiAccessRunnerId": runner.to_string() }));
+    let update = UpdateBy::by_id(cluster, saved, member());
+    let saved = written_after(
+        &pool,
+        sqlx::query(unbind).bind(cluster),
+        service.update_by(table("KubernetesCluster")?, update),
+    )
+    .await?;
+    assert!(matches!(saved, Err(DbError::NotAuthorized(_))), "{saved:?}");
+    assert_eq!(bindings(&pool).await?, [None]);
+    Ok(())
+}
+
+/// What `save` comes to when `change` is written, and not yet committed, as it is checked: the row
+/// that both write is the save's once the change is there.
+async fn written_after<T>(
+    pool: &PgPool,
+    change: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    save: impl Future<Output = T>,
+) -> TestResult<T> {
+    let mut first = pool.begin().await?;
+    change.execute(&mut *first).await?;
+    let (saved, committed) = tokio::join!(save, async {
+        ou_testkit::until_a_statement_waits(pool).await?;
+        TestResult::Ok(first.commit().await?)
+    });
+    committed?;
+    Ok(saved)
 }
 
 /// A Runner of the project, reporting `posture` when it reports one.
