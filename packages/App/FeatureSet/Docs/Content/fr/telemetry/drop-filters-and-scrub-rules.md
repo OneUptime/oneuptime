@@ -26,6 +26,7 @@ flowchart TB
 - **Ils n'agissent que sur les nouveaux enregistrements.** Une règle que vous créez ou modifiez s'applique aux enregistrements qui arrivent quelques secondes plus tard. Les enregistrements déjà stockés ne changent pas.
 - **Un enregistrement supprimé a disparu.** Aucune recherche, aucun graphique, aucun moniteur ni aucune règle d'enregistrement ne le voit jamais, et aucune exception n'en est tirée. Sur OneUptime Cloud, il n'est pas facturé non plus.
 - **Chaque liste s'exécute dans l'ordre.** Faites glisser les lignes d'une liste pour changer l'ordre. Seuls les filtres et les règles activés s'exécutent.
+- **Une liste peut contenir 10 000 filtres ou règles activés, 8 Mo en tout.** OneUptime refuse d'en enregistrer ou d'en activer d'autres tant que vous n'en avez pas désactivé ou supprimé.
 
 Les filtres de suppression et les règles de masquage des journaux s'appliquent de la même façon aux journaux venant d'OpenTelemetry, de Syslog, de Fluent Bit et de Fluentd. Ils s'appliquent aussi aux journaux que OneUptime conserve des [traps SNMP](/docs/monitor/network-device-monitor). [Pipelines de journaux](/docs/telemetry/log-pipelines) explique l'étape qui suit.
 

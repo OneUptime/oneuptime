@@ -17,7 +17,7 @@ use crate::pipelines::{
     SpanNameMapping, SpanStatusMapping, TracePipeline, TracePipelineProcessor,
 };
 use crate::project_retention::ProjectRetention;
-use crate::project_rules::{too_large, HeldRules, ReadRules, RuleRows, MAX_KEPT_BYTES};
+use crate::project_rules::{HeldRules, ReadRules, RuleRows, MAX_KEPT_BYTES};
 use crate::telemetry_config::{
     pg_project_set_read, reads_only_its_kind, ConfigLoad, ConfigReadError, ConfiguredProjects,
     FailedLoads, PipelineCache, TelemetryConfigKind, TelemetryConfigVersions, CONFIG_CACHE_TTL,
@@ -25,13 +25,13 @@ use crate::telemetry_config::{
 };
 use crate::ttl_cache::{CacheClock, TtlCache};
 use async_trait::async_trait;
-use futures::FutureExt;
+use futures::{FutureExt, TryStreamExt};
 use ou_config::{js, TextRoom};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,26 +44,12 @@ pub const SECURITY_EVENTS_READS_TTL: Duration = Duration::from_secs(60);
 /// forgotten (`MAX_LOGGED_INVALID_KEY_VALUE_CONFIGS`, `MAX_LOGGED_INVALID_GROK_PATTERNS`).
 const MAX_LOGGED_INVALID_PROCESSORS: usize = 1000;
 
-/// The columns of a list Node keeps in the order people put it in, read in
-/// that order (`getListOrderReadSort`, then the primary key), at most
-/// `LIMIT_MAX`.
-fn list_sql(columns: &str, table: &str, scope: &str) -> String {
-    format!(
-        r#"SELECT {columns} FROM "{table}" WHERE {scope} AND "isEnabled" = true AND "deletedAt" IS NULL ORDER BY "sortOrder" ASC, "createdAt" ASC, _id ASC LIMIT 10000"#
-    )
-}
-
 const DROP_FILTER_COLUMNS: &str = r#"_id::text AS id, name, "filterQuery" AS filter_query, action, "samplePercentage"::float8 AS sample_percentage, "sortOrder" AS sort_order"#;
-const PIPELINE_COLUMNS: &str = r#"_id::text AS id, _id AS pipeline_uuid, name, "filterQuery" AS filter_query, "sortOrder" AS sort_order"#;
-/// The most rows one read returns (`LIMIT_MAX`).
-const READ_LIMIT: usize = 10_000;
+const PIPELINE_COLUMNS: &str =
+    r#"_id::text AS id, name, "filterQuery" AS filter_query, "sortOrder" AS sort_order"#;
 const METRIC_RULE_COLUMNS: &str = r#"_id::text AS id, "serviceId"::text AS service_id, "ruleType" AS rule_type, "filterCondition" AS filter_condition, filters, "renameFromKey" AS rename_from_key, "renameToKey" AS rename_to_key, "addAttributeKey" AS add_attribute_key, "addAttributeValue" AS add_attribute_value, "redactReplacement" AS redact_replacement, "samplePercentage"::float8 AS sample_percentage, "sortOrder" AS sort_order"#;
 /// A project's prices, as the text Node's decimalTransformer reads (`parseFloat`).
-fn llm_prices_sql(table: &str) -> String {
-    format!(
-        r#"SELECT "modelPrefix" AS model_prefix, "inputPricePerMillionTokensInUSD"::text AS input_price, "outputPricePerMillionTokensInUSD"::text AS output_price FROM "{table}" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL ORDER BY "modelPrefix" ASC, _id ASC LIMIT 10000"#
-    )
-}
+const PRICE_COLUMNS: &str = r#""modelPrefix" AS model_prefix, "inputPricePerMillionTokensInUSD"::text AS input_price, "outputPricePerMillionTokensInUSD"::text AS output_price"#;
 const SECURITY_LOG_SOURCE_SQL: &str = r#"SELECT _id::text FROM "SecurityLogSource" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL LIMIT 1"#;
 
 /// The most that the settings of all processors of a project's pipelines may take, in MB.
@@ -361,8 +347,8 @@ impl PgPipelineConfigProvider {
         Ok(retention)
     }
 
-    /// `kind`'s of the project, or none, said once a minute, when they are more than is read:
-    /// held back for them, its telemetry would never be stored.
+    /// `kind`'s of the project. Where more are on than are read, that is said once a minute: held
+    /// back for the others, its telemetry would never be stored.
     async fn load<T: Default + Send + Sync + 'static>(
         &self,
         surface: &str,
@@ -378,10 +364,13 @@ impl PgPipelineConfigProvider {
         };
         let pool = self.pool.clone();
         match kind.load(&key, move || read(pool, project)).await {
-            Ok(found) => Ok(found),
-            Err(err @ ConfigReadError::TooLarge(_)) => {
-                self.failed_loads.without(surface, what, project_id, &err);
-                Ok(Arc::default())
+            Ok(found) => {
+                if found.left_out > 0 {
+                    let left_out = found.left_out;
+                    self.failed_loads
+                        .without(surface, what, project_id, left_out);
+                }
+                Ok(found)
             }
             Err(err) => Err(self.held_back(surface, what, project_id, &err)),
         }
@@ -556,11 +545,11 @@ async fn drop_filters_of(
     project: Uuid,
     kind: TelemetryConfigKind,
 ) -> Result<(RuleRows, Vec<DropFilterRule>), ConfigReadError> {
-    let sql = list_sql(DROP_FILTER_COLUMNS, kind.table(), r#""projectId" = $1"#);
-    let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(project);
+    let list = &kind.lists()[0];
     let mut counted = RuleRows::default();
+    let found = counted.read(pool, project, list, DROP_FILTER_COLUMNS);
     let mut filters = Vec::new();
-    for row in &counted.read(found.fetch(pool)).await? {
+    for row in &found.await? {
         filters.extend(drop_filter(row)?);
     }
     Ok((counted, filters))
@@ -582,64 +571,67 @@ async fn read_log_drop_filters(
     }))
 }
 
+/// How many rules of a project's `kind` are on and left out of its batches, as more are on than are
+/// read.
+pub async fn left_out_of(
+    pool: &PgPool,
+    project: Uuid,
+    kind: TelemetryConfigKind,
+) -> Result<usize, sqlx::Error> {
+    let mut counted = RuleRows::default();
+    for list in kind.lists() {
+        counted.read(pool, project, list, r#""_id""#).await?;
+    }
+    let [_, processors] = kind.lists() else {
+        return Ok(counted.left_out);
+    };
+    // And the processors whose settings there is no room for, one read after another.
+    let settings = format!(
+        "SELECT configuration::text FROM ({}) AS read ORDER BY nth",
+        processors.read_sql("configuration")
+    );
+    let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
+    let mut settings = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(settings))
+        .bind(project)
+        .fetch(pool);
+    while let Some(settings) = settings.try_next().await? {
+        counted.left_out += usize::from(room.take_value_of(settings).is_err());
+    }
+    Ok(counted.left_out)
+}
+
 /// A project's enabled pipelines, each with its enabled processors in their
-/// order: one read for all of them, or one for each pipeline should the one
-/// read come back full (`loadProcessors`).
+/// order.
 async fn read_pipeline_rows(
     pool: &PgPool,
     project: Uuid,
     kind: TelemetryConfigKind,
     pipeline_column: &str,
 ) -> Result<(RuleRows, Vec<PgRow>, HashMap<String, Vec<ProcessorRow>>), ConfigReadError> {
-    let &[pipeline_table, processor_table] = kind.tables() else {
+    let [pipelines, processors] = kind.lists() else {
         return Err(ConfigReadError::Unreadable(format!(
             "{} have no processors.",
             kind.what()
         )));
     };
     let mut counted = RuleRows::default();
-    let found = sqlx::query(sqlx::AssertSqlSafe(list_sql(
-        PIPELINE_COLUMNS,
-        pipeline_table,
-        r#""projectId" = $1"#,
-    )))
-    .bind(project);
-    let pipelines = counted.read(found.fetch(pool)).await?;
-    let mut by_pipeline: HashMap<String, Vec<ProcessorRow>> = HashMap::new();
-    let mut ids = Vec::with_capacity(pipelines.len());
-    for pipeline in &pipelines {
-        ids.push(pipeline.try_get::<Uuid, _>("pipeline_uuid")?);
-    }
+    let pipelines = counted
+        .read(pool, project, pipelines, PIPELINE_COLUMNS)
+        .await?;
     let columns = format!(
         r#"_id::text AS id, name, "processorType" AS processor_type, configuration, "{pipeline_column}"::text AS pipeline_id"#
     );
-    let found = sqlx::query(sqlx::AssertSqlSafe(list_sql(
-        &columns,
-        processor_table,
-        &format!(r#""{pipeline_column}" = ANY($1)"#),
-    )))
-    .bind(&ids);
-    let of_pipelines = counted;
-    let all = counted.read(found.fetch(pool)).await?;
-    let rows = if all.len() < READ_LIMIT {
-        all
-    } else {
-        drop(all);
-        counted = of_pipelines;
-        let one = list_sql(
-            &columns,
-            processor_table,
-            &format!(r#""{pipeline_column}" = $1"#),
-        );
-        let mut each = Vec::new();
-        for id in &ids {
-            let found = sqlx::query(sqlx::AssertSqlSafe(one.as_str())).bind(id);
-            each.extend(counted.read(found.fetch(pool)).await?);
-        }
-        each
-    };
+    let rows = counted.read(pool, project, processors, &columns).await?;
+
+    // What is read first has room first, before the processors go back to their order.
+    let mut in_turn = Vec::with_capacity(rows.len());
+    for (place, row) in rows.iter().enumerate() {
+        in_turn.push((row.try_get::<i64, _>("nth")?, place, row));
+    }
+    in_turn.sort_unstable_by_key(|(nth, ..)| *nth);
     let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
-    for row in &rows {
+    let mut in_order = BTreeMap::new();
+    for (_, place, row) in in_turn {
         let processor = ProcessorRow {
             id: row.try_get("id")?,
             pipeline_id: row.try_get("pipeline_id")?,
@@ -647,8 +639,14 @@ async fn read_pipeline_rows(
             processor_type: text_column(row, "processor_type")?,
             configuration: row.try_get("configuration")?,
         };
-        room.take_value(&processor.configuration)
-            .map_err(|_| too_large(MAX_SETTINGS_MB))?;
+        if room.take_value(&processor.configuration).is_ok() {
+            in_order.insert(place, processor);
+        } else {
+            counted.left_out += 1;
+        }
+    }
+    let mut by_pipeline: HashMap<String, Vec<ProcessorRow>> = HashMap::new();
+    for processor in in_order.into_values() {
         by_pipeline
             .entry(processor.pipeline_id.clone())
             .or_default()
@@ -1028,15 +1026,11 @@ async fn read_metric_rules(
     pool: PgPool,
     project: Uuid,
 ) -> Result<Arc<ReadRules<Vec<MetricPipelineRule>>>, ConfigReadError> {
-    let sql = list_sql(
-        METRIC_RULE_COLUMNS,
-        TelemetryConfigKind::MetricPipelineRules.table(),
-        r#""projectId" = $1"#,
-    );
-    let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(project);
+    let list = &TelemetryConfigKind::MetricPipelineRules.lists()[0];
     let mut counted = RuleRows::default();
+    let found = counted.read(&pool, project, list, METRIC_RULE_COLUMNS);
     let mut rules = Vec::new();
-    for row in &counted.read(found.fetch(&pool)).await? {
+    for row in &found.await? {
         rules.extend(metric_rule(row)?);
     }
     Ok(counted.made_into(rules))
@@ -1056,10 +1050,9 @@ async fn read_prices(
     pool: PgPool,
     project: Uuid,
 ) -> Result<Arc<ReadRules<Vec<LlmModelPrice>>>, ConfigReadError> {
-    let sql = llm_prices_sql(TelemetryConfigKind::LlmModelPrices.table());
-    let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(project);
+    let list = &TelemetryConfigKind::LlmModelPrices.lists()[0];
     let mut counted = RuleRows::default();
-    let rows = counted.read(found.fetch(&pool)).await?;
+    let rows = counted.read(&pool, project, list, PRICE_COLUMNS).await?;
     let mut prices = Vec::with_capacity(rows.len());
     for row in &rows {
         let model_prefix = trim_js(&text_column(row, "model_prefix")?).to_lowercase();

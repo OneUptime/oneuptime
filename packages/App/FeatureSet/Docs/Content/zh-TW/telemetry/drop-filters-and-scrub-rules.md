@@ -26,6 +26,7 @@ flowchart TB
 - **它們只作用於新記錄。** 你建立或修改的規則適用於幾秒鐘後到達的記錄。已經儲存的記錄不會改變。
 - **被捨棄的記錄就沒有了。** 任何搜尋、圖表、監測器或記錄規則都看不到它，也不會從它產生例外。在 OneUptime Cloud 上，它也不會計費。
 - **每個清單依順序執行。** 拖曳清單中的列即可變更順序。只有已啟用的過濾器和規則才會執行。
+- **每個清單最多容納 10,000 個已啟用的過濾器或規則，合計 8 MB。** 超出時，OneUptime 會拒絕再儲存或啟用，直到你關閉或刪除一些。
 
 日誌捨棄過濾器和清理規則同樣適用於來自 OpenTelemetry、Syslog、Fluent Bit 和 Fluentd 的日誌。它們也適用於 OneUptime 保存的 [SNMP Trap](/docs/monitor/network-device-monitor) 日誌。[日誌管道](/docs/telemetry/log-pipelines) 介紹了它們之後的步驟。
 

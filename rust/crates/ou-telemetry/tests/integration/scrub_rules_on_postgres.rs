@@ -561,6 +561,55 @@ async fn telemetry_is_not_stored_without_the_rules_its_project_is_known_to_have(
     Ok(())
 }
 
+#[tokio::test]
+async fn telemetry_is_not_stored_while_more_rules_are_on_than_are_read() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let project = db.project_id.as_str();
+    let (store, versions) = store_on(&db.pool, local(), &ManualClock::new());
+    for (table, kind) in [
+        ("LogScrubRule", TelemetryConfigKind::LogScrubRules),
+        ("TraceScrubRule", TelemetryConfigKind::TraceScrubRules),
+    ] {
+        let read = || async {
+            let changed = [project.to_string()];
+            versions.changed(kind, &changed).await;
+            match kind {
+                TelemetryConfigKind::LogScrubRules => store.load_log_scrub_rules(project).await,
+                _ => store.load_trace_scrub_rules(project).await,
+            }
+        };
+        let last = RuleRow {
+            sort_order: 1,
+            ..RuleRow::of("last", "email")
+        };
+        insert(&db.pool, table, project, &last).await?;
+        assert_eq!(names(&read().await?), ["last"]);
+
+        // As many as are read, before it in the list.
+        let sql = format!(
+            r#"INSERT INTO "{table}" (version, "projectId", name, "patternType") SELECT 1, $1::uuid, 'rule', 'ssn' FROM generate_series(1, 10000)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project)
+            .execute(&db.pool)
+            .await?;
+        // It would be stored without one of them, also where fewer were read before.
+        assert!(read().await.is_err(), "{table}");
+
+        let one_off = format!(
+            r#"UPDATE "{table}" SET "isEnabled" = false WHERE "_id" = (SELECT "_id" FROM "{table}" WHERE name = 'rule' LIMIT 1)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(one_off))
+            .execute(&db.pool)
+            .await?;
+        let rules = read().await?;
+        assert_eq!((rules.len(), names(&rules)[9_999]), (10_000, "last"));
+    }
+    Ok(())
+}
+
 /// What cannot be read is not an answer (#18869): PostgreSQL has not answered since the process
 /// started, so nobody can say which projects have rules.
 #[tokio::test]

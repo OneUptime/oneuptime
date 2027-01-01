@@ -1320,11 +1320,11 @@ async fn a_projects_rules_are_read_up_to_a_size() -> TestResult {
     let config = provider
         .get_project_config(project, BudgetSignal::Logs)
         .await?;
-    assert!(config.log_pipelines.is_empty());
-    let said = logged.with("could not load the log pipelines");
+    assert!(config.log_pipelines[0].processors.is_empty());
+    let said = logged.with("has more log pipelines on than are read");
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].contains("they take more than 8 MB, the most that is read"),
+        said[0].contains("this batch is ingested without the 1 newest"),
         "{said:?}"
     );
     let config = provider
@@ -1334,9 +1334,244 @@ async fn a_projects_rules_are_read_up_to_a_size() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn a_project_with_as_many_processors_as_one_read_returns_is_read_pipeline_by_pipeline(
+/// What a batch of `project` goes by for `signal`.
+async fn goes_by(
+    pool: &PgPool,
+    project: &str,
+    signal: BudgetSignal,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let (provider, _) = provider_on(pool, &ManualClock::new());
+    let config = provider.get_project_config(project, signal).await?;
+    Ok(format!(
+        "{:?}",
+        (
+            (&config.log_pipelines, &config.log_drop_filters),
+            (&config.trace_pipelines, &config.trace_drop_filters),
+            &config.llm_price_overrides,
+        )
+    ))
+}
+
+/// Adds ten thousand to a list, as many as are read of it: `values` of its `columns`.
+async fn ten_thousand(
+    pool: &PgPool,
+    table: &str,
+    project: &str,
+    (columns, values): (&str, &str),
 ) -> TestResult {
+    let sql = format!(
+        r#"INSERT INTO "{table}" (version, "projectId", {columns}) SELECT 1, $1::uuid, {values} FROM generate_series(1, 10000) AS n"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_is_added_to_a_list_takes_nothing_from_it_that_was_there() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let project = db.project_id.as_str();
+    let pipelines = (r#"name, "sortOrder""#, "'new', 0");
+    let filters = (
+        r#"name, "filterQuery", action, "sortOrder""#,
+        "'new', 'x', 'drop', 0",
+    );
+    for table in ["LogPipeline", "TracePipeline"] {
+        pipeline(&db.pool, table, project, &PipelineRow::of("there first", 1)).await?;
+        ten_thousand(&db.pool, table, project, pipelines).await?;
+    }
+    for table in ["LogDropFilter", "TraceDropFilter"] {
+        let filter = ("there first", "name = 'a'", "drop", None);
+        drop_filter(&db.pool, table, project, filter, 1, true).await?;
+        ten_thousand(&db.pool, table, project, filters).await?;
+    }
+    price(&db.pool, project, "there first", "1", "1", true).await?;
+    let prices = (
+        r#""modelPrefix", "inputPricePerMillionTokensInUSD", "outputPricePerMillionTokensInUSD""#,
+        "'new ' || n, 1, 1",
+    );
+    ten_thousand(&db.pool, "LlmModelPrice", project, prices).await?;
+
+    let logs = goes_by(&db.pool, project, BudgetSignal::Logs).await?;
+    assert_eq!(logs.matches("there first").count(), 2);
+    let traces = goes_by(&db.pool, project, BudgetSignal::Traces).await?;
+    assert_eq!(traces.matches("there first").count(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_processors_take_nothing_from_those_that_were_there() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let project = db.project_id.as_str();
+    let row = PipelineRow::of("rules", 0);
+    let logs = pipeline(&db.pool, "LogPipeline", project, &row).await?;
+    let traces = pipeline(&db.pool, "TracePipeline", project, &row).await?;
+    for of in [Of::Log(&logs), Of::Trace(&traces)] {
+        let settings = json!({ "sourceKey": "there first", "targetKey": "b" });
+        let named = ("short", "AttributeRemapper");
+        processor(&db.pool, project, of, named, settings, 1, true).await?;
+    }
+    // More text than is read of a project.
+    let long = json!({ "sourceKey": "a".repeat(1024 * 1024), "targetKey": "b" });
+    for _ in 0..9 {
+        let named = ("long", "AttributeRemapper");
+        processor(
+            &db.pool,
+            project,
+            Of::Log(&logs),
+            named,
+            long.clone(),
+            0,
+            true,
+        )
+        .await?;
+    }
+    // Little text, that takes more memory than there is for a project.
+    let lists = json!({ "sourceKey": "a", "targetKey": "b", "more": vec![json!([]); 400_000] });
+    let named = ("lists", "AttributeRemapper");
+    processor(&db.pool, project, Of::Trace(&traces), named, lists, 0, true).await?;
+
+    for signal in [BudgetSignal::Logs, BudgetSignal::Traces] {
+        let read = goes_by(&db.pool, project, signal).await?;
+        assert_eq!(read.matches("there first").count(), 1, "{signal:?}");
+    }
+    Ok(())
+}
+
+async fn add_service(pool: &PgPool, project: &str, name: &str) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"INSERT INTO "Service" ("projectId", name, slug, version) VALUES ($1::uuid, $2, $2, 1) RETURNING _id::text"#,
+    )
+    .bind(project)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+}
+
+#[tokio::test]
+async fn the_metric_rules_of_one_service_take_none_from_others() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let other = add_project(&db.pool).await?;
+    for (project, are_long) in [(db.project_id.as_str(), false), (other.as_str(), true)] {
+        let many = &add_service(&db.pool, project, "many").await?;
+        let one = &add_service(&db.pool, project, "one").await?;
+        // Before the others in the list, and there before them: more than is read.
+        if are_long {
+            let value = "a".repeat(1024 * 1024);
+            let filters =
+                json!([{ "checkOn": "Metric Name", "conditionType": "Equal To", "value": value }]);
+            let of_the_service = [("serviceId", json!(many)), ("filters", filters)];
+            for _ in 0..9 {
+                metric_rule(&db.pool, project, "Drop", -1, &of_the_service).await?;
+            }
+        } else {
+            let values = format!("'r', 'Drop', '{many}'::uuid, -1");
+            let columns = r#"name, "ruleType", "serviceId", "sortOrder""#;
+            ten_thousand(&db.pool, "MetricPipelineRule", project, (columns, &values)).await?;
+        }
+        let hides = ("addAttributeKey", json!("user.email"));
+        let of_one = [("serviceId", json!(one)), hides.clone()];
+        metric_rule(&db.pool, project, "RedactAttribute", 0, &of_one).await?;
+        metric_rule(&db.pool, project, "RemoveAttribute", 1, &[hides]).await?;
+
+        let (provider, _) = provider_on(&db.pool, &ManualClock::new());
+        let config = provider
+            .get_project_config(project, BudgetSignal::Metrics)
+            .await?;
+        let read_of = |service: Option<&String>| {
+            let rules = config.metric_rules.iter();
+            rules
+                .filter(|rule| rule.service_id.as_ref() == service)
+                .count()
+        };
+        assert_eq!((read_of(Some(one)), read_of(None)), (1, 1), "{are_long}");
+        // The service itself has what is left.
+        let left = if are_long { 7 } else { 9_999 };
+        assert_eq!(read_of(Some(many)), left);
+    }
+    Ok(())
+}
+
+/// Adds so many services, each with so many metric rules, before all others in the list.
+async fn add_services_with_rules(
+    pool: &PgPool,
+    project: &str,
+    (services, rules): (i32, i32),
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"WITH added AS (INSERT INTO "Service" ("projectId", name, slug, version)
+                          SELECT $1::uuid, 's' || n, 's' || n, 1 FROM generate_series(1, $2) AS n
+                          RETURNING _id)
+           INSERT INTO "MetricPipelineRule" (version, "projectId", name, "ruleType", "serviceId", "sortOrder")
+           SELECT 1, $1::uuid, 'r', 'Drop', _id, -1 FROM added, generate_series(1, $3)"#,
+    )
+    .bind(project)
+    .bind(services)
+    .bind(rules)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+/// More than is read could be on before saves were held to it: then the first rules of every
+/// service are read, whether others have many or are many.
+#[tokio::test]
+async fn the_first_metric_rules_of_each_service_are_read_before_later_ones() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let other = add_project(&db.pool).await?;
+    for (project, many, is_there_before) in [
+        (db.project_id.as_str(), (10, 1_100), false),
+        (other.as_str(), (10_000, 1), true),
+    ] {
+        if !is_there_before {
+            add_services_with_rules(&db.pool, project, many).await?;
+        }
+        let some = add_service(&db.pool, project, "some").await?;
+        let of_some = [
+            ("serviceId", json!(some)),
+            ("addAttributeKey", json!("user.email")),
+        ];
+        for order in 0..3 {
+            metric_rule(&db.pool, project, "RedactAttribute", order, &of_some).await?;
+        }
+        let long = add_service(&db.pool, project, "long").await?;
+        let value = "a".repeat(64 * 1024);
+        let filters =
+            json!([{ "checkOn": "Metric Name", "conditionType": "Equal To", "value": value }]);
+        let of_long = [("serviceId", json!(long)), ("filters", filters)];
+        metric_rule(&db.pool, project, "Drop", 0, &of_long).await?;
+        if is_there_before {
+            add_services_with_rules(&db.pool, project, many).await?;
+        }
+
+        let (provider, _) = provider_on(&db.pool, &ManualClock::new());
+        let config = provider
+            .get_project_config(project, BudgetSignal::Metrics)
+            .await?;
+        assert_eq!(config.metric_rules.len(), 10_000);
+        let read_of = |service: &String| {
+            let rules = config.metric_rules.iter();
+            rules
+                .filter(|rule| rule.service_id.as_ref() == Some(service))
+                .count()
+        };
+        assert_eq!((read_of(&some), read_of(&long)), (3, 1), "{many:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn as_many_processors_as_fit_are_read_of_each_pipeline() -> TestResult {
     let Some(db) = db().await? else {
         return Ok(());
     };
@@ -1377,7 +1612,6 @@ async fn a_project_with_as_many_processors_as_one_read_returns_is_read_pipeline_
         .iter()
         .map(|pipeline| pipeline.processors.len())
         .collect();
-    // One read of all would have cut the first pipeline's short.
     assert_eq!(counts, [10_000, 2]);
     Ok(())
 }

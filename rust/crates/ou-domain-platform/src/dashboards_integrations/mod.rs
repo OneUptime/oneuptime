@@ -213,6 +213,10 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::scrub_rule_helpers::post_scrub_rules_hiding_addresses),
         )
         .route(
+            "/telemetry/rules-left-out",
+            post(crate::rules_left_out::post_rules_left_out),
+        )
+        .route(
             "/telemetry/scrub-rule-hash-instead",
             post(crate::scrub_rule_helpers::post_scrub_rule_hash_instead),
         )

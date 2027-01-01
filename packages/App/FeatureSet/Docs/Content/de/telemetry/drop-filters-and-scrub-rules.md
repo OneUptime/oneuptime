@@ -26,6 +26,7 @@ flowchart TB
 - **Sie wirken nur auf neue Datensätze.** Eine Regel, die Sie anlegen oder ändern, gilt für Datensätze, die wenige Sekunden später ankommen. Bereits gespeicherte Datensätze werden nicht verändert.
 - **Ein verworfener Datensatz ist weg.** Keine Suche, kein Diagramm, kein Monitor und keine Aufzeichnungsregel sieht ihn je, und es entsteht keine Ausnahme aus ihm. In OneUptime Cloud wird er auch nicht abgerechnet.
 - **Jede Liste läuft der Reihe nach.** Ziehen Sie die Zeilen einer Liste, um die Reihenfolge zu ändern. Nur aktivierte Filter und Regeln laufen.
+- **Eine Liste hat Platz für 10.000 aktivierte Filter oder Regeln, insgesamt 8 MB.** OneUptime lehnt es ab, weitere zu speichern oder zu aktivieren, bis Sie einige deaktivieren oder löschen.
 
 Drop-Filter und Scrub-Regeln für Protokolle gelten gleichermaßen für Protokolle aus OpenTelemetry, Syslog, Fluent Bit und Fluentd. Sie gelten auch für die Protokolle, die OneUptime von [SNMP-Traps](/docs/monitor/network-device-monitor) aufbewahrt. [Protokoll-Pipelines](/docs/telemetry/log-pipelines) erklärt den Schritt danach.
 

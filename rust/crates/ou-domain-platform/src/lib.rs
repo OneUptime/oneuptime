@@ -71,6 +71,7 @@ pub mod refused_telemetry;
 pub mod request_transport;
 pub mod rule_run;
 pub mod rule_run_permission;
+pub mod rules_left_out;
 pub mod scrub_rule_helpers;
 pub mod scrub_rule_readers;
 pub mod security_arrivals;

@@ -78,6 +78,7 @@ pub mod resource_attributes;
 pub mod resource_entities;
 pub mod retention_edition;
 pub mod retention_limits;
+pub mod rule_lists;
 pub mod scrub_built_in_patterns;
 pub mod scrub_json_keys;
 mod scrub_json_text;

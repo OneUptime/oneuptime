@@ -26,6 +26,7 @@ flowchart TB
 - **Eles agem só sobre entradas novas.** Uma regra que você cria ou altera se aplica às entradas que chegam alguns segundos depois. As entradas já armazenadas não mudam.
 - **Uma entrada descartada se foi.** Nenhuma pesquisa, gráfico, monitor ou regra de gravação a vê, e nenhuma exceção é criada a partir dela. No OneUptime Cloud, ela também não é cobrada.
 - **Cada lista roda em ordem.** Arraste as linhas de uma lista para mudar a ordem. Só os filtros e as regras habilitados rodam.
+- **Uma lista comporta 10.000 filtros ou regras habilitados, 8 MB ao todo.** O OneUptime recusa salvar ou ativar mais até que você desative ou exclua alguns.
 
 Os filtros de descarte e as regras de mascaramento de registros valem igualmente para os registros do OpenTelemetry, do Syslog, do Fluent Bit e do Fluentd. Valem também para os registros que o OneUptime guarda dos [traps SNMP](/docs/monitor/network-device-monitor). [Pipelines de registros](/docs/telemetry/log-pipelines) explica a etapa seguinte.
 

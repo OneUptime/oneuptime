@@ -1,23 +1,15 @@
-//! How much is read of the rules a project sets for its telemetry - its pipelines, filters, scrub
+//! What is read of the rules a project sets for its telemetry - its pipelines, filters, scrub
 //! rules, metric rules and model prices -, and how much memory the batches hold that run with them.
 
-use crate::telemetry_config::ConfigReadError;
-use futures::stream::BoxStream;
-use futures::TryStreamExt as _;
+use crate::rule_lists::{RuleList, BYTES_OF_A_ROW};
 use ou_runtime::shared_memory::{AllHeld, MemoryShare, SharedMemory};
 use sqlx::postgres::PgRow;
-use sqlx::Row as _;
+use sqlx::{AssertSqlSafe, PgPool, Row as _};
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 const MIB: usize = 1024 * 1024;
-
-/// The most that the rows of a project's rules of one kind may have, in MB. The ten thousand that
-/// are read at most fit with filters as long as they may be.
-const MAX_ROWS_MB: usize = 8;
-
-/// What a row takes beside its values.
-const ROW_BYTES: usize = 128;
 
 /// What the rules take that rows are made into, for each byte of the rows.
 const BYTES_OF_A_RULE: usize = 3;
@@ -34,33 +26,39 @@ static OF_ALL_BATCHES: SharedMemory = SharedMemory::of_megabytes(4, 512);
 /// How long a batch waits for memory that others hold.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 
-/// Why rules are not read that take more than `mb`.
-pub(crate) fn too_large(mb: usize) -> ConfigReadError {
-    ConfigReadError::TooLarge(format!(
-        "they take more than {mb} MB, the most that is read"
-    ))
-}
-
 /// Counts the rows of a project's rules of one kind while they are read.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct RuleRows {
     bytes: usize,
+    /// How many more rules are on, which are left out.
+    pub(crate) left_out: usize,
 }
 
 impl RuleRows {
-    /// The rows of `found`, unless those read so far have more than [`MAX_ROWS_MB`] in all.
+    /// The `columns` of the rules of `list` that are read of `project`.
     pub(crate) async fn read(
         &mut self,
-        mut found: BoxStream<'_, Result<PgRow, sqlx::Error>>,
-    ) -> Result<Vec<PgRow>, ConfigReadError> {
-        let mut rows = Vec::new();
-        while let Some(row) = found.try_next().await? {
-            let values = (0..row.len()).filter_map(|at| row.try_get_raw(at).ok()?.as_bytes().ok());
-            self.bytes += ROW_BYTES + values.map(<[u8]>::len).sum::<usize>();
-            if self.bytes > MAX_ROWS_MB * MIB {
-                return Err(too_large(MAX_ROWS_MB));
+        pool: &PgPool,
+        project: Uuid,
+        list: &RuleList,
+        columns: &str,
+    ) -> Result<Vec<PgRow>, sqlx::Error> {
+        let rows = sqlx::query(AssertSqlSafe(list.read_sql(columns)))
+            .bind(project)
+            .fetch_all(pool)
+            .await?;
+        let are_on: i64 = match rows.first() {
+            Some(row) => row.try_get("in_all")?,
+            // None is, or none of them can be read.
+            None => {
+                let count = sqlx::query_scalar(AssertSqlSafe(list.count_sql())).bind(project);
+                count.fetch_one(pool).await?
             }
-            rows.push(row);
+        };
+        self.left_out += usize::try_from(are_on).map_or(0, |on| on.saturating_sub(rows.len()));
+        for row in &rows {
+            let values = (0..row.len()).filter_map(|at| row.try_get_raw(at).ok()?.as_bytes().ok());
+            self.bytes += BYTES_OF_A_ROW + values.map(<[u8]>::len).sum::<usize>();
         }
         Ok(rows)
     }
@@ -70,6 +68,7 @@ impl RuleRows {
         Arc::new(ReadRules {
             rules,
             bytes: self.bytes,
+            left_out: self.left_out,
         })
     }
 }
@@ -80,6 +79,8 @@ pub(crate) struct ReadRules<T> {
     pub(crate) rules: T,
     /// What their rows had.
     bytes: usize,
+    /// How many more rules are on, which were left out.
+    pub(crate) left_out: usize,
 }
 
 impl<T> ReadRules<T> {

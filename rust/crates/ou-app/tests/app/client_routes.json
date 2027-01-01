@@ -6570,6 +6570,13 @@
     },
     {
       "method": "POST",
+      "path": "/api/telemetry/rules-left-out",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Telemetry/RulesLeftOut/RulesLeftOutNotice.tsx"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/telemetry/rum/product-analytics/breakdown",
       "callers": [
         "packages/App/FeatureSet/Dashboard/src/Components/ProductAnalytics/ProductAnalyticsApi.ts"

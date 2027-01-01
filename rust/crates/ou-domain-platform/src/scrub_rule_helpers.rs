@@ -159,14 +159,14 @@ impl RuleSignal {
 }
 
 /// A request of a person of the project, past the checks every route here makes.
-struct Asked {
-    body: Value,
-    props: InteractionProps,
-    project_id: String,
+pub(crate) struct Asked {
+    pub(crate) body: Value,
+    pub(crate) props: InteractionProps,
+    pub(crate) project_id: String,
 }
 
 impl Asked {
-    async fn read(
+    pub(crate) async fn read(
         state: &PlatformDomainState,
         headers: &RequestHeaders,
         body: &Bytes,
@@ -200,7 +200,7 @@ async fn refuse(
     refused.await.map_or(Ok(()), Err)
 }
 
-fn failed(error: &DbError, headers: &RequestHeaders) -> Response {
+pub(crate) fn failed(error: &DbError, headers: &RequestHeaders) -> Response {
     wire_answer(route_error_answer(error, request_id_of(headers)))
 }
 

@@ -26,6 +26,7 @@ flowchart TB
 - **Agiscono solo sui nuovi record.** Una regola che create o modificate si applica ai record che arrivano pochi secondi dopo. I record già salvati non cambiano.
 - **Un record scartato non esiste più.** Nessuna ricerca, grafico, monitor o regola di registrazione lo vede mai, e non se ne ricava alcuna eccezione. Su OneUptime Cloud non viene nemmeno fatturato.
 - **Ogni elenco viene eseguito in ordine.** Trascinate le righe di un elenco per cambiare l'ordine. Vengono eseguiti solo i filtri e le regole abilitati.
+- **Un elenco può contenere 10.000 filtri o regole abilitati, 8 MB in tutto.** OneUptime rifiuta di salvarne o attivarne altri finché non ne disattivate o eliminate alcuni.
 
 I filtri di scarto e le regole di mascheramento dei log si applicano allo stesso modo ai log da OpenTelemetry, Syslog, Fluent Bit e Fluentd. Si applicano anche ai log che OneUptime conserva delle [trap SNMP](/docs/monitor/network-device-monitor). [Pipeline dei log](/docs/telemetry/log-pipelines) spiega il passaggio che segue.
 

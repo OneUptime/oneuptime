@@ -13,8 +13,10 @@ pub use ou_schema_ir::TELEMETRY_RETENTION_RESOURCE_TABLES;
 use ou_telemetry::budget_ceiling::KeyBudgetHooks;
 use ou_telemetry::log_recording_rule_definition::log_recording_rule_definition_to_store;
 use ou_telemetry::retention_limits::RetentionMaximum;
+use ou_telemetry::rule_lists::RuleListHooks;
 use ou_telemetry::scrub_rules::{read_scrub_rule_keys, scrub_rule_key_texts};
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
+use ou_telemetry::telemetry_config::TelemetryConfigKind;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
     validate_metric_pipeline_rule, validate_metric_pipeline_rule_filters,
@@ -868,7 +870,8 @@ impl ModelHooks for TelemetryRetentionValidationHooks {
 }
 
 /// Registers save-time telemetry rule, filter, processor, recording rule, and
-/// resource retention validation hooks via `register_additional` (`#14435` / `#14439`).
+/// resource retention validation hooks via `register_additional` (`#14435` / `#14439`), and the
+/// limits of the lists of rules that ingest reads.
 pub fn register_telemetry_validation_hooks(
     registry: &mut PgHookRegistry,
     pool: Option<PgPool>,
@@ -878,6 +881,12 @@ pub fn register_telemetry_validation_hooks(
         Arc::new(TeamLabelBudgetHooks::new(pool)),
     )?;
     registry.register_additional("TelemetryIngestionKey", Arc::new(KeyBudgetHooks))?;
+    for list in TelemetryConfigKind::ALL
+        .iter()
+        .flat_map(|kind| kind.lists())
+    {
+        registry.register_additional(list.table, Arc::new(RuleListHooks(list)))?;
+    }
     registry.register_additional(
         "LogScrubRule",
         Arc::new(TelemetryScrubRuleValidationHooks { is_trace: false }),

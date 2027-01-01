@@ -26,6 +26,7 @@ flowchart TB
 - **Ze werken alleen op nieuwe records.** Een regel die u aanmaakt of wijzigt, geldt voor records die enkele seconden later binnenkomen. Records die al zijn opgeslagen, veranderen niet.
 - **Een weggegooid record is weg.** Geen zoekopdracht, grafiek, monitor of opnameregel ziet het ooit, en er wordt geen uitzondering van gemaakt. Op OneUptime Cloud wordt het ook niet gefactureerd.
 - **Elke lijst draait op volgorde.** Sleep de rijen van een lijst om de volgorde te wijzigen. Alleen ingeschakelde filters en regels draaien.
+- **Een lijst heeft plaats voor 10.000 ingeschakelde filters of regels, samen 8 MB.** OneUptime weigert er meer op te slaan of in te schakelen tot u er enkele uitschakelt of verwijdert.
 
 Drop-filters en scrub-regels voor logboeken gelden net zo goed voor logboeken uit OpenTelemetry, Syslog, Fluent Bit en Fluentd. Ze gelden ook voor de logboeken die OneUptime van [SNMP-traps](/docs/monitor/network-device-monitor) bewaart. [Logboekpipelines](/docs/telemetry/log-pipelines) legt de stap daarna uit.
 

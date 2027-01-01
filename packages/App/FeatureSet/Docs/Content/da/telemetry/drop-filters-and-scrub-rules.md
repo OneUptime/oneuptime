@@ -26,6 +26,7 @@ flowchart TB
 - **De virker kun på nye poster.** En regel, du opretter eller ændrer, gælder for poster, der ankommer nogle sekunder senere. Poster, der allerede er gemt, ændres ikke.
 - **En kasseret post er væk.** Ingen søgning, graf, monitor eller optagelsesregel ser den nogensinde, og der laves ingen undtagelse ud fra den. På OneUptime Cloud bliver den heller ikke faktureret.
 - **Hver liste kører i rækkefølge.** Træk rækkerne i en liste for at ændre rækkefølgen. Kun aktiverede filtre og regler kører.
+- **En liste har plads til 10.000 aktiverede filtre eller regler, i alt 8 MB.** OneUptime afviser at gemme eller slå flere til, indtil du slår nogle fra eller sletter dem.
 
 Drop-filtre og scrub-regler for protokoller gælder lige så vel for protokoller fra OpenTelemetry, Syslog, Fluent Bit og Fluentd. De gælder også for de logs, som OneUptime gemmer om [SNMP-traps](/docs/monitor/network-device-monitor). [Logpipelines](/docs/telemetry/log-pipelines) forklarer trinnet efter dem.
 
