@@ -7,13 +7,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use chrono::{DateTime, NaiveDateTime, Utc};
-use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
+use ou_base_api::{
+    AuthResolver, BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, PgAuthResolver,
+    PgAuthSettings, ProjectAuthState, SubscriptionPlan, UserSessionClaims, HEADER_PROJECT_ID,
+};
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, ListChange, ListChanges, PgRow, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, WorkflowChange, WorkflowTriggerEmitter,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission, WorkflowChange, WorkflowTriggerEmitter,
     WorkflowTriggerEvent,
 };
 use ou_testkit::TestPgDatabase;
@@ -38,6 +44,7 @@ use ou_workflow::{
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 mod changes;
@@ -530,6 +537,130 @@ async fn an_update_starts_the_workflows_watching_what_it_wrote() -> TestResult {
         &json!({ "data": { "_id": label } }),
     )?;
     assert_eq!(jobs(pool).await?.len(), 6);
+    Ok(())
+}
+
+/// A change that leaves the watched fields as they are starts none of the workflows that watch
+/// them, whatever it names: who deleted the record, the record's own project or state, a list, or
+/// what the record holds already. A change of one of them starts those that watch it and no other.
+#[tokio::test]
+async fn a_change_of_nothing_watched_starts_none_of_its_watchers() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let event = seed_record_of_notes(pool, &project, "ScheduledMaintenance").await?;
+    let state: Uuid = sqlx::query_scalar(
+        "SELECT \"currentScheduledMaintenanceStateId\" FROM \"ScheduledMaintenance\"",
+    )
+    .fetch_one(pool)
+    .await?;
+    let [payments, search] = [
+        create_label(&app, &project, "Payments").await?,
+        create_label(&app, &project, "Search").await?,
+    ];
+    let mut watchers = BTreeMap::new();
+    for watched in [
+        "currentScheduledMaintenanceStateId",
+        "currentScheduledMaintenanceState",
+        "title",
+        "labels",
+    ] {
+        let listens = Some(json!({ "listen-on": { watched: true } }));
+        let on_update = "scheduled-maintenance-on-update";
+        let workflow = seed_workflow(pool, &project, on_update, listens, ON).await?;
+        watchers.insert(workflow, watched);
+    }
+
+    let editor = Uuid::new_v4().to_string();
+    let auth = InMemoryAuthResolver::new("workflow-events-test");
+    auth.add_project(ProjectAuthState {
+        project_id: project.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_global_permissions(
+        &editor,
+        UserGlobalAccessPermission {
+            project_ids: vec![project.clone()],
+            global_permissions: ["Public", "User", "CurrentUser"].map(String::from).to_vec(),
+        },
+    );
+    auth.set_user_tenant_permissions(
+        &editor,
+        &project,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadProjectScheduledMaintenance"),
+                UserPermission::allow("EditProjectScheduledMaintenance"),
+                UserPermission::allow("ReadProjectLabel"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let token = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: editor,
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let emitter: Arc<dyn WorkflowTriggerEmitter> = app.emitter.clone();
+    let api = BaseApiRouter::build(BaseApiConfig {
+        executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        auth_resolver: Arc::new(auth),
+        service_config: PgServiceConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            workflow_emitter: Some(emitter),
+            ..PgServiceConfig::default()
+        },
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    });
+
+    let mut runs_before = 0;
+    for (change, started) in [
+        (json!({ "data": { "deletedByUserId": null } }), None),
+        (json!({ "data": { "deletedByUser": null } }), None),
+        (json!({ "data": { "project": { "_id": project } } }), None),
+        (
+            json!({ "data": { "currentScheduledMaintenanceState": { "_id": state } } }),
+            None,
+        ),
+        (json!({ "data": { "title": "Database upgrade" } }), None),
+        (
+            json!({ "data": { "title": "Upgrade tonight" } }),
+            Some("title"),
+        ),
+        (json!({ "data": { "labels": [payments] } }), Some("labels")),
+        (json!({ "data": { "labels": [payments] } }), None),
+        (
+            json!({ "data": {}, "addToList": { "labels": [search] } }),
+            Some("labels"),
+        ),
+        (
+            json!({ "data": {}, "addToList": { "labels": [search] } }),
+            None,
+        ),
+    ] {
+        let request = Request::put(format!("/api/scheduled-maintenance/{event}"))
+            .header("authorization", format!("Bearer {token}"))
+            .header(HEADER_PROJECT_ID, &project)
+            .header("content-type", "application/json")
+            .body(Body::from(change.to_string()))?;
+        let answered = api.clone().oneshot(request).await?.status();
+        let logs = run_logs(pool, &project).await?;
+        let ran: Vec<&str> = logs[runs_before..]
+            .iter()
+            .filter_map(|log| watchers.get(&log.workflow_id).copied())
+            .collect();
+        runs_before = logs.len();
+        assert_eq!(answered, StatusCode::OK, "{change}");
+        assert_eq!(ran, Vec::from_iter(started), "{change}");
+    }
     Ok(())
 }
 
