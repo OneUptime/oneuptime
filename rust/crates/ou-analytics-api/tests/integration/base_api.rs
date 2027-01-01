@@ -1,12 +1,14 @@
 use crate::common::{
     inlined_statement, ndjson, owner_headers, send_json, send_json_with_headers,
-    server_admin_headers, smallest_row, MockClickHouse, TEST_TENANT_ID, TIMED_OUT,
+    server_admin_headers, smallest_row, HeaderCallers, MockClickHouse, TEST_TENANT_ID, TIMED_OUT,
 };
 use axum::http::{Method, StatusCode};
 use ou_analytics_api::audit_log_access::AUDIT_LOG_HIDDEN_VALUE;
 use ou_analytics_api::base_api::{escape_csv_field, rows_to_csv, CLOUD_COST_FOCUS_VERSION};
+use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_schema_ir::ch_tables;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 #[test]
 fn csv_escaping_and_formatting() {
@@ -673,6 +675,115 @@ async fn an_aggregate_is_refused_as_node_refuses_it() -> Result<(), Box<dyn std:
         );
     }
     assert_eq!(mock.request_count(), answered);
+    Ok(())
+}
+
+/// Who may delete no security event does not get rid of one by changing it: with a retention date
+/// that is past, ClickHouse would drop it, and with another actor it would be somebody else's.
+/// However such a change is written, ClickHouse is asked for none.
+#[tokio::test]
+async fn who_may_delete_no_security_event_can_neither_expire_nor_rewrite_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, ch) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?
+    );
+    let state = AnalyticsApiState::new(ch.clone(), Arc::new(HeaderCallers));
+    let router = analytics_router(Arc::new(state));
+    let member = [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "SecurityMember"),
+    ];
+    let path = "/security-events";
+    let event = smallest_row(path, json!({ "principalUser": "mallory" }));
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        path,
+        &member,
+        Some(json!({ "data": event })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = serde_json::from_str::<Value>(&body)?["_id"]["value"].clone();
+    let one = format!("{path}/{}", id.as_str().ok_or("no id")?);
+    let stored = async || {
+        ch.query_json_rows::<Value>(
+            "SELECT *, (SELECT count() FROM system.mutations \
+                        WHERE database = currentDatabase()) AS changes FROM SecurityEventItemV1",
+        )
+        .await
+    };
+    let before = stored().await?;
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0]["principalUser"], "mallory");
+
+    let past = "2000-01-01 00:00:00";
+    let as_date = json!({ "_type": "DateTime", "value": "2000-01-01T00:00:00.000Z" });
+    let mut answers = vec![send_json(&router, Method::DELETE, &one, &member, None).await?];
+    for changes in [
+        json!({ "retentionDate": past }),
+        json!({ "retentionDate": as_date }),
+        json!({ "RETENTIONDATE": past }),
+        json!({ "retentionDate ": past }),
+        json!({ "principalUser": "alice" }),
+        json!({ "message": "nothing happened", "severityName": "Informational" }),
+    ] {
+        let body = Some(json!({ "data": changes }));
+        answers.push(send_json(&router, Method::PUT, &one, &member, body).await?);
+    }
+    let mut expired = event.clone();
+    expired["retentionDate"] = json!(past);
+    let body = Some(json!({ "data": expired }));
+    answers.push(send_json(&router, Method::POST, path, &member, body).await?);
+    assert_eq!(stored().await?, before, "{answers:?}");
+    for (status, body) in answers {
+        assert!(status.is_client_error(), "{status}: {body}");
+    }
+    Ok(())
+}
+
+/// No field of a telemetry row can be changed through the API, as its reference says, and no
+/// table takes a retention date from who creates a row: not from the project's owner, nor from
+/// who may edit and create every operational resource.
+#[tokio::test]
+async fn no_field_of_a_telemetry_row_is_changed_nor_its_retention_date_chosen(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({ "_id": "row" })]))).await?;
+    let router = mock.router()?;
+    let every_resource =
+        "ReadAllOperationalResources,CreateAllOperationalResources,EditAllOperationalResources";
+    let mut refused = 0;
+    for permissions in ["ProjectOwner", every_resource] {
+        let headers = [
+            ("tenantid", TEST_TENANT_ID),
+            ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+            ("x-ou-permissions", permissions),
+        ];
+        for table in ch_tables() {
+            let Some(path) = table.crud_api_path else {
+                continue;
+            };
+            let one = format!("{path}/row");
+            let mut requests: Vec<(Method, &str, Value)> = Vec::new();
+            for column in table.columns() {
+                let changes = json!({ column.key: "2000-01-01 00:00:00" });
+                requests.push((Method::PUT, &one, changes));
+            }
+            if table.find_column("retentionDate").is_some() {
+                let past = json!({ "retentionDate": "2000-01-01 00:00:00" });
+                requests.push((Method::POST, path, smallest_row(path, past)));
+            }
+            for (method, uri, data) in requests {
+                let sent = Some(json!({ "data": data }));
+                let (status, body) = send_json(&router, method, uri, &headers, sent).await?;
+                assert!(status.is_client_error(), "{uri} {data}: {status} {body}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 500, "{refused}");
+    assert_eq!(mock.request_count(), 0);
     Ok(())
 }
 
