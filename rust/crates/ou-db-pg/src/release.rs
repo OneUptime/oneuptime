@@ -427,6 +427,13 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: true,
         },
+        SqlMigration {
+            timestamp: 1_809_359_201_000,
+            name: "FindAcknowledgedRecordsOfAProject".to_string(),
+            sql: include_str!("../migrations/1809359201000-FindAcknowledgedRecordsOfAProject.sql")
+                .to_string(),
+            non_transactional: true,
+        },
         migration!(timestamp: 1_809_359_215_000, name: "KeepWhoseKeysAre"),
         migration!(timestamp: 1_809_359_222_000, name: "GlobalRecordsHaveNoProject"),
         migration!(timestamp: 1_809_359_240_000, name: "HideWhatPrivacyRulesMadePrivate"),

@@ -376,8 +376,8 @@ impl PrivateRecordCondition {
                     String::new()
                 };
                 Ok(format!(
-                    "({none}{column} IN (SELECT {record}.\"_id\" FROM {table} {record} WHERE \
-                     {record}.\"deletedAt\" IS NULL AND ({reachable})))"
+                    "({none}EXISTS (SELECT 1 FROM {table} {record} WHERE {record}.\"_id\" = {column} \
+                     AND {record}.\"deletedAt\" IS NULL AND ({reachable})))"
                 ))
             }
             Self::Unreachable { kind, reach } => {
@@ -387,8 +387,9 @@ impl PrivateRecordCondition {
                     .map(|owned| format!(" AND NOT ({owned})"))
                     .unwrap_or_default();
                 Ok(format!(
-                    "({alias}.\"_id\" IN (SELECT {record}.\"_id\" FROM {table} {record} WHERE \
-                     {record}.\"deletedAt\" IS NULL AND {record}.\"isPrivate\" = TRUE{not_owned}))"
+                    "(EXISTS (SELECT 1 FROM {table} {record} WHERE {record}.\"_id\" = \
+                     {alias}.\"_id\" AND {record}.\"deletedAt\" IS NULL AND \
+                     {record}.\"isPrivate\" = TRUE{not_owned}))"
                 ))
             }
         }
@@ -415,8 +416,8 @@ fn compile_readable(
                 String::new()
             };
             Ok(format!(
-                "({none}{column} IN (SELECT {record}.\"_id\" FROM {table} {record} WHERE \
-                 {record}.\"deletedAt\" IS NULL AND {readable}))"
+                "({none}EXISTS (SELECT 1 FROM {table} {record} WHERE {record}.\"_id\" = {column} \
+                 AND {record}.\"deletedAt\" IS NULL AND {readable}))"
             ))
         }
         RecordReach::Names { column } => {
@@ -1469,9 +1470,9 @@ mod tests {
         assert_eq!(params, 1);
 
         let (part, _) = compile(ALERT.related_filter("alertId", &reader))?;
-        assert!(part.starts_with("(t0.\"alertId\" IN (SELECT pr1.\"_id\" FROM \"Alert\" pr1 WHERE pr1.\"deletedAt\" IS NULL AND (pr1.\"isPrivate\" IS NULL"));
+        assert!(part.starts_with("(EXISTS (SELECT 1 FROM \"Alert\" pr1 WHERE pr1.\"_id\" = t0.\"alertId\" AND pr1.\"deletedAt\" IS NULL AND (pr1.\"isPrivate\" IS NULL"));
         let (optional, _) = compile(ALERT.optional_related_filter("causeAlertId", &reader))?;
-        assert!(optional.starts_with("(t0.\"causeAlertId\" IS NULL OR t0.\"causeAlertId\" IN ("));
+        assert!(optional.starts_with("(t0.\"causeAlertId\" IS NULL OR EXISTS ("));
 
         let (names, _) = compile(INCIDENT_EPISODE.names_filter("incidentEpisodeId", &reader))?;
         assert!(names.starts_with("(t0.\"incidentEpisodeId\" IS NULL OR NOT EXISTS (SELECT 1 FROM \"IncidentEpisode\" pr1 WHERE pr1.\"_id\" = t0.\"incidentEpisodeId\" AND pr1.\"isPrivate\" = TRUE AND pr1.\"_id\" NOT IN (SELECT prou2.\"incidentEpisodeId\""));
@@ -1698,7 +1699,7 @@ mod tests {
         let mut binder = ParamBinder::new();
         let condition = narrowing.first().ok_or("no condition")?;
         let sql = condition.compile("t0", &mut binder)?;
-        assert!(sql.starts_with("(t0.\"incidentId\" IS NULL OR t0.\"incidentId\" IN (SELECT r1.\"_id\" FROM \"Incident\" r1 WHERE r1.\"deletedAt\" IS NULL AND (r1.\"isPrivate\" IS NULL OR r1.\"isPrivate\" = FALSE OR r1.\"_id\" IN (SELECT pou2.\"incidentId\" FROM \"IncidentOwnerUser\" pou2"));
+        assert!(sql.starts_with("(t0.\"incidentId\" IS NULL OR EXISTS (SELECT 1 FROM \"Incident\" r1 WHERE r1.\"_id\" = t0.\"incidentId\" AND r1.\"deletedAt\" IS NULL AND (r1.\"isPrivate\" IS NULL OR r1.\"isPrivate\" = FALSE OR r1.\"_id\" IN (SELECT pou2.\"incidentId\" FROM \"IncidentOwnerUser\" pou2"));
         assert!(sql.contains("pot3.\"teamId\" = ANY($2::uuid[])"));
         assert!(sql.contains("(r1.\"_id\" IN (SELECT plt4.\"incidentId\" FROM \"IncidentOwnerTeam\" plt4 WHERE plt4.\"teamId\" = $3 AND plt4.\"deletedAt\" IS NULL) AND r1.\"_id\" IN (SELECT pl5.\"incidentId\" FROM \"IncidentLabel\" pl5 WHERE pl5.\"labelId\" = ANY($4::uuid[])))"));
 
@@ -1734,7 +1735,7 @@ mod tests {
         let mut binder = ParamBinder::new();
         assert_eq!(
             nobody.compile("t0", &mut binder)?,
-            "(t0.\"_id\" IN (SELECT r1.\"_id\" FROM \"Alert\" r1 WHERE r1.\"deletedAt\" IS NULL AND r1.\"isPrivate\" = TRUE))"
+            "(EXISTS (SELECT 1 FROM \"Alert\" r1 WHERE r1.\"_id\" = t0.\"_id\" AND r1.\"deletedAt\" IS NULL AND r1.\"isPrivate\" = TRUE))"
         );
         let person = PrivateRecordCondition::Unreachable {
             kind: ALERT,
@@ -1755,7 +1756,7 @@ mod tests {
         let mut binder = ParamBinder::new();
         assert_eq!(
             reachable.compile("t0", &mut binder)?,
-            "(t0.\"_id\" IN (SELECT r1.\"_id\" FROM \"Alert\" r1 WHERE r1.\"deletedAt\" IS NULL AND (r1.\"isPrivate\" IS NULL OR r1.\"isPrivate\" = FALSE)))"
+            "(EXISTS (SELECT 1 FROM \"Alert\" r1 WHERE r1.\"_id\" = t0.\"_id\" AND r1.\"deletedAt\" IS NULL AND (r1.\"isPrivate\" IS NULL OR r1.\"isPrivate\" = FALSE)))"
         );
         Ok(())
     }

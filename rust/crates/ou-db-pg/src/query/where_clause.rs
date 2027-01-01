@@ -4,6 +4,7 @@ use super::json_columns::{compile_json_keys, keys_asked, text_of};
 use super::no_such_field::filter_refusal;
 use super::*;
 use crate::id_values::invalid_id_in_query;
+use crate::kept_statements::MOST_READS_KEPT;
 use crate::labelled_references::LabelJoin;
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, join_table_columns, target_table_of,
@@ -12,7 +13,9 @@ use crate::metadata::{
 use crate::props::{DbError, InteractionProps};
 use crate::rows_kept::RowsKept;
 use crate::typed_columns::compared_as_stored;
-use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
+use ou_schema_ir::{
+    PgColumnDescriptor, PgIndexDescriptor, PgRelationDescriptor, PgTableDescriptor,
+};
 use ou_wire::{
     read_filter_groups, LinkedToFilter, ListMatch, ObjectType, OwnedByFilter, OwnersMatch,
     FILTER_GROUPS_QUERY_KEY, LINKED_TO_QUERY_KEY, OWNED_BY_QUERY_KEY,
@@ -246,16 +249,23 @@ pub struct OwnerTables {
 /// `OR` branches of AI run privacy filters render as one-row scalar sub-selects
 /// `((SELECT 1 ... LIMIT 1) IS [NOT] NULL)` so PostgreSQL plans each subquery once instead of
 /// multiplying planner work across every `OR` nesting level.
+///
+/// What a `CASE` waits for is asked of one row after the other. PostgreSQL would read a set of
+/// records that is too large for its memory again for each of them, so there they are looked up
+/// one by one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExistsStyle {
     Exists,
+    OfEachRow,
     OneRowSubquery,
 }
 
 fn format_exists(negated: bool, select_body: &str, style: ExistsStyle) -> String {
     match (style, negated) {
-        (ExistsStyle::Exists, false) => format!("EXISTS ({select_body})"),
-        (ExistsStyle::Exists, true) => format!("NOT EXISTS ({select_body})"),
+        (ExistsStyle::Exists | ExistsStyle::OfEachRow, false) => format!("EXISTS ({select_body})"),
+        (ExistsStyle::Exists | ExistsStyle::OfEachRow, true) => {
+            format!("NOT EXISTS ({select_body})")
+        }
         (ExistsStyle::OneRowSubquery, false) => format!("(({select_body} LIMIT 1) IS NOT NULL)"),
         (ExistsStyle::OneRowSubquery, true) => format!("(({select_body} LIMIT 1) IS NULL)"),
     }
@@ -275,6 +285,46 @@ impl ScopePredicate {
         binder: &mut ParamBinder,
     ) -> Result<String, DbError> {
         self.compile_with(alias, binder, ExistsStyle::OneRowSubquery)
+    }
+
+    /// Whether PostgreSQL may start from it and find the rows, as by their label or their owner.
+    /// Any other, as one of several ways to a row, is only weighed of each row that it has found.
+    fn finds_rows(&self) -> bool {
+        match self {
+            Self::False
+            | Self::HasAnyLabel { .. }
+            | Self::OwnedByGrant { .. }
+            | Self::InOwnedRecords { or_null: false, .. }
+            | Self::ParentListReadable { on_one: true, .. }
+            | Self::ParentReadable { .. }
+            | Self::ColumnIn { .. }
+            | Self::ProjectHasRecord { .. } => true,
+            Self::KeyLinkedToAnyLabel { kinds, .. } => kinds.len() == 1,
+            Self::Or(ways) => matches!(ways.as_slice(), [only] if only.finds_rows()),
+            Self::And(all) => all.iter().any(Self::finds_rows),
+            _ => false,
+        }
+    }
+
+    /// Whether it looks for the labels of each row, or of the record that a row is a part of.
+    fn reads_labels(&self) -> bool {
+        match self {
+            Self::HasAnyLabel { .. }
+            | Self::NotHasAnyLabel { .. }
+            | Self::KeyLinkedToAnyLabel { .. }
+            | Self::KeyLinkedToNoLabel { .. } => true,
+            Self::ParentReadable {
+                parent_predicates: all,
+                ..
+            }
+            | Self::ParentListReadable {
+                parent_predicates: all,
+                ..
+            }
+            | Self::Or(all)
+            | Self::And(all) => all.iter().any(Self::reads_labels),
+            _ => false,
+        }
     }
 
     fn compile_with(
@@ -299,7 +349,8 @@ impl ScopePredicate {
             Self::ColumnIn { column, values } => compile_column_in(alias, column, values, binder),
             Self::ColumnIs { column, id } => {
                 let p = binder.push(SqlParam::Uuid(*id));
-                Ok(format!("{alias}.{} = {p}::uuid", quote_ident(column)?))
+                let is = format!("{alias}.{} = {p}::uuid", quote_ident(column)?);
+                Ok(as_a_check(&is))
             }
             Self::AboveOtherColumnTimes {
                 column,
@@ -344,7 +395,13 @@ impl ScopePredicate {
                 }
                 let named = format!("{alias}.{}", quote_ident(column)?);
                 let linked = compile_linked_to_any(&named, kinds, label_ids, binder, style)?;
-                Ok(format!("({named} IS NULL OR NOT ({linked}))"))
+                if !asks_each_kind_first(kinds, style) {
+                    return Ok(format!("({named} IS NULL OR NOT ({linked}))"));
+                }
+                // PostgreSQL takes each kind for true of half of the rows, and so none of many for
+                // true of a single row. Then it would look each row up by itself. Of a `CASE` it
+                // expects half of the rows, and reads the labels once.
+                Ok(format!("CASE WHEN {linked} THEN FALSE ELSE TRUE END"))
             }
             Self::KeyLinkedToAnyLabel {
                 column,
@@ -585,7 +642,7 @@ struct CompileCtx<'a> {
 }
 
 /// Compiles `ScopePredicate::OwnedByGrant`: uncorrelated `IN (SELECT ... UNION ALL ...)` for
-/// top-level queries, or one-row scalar sub-selects when nested inside AI run privacy `OR` trees.
+/// top-level queries, or a look-up of the one row by the other styles.
 fn compile_owned_by_grant(
     ctx: &mut CompileCtx<'_>,
     owner_user_table: &str,
@@ -595,7 +652,7 @@ fn compile_owned_by_grant(
     grant_team_ids: &[Uuid],
 ) -> Result<String, DbError> {
     let fk = quote_ident(fk_column)?;
-    if ctx.style == ExistsStyle::OneRowSubquery {
+    if ctx.style != ExistsStyle::Exists {
         let mut branches = Vec::new();
         if let Some(uid) = user_id {
             let ut = quote_ident(owner_user_table)?;
@@ -672,7 +729,7 @@ struct InOwnedRecordsSpec<'a> {
 }
 
 /// Compiles `ScopePredicate::InOwnedRecords`: uncorrelated `IN (SELECT ... UNION ALL ...)` for
-/// top-level queries, or one-row scalar sub-selects when nested inside AI run privacy `OR` trees.
+/// top-level queries, or a look-up of the one record by the other styles.
 fn compile_in_owned_records(
     ctx: &mut CompileCtx<'_>,
     spec: InOwnedRecordsSpec<'_>,
@@ -705,7 +762,7 @@ fn compile_in_owned_records(
                 }
                 None => String::new(),
             };
-            if ctx.style == ExistsStyle::OneRowSubquery {
+            if ctx.style != ExistsStyle::Exists {
                 branches.push(format_exists(
                     false,
                     &format!(
@@ -720,7 +777,7 @@ fn compile_in_owned_records(
             }
         }
     }
-    if ctx.style == ExistsStyle::OneRowSubquery {
+    if ctx.style != ExistsStyle::Exists {
         if !spec.also_ids.is_empty() {
             let p = ctx.binder.push(SqlParam::UuidArray(spec.also_ids.to_vec()));
             branches.push(format!("{named} = ANY({p}::uuid[])"));
@@ -750,6 +807,14 @@ fn compile_in_owned_records(
     }
 }
 
+/// Whether each of `kinds` is asked first if any of its records carries one of the labels. Most of
+/// many have none, as of the 43 that an item of the inventory may be a record of. PostgreSQL finds
+/// that out once, and then looks no row up there. It makes two reads of one, so it is for the
+/// statements alone that have too many of them to stay prepared as it is.
+fn asks_each_kind_first(kinds: &[LabelJoin], style: ExistsStyle) -> bool {
+    kinds.len() > MOST_READS_KEPT && style != ExistsStyle::OneRowSubquery
+}
+
 /// Whether the record the SQL expression `named` names carries one of `label_ids`, in the join
 /// table of any of `kinds` (Node's `QueryHelper.getRecordsLinkedToAnySql`). An id names one record
 /// in the whole database, so it can only match the labels of the record it names.
@@ -761,19 +826,27 @@ fn compile_linked_to_any(
     style: ExistsStyle,
 ) -> Result<String, DbError> {
     let labels = binder.push(SqlParam::UuidArray(label_ids.to_vec()));
+    let asks_first = asks_each_kind_first(kinds, style);
     let mut linked = Vec::with_capacity(kinds.len());
     for kind in kinds {
         let join_table = quote_ident(&kind.join_table)?;
         let record = quote_ident(&kind.source_fk)?;
         let label = quote_ident(&kind.target_fk)?;
         let sub = binder.next_alias("kl");
-        linked.push(format_exists(
+        let carries = format_exists(
             false,
             &format!(
                 "SELECT 1 FROM {join_table} {sub} WHERE {sub}.{record} = {named} AND {sub}.{label} = ANY({labels}::uuid[])"
             ),
             style,
-        ));
+        );
+        linked.push(if asks_first {
+            format!(
+                "(EXISTS (SELECT 1 FROM {join_table} {sub} WHERE {sub}.{label} = ANY({labels}::uuid[])) AND {carries})"
+            )
+        } else {
+            carries
+        });
     }
     Ok(linked.join(" OR "))
 }
@@ -854,13 +927,14 @@ pub fn compile_branches_where(
         ..WhereOptions::default()
     };
     let sql = if let [only] = branches {
-        compile_single_branch_where(table, alias, only, props, opts(only), binder)?
+        compile_single_branch_where(table, alias, only, props, opts(only), None, binder)?
     } else {
         let mut compiled = Vec::with_capacity(branches.len());
         for branch in branches {
             let opts = opts(branch);
             binder.start_project_part(branches.len());
-            let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
+            let frag =
+                compile_single_branch_where(table, alias, branch, props, opts, None, binder)?;
             compiled.push(format!("({frag})"));
         }
         format!("({})", compiled.join(" OR "))
@@ -869,36 +943,184 @@ pub fn compile_branches_where(
     Ok(sql)
 }
 
+/// How a filter through a relation comes to the row it is compared with.
+struct Reached<'a> {
+    /// What the row that names it meets, as SQL: empty where that was asked already, and `None`
+    /// where the one who asks is held to nothing.
+    from: Option<&'a str>,
+    /// How the two are linked, as SQL: empty where the row is compared before it is known what
+    /// names it.
+    link: &'a str,
+    /// That they are of one project, as SQL.
+    in_project: Option<String>,
+}
+
+/// The condition on `alias` of one branch.
+///
+/// What a caller sent is compared with no row but those they reach: how long it takes would tell
+/// what the row holds. PostgreSQL evaluates the parts of an `AND` in the order that it finds
+/// cheapest, so only a `CASE` keeps the caller's conditions behind the server's own. It also keeps
+/// them from any index. So those that an index answers stay parts of the `AND`, as far as they say
+/// nothing about somebody else's row ([`is_for_an_index`]) and name no single one
+/// ([`names_a_record`]).
 fn compile_single_branch_where(
     table: &PgTableDescriptor,
     alias: &str,
     branch: &ScopedQueryBranch,
     props: &InteractionProps,
     opts: WhereOptions,
+    reached: Option<Reached<'_>>,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let mut clauses = Vec::new();
+    let mut held = Vec::new();
     if !opts.include_deleted && find_column(table, "deletedAt").is_some() {
-        clauses.push(format!("{alias}.\"deletedAt\" IS NULL"));
+        held.push(format!("{alias}.\"deletedAt\" IS NULL"));
     }
 
     let retired = sanitize_retired_query(table, &branch.query);
     if retired.matches_nothing {
         return Ok("FALSE".to_string());
     }
-
-    for (key, val) in &retired.query {
-        let frag = compile_field_predicate(table, alias, key, val, props, opts, binder)?;
-        clauses.push(frag);
-    }
-    if !opts.in_nested_relation && !opts.scalar_only {
-        binder.reserve_conditions(clauses.iter().map(String::len).sum())?;
+    let query = &retired.query;
+    if !opts.scalar_only {
+        let project = table.tenant_column.and_then(|column| query.get(column));
+        binder.hold_to_project(alias, project.and_then(|id| extract_uuid(id).ok()));
     }
 
+    let is_related = reached.is_some();
+    let (link, from) = match reached {
+        Some(reached) => {
+            held.extend(reached.in_project);
+            (reached.link, reached.from)
+        }
+        None => ("", None),
+    };
+    let is_held = !opts.scalar_only
+        && (from.is_some()
+            || !branch.scope_predicates.is_empty()
+            || query
+                .iter()
+                .any(|(key, val)| is_pin(table, key, val, props)));
+    let named = names_a_record(
+        table,
+        query,
+        from.is_some() || !branch.scope_predicates.is_empty(),
+    );
+
+    // The project that a filter asks of a related record is the caller's own condition.
+    let is_own_project = |key: &str| from.is_some() && table.tenant_column == Some(key);
+
+    // Of what the caller asks: what an index answers, what is only compared, and what goes
+    // through a relation.
+    let (mut found, mut compared, mut through) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut length, mut project_at) = (0, None);
+    for (key, val) in query {
+        if is_through_relation(table, key, val) && !opts.scalar_only {
+            if is_held {
+                through.push((key, val));
+            } else {
+                let asked =
+                    compile_field_predicate(table, alias, key, val, props, opts, None, binder)?;
+                found.push(asked);
+            }
+            continue;
+        }
+        let asked = compile_field_predicate(table, alias, key, val, props, opts, None, binder)?;
+        length += asked.len();
+        let is_settled = asked == "TRUE" || asked == "FALSE";
+        if is_held && is_pin(table, key, val, props) && !is_own_project(key) {
+            if table.tenant_column == Some(key) {
+                project_at = Some(held.len());
+            }
+            held.push(asked);
+        } else if !is_held
+            || is_settled
+            || named.is_none_or(|named| named == key)
+                && is_for_an_index(table, key, val, props, binder.reads_several_projects())
+        {
+            found.push(asked);
+        } else {
+            compared.push(asked);
+        }
+    }
+    if !opts.scalar_only {
+        binder.reserve_conditions(length)?;
+    }
+
+    // What is true of every row that the rest is compared with. What a scope asks of the record that
+    // all of the rows name, as the incident of its notes, it asks once: nothing of the row is left
+    // in it then.
+    let (mut scope_of_each, mut reads_labels) = (Vec::new(), false);
+    if !compared.is_empty() || !through.is_empty() {
+        for pred in &branch.scope_predicates {
+            let mut asked = pred.compile_with(alias, binder, ExistsStyle::OfEachRow)?;
+            let mut held_to = Vec::new();
+            for (is, column, id) in found.iter().filter_map(|asked| one_value(asked)) {
+                if asked.contains(column) {
+                    asked = asked.replace(column, id);
+                    held_to.push(is);
+                }
+            }
+            reads_labels |= pred.reads_labels() && asked.contains(&format!("{alias}."));
+            held_to.push(&asked);
+            scope_of_each.push(held_to.join(" AND "));
+        }
+    }
+    let reach = [from.unwrap_or_default(), link]
+        .into_iter()
+        .filter(|asked| !asked.is_empty())
+        .chain(held.iter().chain(&scope_of_each).map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let asks_each_row = !branch.scope_predicates.is_empty();
+    let across = binder.reads_several_projects();
+    let mut joined = Vec::new();
+    for (key, val) in through {
+        let is_joined = !(asks_each_row && only_compares_linked(table, key, val, props, across))
+            && binder.joins_related();
+        let from = Some(if is_joined { reach.as_str() } else { "" });
+        let asked = compile_field_predicate(table, alias, key, val, props, opts, from, binder)?;
+        if is_joined {
+            joined.push(asked);
+        } else {
+            compared.push(asked);
+        }
+    }
+
+    // The `CASE` below asks the scope of each row. Without one, and where PostgreSQL may find the
+    // rows by it, the scope is a part of the `AND` too.
+    let mut clauses = held;
+    clauses.append(&mut found);
     for pred in &branch.scope_predicates {
-        clauses.push(pred.compile(alias, binder)?);
+        if compared.is_empty() || pred.finds_rows() {
+            clauses.push(pred.compile(alias, binder)?);
+        }
     }
-
+    clauses.append(&mut joined);
+    if !compared.is_empty() {
+        let compared = compared.join(" AND ");
+        // PostgreSQL takes a bare `CASE` for half of the rows. It would read the records of all
+        // projects in the order of the list then, and expect the page to be full after a few. One
+        // of two values of an expression it takes for one row in a hundred, as it does a text that
+        // is looked for in two columns. Of labels, and of a related record, it would look up each
+        // instead of reading them once, so there it is told of the half.
+        clauses.push(if link.is_empty() && !reads_labels {
+            format!("(CASE WHEN {reach} THEN (CASE WHEN {compared} THEN 1 END) END) IN (1, 2)")
+        } else {
+            format!("CASE WHEN {reach} THEN ({compared}) ELSE FALSE END")
+        });
+        if !is_related && binder.note_compared(alias) {
+            // PostgreSQL leaves out of an order what is equal to a constant.
+            if let Some(asked) = project_at.and_then(|at| clauses.get_mut(at)) {
+                if let Some((column, id)) = asked.split_once(" = ") {
+                    *asked = format!("{column} = ANY(ARRAY[{id}])");
+                }
+            }
+        }
+    }
+    if !opts.scalar_only {
+        binder.hold_to_project(alias, None);
+    }
     if clauses.is_empty() {
         Ok("TRUE".to_string())
     } else {
@@ -906,6 +1128,242 @@ fn compile_single_branch_where(
     }
 }
 
+/// The condition `asked`, its column and its value, if it holds one column to one value.
+fn one_value(asked: &str) -> Option<(&str, &str, &str)> {
+    let (column, value) = asked.split_once(" = ")?;
+    let number = value.strip_prefix('$')?;
+    let is_one = number.bytes().all(|digit| digit.is_ascii_digit());
+    (is_one && !column.contains([' ', '('])).then_some((asked, column, value))
+}
+
+/// Whether the filter `val` of `key` goes through a relation to the related record's own columns.
+fn is_through_relation(table: &PgTableDescriptor, key: &str, val: &Value) -> bool {
+    val.as_object()
+        .is_some_and(|map| map.get("_type").and_then(Value::as_str).is_none())
+        && find_relation(table, key).is_some()
+}
+
+/// Whether the filter `val` of `key` only compares the records that a table links a row to, as
+/// incidents by the name of their monitor, and no index finds any of them. PostgreSQL may read the
+/// links of all projects for that where it has to ask who may read a row. So there it looks up
+/// those of each row that is left.
+fn only_compares_linked(
+    table: &PgTableDescriptor,
+    key: &str,
+    val: &Value,
+    props: &InteractionProps,
+    across: bool,
+) -> bool {
+    let relation = find_relation(table, key).filter(|rel| rel.relation_type != "many-to-one");
+    let target = relation.and_then(|relation| relation_target(relation).ok());
+    let (Some(target), Some(asked)) = (target, val.as_object()) else {
+        return false;
+    };
+    !asked.is_empty()
+        && asked.iter().all(|(key, val)| {
+            !is_through_relation(target, key, val)
+                && !is_for_an_index(target, key, val, props, across)
+        })
+}
+
+/// Whether the filter `val` of `key` holds the rows to a project, or to those of the person who
+/// asks.
+fn is_pin(table: &PgTableDescriptor, key: &str, val: &Value, props: &InteractionProps) -> bool {
+    if table.tenant_column == Some(key) {
+        return true;
+    }
+    let person = props.user_id.as_deref();
+    let person = person.and_then(|id| Uuid::parse_str(id.trim()).ok());
+    person.is_some()
+        && find_column(table, key).is_some_and(|column| column.sql_type == "uuid")
+        && extract_uuid(val).ok() == person
+}
+
+/// The filter of `query` that names one record, which the caller may know to be there: by its ID;
+/// and where more than its project decides whether they read it, as its labels or its owners, also
+/// as all between two IDs, by the number it has in its project, or by the private record that it is
+/// a part of. What else is asked of that record is compared once it is theirs: an index that found
+/// it by a severity or a time would tell that it has it. All records from an ID on are many, which
+/// such an index has to find.
+fn names_a_record<'q>(
+    table: &PgTableDescriptor,
+    query: &'q Map<String, Value>,
+    is_looked_up: bool,
+) -> Option<&'q str> {
+    let named_by = |column: &str, how: &[Asked]| {
+        let mut asked = query.iter().filter(|(key, val)| {
+            let relation = find_relation(table, key);
+            let of = relation.map_or(Some(key.as_str()), |relation| relation.join_column);
+            of == Some(column) && !is_through_relation(table, key, val)
+        });
+        let named = asked.find(|(_, val)| how.contains(&asks_for(val)));
+        named.map(|(key, _)| key.as_str())
+    };
+    let by_id = named_by("_id", &[Asked::Values]);
+    if by_id.is_some() || !is_looked_up {
+        return by_id;
+    }
+    let number = || {
+        let mut numbers = table
+            .columns()
+            .iter()
+            .filter(|column| is_number_in_project(table, column));
+        numbers.find_map(|column| named_by(column.name, &[Asked::Values, Asked::Between]))
+    };
+    let parent = || {
+        let records = crate::record_privacy::private_record_columns(table.table_name);
+        let mut records = records.into_iter().filter(|record| !record.is_record);
+        records.find_map(|record| named_by(record.column, &[Asked::Values]))
+    };
+    named_by("_id", &[Asked::Between])
+        .or_else(number)
+        .or_else(parent)
+}
+
+/// Whether `column` holds the number that a record of `table` has in its project, as `INC-7`.
+fn is_number_in_project(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> bool {
+    column.sql_type == "integer"
+        && (find_column(table, &format!("{}WithPrefix", column.name)).is_some()
+            || (table.table_name, column.name) == ("AIRun", "taskNumber"))
+}
+
+/// What a filter asks of a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Whether it holds anything.
+    Any,
+    /// One value, or one of several.
+    Values,
+    /// The values between two.
+    Between,
+    /// Those on one side of one.
+    Range,
+    /// Anything else, which no index answers.
+    Other,
+}
+
+fn asks_for(val: &Value) -> Asked {
+    let tag = val.get("_type").and_then(Value::as_str);
+    match tag.and_then(ObjectType::parse) {
+        Some(ObjectType::IsNull | ObjectType::NotNull) => Asked::Any,
+        Some(
+            ObjectType::GreaterThan
+            | ObjectType::GreaterThanOrEqual
+            | ObjectType::GreaterThanOrNull
+            | ObjectType::LessThan
+            | ObjectType::LessThanOrEqual
+            | ObjectType::LessThanOrNull,
+        ) => Asked::Range,
+        Some(ObjectType::InBetween) => Asked::Between,
+        Some(
+            ObjectType::NotEqual
+            | ObjectType::NotEqualOrNull
+            | ObjectType::Search
+            | ObjectType::StartsWith
+            | ObjectType::EndsWith
+            | ObjectType::NotContains
+            | ObjectType::Wildcard
+            | ObjectType::NotWildcard
+            | ObjectType::MultiSearch
+            | ObjectType::FilterGroups
+            | ObjectType::IncludesAll
+            | ObjectType::IncludesNone
+            | ObjectType::IncludesNoneOrNull,
+        ) => Asked::Other,
+        // A value with a type of its own, as an ID or a time, is a value.
+        _ => Asked::Values,
+    }
+}
+
+/// The texts that tell no more than a number, and why:
+///
+/// - the fingerprint of an exception is a hash of its project, its service and what it says, so
+///   nobody finds the one of another project by it;
+/// - the health of a Kubernetes resource is `critical` or `warning`, which OneUptime writes. The
+///   model does not hold the two.
+const TEXTS_THAT_TELL_NOTHING: [(&str, &str); 2] = [
+    ("TelemetryException", "fingerprint"),
+    ("KubernetesResource", "healthSeverity"),
+];
+
+/// Whether the filter `val` of `key` is left to an index, of which PostgreSQL may read entries of
+/// other projects too. They say how many rows hold an ID, a number, a time, a switch or a status.
+/// A text or a person says more, so an index answers those within a project alone, but for OneUptime
+/// itself.
+/// What a read `across` projects asks of them all is looked up once for all, and never within one.
+fn is_for_an_index(
+    table: &PgTableDescriptor,
+    key: &str,
+    val: &Value,
+    props: &InteractionProps,
+    across: bool,
+) -> bool {
+    let relation = find_relation(table, key);
+    let column = match relation {
+        Some(relation) => relation.join_column,
+        None => Some(key),
+    };
+    let Some(column) = column.and_then(|column| find_column(table, column)) else {
+        // Records linked to others by their IDs are joins; a search in several columns and groups
+        // of filters are neither.
+        return relation.is_some() || [OWNED_BY_QUERY_KEY, LINKED_TO_QUERY_KEY].contains(&key);
+    };
+    let is_text = matches!(column.sql_type, "varchar" | "text");
+    // An index may tell whether it holds anything, and never what.
+    let is_json = column.sql_type == "jsonb";
+    let names_a_person = || {
+        table.relations().iter().any(|relation| {
+            relation.join_column == Some(column.name) && relation.target_table == "User"
+        })
+    };
+    // One of the words of a list, as a status, tells no more than a number.
+    let is_free_text = is_text
+        && column.values_it_takes().is_empty()
+        && !TEXTS_THAT_TELL_NOTHING.contains(&(table.table_name, column.name));
+    let within_project =
+        !props.is_root && !props.is_master_admin && (is_free_text || names_a_person());
+    if within_project && across {
+        return false;
+    }
+    match asks_for(val) {
+        Asked::Any => is_indexed(table, column, within_project),
+        Asked::Values => !is_json && is_indexed(table, column, within_project),
+        Asked::Between | Asked::Range => {
+            !is_text && !is_json && is_indexed(table, column, within_project)
+        }
+        Asked::Other => false,
+    }
+}
+
+/// Whether an index of `table` holds `column`, or the rows with some value of it. With
+/// `within_project` each of them has to hold their project too, as PostgreSQL may take any.
+fn is_indexed(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    within_project: bool,
+) -> bool {
+    if column.primary || column.unique {
+        return column.primary || !within_project;
+    }
+    let quoted = format!("\"{}\"", column.name);
+    let mut holding = table.indexes().iter().filter(|index| {
+        index.columns().contains(&column.name)
+            || index
+                .where_clause
+                .is_some_and(|rows| rows.contains(&quoted))
+    });
+    let holds_project = |index: &PgIndexDescriptor| {
+        !within_project
+            || table
+                .tenant_column
+                .is_some_and(|project| index.columns().contains(&project))
+    };
+    holding.next().is_some_and(holds_project) && holding.all(holds_project)
+}
+
+/// The filter `val` of `key`. One that goes through a relation compares its values with records
+/// reached from a row that meets `reach` alone ([`Reached::from`]).
+#[allow(clippy::too_many_arguments)]
 fn compile_field_predicate(
     table: &PgTableDescriptor,
     alias: &str,
@@ -913,6 +1371,7 @@ fn compile_field_predicate(
     val: &Value,
     props: &InteractionProps,
     opts: WhereOptions,
+    reach: Option<&str>,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     // 1. Composite top-level filters: owners (OwnedBy), linkedTo (LinkedTo), filterGroups (FilterGroups)
@@ -969,7 +1428,7 @@ fn compile_field_predicate(
                 "Relation filter '{key}' is not allowed inside FilterGroups (scalar columns only)."
             )));
         }
-        return compile_held_relation_filter(table, alias, (rel, opts), val, props, binder);
+        return compile_held_relation_filter(table, alias, (rel, opts), val, props, reach, binder);
     }
 
     // 3. Scalar / JSONB column filters
@@ -1107,7 +1566,7 @@ pub(super) fn compile_relation_filter(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let opts = WhereOptions::default();
-    compile_held_relation_filter(table, alias, (rel, opts), val, props, binder)
+    compile_held_relation_filter(table, alias, (rel, opts), val, props, None, binder)
 }
 
 /// A filter through the relation `rel` of `table`, a filter of the request's own or one a level
@@ -1121,6 +1580,7 @@ fn compile_held_relation_filter(
     (rel, opts): (&PgRelationDescriptor, WhereOptions),
     val: &Value,
     props: &InteractionProps,
+    reach: Option<&str>,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     if rel.relation_type == "many-to-one" {
@@ -1161,7 +1621,27 @@ fn compile_held_relation_filter(
         let sub_alias = binder.next_alias("m2o");
         let target_ident = quote_table_ident(target.table_name)?;
         let qfk = quote_ident(fk)?;
+        let link = format!("{sub_alias}.\"_id\" = {alias}.{qfk}");
         let nested_branch = related_branch(table, (rel, opts), target, nested_map, props);
+        let found_first = binder.project_of(alias).filter(|project| {
+            reach.is_some_and(|reach| !reach.is_empty())
+                && is_found_first(target, &nested_branch, props, *project)
+        });
+        let reached = match (found_first, target.tenant_column) {
+            (Some(project), Some(column)) => {
+                let project = binder.push(SqlParam::Uuid(project));
+                Reached {
+                    from: Some(""),
+                    link: "",
+                    in_project: Some(format!("{sub_alias}.{} = {project}", quote_ident(column)?)),
+                }
+            }
+            _ => Reached {
+                from: reach,
+                link: &link,
+                in_project: in_one_project(table, alias, target, &sub_alias)?,
+            },
+        };
         let nested_where = compile_single_branch_where(
             target,
             &sub_alias,
@@ -1173,10 +1653,11 @@ fn compile_held_relation_filter(
                 project: opts.project,
                 ..WhereOptions::default()
             },
+            Some(reached),
             binder,
         )?;
         return Ok(format!(
-            "EXISTS (SELECT 1 FROM {target_ident} {sub_alias} WHERE {sub_alias}.\"_id\" = {alias}.{qfk} AND ({nested_where}))"
+            "EXISTS (SELECT 1 FROM {target_ident} {sub_alias} WHERE {link} AND ({nested_where}))"
         ));
     }
 
@@ -1333,6 +1814,8 @@ fn compile_held_relation_filter(
             let sub_jt = binder.next_alias("m2m");
             let sub_t = binder.next_alias("tgt");
             let q_target = quote_table_ident(target.table_name)?;
+            let named = format!("{sub_t}.\"_id\" = {sub_jt}.{q_dst}");
+            let naming = format!("{sub_jt}.{q_src} = {alias}.\"_id\"");
             let nested_branch = related_branch(table, (rel, opts), target, map, props);
             let nested_where = compile_single_branch_where(
                 target,
@@ -1345,10 +1828,15 @@ fn compile_held_relation_filter(
                     project: opts.project,
                     ..WhereOptions::default()
                 },
+                Some(Reached {
+                    from: reach,
+                    link: &format!("{naming} AND {named}"),
+                    in_project: in_one_project(table, alias, target, &sub_t)?,
+                }),
                 binder,
             )?;
             Ok(format!(
-                "EXISTS (SELECT 1 FROM {q_jt} {sub_jt} INNER JOIN {q_target} {sub_t} ON {sub_t}.\"_id\" = {sub_jt}.{q_dst} WHERE {sub_jt}.{q_src} = {alias}.\"_id\" AND ({nested_where}))"
+                "EXISTS (SELECT 1 FROM {q_jt} {sub_jt} INNER JOIN {q_target} {sub_t} ON {named} WHERE {naming} AND ({nested_where}))"
             ))
         }
         _ => Err(DbError::BadData(format!(
@@ -1356,6 +1844,51 @@ fn compile_held_relation_filter(
             rel.property_name
         ))),
     }
+}
+
+/// Whether PostgreSQL may compare the records of `target` in `project` with `branch`, a filter
+/// through a relation, before it knows what names them: of a workflow a project has few and of its
+/// runs very many, which an index finds by the workflow. The caller reads what they compare of
+/// every workflow there, so it tells them nothing.
+fn is_found_first(
+    target: &PgTableDescriptor,
+    branch: &ScopedQueryBranch,
+    props: &InteractionProps,
+    project: Uuid,
+) -> bool {
+    target.table_name == "Workflow"
+        && branch.scope_predicates.is_empty()
+        && crate::related_columns::reads_every_record(target, &branch.query, props, project)
+}
+
+/// That the related record `related` of `target` is of the project of the row `alias` of `table`
+/// that names it, or of none, as the probes that OneUptime runs for everybody are. An ID that leads
+/// into another project, which an earlier release may have stored, leads to nothing.
+pub(super) fn in_one_project(
+    table: &PgTableDescriptor,
+    alias: &str,
+    target: &PgTableDescriptor,
+    related: &str,
+) -> Result<Option<String>, DbError> {
+    let (Some(own), Some(theirs)) = (table.tenant_column, target.tenant_column) else {
+        return Ok(None);
+    };
+    let of_none = find_column(target, theirs).is_some_and(|column| column.nullable);
+    let theirs = format!("{related}.{}", quote_ident(theirs)?);
+    let same = format!("{theirs} = {alias}.{}", quote_ident(own)?);
+    Ok(Some(as_a_check(&if of_none {
+        format!("({same} OR {theirs} IS NULL)")
+    } else {
+        same
+    })))
+}
+
+/// `condition`, which PostgreSQL only checks: it expects it to leave out no row, and looks for none
+/// by it. To PostgreSQL a project is a small part of any table, and it cannot know that the rows of
+/// a project name records of that project. It would plan a list of thousands as one of two or
+/// three, and read it for minutes.
+pub(super) fn as_a_check(condition: &str) -> String {
+    format!("NULLIF({condition}, FALSE) IS NOT NULL")
 }
 
 /// How many conditions on a list of linked records PostgreSQL may make joins of. What it takes to
@@ -1613,7 +2146,8 @@ fn compile_filter_groups(
             query: group.clone(),
             scope_predicates: Vec::new(),
         };
-        let frag = compile_single_branch_where(table, alias, &branch, props, scalar_opts, binder)?;
+        let frag =
+            compile_single_branch_where(table, alias, &branch, props, scalar_opts, None, binder)?;
         group_frags.push(format!("({frag})"));
     }
     Ok(any_or_none_of(matches, &group_frags))

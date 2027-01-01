@@ -423,6 +423,11 @@ impl PgTableDescriptor {
         &PG_RELATIONS[self.relations_start..self.relations_start + self.relations_len]
     }
 
+    /// All indexes declared on this table.
+    pub fn indexes(&self) -> &'static [PgIndexDescriptor] {
+        &PG_INDEXES[self.indexes_start..self.indexes_start + self.indexes_len]
+    }
+
     /// The names of every column and relation, in the order the model declares them, the
     /// base model's first (the Schema IR's `fieldOrder`; name order, columns then
     /// relations, where it records none).
@@ -967,13 +972,6 @@ pub fn pg_fields_required_on_create(table: &PgTableDescriptor) -> Vec<&'static s
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, HashMap};
-
-    impl PgTableDescriptor {
-        /// All indexes declared on this table.
-        fn indexes(&self) -> &'static [PgIndexDescriptor] {
-            &PG_INDEXES[self.indexes_start..self.indexes_start + self.indexes_len]
-        }
-    }
 
     impl ChTableDescriptor {
         /// Materialized view names defined on this table.

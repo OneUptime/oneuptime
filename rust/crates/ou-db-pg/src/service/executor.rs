@@ -567,7 +567,7 @@ impl RecordReader {
     /// they take more than their room: with an error after which the connection is closed, and
     /// PostgreSQL works no further on the rest.
     async fn read(self, conn: &mut PgConnection) -> Result<Vec<PgRow>, sqlx::Error> {
-        let mut by_itself = ByItself::begin(conn, &self.sql).await?;
+        let mut by_itself = ByItself::begin(conn, &self.sql, &self.params).await?;
         let records = self.records(by_itself.connection()).await;
         by_itself.end(records).await
     }

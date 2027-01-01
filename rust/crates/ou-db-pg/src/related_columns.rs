@@ -379,6 +379,21 @@ pub(crate) fn filter_conditions(
     conditions
 }
 
+/// Whether `props` read each column that `filter` compares on every record of `related` that
+/// `project` has.
+pub(crate) fn reads_every_record(
+    related: &PgTableDescriptor,
+    filter: &Map<String, Value>,
+    props: &InteractionProps,
+    project: Uuid,
+) -> bool {
+    let props = props.pinned_to_tenant(&project.to_string());
+    filter.keys().all(|name| {
+        find_column(related, name)
+            .is_some_and(|column| related_reach(related, column, &props).is_empty())
+    })
+}
+
 /// The columns a read selects through one relation that the caller reads on some of its records
 /// only, with where they read them.
 struct KeptColumns {

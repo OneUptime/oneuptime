@@ -5,7 +5,10 @@
 
 use ou_db_pg::hooks::{DeleteBy, UpdateBy};
 use ou_db_pg::testing::{any_record, store_record};
-use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use ou_testkit::{PreparedStatements, TransactionPooler};
 use serde_json::{json, Value};
@@ -53,55 +56,59 @@ async fn store_monitors(pool: &PgPool) -> TestResult {
 /// What a request asks of the monitors.
 struct Monitors {
     service: PgService,
+    props: InteractionProps,
 }
 
 impl Monitors {
+    /// As OneUptime itself asks.
     fn over(pool: &PgPool) -> Self {
+        Self::read_by(pool, InteractionProps::root())
+    }
+
+    fn read_by(pool: &PgPool, props: InteractionProps) -> Self {
         let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
         Self {
             service: PgService::new(executor, PgServiceConfig::default()),
+            props,
         }
     }
 
     async fn page(&self, filter: &Value) -> TestResult<u64> {
         let (monitors, filter) = (table("Monitor")?, row(filter.clone()));
-        let select = row(json!({ "name": true }));
-        let root = InteractionProps::root();
+        let (select, props) = (row(json!({ "name": true })), &self.props);
         let found = self
             .service
-            .find_by(monitors, filter, Some(&select), None, 0, 100, &root, false)
+            .find_by(monitors, filter, Some(&select), None, 0, 100, props, false)
             .await?;
         Ok(found.rows.len() as u64)
     }
 
     async fn count(&self, filter: &Value) -> TestResult<u64> {
         let (monitors, filter) = (table("Monitor")?, row(filter.clone()));
-        let root = InteractionProps::root();
         let counted = self
             .service
-            .count_by(monitors, filter, None, &root, false)
+            .count_by(monitors, filter, None, &self.props, false)
             .await?;
         Ok(counted.count)
     }
 
     async fn groups(&self, filter: &Value) -> TestResult<u64> {
         let (monitors, filter) = (table("Monitor")?, row(filter.clone()));
-        let (by, root) = (["monitorType".to_string()], InteractionProps::root());
+        let by = ["monitorType".to_string()];
         let counted = self
             .service
-            .count_by_group(monitors, filter, &by, &root, false)
+            .count_by_group(monitors, filter, &by, &self.props, false)
             .await?;
         Ok(counted.groups.iter().map(|group| group.count).sum())
     }
 
     async fn change(&self, filter: &Value, data: Value) -> Result<u64, TestError> {
-        let root = InteractionProps::root();
-        let change = UpdateBy::new(row(filter.clone()), row(data), root);
+        let change = UpdateBy::new(row(filter.clone()), row(data), self.props.clone());
         Ok(self.service.update_by(table("Monitor")?, change).await?)
     }
 
     async fn delete(&self, filter: &Value) -> TestResult<u64> {
-        let delete = DeleteBy::new(row(filter.clone()), InteractionProps::root());
+        let delete = DeleteBy::new(row(filter.clone()), self.props.clone());
         Ok(self.service.delete_by(table("Monitor")?, delete).await?)
     }
 }
@@ -194,6 +201,55 @@ async fn a_statement_asked_once_does_not_stay_on_its_connection() -> TestResult 
     let after = kept(&pool).await?;
     assert_eq!(after.0, before.0);
     assert!(after.1 < before.1 + 64 * 1024, "{before:?} {after:?}");
+    Ok(())
+}
+
+/// A plan for any values takes a project for an average one, and a list for ten values that it
+/// compares one after the other. So two more kinds are planned for their values each time: what
+/// looks up the labels or the owners of each row before it compares it, and what compares each row
+/// with a long list.
+#[tokio::test]
+async fn a_statement_that_depends_on_its_values_is_planned_for_them() -> TestResult {
+    let (db, several) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    store_monitors(&several).await?;
+    let pool = one_connection(db.url()).await?;
+    let access = UserTenantAccessPermission {
+        permissions: vec![
+            UserPermission::allow("ReadProjectMonitor").with_labels([LABEL.to_string()])
+        ],
+        is_sso_sign_in_awaited: false,
+    };
+    let (somebody, project) = (Uuid::new_v4().to_string(), PROJECT.to_string());
+    let mut limited = InteractionProps::for_user(somebody, Some(project.clone()));
+    limited
+        .user_tenant_access_permission
+        .insert(project, access);
+    let root = Monitors::over(&pool);
+    let limited = Monitors::read_by(&pool, limited);
+    kept(&pool).await?;
+
+    let search = json!({ "description": { "_type": "Search", "value": "nowhere" } });
+    let one_of = |count: usize| {
+        let texts: Vec<String> = (0..count).map(|at| format!("Text {at}")).collect();
+        json!({
+            "projectId": PROJECT,
+            "description": { "_type": "Includes", "value": texts },
+        })
+    };
+    for (monitors, filter, found, stays) in [
+        (&limited, json!({}), 3, true),
+        (&limited, search, 0, false),
+        (&root, one_of(10), 0, true),
+        (&root, one_of(100), 0, false),
+    ] {
+        let (before, _) = kept(&pool).await?;
+        for _ in 0..2 {
+            assert_eq!(monitors.page(&filter).await?, found, "{filter}");
+            assert_eq!(monitors.count(&filter).await?, found, "{filter}");
+        }
+        let (after, _) = kept(&pool).await?;
+        assert_eq!(after - before, if stays { 2 } else { 0 }, "{filter}");
+    }
     Ok(())
 }
 

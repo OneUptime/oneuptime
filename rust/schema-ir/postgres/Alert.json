@@ -3437,15 +3437,6 @@
     {
       "name": null,
       "columns": [
-        "acknowledgedByUserId"
-      ],
-      "unique": false,
-      "whereClause": null,
-      "synchronize": true
-    },
-    {
-      "name": null,
-      "columns": [
         "aiInvestigationWaitUntil"
       ],
       "unique": false,
@@ -3593,6 +3584,16 @@
       "name": null,
       "columns": [
         "nextReminderNotificationAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "acknowledgedByUserId"
       ],
       "unique": false,
       "whereClause": null,
