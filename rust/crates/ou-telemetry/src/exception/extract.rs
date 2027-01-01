@@ -119,27 +119,31 @@ pub(super) fn span_exception_user_id(
     read_exception_user_id(&[&named, &span.attributes])
 }
 
+/// About how many times an exception's texts are gone over to group it: by some thirty patterns,
+/// each of which takes as long as thirty comparisons do.
+const TIMES_TO_GROUP: usize = 30 * 30;
+
 /// Extracts `ExceptionItemV3` rows together with their [`OccurrenceFingerprints`]
 /// from span `"exception"` events (ignoring `"fault"` events, and an `exception` its emitter
-/// declared no defect, [`is_reported_exception_event`]).
+/// declared no defect, [`is_reported_exception_event`]), each as it is asked for: a span may
+/// have thousands, and others should have their turn between two of them.
 /// `pre_scrub_events` provides the pre-scrub exception text for fingerprinting while
 /// `span.events` provides the post-scrub text for storage, and populates `parsedFrames`
 /// using the full 9-language [`parse_stack_trace`] parser.
-pub fn extract_exceptions_with_fingerprints_from_span(
-    span: &SpanItemV3,
-    pre_scrub_events: Option<&[serde_json::Value]>,
-    encryption_secret: &str,
+pub fn extract_exceptions_with_fingerprints_from_span<'a>(
+    span: &'a SpanItemV3,
+    pre_scrub_events: Option<&'a [serde_json::Value]>,
+    encryption_secret: &'a str,
     now: DateTime<Utc>,
     retention_days: i64,
-) -> Vec<(ExceptionItemV3, OccurrenceFingerprints)> {
-    let mut out = Vec::new();
-    for (idx, ev) in span.events.iter().enumerate() {
-        let Some(obj) = ev.as_object() else { continue };
+) -> impl Iterator<Item = (ExceptionItemV3, OccurrenceFingerprints)> + 'a {
+    span.events.iter().enumerate().filter_map(move |(idx, ev)| {
+        let obj = ev.as_object()?;
         // Read the event name and error.class as the event arrived, before any trace
         // scrub rule can rewrite the word "exception" or its attributes (#21755).
         let arrived_event = pre_scrub_events.and_then(|evs| evs.get(idx)).unwrap_or(ev);
         if !is_reported_exception_event(arrived_event) {
-            continue;
+            return None;
         }
         let stored_attrs = obj.get("attributes").and_then(|v| v.as_object());
         let stored_content = ExceptionContent {
@@ -160,20 +164,22 @@ pub fn extract_exceptions_with_fingerprints_from_span(
             })
             .unwrap_or_else(|| stored_content.clone());
 
-        let fps = compute_occurrence_fingerprints(
-            &span.project_id,
-            &span.primary_entity_id,
-            &arrived_content,
-            Some(&stored_content),
-            encryption_secret,
-        );
-
-        let parsed = if stored_content.stack_trace.is_empty() {
-            Vec::new()
-        } else {
-            parse_stack_trace(&stored_content.stack_trace)
-        };
-        let parsed_frames = Some(serialize_parsed_frames(&parsed));
+        let bytes = arrived_content.message.len() + arrived_content.stack_trace.len();
+        let (fps, parsed_frames) = read_now(TIMES_TO_GROUP, bytes, || {
+            let fps = compute_occurrence_fingerprints(
+                &span.project_id,
+                &span.primary_entity_id,
+                &arrived_content,
+                Some(&stored_content),
+                encryption_secret,
+            );
+            let parsed = if stored_content.stack_trace.is_empty() {
+                Vec::new()
+            } else {
+                parse_stack_trace(&stored_content.stack_trace)
+            };
+            (fps, Some(serialize_parsed_frames(&parsed)))
+        });
 
         let ev_nano = obj
             .get("timeUnixNano")
@@ -218,9 +224,8 @@ pub fn extract_exceptions_with_fingerprints_from_span(
             scalar_entity_keys: span.scalar_entity_keys.clone(),
             retention_date: format_retention_date(now, retention_days),
         };
-        out.push((row, fps));
-    }
-    out
+        Some((row, fps))
+    })
 }
 
 /// Extracts `ExceptionItemV3` rows from span `"exception"` events (ignoring `"fault"` events).
@@ -240,7 +245,6 @@ pub fn extract_exceptions_from_span(
         now,
         retention_days,
     )
-    .into_iter()
     .map(|(row, _)| row)
     .collect()
 }
@@ -699,14 +703,17 @@ pub fn finish_log_exception(
     // Grouped by the exception as it arrived, stored as the rules left it; found by what the
     // rules left of it now and before #11030 too, as an exception found in a log was grouped
     // before #10434 (Node's `getOccurrenceFingerprints`, `findsGroupsOfStoredText`).
-    let (fps, stored_only) = compute_log_occurrence_fingerprints(
-        &post_scrub_log.project_id,
-        &post_scrub_log.primary_entity_id,
-        &arrived,
-        &stored_content,
-        stored_by_earlier_rules.as_ref(),
-        encryption_secret,
-    );
+    let bytes = arrived.message.len() + arrived.stack_trace.len();
+    let (fps, stored_only) = read_now(TIMES_TO_GROUP, bytes, || {
+        compute_log_occurrence_fingerprints(
+            &post_scrub_log.project_id,
+            &post_scrub_log.primary_entity_id,
+            &arrived,
+            &stored_content,
+            stored_by_earlier_rules.as_ref(),
+            encryption_secret,
+        )
+    });
 
     let attributes = log_exception_attributes(post_scrub_log, &severity_text, &stored_content);
 
@@ -1070,13 +1077,14 @@ mod tests {
             llm_user_message_preview: String::new(),
             retention_date: "2027-01-28 10:00:00".to_string(),
         };
-        let extracted = extract_exceptions_with_fingerprints_from_span(
+        let extracted: Vec<_> = extract_exceptions_with_fingerprints_from_span(
             &span,
             Some(&pre_scrub_events),
             "test-secret",
             Utc::now(),
             30,
-        );
+        )
+        .collect();
         assert_eq!(extracted.len(), 1);
         assert_eq!(extracted[0].0.exception_type.as_deref(), Some("[REDACTED]"));
         assert_eq!(extracted[0].0.message.as_deref(), Some("cart is too big"));

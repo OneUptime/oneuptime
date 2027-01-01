@@ -38,9 +38,10 @@ pub(super) use crate::discovery::Batch;
 pub(super) use crate::drop_filter_drops::{self, DropFilterSignal};
 pub(super) use crate::entity_registry::extract_registry_entities;
 pub(super) use crate::exception::{
-    extract_exceptions_with_fingerprints_from_span, finish_log_exception, log_crash_signature,
-    mark_crash_repeat, read_log_exception_contents, scrub_changed_record,
-    symbolicate_log_exception, ExceptionContent, LogRecordReadings, OccurrenceFingerprints,
+    extract_exceptions_with_fingerprints_from_span, finish_log_exception,
+    is_reported_exception_event, log_crash_signature, mark_crash_repeat,
+    read_log_exception_contents, scrub_changed_record, symbolicate_log_exception, ExceptionContent,
+    LogRecordReadings, OccurrenceFingerprints,
 };
 pub(super) use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,

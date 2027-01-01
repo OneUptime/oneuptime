@@ -16,6 +16,8 @@ struct Fold {
     /// Whether a match counts with this character after it, none at the end of the text: what
     /// Node's pattern looks ahead for.
     before: fn(Option<char>) -> bool,
+    /// A character that each match has, where it pays to look for that first.
+    has: Option<char>,
 }
 
 impl Fold {
@@ -24,10 +26,14 @@ impl Fold {
             pattern: JsPattern::new(source, flags),
             to,
             before: |_| true,
+            has: None,
         }
     }
 
     fn of(&self, text: String) -> String {
+        if self.has.is_some_and(|character| !text.contains(character)) {
+            return text;
+        }
         let to = |_: &str, next| (self.before)(next).then_some(self.to);
         self.pattern.replace_all(text, to)
     }
@@ -75,11 +81,15 @@ fn values() -> &'static [Fold] {
             ),
             // Only right after a word: `ECONNREFUSED ::1:5432` keeps its address.
             Fold::new(r"\b::1\b", "g", "<IPV6>"),
-            Fold::new(
-                r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Z|a-z]{2,63}\b",
-                "g",
-                "<EMAIL>",
-            ),
+            // It takes longer than the others together, and few texts have an address.
+            Fold {
+                has: Some('@'),
+                ..Fold::new(
+                    r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Z|a-z]{2,63}\b",
+                    "g",
+                    "<EMAIL>",
+                )
+            },
             Fold {
                 before: |next| {
                     next.is_none_or(|c| matches!(c, '/' | '?' | '#' | '\'' | '"') || is_whitespace(c))

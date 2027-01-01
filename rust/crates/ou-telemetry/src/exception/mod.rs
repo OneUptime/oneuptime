@@ -528,16 +528,20 @@ pub fn grouping_text(
 /// Formats grouping v1 preimage text as Node's `ExceptionUtil.getGroupingTextV1`
 /// writes it: the project id, the primary entity id, the normalized message,
 /// the normalized stack trace and the type, run together with nothing between
-/// them, neither trimmed nor cut - so a group Node made under v1 is found again.
+/// them and not trimmed - so a group Node made under v1 is found again. Of a
+/// message or a stack trace longer than any version looks at, the rest does not
+/// count: to take the values out of a text of megabytes takes seconds.
 pub fn grouping_text_v1(
     project_id: &str,
     primary_entity_id: &str,
     content: &ExceptionContent,
 ) -> String {
+    let message = truncate_utf16(&content.message, MAX_GROUPING_MESSAGE_LEN);
+    let trace = truncate_utf16(&content.stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
     format!(
         "{project_id}{primary_entity_id}{}{}{}",
-        normalize_exception_text(&content.message),
-        normalize_exception_text(&content.stack_trace),
+        normalize_exception_text(&message),
+        normalize_exception_text(&trace),
         content.exception_type
     )
 }

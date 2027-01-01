@@ -787,7 +787,7 @@ impl OtlpIngestService {
                         row.retention_date = format_retention_date(now, row_retention);
                     }
 
-                    let extracted = extract_exceptions_with_fingerprints_from_span(
+                    let exceptions = extract_exceptions_with_fingerprints_from_span(
                         &row,
                         Some(&pre_scrub_events),
                         &self.encryption_secret,
@@ -795,11 +795,15 @@ impl OtlpIngestService {
                         row_retention,
                     );
                     // The span and its exceptions each have a copy of its attributes.
-                    let exception_bytes = span_bytes(shared, sp) / (1 + extracted.len());
-                    for (exc, fps) in extracted {
+                    let reported = pre_scrub_events
+                        .iter()
+                        .filter(|e| is_reported_exception_event(e));
+                    let exception_bytes = span_bytes(shared, sp) / (1 + reported.count());
+                    for (exc, fps) in exceptions {
                         meter.record_row(metered, None, &exc);
                         stats.exception_rows += 1;
                         rows.add_exception(exc, fps, Vec::new(), exception_bytes);
+                        rows.next_record().await;
                     }
                     meter.record_row(metered, None, &row);
                     stats.accepted_rows += 1;
