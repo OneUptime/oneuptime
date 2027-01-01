@@ -11,6 +11,7 @@ mod created_records;
 mod custom_domains;
 mod databases;
 mod domains;
+mod ids_in_every_spelling;
 mod linked_alerts;
 mod monitor_addresses;
 mod monitor_parents;

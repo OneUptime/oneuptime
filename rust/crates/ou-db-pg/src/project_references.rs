@@ -1058,7 +1058,7 @@ mod tests {
     #[test]
     fn the_tables_are_found_by_name() {
         let tables = project_reference_tables();
-        assert_eq!(tables.len(), 466);
+        assert_eq!(tables.len(), 467);
         assert!(tables.windows(2).all(|pair| pair[0].table < pair[1].table));
         assert!(tables
             .iter()

@@ -9,7 +9,7 @@ use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::create_limit::TotalItemsByLimit;
 use crate::hooks::{CreateBy, FailedStatement, HookContext, ModelHooks, OnCreate, UpdateBy};
-use crate::id_values::refuse_values_that_are_no_id;
+use crate::id_values::{make_ids_one_text, refuse_values_that_are_no_id};
 use crate::job_with_record::JobWithRecord;
 use crate::longest_texts::refuse_longer_texts;
 use crate::metadata::{
@@ -335,6 +335,8 @@ impl PgService {
         // or hook reads one.
         make_switches_booleans(table, &mut create_by.data);
         read_typed_values(table, &mut create_by.data)?;
+        // And every ID, which a check reads in fewer spellings than the database.
+        make_ids_one_text(table, &mut create_by.data)?;
         read_empty_lists(table, &mut create_by.data);
         RbacEngine::assert_credential_can_write(&create_by.props, DatabaseRequestType::Create)?;
         boxed(|| self.assert_product_is_on_for_write(table, &create_by.props)).await?;
@@ -423,6 +425,7 @@ impl PgService {
                 stamp_tenant_on_create(table, data, props);
                 // What a hook set, too, for everything that reads the write from here on.
                 make_switches_booleans(table, &mut on_create.create_by.data);
+                make_ids_one_text(table, &mut on_create.create_by.data)?;
                 refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
                 if defer_column_billing || on_create.create_by.props.current_plan != pre_hook_plan {
                     self.config.rbac.check_create_column_billing_permissions(
@@ -1099,6 +1102,7 @@ impl PgService {
         let mut fields_left_out = Vec::new();
         make_switches_booleans(table, &mut data);
         read_typed_values(table, &mut data)?;
+        make_ids_one_text(table, &mut data)?;
         read_empty_lists(table, &mut data);
         enforce_tenant_relation_matches_scalar(table, &mut data, props)?;
         fill_id_columns_from_relations(

@@ -102,7 +102,8 @@ pub(crate) async fn on_call_time(w: &OnCallWorld) -> TestResult<Vec<String>> {
            LEFT JOIN "Team" team ON team."_id" = log."teamId"
            LEFT JOIN "OnCallDutyPolicySchedule" schedule
              ON schedule."_id" = log."onCallDutyPolicyScheduleId"
-           WHERE log."endsAt" IS NULL AND log."deletedAt" IS NULL
+           WHERE log."projectId" = policy."projectId"
+             AND log."endsAt" IS NULL AND log."deletedAt" IS NULL
            ORDER BY "time""#,
     )
     .fetch_all(&w.pool)
@@ -334,6 +335,52 @@ async fn on_call_time_ends_as_a_policy_is_archived_and_starts_as_it_is_put_back(
     }
     archive(&w, payments, true).await?;
     assert_eq!(on_call_time(&w).await?, ["Search: Cat on Nights"]);
+    Ok(())
+}
+
+/// What another project has open says nothing of this one's time, whatever it names.
+#[tokio::test]
+async fn on_call_time_starts_whatever_another_project_has_open() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let other = Uuid::new_v4();
+    run_sql(
+        &w.pool,
+        format!(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ('{other}', 1, 'Other', 'other')"#
+        ),
+    )
+    .await?;
+    let nights = w.schedule("Nights", &[BOB]).await?;
+    let level = Level {
+        people: &[ADA],
+        schedules: &[nights],
+        minutes: 5,
+        ..Level::default()
+    };
+    let payments = w.policy_of("Payments", &[level]).await?;
+    let same_time_elsewhere = format!(
+        r#"INSERT INTO "OnCallDutyPolicyTimeLog" ("version", "projectId", "onCallDutyPolicyId",
+               "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId", "userId", "startsAt")
+           SELECT 1, '{other}', '{payments}', rule."_id", time."schedule", time."person", now()
+           FROM "OnCallDutyPolicyEscalationRule" rule,
+                (VALUES (NULL::uuid, '{ADA}'::uuid), ('{nights}', '{BOB}'))
+                    AS time("schedule", "person")
+           WHERE rule."onCallDutyPolicyId" = '{payments}'"#
+    );
+
+    run_sql(&w.pool, same_time_elsewhere.clone()).await?;
+    hand_over(&w, Utc::now()).await?;
+    assert_eq!(on_call_time(&w).await?, ["Payments: Bob on Nights"]);
+
+    archive(&w, payments, true).await?;
+    assert_eq!(on_call_time(&w).await?, NONE);
+    run_sql(&w.pool, same_time_elsewhere).await?;
+    archive(&w, payments, false).await?;
+    assert_eq!(
+        on_call_time(&w).await?,
+        ["Payments: Ada by name", "Payments: Bob on Nights"]
+    );
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 //! playbook's steps and detection rules. Each reader is the Node service's `getReferences`.
 
 use crate::project_references::{resolve_reference_id, ProjectScopedReference};
+use crate::query::validate_uuid;
 use ou_config::each_once;
 use ou_config::js::number_to_string as js_number_text;
 use serde_json::{Map, Value};
@@ -467,8 +468,8 @@ fn single_uuid_reference(
     target: &'static str,
 ) -> Vec<ProjectScopedReference> {
     resolve_reference_id(value)
-        .filter(|id| is_uuid(id))
-        .map(|id| ProjectScopedReference::new(model_name, id, target))
+        .and_then(|id| validate_uuid(&id).ok())
+        .map(|id| ProjectScopedReference::new(model_name, id.to_string(), target))
         .into_iter()
         .collect()
 }
@@ -510,6 +511,7 @@ fn detection_rule_references(value: &Value) -> Vec<ProjectScopedReference> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_testkit::spellings_of_an_id;
     use serde_json::json;
 
     /// Each reference as (name, id, table, whether it must exist).
@@ -747,18 +749,19 @@ mod tests {
 
     #[test]
     fn ai_agent_task_pull_request_ai_run_id_names_ai_run() {
-        assert_eq!(
-            named(&read("AIAgentTaskPullRequest", "aiRunId", &json!(A))),
-            vec![("AI Run", A, "AIRun", true)]
-        );
-        assert_eq!(
-            named(&read(
-                "AIAgentTaskPullRequest",
-                "aiRunId",
-                &json!({"_id": B})
-            )),
-            vec![("AI Run", B, "AIRun", true)]
-        );
+        for run in spellings_of_an_id(B) {
+            for sent in [
+                json!(run),
+                json!({ "_id": run }),
+                json!({ "_type": "ObjectID", "value": run }),
+            ] {
+                assert_eq!(
+                    named(&read("AIAgentTaskPullRequest", "aiRunId", &sent)),
+                    vec![("AI Run", B, "AIRun", true)],
+                    "{sent}"
+                );
+            }
+        }
         assert!(read("AIAgentTaskPullRequest", "aiRunId", &Value::Null).is_empty());
         assert!(read("AIAgentTaskPullRequest", "aiRunId", &json!("not-a-uuid")).is_empty());
     }
@@ -779,10 +782,13 @@ mod tests {
             ),
             ("teamId", "Team", "Team"),
         ] {
-            assert_eq!(
-                named(&read("OnCallDutyPolicyTimeLog", column, &json!(A))),
-                vec![(model, A, target, true)]
-            );
+            for id in spellings_of_an_id(B) {
+                assert_eq!(
+                    named(&read("OnCallDutyPolicyTimeLog", column, &json!(id))),
+                    vec![(model, B, target, true)],
+                    "{id}"
+                );
+            }
             assert!(read("OnCallDutyPolicyTimeLog", column, &Value::Null).is_empty());
         }
     }

@@ -85,9 +85,7 @@ const NAMED_AS_A_WHOLE_TABLE: [&str; 42] = [
 
 /// The lists and fields whose records the table's own service holds to the project, whoever
 /// writes them, instead of the check of every other write.
-const HELD_BY_THEIR_SERVICE: [(&str, &str); 6] = [
-    // The teams a connection adds people to: `ProviderTeamGrantHooks`.
-    ("ProjectSCIM", "teams"),
+const HELD_BY_THEIR_SERVICE: [(&str, &str); 5] = [
     // An SLO's owners: `slo_owners`.
     ("ServiceLevelObjectiveOwnerTeam", "serviceLevelObjective"),
     ("ServiceLevelObjectiveOwnerTeam", "team"),

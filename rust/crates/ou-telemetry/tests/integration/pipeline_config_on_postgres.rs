@@ -1334,6 +1334,44 @@ async fn a_projects_rules_are_read_up_to_a_size() -> TestResult {
     Ok(())
 }
 
+/// A processor works in the pipelines of its own project alone, also where one was stored with the
+/// ID of another project's pipeline.
+#[tokio::test]
+async fn a_processor_of_another_project_works_in_no_pipeline_of_this_one() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let (project, pool) = (db.project_id.as_str(), &db.pool);
+    let other = add_project(pool).await?;
+    let logs = pipeline(pool, "LogPipeline", project, &PipelineRow::of("logs", 0)).await?;
+    let spans = pipeline(pool, "TracePipeline", project, &PipelineRow::of("spans", 0)).await?;
+    for of in [Of::Log(&logs), Of::Trace(&spans)] {
+        for (owner, target) in [(project, "ours"), (other.as_str(), "theirs")] {
+            let configuration = json!({ "sourceKey": "a", "targetKey": target });
+            let kind = (target, "AttributeRemapper");
+            processor(pool, owner, of, kind, configuration, 0, true).await?;
+        }
+    }
+    let (provider, _) = provider_on(pool, &ManualClock::new());
+    let read = provider.get_project_config(project, BudgetSignal::Logs);
+    assert_eq!(
+        read.await?.log_pipelines[0].processors,
+        [remapper("a", "ours")]
+    );
+    let read = provider.get_project_config(project, BudgetSignal::Traces);
+    let read = read.await?;
+    let targets: Vec<&str> = read.trace_pipelines[0]
+        .processors
+        .iter()
+        .map(|processor| match processor {
+            TracePipelineProcessor::AttributeRemapper { target_key, .. } => target_key.as_str(),
+            _ => "another kind",
+        })
+        .collect();
+    assert_eq!(targets, ["ours"]);
+    Ok(())
+}
+
 /// What a batch of `project` goes by for `signal`.
 async fn goes_by(
     pool: &PgPool,

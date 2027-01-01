@@ -313,6 +313,40 @@ impl World {
     }
 }
 
+/// A line of a timeline moves the one record it names. One that names two, a second one beside the
+/// value of its ID, moves neither.
+#[tokio::test]
+async fn a_line_that_names_two_records_moves_neither() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    for of in RECORDS {
+        let (timeline, record_column, state_column) = of.timeline();
+        let next = of.states().1;
+        let (record, other) = (w.open(of, &[]).await?, w.open(of, &[]).await?);
+        let before = (w.stands(of, record).await?, w.stands(of, other).await?);
+        for second in ["_id", "id"] {
+            let mut line = json!({ "projectId": PROJECT, state_column: next });
+            line[record_column] = json!({ "_type": "ObjectID", "value": record, second: other });
+            let moved = w.0.create_row_as(timeline, line, &signed_in(ADA)).await;
+            assert_eq!(
+                (w.stands(of, record).await?, w.stands(of, other).await?),
+                before,
+                "{of:?}"
+            );
+            let refused = moved.err().map(|error| error.to_string());
+            let expected = format!(
+                r#"Invalid ID for "{record_column}" in the data: the ObjectID "{record}", which holds more than its value."#
+            );
+            assert!(
+                refused
+                    .as_ref()
+                    .is_some_and(|refused| refused.starts_with(&expected)),
+                "{of:?}: {refused:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Each write of a change fails once. The person hears of it, the record and its timeline are as
 /// they were, and the same change goes through when they press again.
 #[tokio::test]

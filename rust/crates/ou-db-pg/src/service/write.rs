@@ -12,7 +12,7 @@ use crate::hooks::{
     id_query, DeleteBy, FailedStatement, HookContext, ModelHooks, OnDelete, OnUpdate, UpdateBy,
     WriteStep,
 };
-use crate::id_values::refuse_values_that_are_no_id;
+use crate::id_values::{make_ids_one_text, refuse_values_that_are_no_id};
 use crate::job_with_record::JobWithRecord;
 use crate::longest_texts::{cut_longer_texts, refuse_longer_texts};
 use crate::metadata::{find_column, keeps_its_value_when_sent_empty, list_order_spec};
@@ -307,6 +307,8 @@ impl PgService {
         // or hook reads one.
         make_switches_booleans(table, &mut update_by.data);
         read_typed_values(table, &mut update_by.data)?;
+        // And every ID, which a check reads in fewer spellings than the database.
+        make_ids_one_text(table, &mut update_by.data)?;
         read_empty_lists(table, &mut update_by.data);
         RbacEngine::assert_credential_can_write(&update_by.props, DatabaseRequestType::Update)?;
         boxed(|| self.assert_product_is_on_for_write(table, &update_by.props)).await?;
@@ -389,6 +391,7 @@ impl PgService {
             };
             // What a hook set, too, for everything that reads the write from here on.
             make_switches_booleans(table, &mut on_update.update_by.data);
+            make_ids_one_text(table, &mut on_update.update_by.data)?;
             read_empty_lists(table, &mut on_update.update_by.data);
             read_emptied_settings(table, &mut on_update.update_by.data);
             // Node's checkUpdateQueryPermissions: the update as the hooks leave it, including

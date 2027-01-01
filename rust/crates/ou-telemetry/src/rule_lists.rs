@@ -216,8 +216,9 @@ impl RuleList {
             Of::Project | Of::Pipelines(..) => "",
         };
         let whose = match self.of {
+            // Its own ones, also where another project's was stored with the ID of its pipeline.
             Of::Pipelines(column, pipelines) => format!(
-                r#""{column}" IN (SELECT "_id" FROM "{pipelines}"
+                r#""projectId" = $1 AND "{column}" IN (SELECT "_id" FROM "{pipelines}"
                                   WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL)"#
             ),
             Of::Project | Of::Services => r#""projectId" = $1"#.to_string(),

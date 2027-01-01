@@ -427,6 +427,19 @@ pub fn very_many_ids() -> Vec<String> {
         .collect()
 }
 
+/// The ID `id` in every way PostgreSQL takes it: as it is stored, in capitals, without its hyphens,
+/// in braces, as a URN, and with spaces around it.
+pub fn spellings_of_an_id(id: &str) -> [String; 6] {
+    [
+        id.to_string(),
+        id.to_uppercase(),
+        id.replace('-', ""),
+        format!("{{{id}}}"),
+        format!("urn:uuid:{id}"),
+        format!(" {id} "),
+    ]
+}
+
 /// The most memory this process held at any time until now, in kB: for input of a few bytes that
 /// asks for far more than it is. It counts the other tests of the process too, so `cargo nextest`,
 /// which gives each test a process, tells it exactly.

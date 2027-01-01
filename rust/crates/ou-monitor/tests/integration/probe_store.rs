@@ -1746,6 +1746,55 @@ async fn hands_out_each_browser_and_screen_size_of_a_monitor_and_of_a_test_once(
     Ok(())
 }
 
+/// A project's own probe, whatever it is marked as, runs the tests of that project, also where a
+/// test of another one was stored with its ID. A probe that OneUptime gives every project runs
+/// them all.
+#[tokio::test]
+async fn a_projects_probe_runs_no_monitor_test_of_another_project() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let pool = &fx.pool;
+    let ours = project(pool, Uuid::new_v4()).await?;
+    let theirs = project(pool, Uuid::new_v4()).await?;
+    let own = probe(pool, "k", "P", false).await?;
+    let marked_global = probe(pool, "k1", "P1", true).await?;
+    sqlx::query(r#"UPDATE "Probe" SET "projectId" = $1"#)
+        .bind(ours)
+        .execute(pool)
+        .await?;
+    let of_everybody = probe(pool, "k2", "P2", true).await?;
+    for (probe_id, runs_for) in [
+        (own, vec![ours]),
+        (marked_global, vec![ours]),
+        (of_everybody, vec![ours, theirs]),
+    ] {
+        for (age_minutes, project_id) in [(2, ours), (1, theirs)] {
+            sqlx::query(
+                r#"INSERT INTO "MonitorTest" ("_id", "version", "projectId", "monitorType", "probeId",
+                     "monitorSteps", "isInQueue", "createdAt")
+                   VALUES (gen_random_uuid(), 1, $1, 'Port', $2, $3, true, now() - make_interval(mins => $4::int))"#,
+            )
+            .bind(project_id)
+            .bind(probe_id)
+            .bind(port_steps()?)
+            .bind(age_minutes)
+            .execute(pool)
+            .await?;
+        }
+        let claimed = fx
+            .store
+            .claim_monitor_tests(&probe_id.to_string(), 100)
+            .await?;
+        let projects: Vec<Value> = claimed
+            .iter()
+            .map(|test| test["projectId"]["value"].clone())
+            .collect();
+        assert_eq!(json!(projects), json!(runs_for));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn keeps_probe_steps_only_on_the_row_version_they_were_made_from() -> TestResult {
     let Some(fx) = fixture().await? else {

@@ -8464,6 +8464,19 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
         json_columns: &[],
     },
     ProjectReferenceTable {
+        table: "ProjectSCIM",
+        checks_server_writes: true,
+        columns: &[ReferenceColumn {
+            column: "teams",
+            id_column: None,
+            is_list: true,
+            model_name: "Team",
+            target: "Team",
+        }],
+        checked_by_service: &[],
+        json_columns: &[],
+    },
+    ProjectReferenceTable {
         table: "ProjectSSO",
         checks_server_writes: true,
         columns: &[

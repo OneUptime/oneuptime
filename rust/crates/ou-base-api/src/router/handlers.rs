@@ -74,6 +74,14 @@ pub(super) fn parse_record_body(
 fn sanitized(read: serde_json::Result<Value>) -> Result<Map<String, Value>, DbError> {
     let mut raw = read.map_err(|_| DbError::BadData(BodyRefusal::NotJson.to_string()))?;
     read_whole_numbers(&mut raw);
+    // Neither a body nor its record is a typed value: some of those are handed on as they came,
+    // and with them whatever else the values in them hold.
+    if let Value::Object(body) = &mut raw {
+        body.remove("_type");
+        if let Some(Value::Object(record)) = body.get_mut("data") {
+            record.remove("_type");
+        }
+    }
     let wire = deserialize_value(&raw, false).map_err(|refused| {
         DbError::BadData(match refused {
             WireError::Filter(what_to_send) => what_to_send,

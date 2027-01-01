@@ -426,6 +426,9 @@ impl PgProbeStore {
             r#"WITH "pending" AS (
                  SELECT mt."_id", mt."createdAt", mt."isInQueue" AS "wasQueued"
                  FROM "MonitorTest" mt
+                 INNER JOIN "Probe" pr ON pr."_id" = mt."probeId"
+                   AND (pr."projectId" = mt."projectId"
+                     OR (pr."isGlobalProbe" = true AND pr."projectId" IS NULL))
                  WHERE mt."probeId" = $1
                    AND (
                      mt."isInQueue" = true

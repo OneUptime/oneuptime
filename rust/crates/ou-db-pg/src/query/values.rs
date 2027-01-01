@@ -229,10 +229,20 @@ pub fn unwrap_typed_wire_scalar(val: &Value) -> Result<Value, DbError> {
     }
 }
 
+/// Whether an envelope holds anything beside its type and its value. Only the value is stored, and
+/// whoever checks the write could read another record, or another value, in what else there is.
+pub(crate) fn holds_more_than_its_value(envelope: &Map<String, Value>) -> bool {
+    // A hash may say that it is one.
+    let may_be_hashed =
+        envelope.get("_type").and_then(Value::as_str) == Some(ObjectType::HashedString.as_str());
+    let is_expected = |key: &String| {
+        matches!(key.as_str(), "_type" | "value") || may_be_hashed && key == "isHashed"
+    };
+    !envelope.keys().all(is_expected)
+}
+
 /// What a write that sends `raw` in an envelope stores of it in `column`, and `None` for a value in
-/// none. An envelope holds its type and its value. One with anything beside them, or with another
-/// envelope in it, is refused: whoever checks the write could read something else there than what
-/// is stored.
+/// none. One that holds more than its value, or another envelope in it, is refused.
 pub(crate) fn out_of_envelope(
     column: &PgColumnDescriptor,
     raw: &Value,
@@ -243,14 +253,8 @@ pub(crate) fn out_of_envelope(
     else {
         return Ok(None);
     };
-    // A hash may say that it is one.
-    let may_be_hashed =
-        envelope.get("_type").and_then(Value::as_str) == Some(ObjectType::HashedString.as_str());
-    let is_expected = |key: &String| {
-        matches!(key.as_str(), "_type" | "value") || may_be_hashed && key == "isHashed"
-    };
     let value = unwrap_typed_wire_scalar(raw)?;
-    if !envelope.keys().all(is_expected) || is_unwrapped_scalar_envelope(&value) {
+    if holds_more_than_its_value(envelope) || is_unwrapped_scalar_envelope(&value) {
         return Err(DbError::BadData(format!(
             "Invalid value for column '{}'. Send the value itself, or an object with its _type and its value and nothing else.",
             column.name
