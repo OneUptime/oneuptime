@@ -124,13 +124,20 @@ pub(super) async fn mcp_post_handler(
         Err(ch) => return challenge_to_response(ch),
     };
 
-    // 4. Lazy RequestGate BEFORE JSON-RPC dispatch
+    // 4. No more messages than one batch may hold, before any tool that they name is looked up
+    if parsed.as_array().map_or(0, Vec::len) > MAX_JSONRPC_BATCH_SIZE {
+        let message =
+            format!("Invalid Request: Batch must not exceed {MAX_JSONRPC_BATCH_SIZE} messages");
+        return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, &message);
+    }
+
+    // 5. Lazy RequestGate BEFORE JSON-RPC dispatch
     let explicit = explicit_toolsets.as_deref();
     if let Err(ch) = check_lazy_request_gate(&state, &parsed, explicit, &cred) {
         return challenge_to_response(ch);
     }
 
-    // 5. MCP-Protocol-Version negotiation (an unusable header is dropped on `initialize`)
+    // 6. MCP-Protocol-Version negotiation (an unusable header is dropped on `initialize`)
     let proto_hdr = headers
         .get(HEADER_MCP_PROTOCOL_VERSION)
         .and_then(|v| v.to_str().ok());
@@ -149,7 +156,7 @@ pub(super) async fn mcp_post_handler(
         _ => {}
     }
 
-    // 6. Accept header negotiation (Node reads repeated headers as one, joined with ", ")
+    // 7. Accept header negotiation (Node reads repeated headers as one, joined with ", ")
     let accept = joined_header(&headers, header::ACCEPT);
     let format = negotiate_response_format(accept.as_deref());
     if format == ResponseFormat::Unacceptable {
@@ -162,22 +169,17 @@ pub(super) async fn mcp_post_handler(
         return transport_refusal_with(StatusCode::NOT_ACCEPTABLE, -32000, &message, data);
     }
 
-    // 7. A body under a label the route does not read, refused as the SDK's transport refuses it
+    // 8. A body under a label the route does not read, refused as the SDK's transport refuses it
     if !read_as_json {
         let message = "Unsupported Media Type: Content-Type must be application/json";
         return transport_refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, -32000, message);
     }
 
-    // 8. The messages, read and refused as the MCP SDK's transport reads and refuses them
+    // 9. The messages, read and refused as the MCP SDK's transport reads and refuses them
     let items = match parsed {
         Value::Array(items) => items,
         single => vec![single],
     };
-    if items.len() > MAX_JSONRPC_BATCH_SIZE {
-        let message =
-            format!("Invalid Request: Batch must not exceed {MAX_JSONRPC_BATCH_SIZE} messages");
-        return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, &message);
-    }
     let Some(messages) = items
         .iter()
         .map(read_jsonrpc_message)
@@ -191,7 +193,7 @@ pub(super) async fn mcp_post_handler(
         return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, message);
     }
 
-    // 9. Each request answered in turn; notifications and responses are answered with nothing
+    // 10. Each request answered in turn; notifications and responses are answered with nothing
     let mut responses = Vec::new();
     for (index, message) in messages.iter().enumerate() {
         if let JsonRpcMessage::Request(request) = message {
@@ -203,7 +205,7 @@ pub(super) async fn mcp_post_handler(
         }
     }
 
-    // 10. Answered as the SDK's stateless transport answers - with no session, and nothing said
+    // 11. Answered as the SDK's stateless transport answers - with no session, and nothing said
     //     of the version: nothing to answer is a 202; otherwise a lone answer as itself and
     //     several as an array, or each as an event of its own on an event stream.
     if responses.is_empty() {
@@ -559,7 +561,14 @@ async fn call_tool_uncounted(
                 Some(NOT_OFFERED_YET_SUGGESTION),
             ));
         }
-        Err(refusal) => return Err(refusal.message()),
+        Err(ToolCallRefusal::Unknown { name, .. }) => {
+            let suggestions =
+                state
+                    .catalog
+                    .closest_tools(&name, explicit_toolsets, state.write_policy);
+            return Err(ToolCallRefusal::Unknown { name, suggestions }.message());
+        }
+        Err(refusal @ ToolCallRefusal::NotInToolsets { .. }) => return Err(refusal.message()),
     };
     // `oneuptime_call_read_tool` runs the read-only tool it names, as that tool is run.
     let mut target_arguments: Option<Map<String, Value>> = None;

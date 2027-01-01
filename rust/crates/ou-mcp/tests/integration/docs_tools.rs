@@ -311,6 +311,17 @@ async fn search_docs_asks_the_docs_and_answers_with_what_they_found() -> TestRes
         assert_eq!(answer["count"], limit.min(2));
     }
 
+    // Of a long query its first 300 characters are searched for, and the answer says so.
+    docs.searches.lock().clear();
+    let long = "incident ".repeat(1_000);
+    let (failed, answer) = call(&app, "search_docs", json!({ "query": long })).await?;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["query"], long[..300]);
+    assert_eq!(
+        *docs.searches.lock(),
+        vec![(long[..300].to_owned(), "en".to_owned(), 5)]
+    );
+
     // No query: the tool says so, as Node's did, and searches nothing.
     docs.searches.lock().clear();
     for arguments in [

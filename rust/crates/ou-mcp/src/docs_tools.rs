@@ -14,6 +14,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
+use ou_config::js::utf16_prefix;
 use serde_json::{json, Map, Value};
 
 use crate::catalog::{McpOperation, McpToolAccess, McpToolDescriptor, ToolAnnotations};
@@ -30,6 +31,9 @@ pub const DOCS_TOOL_NAMES: &[&str] = &[SEARCH_DOCS_TOOL_NAME, READ_DOCS_TOOL_NAM
 pub const DEFAULT_DOCS_SEARCH_LIMIT: usize = 5;
 /// The most pages `search_docs` answers with (`MAX_SEARCH_LIMIT`).
 pub const MAX_DOCS_SEARCH_LIMIT: usize = 10;
+/// How much of a query is searched for, in UTF-16 units: as much as Ask AI's `search_docs` takes.
+/// Each of its words is compared with those of the docs, and in some languages with each other.
+const MAX_DOCS_QUERY_LENGTH: usize = 300;
 
 /// What a docs tool is told to try when this server has no docs to read.
 pub const NO_DOCS_SUGGESTION: &str =
@@ -268,7 +272,7 @@ async fn search(
     arguments: &Map<String, Value>,
     language: &str,
 ) -> Result<Value, String> {
-    let query = trimmed_string(arguments, "query");
+    let query = utf16_prefix(trimmed_string(arguments, "query"), MAX_DOCS_QUERY_LENGTH);
     if query.is_empty() {
         return Ok(json!({
             "success": false,

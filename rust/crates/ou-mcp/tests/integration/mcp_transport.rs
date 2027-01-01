@@ -733,6 +733,14 @@ async fn json_rpc_messages_are_read_and_refused_as_the_sdk_transport_reads_them(
         )
     );
 
+    // What they call is not looked up either, so nobody is asked to sign in for it.
+    let call_tool = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_incidents"}});
+    let calls = |count: usize| Value::Array(vec![call_tool.clone(); count]).to_string();
+    let reply = post_rpc(&app, calls(MAX_JSONRPC_BATCH_SIZE)).await?;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    let reply = post_rpc(&app, calls(5_000)).await?;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text);
+
     // An initialize request (as InitializeRequestSchema tells one) goes alone.
     let initialize = json!({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}
@@ -1268,11 +1276,18 @@ async fn a_tool_call_is_refused_in_nodes_words_and_shapes() -> TestResult {
             "message": "MCP error -32601: Unknown tool: list_incident. Did you mean: list_incidents, list_incident_alerts, list_incident_states, list_incident_severities, list_incident_public_notes? Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
         })
     );
-    let reply = post_rpc(&open, rpc("tools/call", json!({"name": "zzzz"}))).await?;
-    assert_eq!(
-        reply.json()["error"]["message"],
-        "MCP error -32601: Unknown tool: zzzz. Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
-    );
+    // None is close to a name that is far longer than any, which is not compared with them.
+    let long = format!("list_incidents{}", "_".repeat(20_000));
+    for name in ["zzzz", &long] {
+        let reply = post_rpc(&open, rpc("tools/call", json!({ "name": name }))).await?;
+        assert_eq!(
+            reply.json()["error"],
+            json!({
+                "code": JSONRPC_METHOD_NOT_FOUND,
+                "message": format!("MCP error -32601: Unknown tool: {name}. Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools.")
+            })
+        );
+    }
     for (tool, words) in [
         ("get_alert", "Connect with ?toolsets=alerts (or use ?toolsets=all) to enable it."),
         ("list_status_pages", "Connect with ?toolsets=status-pages (available in: status-pages, setup, core, or use ?toolsets=all) to enable it."),

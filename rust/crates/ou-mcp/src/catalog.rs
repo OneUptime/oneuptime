@@ -317,7 +317,8 @@ pub enum ToolCallRefusal {
     Unknown {
         /// The name asked for.
         name: String,
-        /// The closest names the request may call (`findClosestToolNames`).
+        /// The closest names the request may call. They are looked for only once somebody is
+        /// told of them ([`McpCatalog::closest_tools`]).
         suggestions: Vec<String>,
     },
     /// A retired legacy tool alias ([`RETIRED_LEGACY_TOOL_ALIASES`]): answered in-band, as an
@@ -398,18 +399,23 @@ fn name_tokens(lower: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The longest name that others are suggested for, in bytes. The longest of a tool has 44, and a
+/// name is compared with that of every tool letter by letter.
+const MAX_NAME_TO_COMPARE_BYTES: usize = 64;
+
 /// Up to `max_results` tool names closest to `query`, as Node's `findClosestToolNames` scores
 /// them: edit distance and shared words, and a bonus when one name holds the other; the best
-/// first, ties in collation order.
+/// first, ties in collation order. None for a query that is longer than any name.
 pub fn find_closest_tool_names(
     query: &str,
     candidates: &[&str],
     max_results: usize,
 ) -> Vec<String> {
-    let needle = query.trim_matches(is_js_whitespace).to_lowercase();
-    if needle.is_empty() {
+    let query = query.trim_matches(is_js_whitespace);
+    if query.is_empty() || query.len() > MAX_NAME_TO_COMPARE_BYTES {
         return Vec::new();
     }
+    let needle = query.to_lowercase();
     let needle_units = utf16(&needle);
     let needle_tokens: Vec<&str> = name_tokens(&needle);
     let mut needle_token_set: Vec<&str> = Vec::new();
@@ -660,8 +666,8 @@ impl McpCatalog {
     ///
     /// Refused as Node's `resolveUnavailableTool` refuses one: a tool the policy took off is
     /// said to be off, one in toolsets the request did not name says which, and a name that
-    /// is no tool suggests the closest of those it may call. One of OneUptime's tools that this
-    /// server does not offer yet is said to be so (#14465).
+    /// is no tool's is said to be unknown. One of OneUptime's tools that this server does not
+    /// offer yet is said to be so (#14465).
     pub fn resolve_callable_tool(
         &self,
         name: &str,
@@ -685,17 +691,28 @@ impl McpCatalog {
                         waits_on,
                     });
                 }
-                let callable: Vec<&str> = self
-                    .callable_tools(explicit_toolsets, policy)
-                    .into_iter()
-                    .map(|t| t.name.as_str())
-                    .collect();
                 Err(ToolCallRefusal::Unknown {
                     name: name.to_string(),
-                    suggestions: find_closest_tool_names(name, &callable, 5),
+                    suggestions: Vec::new(),
                 })
             }
         }
+    }
+
+    /// The names closest to `name`, which is no tool's, of the tools a request may call: what
+    /// [`ToolCallRefusal::Unknown`] suggests.
+    pub(crate) fn closest_tools(
+        &self,
+        name: &str,
+        explicit_toolsets: Option<&[&str]>,
+        policy: WritePolicy,
+    ) -> Vec<String> {
+        let callable: Vec<&str> = self
+            .callable_tools(explicit_toolsets, policy)
+            .into_iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        find_closest_tool_names(name, &callable, 5)
     }
 
     /// The toolsets other than `core` and `all` that hold `tool`, the one to ask for first
