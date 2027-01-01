@@ -100,6 +100,30 @@ impl HostResolver for StaticResolver {
     }
 }
 
+/// A refused address is told in the words of the other guards, which are held to the same list:
+/// ou-http-kit's, which decide, and the browser runner's.
+#[test]
+fn a_refused_address_is_told_as_every_guard_tells_it() -> TestResult {
+    let targets: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../ou-http-kit/tests/fixtures/egress_targets.json"
+    ))?;
+    for target in targets["addresses"].as_array().ok_or("no addresses")? {
+        let address: IpAddr = target["address"].as_str().ok_or("no address")?.parse()?;
+        let (always, private) = (target["tier"] == "forbidden", target["tier"] == "private");
+        for allow_private in [false, true] {
+            let told =
+                format_literal_ip_refusal("Target", address, allow_private, Some(" The hint."));
+            let expected = (always || private && !allow_private).then(|| {
+                let reason = target["reason"].as_str().unwrap_or_default();
+                let hint = if private { " The hint." } else { "" };
+                format!("Target host {address} is not allowed: {reason}.{hint}")
+            });
+            assert_eq!(told, expected, "{address} {allow_private}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn ssrf_and_error_classification_cover_all_ipv4_ipv6_proxy_io_and_tls_branches() -> TestResult
 {

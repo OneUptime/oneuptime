@@ -10,8 +10,10 @@ import { EgressGuardOptions } from "./EgressGuard";
  * options, so a probe refuses the same targets whichever of them asks:
  *
  *   - loopback, link-local (the cloud metadata endpoint), unspecified,
- *     multicast and reserved addresses on every probe;
- *   - private addresses (RFC 1918, CGNAT, IPv6 unique-local) unless the
+ *     multicast and reserved addresses, and the API server of the Kubernetes
+ *     cluster the probe runs in, on every probe;
+ *   - private addresses (RFC 1918, CGNAT, IPv6 unique-local, the Services of
+ *     a GKE cluster) and the names of a cluster's own hosts unless the
  *     probe's operator allowed them (PROBE_ALLOW_PRIVATE_NETWORK_MONITORS,
  *     resolved by PrivateNetworkMonitorPolicy; never on a global probe of a
  *     BILLING_ENABLED instance).
@@ -54,6 +56,11 @@ export interface MonitorEgressPolicy {
    * on this probe (PROBE_PRIVATE_NETWORK_HINT). Empty says nothing more.
    */
   privateNetworkHint: string;
+  /*
+   * The address of the Kubernetes API server of the cluster the probe runs in,
+   * refused whatever else is allowed. Left out where it runs in none.
+   */
+  kubernetesServiceHost?: string | undefined;
 }
 
 /*
@@ -75,6 +82,7 @@ export default class MonitorEgressGuardOptions {
       blockPrivateAddresses: !policy.allowPrivateNetworkAddresses,
       targetLabel: targetLabel || MONITOR_TARGET_LABEL,
       privateNetworkHint: policy.privateNetworkHint,
+      kubernetesServiceHost: policy.kubernetesServiceHost,
       /*
        * A project member must not learn whether a name resolved, or where
        * to: on a shared probe that maps the network the probe sits in.

@@ -15,6 +15,8 @@ on:
       - "packages/BrowserRunner/**"
       - "packages/Common/SslCertificates/**"
       - "Scripts/Docker/UpdateNpmCli.js"
+      # The addresses and names that its egress guard and the Rust ones are held to.
+      - "rust/crates/ou-http-kit/tests/fixtures/egress_targets.json"
       - ".github/workflows/test.browser-runner.yaml"
   # Not on every push to main: each pull request was tested on its merge
   # with main, and main runs this nightly and on demand instead

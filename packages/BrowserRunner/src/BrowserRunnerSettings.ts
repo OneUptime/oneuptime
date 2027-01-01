@@ -1,3 +1,4 @@
+import net from "net";
 import {
   MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK,
   MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
@@ -42,6 +43,8 @@ export interface BrowserRunnerSettings {
   maxScriptTimeoutInMs: number;
   chromiumSandboxEnabled: boolean;
   allowPrivateNetworkMonitors: boolean;
+  // The address of this cluster's Kubernetes API server, which no check may reach.
+  kubernetesServiceHost: string | null;
   httpProxyUrl: string | null;
   httpsProxyUrl: string | null;
   noProxy: Array<string>;
@@ -93,6 +96,18 @@ function readAllowPrivateNetworkMonitors(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
+/*
+ * Kubernetes gives every container the address of its API server. Some clusters
+ * give a name instead: then there is no address to refuse.
+ */
+function readKubernetesServiceHost(env: NodeJS.ProcessEnv): string | null {
+  const host: string = (env["KUBERNETES_SERVICE_HOST"] || "")
+    .trim()
+    .replace(/^\[|\]$/g, "");
+
+  return net.isIP(host) === 0 ? null : host;
+}
+
 export function readBrowserRunnerSettings(
   env: NodeJS.ProcessEnv = process.env,
   memoryLimitBytes: number | null = MemoryUtil.getContainerMemoryLimitInBytes(),
@@ -130,6 +145,7 @@ export function readBrowserRunnerSettings(
       { env },
     ),
     allowPrivateNetworkMonitors: readAllowPrivateNetworkMonitors(env),
+    kubernetesServiceHost: readKubernetesServiceHost(env),
     httpProxyUrl:
       env["HTTP_PROXY_URL"] || env["http_proxy"] || env["HTTP_PROXY"] || null,
     httpsProxyUrl:

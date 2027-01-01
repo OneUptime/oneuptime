@@ -608,6 +608,7 @@ describe("SyntheticEgressProxy", () => {
       { host: "172.16.5.4", address: "172.16.5.4" },
       { host: "192.168.1.10", address: "192.168.1.10" },
       { host: "100.64.0.7", address: "100.64.0.7" },
+      { host: "34.118.231.7", address: "34.118.231.7" },
       { host: "[fd12:3456::1]", address: "[fd12:3456::1]" },
       { host: "[::ffff:10.0.0.5]", address: "[::ffff:a00:5]" },
     ];
@@ -693,6 +694,35 @@ describe("SyntheticEgressProxy", () => {
         }),
       ]);
     });
+  });
+
+  test("refuses the Kubernetes API server of the probe's cluster, private addresses allowed", async () => {
+    answerDns({ "kubernetes.default.svc": [[PRIVATE_IPV4]] });
+    const proxy: SyntheticEgressProxy = await startProxy({
+      ...PRIVATE_ALLOWED,
+      kubernetesServiceHost: PRIVATE_IPV4,
+    });
+
+    const byAddress: TunnelAnswer = await sendConnect(
+      proxy.getPort(),
+      `${PRIVATE_IPV4}:443`,
+    );
+    byAddress.socket.destroy();
+    expect(byAddress.status).toBe(403);
+    expect(byAddress.body).toBe(
+      `Monitor target host ${PRIVATE_IPV4} is not allowed: Kubernetes API server address.`,
+    );
+
+    const byName: TunnelAnswer = await sendConnect(
+      proxy.getPort(),
+      "kubernetes.default.svc:443",
+    );
+    byName.socket.destroy();
+    expect(byName.status).toBe(502);
+    expect(byName.body).toBe(
+      "Monitor target host kubernetes.default.svc could not be reached.",
+    );
+    expect(fakeInternet.isUntouched).toBe(true);
   });
 
   describe("names", () => {

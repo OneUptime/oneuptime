@@ -448,6 +448,18 @@ describe("BrowserRun", () => {
         "On the browser runner, set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true",
       ),
     });
+
+    // In a Kubernetes cluster: its API server stays out of reach either way.
+    for (const [host, address] of [
+      ["10.96.0.1", "10.96.0.1"],
+      [" [fd00::1] ", "fd00::1"],
+      ["api.cluster.example", undefined],
+    ] as Array<[string, string | undefined]>) {
+      expect(
+        (await policyOf({ KUBERNETES_SERVICE_HOST: host }, true))
+          ?.kubernetesServiceHost,
+      ).toBe(address);
+    }
   });
 
   test("keeps the screenshots the probe gives the run, or its own limit when it names none", async () => {

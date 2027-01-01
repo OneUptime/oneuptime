@@ -425,6 +425,9 @@ export default class BrowserRun {
             !this.settings.allowPrivateNetworkMonitors
               ? RUNNER_REFUSES_PRIVATE_NETWORKS_HINT
               : request.privateNetworkHint ?? DEFAULT_PRIVATE_NETWORK_HINT,
+          ...(this.settings.kubernetesServiceHost
+            ? { kubernetesServiceHost: this.settings.kubernetesServiceHost }
+            : {}),
         },
         args: {},
         ...(request.totpSecrets ? { totpSecrets: request.totpSecrets } : {}),
