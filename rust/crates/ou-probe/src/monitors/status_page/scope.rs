@@ -13,6 +13,8 @@ use std::collections::BTreeSet;
 /// The most names a monitor keeps, and the longest of them.
 const MAX_NAMES: usize = 500;
 const MAX_NAME_LENGTH: usize = 255;
+/// The most stars one of them has. What follows the last is left out: that star stands for it.
+const MAX_STARS: usize = 16;
 /// How much of a name or a title is read to compare it.
 const MAX_COMPARED_LENGTH: usize = 1000;
 /// The most components and incidents that are read from a page.
@@ -234,19 +236,25 @@ impl PageScope {
     }
 }
 
-/// The names a monitor keeps of what was chosen or typed: each once and none too long. One of
-/// stars alone is left out: it stands for the whole page, as no name at all does.
+/// The names a monitor keeps of what was chosen or typed: each once and none too long. Stars
+/// beside each other are one, which stands for as much. A name of stars alone is left out: it
+/// stands for the whole page, as no name at all does.
 fn kept_names(names: &[String]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     names
         .iter()
-        .map(|name| js::trim(js::utf16_prefix(js::trim(name), MAX_NAME_LENGTH)))
+        .map(|name| {
+            let mut name: Vec<char> = js::trim(name).chars().collect();
+            name.dedup_by(|next, kept| *next == '*' && *kept == '*');
+            let name: String = name.into_iter().collect();
+            let name: String = name.split_inclusive('*').take(MAX_STARS).collect();
+            js::trim(js::utf16_prefix(&name, MAX_NAME_LENGTH)).to_string()
+        })
         .filter(|name| {
             let name = comparable(name);
             name.chars().any(|ch| ch != '*') && seen.insert(name)
         })
         .take(MAX_NAMES)
-        .map(ToString::to_string)
         .collect()
 }
 

@@ -376,6 +376,22 @@ fn a_name_is_kept_once_and_one_of_stars_alone_is_the_whole_page() {
     let scope = PageScope::of_step(&step);
     assert_eq!(scope.names, ["Git  Operations", "*us-east-1*"]);
     assert_eq!(scope.single_name(), None);
+    // Stars beside each other are one, so they make no other name and no longer one. Of many
+    // stars apart, the last that is kept stands for all that came after it.
+    let starred = [
+        "**API***".to_string(),
+        "*api*".to_string(),
+        format!("eu{}us", "*".repeat(300)),
+        format!("{}b", "a*".repeat(15)),
+        format!("{}b", "a*".repeat(100)),
+    ];
+    let scope = PageScope::of_step(&json!({ "componentNames": starred }));
+    let few_stars = format!("{}b", "a*".repeat(15));
+    let most_stars = "a*".repeat(16);
+    assert_eq!(
+        scope.names,
+        ["*API*", "eu*us", few_stars.as_str(), most_stars.as_str()]
+    );
     for (step, single_name) in [
         (json!({ "componentNames": ["us-*-api-*"] }), Some("-api-")),
         (
@@ -397,8 +413,8 @@ fn a_name_is_kept_once_and_one_of_stars_alone_is_the_whole_page() {
 /// either.
 #[tokio::test]
 async fn a_component_is_reported_once_however_many_names_are_its_own() -> TestResult {
-    let check = async |components: usize, names: Vec<String>| {
-        let component = json!({ "name": "a", "status": "operational" });
+    let check = async |components: usize, name: &str, names: Vec<String>| {
+        let component = json!({ "name": name, "status": "operational" });
         let page = site([
             (
                 "/api/v2/status.json",
@@ -415,37 +431,44 @@ async fn a_component_is_reported_once_however_many_names_are_its_own() -> TestRe
     };
 
     let spellings = ["a", " A ", "\ta\n", "a*", "*a", "*a*"];
+    let long = "a".repeat(300);
     let names_of_all_components = [
-        vec!["a".to_string(); 700],
-        (0..700)
-            .map(|index| spellings[index % spellings.len()].to_string())
-            .collect(),
+        ("a", vec!["a".to_string(); 700]),
+        (
+            "a",
+            (0..700)
+                .map(|index| spellings[index % spellings.len()].to_string())
+                .collect(),
+        ),
         // Each of these is another name, and each is every component's.
-        (1..=254)
-            .map(|stars| "*".repeat(stars))
-            .flat_map(|stars| {
-                [
-                    format!("a{stars}"),
-                    format!("{stars}a"),
-                    format!("{stars}a*"),
-                ]
-            })
-            .collect(),
+        (
+            long.as_str(),
+            (1..=250)
+                .map(|letters| "a".repeat(letters))
+                .flat_map(|letters| {
+                    [
+                        format!("a*{letters}"),
+                        format!("{letters}*"),
+                        format!("*{letters}*"),
+                    ]
+                })
+                .collect(),
+        ),
     ];
-    for names in names_of_all_components {
-        let answer = check(500, names).await?;
+    for (name, names) in names_of_all_components {
+        let answer = check(500, name, names).await?;
         assert_eq!(answer.component_statuses.len(), 500);
         assert_eq!(answer.unmatched_component_names, None);
         assert!(answer.component_names.is_some_and(|kept| kept.len() <= 500));
     }
 
     let names_of_none = (0..700).map(|index| format!("b{index}")).collect();
-    let answer = check(500, names_of_none).await?;
+    let answer = check(500, "a", names_of_none).await?;
     assert_eq!(answer.component_statuses.len(), 0);
     let missed = answer.unmatched_component_names.ok_or("all were missed")?;
     assert_eq!(missed.len(), 500);
 
-    let answer = check(6_000, vec!["a".to_string(); 3]).await?;
+    let answer = check(6_000, "a", vec!["a".to_string(); 3]).await?;
     assert_eq!(answer.component_statuses.len(), 5_000);
     Ok(())
 }
