@@ -321,9 +321,8 @@ const NODE_FIRST_VALUE_HEADERS: &[&str] = &[
 ];
 
 /// A request header as Node's `req.headers` holds it: its bytes read as Latin-1, as
-/// Node's HTTP parser reads them; a repeated header's values joined with `", "` (`"; "`
-/// for `cookie`), or only its first for the headers Node holds once; and `set-cookie`
-/// always as a list.
+/// Node's HTTP parser reads them; a repeated header's values joined with `", "`, or only its
+/// first for the headers Node holds once; and `set-cookie` always as a list.
 fn node_header_value(headers: &HeaderMap, name: &str) -> Option<JsValue> {
     let mut values = headers.get_all(name).iter().map(|value| {
         value
@@ -337,7 +336,6 @@ fn node_header_value(headers: &HeaderMap, name: &str) -> Option<JsValue> {
     let all = std::iter::once(first.clone()).chain(values);
     Some(match name {
         "set-cookie" => JsValue::Array(all.map(JsValue::String).collect()),
-        "cookie" => JsValue::String(all.collect::<Vec<_>>().join("; ")),
         _ if NODE_FIRST_VALUE_HEADERS.contains(&name) => JsValue::String(first),
         _ => JsValue::String(all.collect::<Vec<_>>().join(", ")),
     })
@@ -350,10 +348,10 @@ fn node_header_text(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// The request's headers as Node's `req.headers` holds them (see [`node_header_value`]),
-/// without the cluster key's (`ClusterKeyAuthorization.withoutClusterKeyHeaders`): what a
-/// public webhook hands a run never holds what OneUptime's services call each other with.
-pub fn strip_cluster_key_headers(headers: &HeaderMap) -> JsObject {
-    let headers = ClusterKeyAuthorization::without_cluster_key_headers(headers);
+/// without the cluster key's and the cookies: what a public webhook hands a run never holds what
+/// OneUptime's services call each other with, nor the session of whoever opens its address.
+pub fn strip_oneuptime_credentials(headers: &HeaderMap) -> JsObject {
+    let headers = ClusterKeyAuthorization::without_oneuptime_credentials(headers);
     headers
         .keys()
         .filter_map(|name| {

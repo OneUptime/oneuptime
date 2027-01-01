@@ -96,7 +96,7 @@ sequenceDiagram
 
 | Valore                   | Cosa contiene                                                                                                         |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| **Intestazioni della richiesta**      | Ogni header della richiesta, con il nome in minuscolo, come `content-type`.                                           |
+| **Intestazioni della richiesta**      | Ogni header della richiesta tranne `Cookie`, con il nome in minuscolo, come `content-type`.                           |
 | **Parametri di query della richiesta** | I parametri della query string dell'URL, per nome.                                                                    |
 | **Corpo della Richiesta**         | Il corpo inviato da chi chiama. Un corpo JSON, inviato con `Content-Type: application/json` o un tipo `+json` come i CloudEvents di Azure Event Grid, si può leggere campo per campo, e così anche il JSON inviato come testo semplice, come lo invia Amazon SNS. Qualsiasi altro testo semplice è il testo stesso. |
 

@@ -96,7 +96,7 @@ sequenceDiagram
 
 | Verdi                    | Hva den inneholder                                                                                                     |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| **Forespørselshoder**      | Hver header i forespørselen, etter navn med små bokstaver, som `content-type`.                                         |
+| **Forespørselshoder**      | Hver header i forespørselen unntatt `Cookie`, etter navn med små bokstaver, som `content-type`.                        |
 | **Spørringsparametere i forespørselen** | Spørringsparameterne i URL-en, etter navn.                                                                             |
 | **Forespørselstekst**         | Bodyen den som kalte, sendte. En JSON-body, sendt med `Content-Type: application/json` eller en `+json`-type som CloudEvents fra Azure Event Grid, kan leses felt for felt, og det samme gjelder JSON sendt som ren tekst, slik Amazon SNS sender den. All annen ren tekst er selve teksten. |
 

@@ -1010,22 +1010,23 @@ async fn ingest_server_monitor_response(
 /// Result of sanitizing incoming request headers before queueing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SanitizedIncomingHeaders {
-    /// Headers safe to store/queue (cluster key & `X-OneUptime-Secret` removed;
+    /// Headers safe to store/queue (cluster key, cookies & `X-OneUptime-Secret` removed;
     /// third-party signatures masked with `[REDACTED]`).
     pub safe_headers: HashMap<String, String>,
     /// Deduplicated SHA-256 hex digests of presented `X-OneUptime-Secret` / Bearer secrets.
     pub presented_secret_hashes: Vec<String>,
 }
 
-/// Strips cluster-key headers, `X-OneUptime-Secret`, and `X-OneUptime-Signature`,
+/// Strips cluster-key headers, `Cookie`, `X-OneUptime-Secret`, and `X-OneUptime-Signature`,
 /// replaces presented secrets with SHA-256 hex hashes, and masks third-party
 /// webhook signatures (`X-Hub-Signature*`, `X-Slack-Signature`, `Stripe-Signature`).
 pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeaders {
     let mut safe_headers = HashMap::new();
     let mut presented_hashes = Vec::new();
     let mut seen_hashes = HashSet::new();
-    // The key OneUptime's services use among themselves never gets into a monitor's payload.
-    let headers = ClusterKeyAuthorization::without_cluster_key_headers(headers);
+    // Neither the key OneUptime's services use among themselves nor the session of whoever opens
+    // the address in a browser gets into a monitor's payload.
+    let headers = ClusterKeyAuthorization::without_oneuptime_credentials(headers);
 
     for (lower, value) in header_texts(&headers) {
         // Hash X-OneUptime-Secret (and comma-joined proxy duplicates) and strip header

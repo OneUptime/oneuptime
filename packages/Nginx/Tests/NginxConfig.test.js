@@ -442,6 +442,29 @@ test("a heartbeat a probe forwards takes the same body as one sent to /heartbeat
   assert.equal(clientMaxBodySizeOf("/heartbeat"), 50 * 1024 * 1024);
 });
 
+test("a heartbeat address opened in a browser hands no cookies on", () => {
+  // OneUptime keeps the headers of a request with the monitor it is for, and
+  // shows them to its project. The address opened in the browser of somebody
+  // who is signed in comes with their session.
+  const locations = serverBlocks
+    .flatMap((serverBlock) => {
+      return getLocationBlocks(serverBlock.body);
+    })
+    .filter((location) => {
+      return ["/heartbeat", "/incoming-request-ingest"].includes(location.spec);
+    });
+  assert.equal(locations.length, 4);
+
+  for (const location of locations) {
+    assert.ok(
+      getDirectives(location.body, "proxy_set_header").includes(
+        'proxy_set_header Cookie "";',
+      ),
+      `${location.spec} hands the sender's cookies on`,
+    );
+  }
+});
+
 test("ordinary locations are left on the inherited global access_log", () => {
   // The switch is scoped to ingest. If it leaks onto /api or /dashboard, an
   // operator turning ingest logging off would blind the whole ingress.

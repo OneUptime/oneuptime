@@ -237,8 +237,9 @@ pub(super) async fn handle_public_webhook_trigger(
         return json_err(StatusCode::BAD_REQUEST, WORKFLOW_TURNED_OFF_MESSAGE);
     }
 
-    // CRITICAL SECURITY INVARIANT: strip cluster-key headers before passing into workflow data!
-    let safe_headers = strip_cluster_key_headers(&headers);
+    // CRITICAL SECURITY INVARIANT: strip cluster-key headers and cookies before passing into
+    // workflow data!
+    let safe_headers = strip_oneuptime_credentials(&headers);
     let return_values = JsObject::from([
         ("request-headers", safe_headers.into()),
         ("request-params", query.into()),

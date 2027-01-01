@@ -2165,6 +2165,39 @@ async fn incoming_request_headers_are_read_as_node_reads_them() -> TestResult {
     Ok(())
 }
 
+/// Whoever opens a heartbeat's address in the browser they use OneUptime in sends their session
+/// along, and what a monitor is sent is for its project to read.
+#[tokio::test]
+async fn a_senders_cookies_are_not_kept_with_their_request() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    let app = monitor_ingest::router(state);
+    for (method, uri) in [
+        (Method::GET, "/incoming-request/any-key"),
+        (Method::HEAD, "/incoming-request/any-key"),
+        (
+            Method::POST,
+            "/incoming-request-ingest/incoming-request/any-key",
+        ),
+    ] {
+        let request = Request::builder()
+            .method(&method)
+            .uri(uri)
+            .header("authorization", "Basic c2VuZGVy")
+            .header("cookie", "theme=dark")
+            .header("Cookie", "user-token=a-session")
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await?.0, StatusCode::OK, "{method}");
+        let job = jobs.snapshot().pop().ok_or("expected a job")?;
+        assert_eq!(
+            job.payload["data"]["requestHeaders"],
+            json!({ "authorization": "Basic c2VuZGVy" }),
+            "{method}"
+        );
+        jobs.clear();
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
     let (state, jobs) = MonitorIngestState::in_memory();

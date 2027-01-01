@@ -96,7 +96,7 @@ sequenceDiagram
 
 | Valor                    | O que contém                                                                                                          |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| **Cabeçalhos da Requisição**      | Todos os cabeçalhos da requisição, pelo nome em minúsculas, como `content-type`.                                      |
+| **Cabeçalhos da Requisição**      | Todos os cabeçalhos da requisição, exceto `Cookie`, pelo nome em minúsculas, como `content-type`.                     |
 | **Parâmetros de consulta da requisição** | Os parâmetros da query string da URL, pelo nome.                                                                      |
 | **Corpo da Requisição**         | O corpo que quem chamou enviou. Um corpo JSON, enviado com `Content-Type: application/json` ou um tipo `+json` como os CloudEvents do Azure Event Grid, pode ser lido campo a campo, assim como JSON enviado como texto simples, como o Amazon SNS o envia. Qualquer outro texto simples é o próprio texto. |
 
