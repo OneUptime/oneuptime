@@ -743,6 +743,83 @@ async fn a_limited_role_is_told_of_the_pipelines_it_reaches() -> TestResult {
     Ok(())
 }
 
+/// A comparison of two tables belongs to the databases of both, and a data product to the monitor
+/// that watches it: a role limited to a label is told of those the label reaches, and of those that
+/// name no record with labels, as the lists of them are read.
+#[tokio::test]
+async fn a_limited_role_is_told_of_the_comparisons_and_data_products_it_reaches() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let sides = two_sides(&platform).await?;
+    let [reached, other] = [sides.reached, sides.other].map(|side| format!("'{}'", side.table));
+    let [status, labelled, unlabelled] = [(); 3].map(|()| Uuid::new_v4());
+    let comparison = |name: &str, source: &str, target: &str| {
+        format!(
+            r#"INSERT INTO "DataReconciliation" ("version", "projectId", "name", "sourceDataAssetId",
+                                                 "targetDataAssetId", "sourceMeasure", "targetMeasure",
+                                                 "tolerance", "toleranceType", "status", "statusChangedAt")
+               VALUES (1, '{{project}}', '{name}', {source}, {target}, '{{}}', '{{}}', 1, 'Percent',
+                       'Drifted', now())"#
+        )
+    };
+    platform
+        .run(&[
+            &comparison("compares both", &reached, &other),
+            &comparison("compares no table", "NULL", "NULL"),
+            &comparison("compares the other", &other, &other),
+            &comparison("compares the reached", &reached, "NULL"),
+            &format!(
+                r##"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                                                 "priority")
+                    VALUES ('{status}', 1, '{{project}}', 'Operational', 'operational', '#00ff00', 1)"##
+            ),
+            &format!(
+                r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
+                                          "currentMonitorStatusId")
+                   VALUES ('{labelled}', 1, '{{project}}', 'Labelled', 'labelled', 'Manual', '{status}'),
+                          ('{unlabelled}', 1, '{{project}}', 'Unlabelled', 'unlabelled', 'Manual', '{status}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ('{labelled}', '{}')"#,
+                sides.label
+            ),
+            &format!(
+                r#"INSERT INTO "DataProduct" ("version", "projectId", "name", "monitorId", "status",
+                                              "statusChangedAt")
+                   VALUES (1, '{{project}}', 'product of no monitor', NULL, 'Late', now()),
+                          (1, '{{project}}', 'product of the other', '{unlabelled}', 'Late', now()),
+                          (1, '{{project}}', 'product of the reached', '{labelled}', 'Late', now())"#
+            ),
+        ])
+        .await?;
+    let every = [
+        "compares both",
+        "compares no table",
+        "compares the other",
+        "compares the reached",
+        "product of no monitor",
+        "product of the other",
+        "product of the reached",
+    ];
+    for (limit, names) in [
+        (Limit::Project, every.to_vec()),
+        (
+            Limit::Label(sides.label),
+            every
+                .into_iter()
+                .filter(|name| !name.ends_with("the other"))
+                .collect(),
+        ),
+    ] {
+        let (caller, _) = platform
+            .limited_member(&[("DataObservabilityViewer", limit)])
+            .await?;
+        assert_eq!(texts(&json!(platform.told(&caller).await?), "name"), names);
+    }
+    Ok(())
+}
+
 /// At most 20 late tables that AI apps read are told of: a limited role is told of 20 it reaches, not
 /// of what it reaches among the first 20 of the project.
 #[tokio::test]

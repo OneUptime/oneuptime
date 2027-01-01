@@ -13,7 +13,8 @@
 //! - A change of the labels a record carries leaves it within its editor's permission to change
 //!   it (Node's `UpdateScopePermission`).
 //! - A row of a model without labels is weighed by every labelled record it names, by a plain id
-//!   as by a relation (Node's `ReadPermission.getLabelledReferences`).
+//!   as by a relation (Node's `ReadPermission.getLabelledReferences`), and by those of the record
+//!   without labels that it belongs to: a security case's notes by the case's incident.
 //! - A block with labels on a part's own permission is weighed by the labels of the record it is
 //!   read through (Node's `ReadPermission.addLabelBlockToQuery`), on a read, a count, a change
 //!   and a delete.
@@ -92,6 +93,55 @@ const IN_OTHER_PROJECT: &str = "39000000-0000-4000-8000-000000000004";
 const PAYMENTS_ITEM: &str = "36000000-0000-4000-8000-000000000001";
 const SEARCH_ITEM: &str = "36000000-0000-4000-8000-000000000002";
 const PLAIN_ITEM: &str = "36000000-0000-4000-8000-000000000003";
+/// An incident that carries no label, and what a security case needs.
+const ON_NO_LABEL: &str = "3b000000-0000-4000-8000-000000000001";
+const CASE_PRIORITY: &str = "3b000000-0000-4000-8000-000000000002";
+const CASE_STATUS: &str = "3b000000-0000-4000-8000-000000000003";
+/// A security connection: of a kind that carries no labels.
+const EDGE: &str = "3b000000-0000-4000-8000-000000000004";
+const DEVICE_SERVICE: &str = "3b000000-0000-4000-8000-000000000005";
+const DEVICE: &str = "3b000000-0000-4000-8000-000000000006";
+const ITEM_OF_THE_DEVICE: &str = "3b000000-0000-4000-8000-000000000007";
+const APP_ON_THE_DEVICE: &str = "3b000000-0000-4000-8000-000000000008";
+
+/// What the record that a row of [`FOLLOWING`] belongs to is about: a record carrying Payments, one
+/// carrying Search, none, and one that carries no label. `OF_NONE` belongs to no record at all.
+const OF_PAYMENTS: usize = 1;
+const OF_SEARCH: usize = 2;
+const ABOUT_NONE: usize = 3;
+const OF_NO_LABEL: usize = 4;
+const OF_NONE: usize = 5;
+
+/// Models without labels whose rows belong to a record without labels of its own - a table, a
+/// security case, a block of one, a run of a runbook - with the permission that reads them and the
+/// rows [`seed_what_follows_a_record`] makes of each.
+const FOLLOWING: &[(&str, &str, &[usize])] = &[
+    (
+        "DataIssueReport",
+        "ReadDataAsset",
+        &[OF_PAYMENTS, OF_SEARCH, OF_NO_LABEL],
+    ),
+    (
+        "SecurityCaseNote",
+        "ReadSecurityCaseNote",
+        &[OF_PAYMENTS, OF_SEARCH, ABOUT_NONE, OF_NO_LABEL],
+    ),
+    (
+        "SecurityBlock",
+        "ReadSecurityBlock",
+        &[OF_PAYMENTS, OF_SEARCH, ABOUT_NONE, OF_NO_LABEL, OF_NONE],
+    ),
+    (
+        "SecurityBlockEnforcement",
+        "ReadSecurityBlock",
+        &[OF_PAYMENTS, OF_SEARCH, ABOUT_NONE, OF_NO_LABEL, OF_NONE],
+    ),
+    (
+        "RunnerJob",
+        "ReadRunbookExecution",
+        &[OF_PAYMENTS, OF_SEARCH, OF_NO_LABEL, OF_NONE],
+    ),
+];
 
 fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
     find_pg_table(name).ok_or_else(|| format!("no table {name}"))
@@ -359,9 +409,14 @@ async fn scenario(service: &PgService, audit: &RecordingAuditEmitter) -> TestRes
     a_record_of_no_parent_is_the_whole_projects(service).await?;
     a_change_of_labels_keeps_to_its_editors_permission(service).await?;
     a_row_is_weighed_by_the_records_its_plain_ids_name(service).await?;
+    seed_what_follows_a_record(service).await?;
+    a_record_follows_the_unlabelled_one_it_belongs_to(service).await?;
+    a_note_of_a_security_case_is_written_by_the_labels_of_its_incident(service).await?;
+    a_change_keeps_a_record_to_the_labels_of_what_it_follows(service).await?;
     the_ids_a_caller_reaches_are_those_their_list_finds(service).await?;
     a_row_of_a_list_is_moved_only_by_who_may_change_it(service, audit).await?;
-    a_read_across_projects_keeps_to_what_each_project_lets_through(service).await
+    a_read_across_projects_keeps_to_what_each_project_lets_through(service).await?;
+    a_managed_device_is_about_no_labelled_record(service).await
 }
 
 async fn creates_are_held_to_their_labels(service: &PgService) -> TestResult {
@@ -1106,6 +1161,458 @@ async fn a_row_is_weighed_by_the_records_its_plain_ids_name(service: &PgService)
                 .to_string()
         ))
     );
+    Ok(())
+}
+
+/// The id of the row of `model` whose record is `about` one of the kinds [`FOLLOWING`] names.
+fn following(model: &str, about: usize) -> String {
+    let all = [
+        "DataStore",
+        "DataAsset",
+        "Runbook",
+        "RunbookExecution",
+        "SecurityCase",
+    ]
+    .into_iter()
+    .chain(FOLLOWING.iter().map(|(name, _, _)| *name));
+    let kind = all.take_while(|name| *name != model).count();
+    format!("3a{kind:06x}-0000-4000-8000-{about:012x}")
+}
+
+/// A row of every model of [`FOLLOWING`] for each kind of record the one it belongs to is about.
+async fn seed_what_follows_a_record(service: &PgService) -> TestResult {
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let create = |name: &'static str, data: Value| {
+        let root = root.clone();
+        async move {
+            service
+                .create(table(name)?, row(data), &root, Vec::new())
+                .await
+                .map_err(|error| format!("{name}: {error}"))?;
+            Ok::<(), Box<dyn std::error::Error>>(())
+        }
+    };
+    let data = json!({
+        "_id": ON_NO_LABEL, "projectId": PROJECT, "title": "Checkout is slow",
+        "currentIncidentStateId": STATE, "incidentSeverityId": SEVERITY,
+    });
+    create("Incident", data).await?;
+
+    // Tables, each of a data store, and a report about each.
+    for (about, labels) in [
+        (OF_PAYMENTS, json!([PAYMENTS])),
+        (OF_SEARCH, json!([SEARCH])),
+        (OF_NO_LABEL, json!([])),
+    ] {
+        let store = following("DataStore", about);
+        let asset = following("DataAsset", about);
+        let data = json!({
+            "_id": store, "projectId": PROJECT, "name": "Orders", "kind": "PostgreSQL",
+            "storeKey": store, "labels": labels,
+        });
+        create("DataStore", data).await?;
+        let data = json!({
+            "_id": asset, "projectId": PROJECT, "dataStoreId": store, "name": "orders",
+            "assetKey": asset,
+        });
+        create("DataAsset", data).await?;
+        let data = json!({
+            "_id": following("DataIssueReport", about), "projectId": PROJECT, "dataAssetId": asset,
+            "note": "The totals are wrong",
+        });
+        create("DataIssueReport", data).await?;
+        // Runs of runbooks, and the job each gives a runner.
+        let runbook = following("Runbook", about);
+        let execution = following("RunbookExecution", about);
+        let data = json!({ "_id": runbook, "projectId": PROJECT, "name": "Restart", "slug": runbook, "labels": labels });
+        create("Runbook", data).await?;
+        let data = json!({
+            "_id": execution, "projectId": PROJECT, "runbookId": runbook,
+            "runbookNameSnapshot": "Restart", "status": "Running",
+        });
+        create("RunbookExecution", data).await?;
+    }
+    for (about, execution) in [
+        (
+            OF_PAYMENTS,
+            Some(following("RunbookExecution", OF_PAYMENTS)),
+        ),
+        (OF_SEARCH, Some(following("RunbookExecution", OF_SEARCH))),
+        (
+            OF_NO_LABEL,
+            Some(following("RunbookExecution", OF_NO_LABEL)),
+        ),
+        (OF_NONE, None),
+    ] {
+        let data = json!({
+            "_id": following("RunnerJob", about), "projectId": PROJECT, "runbookExecutionId": execution,
+            "script": "systemctl restart checkout", "status": "Queued", "stepId": "restart",
+            "stepType": "Bash", "timeoutInMs": 60_000, "claimDeadlineAt": "2030-01-01T00:00:00.000Z",
+        });
+        create("RunnerJob", data).await?;
+    }
+
+    // Security cases, each of an incident or of none, with a note, and a block each with what
+    // enforces it.
+    let data = json!({ "_id": CASE_PRIORITY, "projectId": PROJECT, "name": "High", "slug": "high", "color": "#ff0000", "order": 1 });
+    create("SecurityCasePriority", data).await?;
+    let data = json!({ "_id": CASE_STATUS, "projectId": PROJECT, "name": "Open", "slug": "open", "color": "#ff0000", "order": 1 });
+    create("SecurityCaseStatus", data).await?;
+    for (about, incident) in [
+        (OF_PAYMENTS, Some(ON_PAYMENTS)),
+        (OF_SEARCH, Some(ON_SEARCH)),
+        (ABOUT_NONE, None),
+        (OF_NO_LABEL, Some(ON_NO_LABEL)),
+    ] {
+        let case = following("SecurityCase", about);
+        let data = json!({
+            "_id": case, "projectId": PROJECT, "title": "Sign-ins from a new country",
+            "securityCasePriorityId": CASE_PRIORITY, "securityCaseStatusId": CASE_STATUS,
+            "incidentId": incident,
+        });
+        create("SecurityCase", data).await?;
+        let data = json!({
+            "_id": following("SecurityCaseNote", about), "projectId": PROJECT,
+            "securityCaseId": case, "note": "Looking",
+        });
+        create("SecurityCaseNote", data).await?;
+    }
+    let data = json!({
+        "_id": EDGE, "projectId": PROJECT, "name": "Cloudflare", "provider": "cloudflare",
+        "secrets": "{}",
+    });
+    create("SecurityEventConnection", data).await?;
+    for about in [OF_PAYMENTS, OF_SEARCH, ABOUT_NONE, OF_NO_LABEL, OF_NONE] {
+        let case = (about != OF_NONE).then(|| following("SecurityCase", about));
+        let block = following("SecurityBlock", about);
+        let data = json!({
+            "_id": block, "projectId": PROJECT, "securityCaseId": case, "indicatorType": "IP",
+            "value": format!("203.0.113.{about}"),
+        });
+        create("SecurityBlock", data).await?;
+        let data = json!({
+            "_id": following("SecurityBlockEnforcement", about), "projectId": PROJECT,
+            "securityBlockId": block, "destinationKey": format!("Cloudflare:{EDGE}"),
+            "destinationName": "Cloudflare", "provider": "Cloudflare", "connectionId": EDGE,
+        });
+        create("SecurityBlockEnforcement", data).await?;
+    }
+    Ok(())
+}
+
+/// The ids of the rows of `model` that `props` reads: in a list, and as many in a count.
+async fn ids_listed(
+    service: &PgService,
+    model: &str,
+    props: &InteractionProps,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut select = Map::new();
+    select.insert("_id".to_string(), json!(true));
+    let found = service
+        .find_by(
+            table(model)?,
+            Map::new(),
+            Some(&select),
+            None,
+            0,
+            100,
+            props,
+            false,
+        )
+        .await?;
+    let counted = service
+        .count_by(table(model)?, Map::new(), None, props, false)
+        .await?;
+    assert_eq!(counted.count, u64::try_from(found.rows.len())?, "{model}");
+    Ok(found
+        .rows
+        .iter()
+        .filter_map(|row| row.get("_id").and_then(Value::as_str).map(str::to_string))
+        .collect())
+}
+
+/// Which rows of `model` `props` reads, by what the record each belongs to is about.
+async fn read_of_what_follows(
+    service: &PgService,
+    model: &str,
+    props: &InteractionProps,
+) -> Result<Vec<usize>, Box<dyn std::error::Error>> {
+    let ids = ids_listed(service, model, props).await?;
+    let about = [OF_PAYMENTS, OF_SEARCH, ABOUT_NONE, OF_NO_LABEL, OF_NONE];
+    let read: Vec<usize> = about
+        .into_iter()
+        .filter(|about| ids.contains(&following(model, *about)))
+        .collect();
+    assert_eq!(read.len(), ids.len(), "{model}: {ids:?}");
+    Ok(read)
+}
+
+/// A record without labels that belongs to one without labels either carries what that one's
+/// records carry: a report about a table is read by the labels of the table's data store, and a
+/// note of a security case by those of the case's incident. One that is about no labelled record
+/// at all stays the whole project's.
+async fn a_record_follows_the_unlabelled_one_it_belongs_to(service: &PgService) -> TestResult {
+    for (model, read, made) in FOLLOWING {
+        // The cases themselves are read whole: only the permission on the part is limited.
+        let held = |on_the_part: Vec<UserPermission>| {
+            reader(with(vec![grant("ReadSecurityCase")], on_the_part))
+        };
+        let but = |left_out: &[usize]| -> Vec<usize> {
+            made.iter()
+                .copied()
+                .filter(|about| !left_out.contains(about))
+                .collect()
+        };
+        let whole = held(vec![grant(read)]);
+        assert_eq!(
+            read_of_what_follows(service, model, &whole).await?,
+            *made,
+            "{model}"
+        );
+        // A grant limited to a label reaches what carries it, and what is about no labelled record.
+        let limited = held(vec![on_payments(read)]);
+        assert_eq!(
+            read_of_what_follows(service, model, &limited).await?,
+            but(&[OF_SEARCH, OF_NO_LABEL]),
+            "{model} read for a label"
+        );
+        // A block for a label takes away what carries it, and nothing else.
+        let blocked = held(vec![grant(read), blocked_on_payments(read)]);
+        assert_eq!(
+            read_of_what_follows(service, model, &blocked).await?,
+            but(&[OF_PAYMENTS]),
+            "{model} blocked for a label"
+        );
+    }
+    // The same of a role that reads every kind of record: here the case a note is on is weighed
+    // by the same block.
+    for (model, role) in [
+        ("DataIssueReport", "Viewer"),
+        ("SecurityCaseNote", "SecurityViewer"),
+        ("SecurityBlock", "SecurityViewer"),
+    ] {
+        let made = FOLLOWING
+            .iter()
+            .find(|(name, _, _)| *name == model)
+            .map_or(&[][..], |(_, _, made)| made);
+        let blocked = reader(vec![grant(role), blocked_on_payments(role)]);
+        let left: Vec<usize> = made
+            .iter()
+            .copied()
+            .filter(|about| *about != OF_PAYMENTS)
+            .collect();
+        assert_eq!(
+            read_of_what_follows(service, model, &blocked).await?,
+            left,
+            "{model} under a block on {role}"
+        );
+    }
+    Ok(())
+}
+
+/// A managed device is about no labelled record: the inventory item that the import makes for it, or
+/// finds, names the device itself, which carries no labels. So a role limited to a label lists the
+/// device and its apps, as whatever belongs to the whole project, and a block for one leaves them.
+async fn a_managed_device_is_about_no_labelled_record(service: &PgService) -> TestResult {
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    for (name, data) in [
+        (
+            "DeviceManagementConnection",
+            json!({
+                "_id": DEVICE_SERVICE, "projectId": PROJECT, "name": "Tills", "provider": "Esper",
+                "secrets": "{}",
+            }),
+        ),
+        (
+            "InventoryItem",
+            json!({
+                "_id": ITEM_OF_THE_DEVICE, "projectId": PROJECT, "entityType": "host",
+                "entityKey": "till-1", "source": "inventory", "displayName": "till-1",
+                "resourceType": "ManagedDevice", "resourceId": DEVICE,
+            }),
+        ),
+        (
+            "ManagedDevice",
+            json!({
+                "_id": DEVICE, "projectId": PROJECT, "connectionId": DEVICE_SERVICE,
+                "providerDeviceId": "till-1", "inventoryItemId": ITEM_OF_THE_DEVICE,
+            }),
+        ),
+        (
+            "ManagedDeviceApp",
+            json!({
+                "_id": APP_ON_THE_DEVICE, "projectId": PROJECT, "connectionId": DEVICE_SERVICE,
+                "managedDeviceId": DEVICE, "packageName": "io.acme.till",
+            }),
+        ),
+    ] {
+        service
+            .create(table(name)?, row(data), &root, Vec::new())
+            .await
+            .map_err(|error| format!("{name}: {error}"))?;
+    }
+    for role in ["Viewer", "ProjectMember", "InventoryViewer"] {
+        for held in [
+            vec![on_payments(role)],
+            vec![grant(role), blocked_on_payments(role)],
+        ] {
+            let props = reader(held.clone());
+            for (model, id) in [
+                ("ManagedDevice", DEVICE),
+                ("ManagedDeviceApp", APP_ON_THE_DEVICE),
+            ] {
+                let listed = ids_listed(service, model, &props).await?;
+                assert_eq!(listed, [id], "{model} read with {held:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A note of a security case is changed, deleted and created by the labels of the case's incident,
+/// as an incident's notes are by the incident's.
+async fn a_note_of_a_security_case_is_written_by_the_labels_of_its_incident(
+    service: &PgService,
+) -> TestResult {
+    let notes = table("SecurityCaseNote")?;
+    let held = |more: Vec<UserPermission>| {
+        reader(with(
+            vec![grant("ReadSecurityCase"), grant("ReadSecurityCaseNote")],
+            more,
+        ))
+    };
+    let change = |about: usize, props: InteractionProps| async move {
+        let data = row(json!({ "note": "Rewritten" }));
+        let id = uuid(&following("SecurityCaseNote", about))?;
+        Ok::<_, Box<dyn std::error::Error>>(
+            service
+                .update_one_by_id(notes, id, data, None, &props)
+                .await?,
+        )
+    };
+    let every = [OF_PAYMENTS, OF_SEARCH, ABOUT_NONE, OF_NO_LABEL];
+    let limited = held(vec![on_payments("EditSecurityCaseNote")]);
+    let blocked = held(vec![
+        grant("EditSecurityCaseNote"),
+        blocked_on_payments("EditSecurityCaseNote"),
+    ]);
+    for about in every {
+        let of_limited = u64::from([OF_PAYMENTS, ABOUT_NONE].contains(&about));
+        assert_eq!(change(about, limited.clone()).await?, of_limited, "{about}");
+        let of_blocked = u64::from(about != OF_PAYMENTS);
+        assert_eq!(change(about, blocked.clone()).await?, of_blocked, "{about}");
+    }
+
+    // Whoever may read a note and not delete it is told the block that keeps them from it.
+    let blocked = held(vec![
+        grant("DeleteSecurityCaseNote"),
+        blocked_on_payments("DeleteSecurityCaseNote"),
+    ]);
+    let of_payments = uuid(&following("SecurityCaseNote", OF_PAYMENTS))?;
+    let deleted = service
+        .delete_one_by_id(notes, of_payments, false, &blocked)
+        .await?;
+    assert_eq!(deleted, 0);
+    let delete = DatabaseRequestType::Delete;
+    assert_eq!(
+        service
+            .get_unwritten_by_id_error(notes, of_payments, &blocked, delete)
+            .await,
+        DbError::NotAuthorized(
+            "You are not authorized to delete this Security Case Note because Delete Security Case Note is in the \"SRE\" team's permission block list for the label \"Payments\"."
+                .to_string()
+        )
+    );
+
+    let add = |about: usize, props: InteractionProps| async move {
+        let case = following("SecurityCase", about);
+        let data = json!({ "projectId": PROJECT, "securityCaseId": case, "note": "Added" });
+        service
+            .create(notes, row(data), &props, Vec::new())
+            .await
+            .map(|_| ())
+    };
+    let limited = held(vec![on_payments("CreateSecurityCaseNote")]);
+    let blocked = held(vec![
+        grant("CreateSecurityCaseNote"),
+        blocked_on_payments("CreateSecurityCaseNote"),
+    ]);
+    let outside = DbError::NotAuthorized(
+        "Your access lets you create Security Case Notes only for records with one of these labels: Payments."
+            .to_string(),
+    );
+    let on_the_label = DbError::NotAuthorized(
+        "You are not authorized to create this Security Case Note because Create Security Case Note is in the \"SRE\" team's permission block list for the label \"Payments\"."
+            .to_string(),
+    );
+    for about in every {
+        let of_limited = match about {
+            OF_PAYMENTS | ABOUT_NONE => Ok(()),
+            _ => Err(outside.clone()),
+        };
+        assert_eq!(add(about, limited.clone()).await, of_limited, "{about}");
+        let of_blocked = match about {
+            OF_PAYMENTS => Err(on_the_label.clone()),
+            _ => Ok(()),
+        };
+        assert_eq!(add(about, blocked.clone()).await, of_blocked, "{about}");
+    }
+    Ok(())
+}
+
+/// A comparison of two tables is given another: what it follows once written is held to its
+/// editor's permission, as the labels a record is written with are.
+async fn a_change_keeps_a_record_to_the_labels_of_what_it_follows(
+    service: &PgService,
+) -> TestResult {
+    let comparisons = table("DataReconciliation")?;
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let id = Uuid::new_v4();
+    let of_search = following("DataAsset", OF_SEARCH);
+    let data = json!({
+        "_id": id, "projectId": PROJECT, "name": "Orders add up", "sourceDataAssetId": of_search,
+        "sourceMeasure": "RowCount", "targetMeasure": "RowCount", "tolerance": 0,
+        "toleranceType": "Absolute",
+    });
+    service
+        .create(comparisons, row(data), &root, Vec::new())
+        .await?;
+    let change = |key: &'static str, about: usize, props: InteractionProps| async move {
+        let data = row(json!({ key: following("DataAsset", about) }));
+        service
+            .update_one_by_id(comparisons, id, data, None, &props)
+            .await
+    };
+    let blocked = reader(vec![
+        grant("ReadDataAsset"),
+        grant("EditDataAsset"),
+        blocked_on_payments("EditDataAsset"),
+    ]);
+    assert_eq!(
+        change("targetDataAssetId", OF_PAYMENTS, blocked.clone()).await,
+        Err(DbError::NotAuthorized(
+            "You are not authorized to change this Data Reconciliation because Edit Data Asset is in the \"SRE\" team's permission block list for the label \"Payments\"."
+                .to_string()
+        ))
+    );
+    let target = "targetDataAssetId";
+    assert_eq!(change(target, OF_NO_LABEL, blocked).await, Ok(1));
+    let on_search = reader(vec![
+        grant("ReadDataAsset"),
+        grant("EditDataAsset").with_labels([SEARCH]),
+    ]);
+    assert_eq!(
+        change("sourceDataAssetId", OF_PAYMENTS, on_search.clone()).await,
+        Err(DbError::NotAuthorized(
+            "Your access lets you change Data Reconciliations only for records with one of these labels: Search."
+                .to_string()
+        ))
+    );
+    // It still reads the table on Search.
+    assert_eq!(change(target, OF_PAYMENTS, on_search).await, Ok(1));
     Ok(())
 }
 

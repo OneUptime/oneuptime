@@ -24,7 +24,7 @@
 
 use crate::create_scope::{write_scope, CreateScope};
 use crate::hooks::UpdateBy;
-use crate::labelled_references::labelled_references;
+use crate::labelled_references::{followed_references, labelled_references};
 use crate::metadata::{find_table, parent_list_rule};
 use crate::owned_scope::{
     not_kept_under_an_owned_parent, owned_only_team_ids, owned_through, parents_plural_name_of,
@@ -40,9 +40,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// What the labels a record of a model carries are read from.
-struct LabelColumns {
+pub(crate) struct LabelColumns {
     /// Its labels, for a model that carries labels; the keys naming the labelled records whose
-    /// labels it carries, for one that does not.
+    /// labels it carries, and the records it follows to others, for one that does not.
     columns: Vec<&'static str>,
     /// The lists among them: its labels, or the labelled parents it is read through.
     lists: Vec<String>,
@@ -51,7 +51,7 @@ struct LabelColumns {
 impl LabelColumns {
     /// Node's `UpdateScopePermission.getLabelColumns`: none for a model whose records carry no
     /// labels at all.
-    fn of(table: &PgTableDescriptor) -> Self {
+    pub(crate) fn of(table: &PgTableDescriptor) -> Self {
         if let Some(labels) = table.access_control_column {
             return Self {
                 columns: Vec::new(),
@@ -66,10 +66,11 @@ impl LabelColumns {
             .map(|list| list.parent_relation)
             .into_iter()
             .collect();
+        let named = labelled_references(table).iter().map(|named| named.column);
+        let followed = followed_references(table);
         Self {
-            columns: labelled_references(table)
-                .iter()
-                .map(|reference| reference.column)
+            columns: named
+                .chain(followed.iter().map(|followed| followed.column))
                 .collect(),
             lists,
         }
@@ -93,7 +94,7 @@ impl LabelColumns {
     }
 
     /// What reads them of a row, with what names the records it takes its owners from.
-    fn select(&self, table: &PgTableDescriptor) -> Map<String, Value> {
+    pub(crate) fn select(&self, table: &PgTableDescriptor) -> Map<String, Value> {
         let mut select = Map::new();
         for column in &self.columns {
             select.insert((*column).to_string(), Value::Bool(true));

@@ -26,7 +26,7 @@
 //! OneUptime and master admins are not asked.
 
 use crate::hooks::{CreateBy, FindBy, UpdateBy};
-use crate::labelled_references::labelled_references;
+use crate::labelled_references::{followed_references, labelled_references};
 use crate::metadata::{find_column, find_table, parent_access_rule, parent_list_rule};
 use crate::owned_scope::owned_through;
 use crate::project_references::{checks_references, refusal_message, resolve_reference_ids};
@@ -231,6 +231,7 @@ pub fn is_read_per_record(table: &PgTableDescriptor) -> bool {
         || owned_through(table.table_name).is_some()
         || kind_of(table.table_name).is_some()
         || !labelled_references(table).is_empty()
+        || !followed_references(table).is_empty()
 }
 
 /// What keeps the private records of `listed` from a reader who owns none of them (Node's

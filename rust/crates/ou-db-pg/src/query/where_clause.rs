@@ -356,7 +356,8 @@ impl ScopePredicate {
                 }
                 let named = format!("{alias}.{}", quote_ident(column)?);
                 let linked = compile_linked_to_any(&named, kinds, label_ids, binder, style)?;
-                Ok(format!("({linked})"))
+                // A row that names nothing is not looked up in the labels of every kind.
+                Ok(format!("({named} IS NOT NULL AND ({linked}))"))
             }
             Self::HasAnyLabel {
                 join_table,

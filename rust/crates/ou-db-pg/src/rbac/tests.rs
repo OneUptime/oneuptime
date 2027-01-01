@@ -1367,8 +1367,8 @@ fn a_column_masked_when_it_is_read_is_compared_by_nobody() -> Result<(), Box<dyn
 /// A model without labels read through a parent that carries them: a grant on it limited
 /// to labels reaches the rows whose parent carries one of them (Node's `ReadPermission
 /// .getGrantedLabelsCondition`, by the key naming the parent), within the caller's read of
-/// the parent. Through a parent that carries none, it reaches no row: the labels of the
-/// other records the rows name are not weighed.
+/// the parent. Through a parent that carries none, it reaches the rows whose parent names a
+/// labelled record carrying one, or names none.
 #[test]
 fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1415,9 +1415,8 @@ fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
     let scope = rbac.build_record_scope_predicates(note, &props, read, &some_incidents)?;
     assert_eq!(scope, vec![notes_of_labelled, incidents_labelled(L2)?]);
 
-    // The owning teams of a data asset: the asset carries no labels and references no
-    // labelled records, so Node's `ReadPermission.getGrantedLabelsCondition` reaches all rows
-    // (#14487 Finding 2). Same for lookup/state/severity/template tables like `IncidentState`!
+    // The owning teams of a data asset: the asset carries no labels, and goes with the data store
+    // it is in.
     let owners = find_table("DataAssetOwnerTeam").ok_or("DataAssetOwnerTeam")?;
     let assets = HeldPermissions::from_rows(
         &[
@@ -1426,10 +1425,28 @@ fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
         ],
         &[],
     );
+    let of_labelled_stores = ScopePredicate::Or(vec![
+        ScopePredicate::AllColumnsNull(vec!["dataStoreId".to_string()]),
+        ScopePredicate::KeyLinkedToAnyLabel {
+            column: "dataStoreId".to_string(),
+            kinds: vec![LabelJoin {
+                join_table: "DataStoreLabel".to_string(),
+                source_fk: "dataStoreId".to_string(),
+                target_fk: "labelId".to_string(),
+            }],
+            label_ids: vec![uuid(L1)?],
+        },
+    ]);
     assert_eq!(
         rbac.build_record_scope_predicates(owners, &props, read, &assets)?,
-        vec![]
+        vec![ScopePredicate::ParentReadable {
+            child_fk_column: "dataAssetId".to_string(),
+            parent_table: "DataAsset".to_string(),
+            parent_predicates: vec![of_labelled_stores],
+        }]
     );
+    // Lookup, state, severity and template tables are about no labelled record, and a grant limited
+    // to labels reaches all of their rows (#14487 Finding 2).
     for lookup_name in [
         "IncidentState",
         "IncidentSeverity",
@@ -2947,6 +2964,81 @@ fn an_insight_is_read_by_the_labels_of_what_it_is_about() -> Result<(), Box<dyn 
         })
         .collect();
     assert_eq!(weighed, named);
+    Ok(())
+}
+
+/// A record that belongs to one without labels goes with the labelled record that one names, on the
+/// record's own permission, and a role that reads both asks for it once.
+#[test]
+fn a_record_goes_with_what_the_unlabelled_one_it_belongs_to_names(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let props = user_with_perms(P1, Vec::new());
+    let scope = |table: &'static str, rows: &[UserPermission]| {
+        let table = find_table(table).ok_or(table)?;
+        let held = HeldPermissions::from_rows(rows, &[]);
+        rbac.build_record_scope_predicates(table, &props, DatabaseRequestType::Read, &held)
+            .map_err(Box::<dyn std::error::Error>::from)
+    };
+    let following = |column: &str, table: &str, parent_predicates| ScopePredicate::ParentReadable {
+        child_fk_column: column.to_string(),
+        parent_table: table.to_string(),
+        parent_predicates,
+    };
+    let of_the_case = |predicates| following("securityCaseId", "SecurityCase", predicates);
+    let incidents = || {
+        vec![LabelJoin {
+            join_table: "IncidentLabel".to_string(),
+            source_fk: "incidentId".to_string(),
+            target_fk: "labelId".to_string(),
+        }]
+    };
+    let none_of_incident = ScopePredicate::AllColumnsNull(vec!["incidentId".to_string()]);
+    let of_no_label = |label: &str| -> Result<ScopePredicate, uuid::Error> {
+        Ok(ScopePredicate::KeyLinkedToNoLabel {
+            column: "incidentId".to_string(),
+            kinds: incidents(),
+            label_ids: vec![uuid(label)?],
+        })
+    };
+    let reads = |permission: &str| UserPermission::allow(permission);
+    let reads_cases = reads("ReadSecurityCase");
+
+    // A block on the notes' own permission: the case's incident carries none of its labels.
+    let blocked = UserPermission::block("ReadSecurityCaseNote").with_labels([L2]);
+    let notes = [reads("ReadSecurityCaseNote"), blocked, reads_cases.clone()];
+    let expected = of_the_case(vec![of_no_label(L2)?]);
+    assert_eq!(scope("SecurityCaseNote", &notes)?, vec![expected.clone()]);
+
+    // A grant: the case's incident carries one, or the case names none.
+    let limited = reads("ReadSecurityCaseNote").with_labels([L1]);
+    let carrying_one = ScopePredicate::KeyLinkedToAnyLabel {
+        column: "incidentId".to_string(),
+        kinds: incidents(),
+        label_ids: vec![uuid(L1)?],
+    };
+    let granted = ScopePredicate::Or(vec![none_of_incident, carrying_one]);
+    assert_eq!(
+        scope("SecurityCaseNote", &[limited, reads_cases])?,
+        vec![of_the_case(vec![granted])]
+    );
+
+    // A role that reads the case and its notes narrows both the same way.
+    let role = [
+        UserPermission::allow("SecurityViewer"),
+        UserPermission::block("SecurityViewer").with_labels([L2]),
+    ];
+    assert_eq!(scope("SecurityCaseNote", &role)?, vec![expected.clone()]);
+
+    // What enforces a block goes with the block's case. A block of no case belongs to the project.
+    let of_a_block = vec![ScopePredicate::Or(vec![
+        ScopePredicate::AllColumnsNull(vec!["securityCaseId".to_string()]),
+        expected,
+    ])];
+    assert_eq!(scope("SecurityBlock", &role)?, of_a_block);
+    let enforcements = scope("SecurityBlockEnforcement", &role)?;
+    let of_the_block = following("securityBlockId", "SecurityBlock", of_a_block);
+    assert!(enforcements.contains(&of_the_block), "{enforcements:?}");
     Ok(())
 }
 

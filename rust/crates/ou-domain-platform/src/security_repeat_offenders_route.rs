@@ -4,7 +4,8 @@
 //! network its Cloudflare events say it sent from - so the case says "Blocked twice before, last
 //! on 12 Nov (case CASE-812)" and its block step offers the ladder's next step. A case's own
 //! blocks are left out; an address blocked never before is left out of the answer. It takes the
-//! permission to read the blocklist; the case is read as the caller reads it.
+//! permission to read the blocklist; the case is read as the caller reads it, and so is the block
+//! named as the last one.
 
 use crate::caller::RequestHeaders;
 use crate::caller_guard::{first_refusal, CallerGuard, Check};
@@ -258,6 +259,7 @@ pub(crate) async fn post_repeat_offenders(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
+    let service = dashboard_pg_service(pool, &state);
     let mut before = Utc::now();
     let mut excluding_case: Option<String> = None;
     if !case_id.is_empty() {
@@ -269,7 +271,6 @@ pub(crate) async fn post_repeat_offenders(
             .into_response();
         };
         // A case the caller may not read is not found.
-        let service = dashboard_pg_service(pool, &state);
         let Some(table) = find_table("SecurityCase") else {
             return PlatformError::Internal("Unknown table: SecurityCase".to_string())
                 .into_response();
@@ -332,7 +333,10 @@ pub(crate) async fn post_repeat_offenders(
         };
         let record = record_before(&record, before, excluding_case.as_deref());
         if record.offence_count > 0 {
-            offenders.push(summary_json(&record));
+            match record.as_seen_by(&service, &props).await {
+                Ok(record) => offenders.push(summary_json(&record)),
+                Err(error) => return map_db_error(error).into_response(),
+            }
         }
     }
     no_cache_json(json!({ "offenders": offenders }))

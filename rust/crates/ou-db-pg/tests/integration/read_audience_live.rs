@@ -20,6 +20,8 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::deleted_resource_limits::stored;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const PROJECT: &str = "7a110000-0000-4000-8000-000000000001";
@@ -318,6 +320,75 @@ async fn a_read_for_the_audience_leaves_out_what_is_set_apart_and_what_is_read_t
     assert!(!blocked.contains(MONITOR));
     let blocked_for_naming = read_telemetry_blocked_ids(&pool, &naming).await?;
     assert!(!blocked_for_naming.contains(&LABELLED_SERVICE.to_string()));
+    Ok(())
+}
+
+/// What belongs to a security case goes with the incident the case declared, as the case does: a
+/// note of it, a block made for it, and what the block is enforced by.
+#[tokio::test]
+async fn what_belongs_to_a_security_case_goes_with_the_incident_it_declared() -> TestResult {
+    const CASE_OF_LABELLED: &str = "7a110000-0000-4000-8000-000000000501";
+    const CASE_OF_NONE: &str = "7a110000-0000-4000-8000-000000000502";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let project = id(PROJECT)?;
+    for (case, incident) in [
+        (CASE_OF_LABELLED, Some(LABELLED_INCIDENT)),
+        (CASE_OF_NONE, None),
+    ] {
+        let declared = json!({ "incidentId": incident });
+        stored(&pool, "SecurityCase", id(case)?, project, declared).await?;
+    }
+    // One of each for a case, under the case's own id.
+    for case in [CASE, CASE_OF_PRIVATE, CASE_OF_LABELLED, CASE_OF_NONE] {
+        for (kind, of_the_case) in [
+            ("SecurityCaseNote", json!({ "securityCaseId": case })),
+            (
+                "SecurityBlock",
+                json!({ "securityCaseId": case, "value": case }),
+            ),
+            (
+                "SecurityBlockEnforcement",
+                json!({ "securityBlockId": case }),
+            ),
+        ] {
+            stored(&pool, kind, id(case)?, project, of_the_case).await?;
+        }
+    }
+    let db = service(&pool);
+    let reads = async |audience: &ReadAudience, of_cases: &[&str]| {
+        for kind in [
+            "SecurityCase",
+            "SecurityCaseNote",
+            "SecurityBlock",
+            "SecurityBlockEnforcement",
+        ] {
+            assert_eq!(kept(&db, audience, kind).await?, ids(of_cases), "{kind}");
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+
+    // Nobody narrowed: a private incident takes all of it with it.
+    let everyone = ReadAudience::of_project(project);
+    reads(&everyone, &[CASE, CASE_OF_LABELLED, CASE_OF_NONE]).await?;
+    // Some read incidents only by a label, or cases, or what belongs to one.
+    for permission in ["ReadProjectIncident", "ReadSecurityCase", "SecurityViewer"] {
+        let by_label = ReadAudience {
+            labelled_permissions: vec![permission.to_string()],
+            ..everyone.clone()
+        };
+        reads(&by_label, &[CASE, CASE_OF_NONE]).await?;
+    }
+    // What the subject names itself is read, with what belongs to it.
+    let naming = ReadAudience {
+        labelled_permissions: vec!["ReadProjectIncident".to_string()],
+        named: BTreeMap::from([(
+            "SecurityCase".to_string(),
+            vec![CASE_OF_LABELLED.to_string()],
+        )]),
+        ..everyone
+    };
+    reads(&naming, &[CASE, CASE_OF_LABELLED, CASE_OF_NONE]).await?;
     Ok(())
 }
 

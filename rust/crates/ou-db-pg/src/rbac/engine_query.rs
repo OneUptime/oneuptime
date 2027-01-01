@@ -1005,19 +1005,22 @@ impl RbacEngine {
             };
             let parent_preds =
                 self.build_record_scope_predicates(parent_table, props, read, held)?;
-            predicates.extend(or_on_other(
+            let on_parent = or_on_other(
                 parent_condition(table, &parent_rule, parent_preds),
                 &|kind| Self::own_record_scope_predicates(kind, props, read, held),
-            ));
+            );
+            // A permission that reads both narrows a row that follows its parent the same way.
+            predicates.extend(on_parent.filter(|condition| !predicates.contains(condition)));
             // Node's `BasePermission.addParentAccessToQuery`: an update also keeps to the parents
             // the caller may update - their update grants on the parent's table limited to
             // labels or to owned records, and their blocks with labels on updating it.
             if op == DatabaseRequestType::Update {
                 let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
-                predicates.extend(or_on_other(
+                let on_parent = or_on_other(
                     parent_condition(table, &parent_rule, update_preds),
                     &|kind| Self::own_record_scope_predicates(kind, props, op, held),
-                ));
+                );
+                predicates.extend(on_parent.filter(|condition| !predicates.contains(condition)));
             }
         }
 

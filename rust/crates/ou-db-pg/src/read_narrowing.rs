@@ -8,8 +8,8 @@
 //! - a grant limited to labels: the labels (the access-control column);
 //! - a block with labels, a grant limited to labels on a model without labels of its own, an
 //!   Owned grant on a resource with owners of its own: the row's id, which reaches its links
-//!   (every many-to-many column, its labels among them) and the keys naming labelled records
-//!   ([`crate::labelled_references`]);
+//!   (every many-to-many column, its labels among them) and the keys naming labelled records, and
+//!   those naming a record the row follows to one ([`crate::labelled_references`]);
 //! - the record the rows are read through (`@CanAccessIfCanReadOn`): the relation and its key;
 //! - a model that takes its owners from another ([`crate::owned_scope::owned_through`]): the key
 //!   naming it;
@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 use ou_schema_ir::PgTableDescriptor;
 
-use crate::labelled_references::labelled_references;
+use crate::labelled_references::{followed_references, labelled_references};
 use crate::metadata::{current_user_column, other_parent_rule, parent_access_rule};
 use crate::owned_scope::owned_through;
 
@@ -93,9 +93,9 @@ pub fn columns_any_read_may_narrow_by(table: &PgTableDescriptor) -> BTreeSet<&'s
             columns.insert(relation.property_name);
         }
     }
-    for reference in labelled_references(table) {
-        columns.insert(reference.column);
-    }
+    columns.extend(labelled_references(table).iter().map(|named| named.column));
+    let followed = followed_references(table);
+    columns.extend(followed.iter().map(|followed| followed.column));
     for rule in [parent_access_rule(table), other_parent_rule(table)]
         .into_iter()
         .flatten()
@@ -202,6 +202,17 @@ mod tests {
         assert!(write_may_change_anyones_read(
             comments,
             &written(&["incident"])
+        ));
+
+        // So is the key of a record without labels that leads to one that carries them.
+        let blocks = find_table("SecurityBlock").ok_or("no security blocks table")?;
+        assert!(write_may_change_anyones_read(
+            blocks,
+            &written(&["securityCaseId"])
+        ));
+        assert!(!write_may_change_anyones_read(
+            blocks,
+            &written(&["reason"])
         ));
 
         let conversations = find_table("AIConversationMessage").ok_or("no messages table")?;

@@ -1676,6 +1676,141 @@ async fn a_case_is_told_which_of_its_addresses_were_blocked_before_it_opened() -
     Ok(())
 }
 
+/// Whoever a label of a case's incident keeps the case's blocks from is not told of them by what
+/// counts the earlier blocks of an address, for a case and for a network of a campaign: the latest
+/// is one that they read, or none. How often it was blocked, and the length that is offered for
+/// that, are the same for everyone.
+#[tokio::test]
+async fn who_may_not_read_a_cases_blocks_is_not_told_of_them_as_earlier_ones() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let case = seed_case(&pool, project_id).await?;
+    let [payroll, payments, state, severity, incident] = [(); 5].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ('{payroll}', 1, '{project}', 'Payroll', 'payroll', '#0000ff'),
+                  ('{payments}', 1, '{project}', 'Payments', 'payments', '#ff0000');
+           INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ('{state}', 1, '{project}', 'Created', 'created', '#ff0000', 1);
+           INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ('{severity}', 1, '{project}', 'High', 'high', '#ff0000', 1);
+           INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ('{incident}', 1, '{project}', 'Salaries copied', 'salaries-copied', '{state}', '{severity}');
+           INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ('{incident}', '{payroll}');
+           UPDATE "SecurityCase" SET "incidentId" = '{incident}', "caseNumberWithPrefix" = 'CASE-812'
+           WHERE "_id" = '{case}';"#
+    )))
+    .execute(&pool)
+    .await?;
+    // The address, its range and the network, blocked for the case; before that, the range for none.
+    for (kind, value, days_ago, of) in [
+        ("IpAddress", "198.51.100.77", 2, Some(case)),
+        ("IpRange", "198.51.100.0/24", 5, None),
+        ("IpAddress", "203.0.113.9", 2, Some(case)),
+        ("Asn", "AS64500", 2, Some(case)),
+    ] {
+        seed_block(&pool, project_id, (kind, value, "Expired"), days_ago, of).await?;
+    }
+    let server = pg_state(&pool);
+    let role = || UserPermission::allow("SecurityMember");
+    for (who, permissions, reads_the_case) in [
+        ("who reads the whole project", vec![role()], true),
+        (
+            "who is blocked from the incident's label",
+            vec![
+                role(),
+                UserPermission::block("SecurityMember").with_labels([payroll.to_string()]),
+            ],
+            false,
+        ),
+        (
+            "whose role is limited to another label",
+            vec![role().with_labels([payments.to_string()])],
+            false,
+        ),
+    ] {
+        let user = Uuid::new_v4().to_string();
+        let headers = member_headers(&user, &project, "SecurityMember");
+        common::resolver().set_user_tenant_permissions(
+            &user,
+            &project,
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let router = common::router(Arc::clone(&server));
+        let answer = |path: &'static str, body: Value| {
+            let (router, headers) = (&router, &headers);
+            async move {
+                let answered = send_json(router, Method::POST, path, headers, &body).await?;
+                assert_eq!(
+                    answered.status,
+                    StatusCode::OK,
+                    "{who}: {}",
+                    answered.text()?
+                );
+                let text = answered.text()?;
+                for told in ["CASE-812", case.to_string().as_str()] {
+                    assert_eq!(text.contains(told), reads_the_case, "{who}: {text}");
+                }
+                answered.json()
+            }
+        };
+
+        // Of the address, and of one that was blocked for the case alone.
+        let body = json!({ "values": ["198.51.100.77", "203.0.113.9"] });
+        let told = answer("/api/security-block/repeat-offenders", body).await?;
+        let offenders = told["offenders"].as_array().ok_or("offenders")?;
+        let counted: Vec<(&Value, &Value)> = offenders
+            .iter()
+            .map(|one| (&one["offenceCount"], &one["suggestedDuration"]))
+            .collect();
+        assert_eq!(
+            counted,
+            [
+                (&json!(2), &json!("SevenDays")),
+                (&json!(1), &json!("OneDay"))
+            ],
+            "{who}: {told}"
+        );
+        let lasts = [&offenders[0]["last"], &offenders[1]["last"]];
+        if reads_the_case {
+            assert_eq!(lasts[0]["value"], "198.51.100.77", "{told}");
+            assert_eq!(lasts[1]["caseNumber"], "CASE-812", "{told}");
+        } else {
+            assert_eq!(lasts[0]["value"], "198.51.100.0/24", "{who}: {told}");
+            assert_eq!(lasts[1], &Value::Null, "{who}: {told}");
+        }
+
+        // Of a range that holds the address, and of the network it is in.
+        for network in ["203.0.113.0/24", "AS64500"] {
+            let path = "/api/security-event/attack-campaigns/network-check";
+            let told = answer(path, json!({ "value": network })).await?;
+            assert_eq!(told["repeat"]["offenceCount"], 1, "{who}: {told}");
+            assert_eq!(
+                told["repeat"]["last"].is_null(),
+                !reads_the_case,
+                "{who}: {told}"
+            );
+        }
+    }
+    // Nor is who may make blocks without reading the blocklist.
+    let told = ask(
+        &server,
+        (&project, "ReadSecurityEvent,CreateSecurityBlock"),
+        "/api/security-event/attack-campaigns/network-check",
+        json!({ "value": "203.0.113.0/24" }),
+    )
+    .await?
+    .json()?;
+    assert_eq!(told["repeat"]["offenceCount"], 1, "{told}");
+    assert!(told["repeat"]["last"].is_null(), "{told}");
+    Ok(())
+}
+
 /// A project with an incident on the host web-1 ("Web 1"), the Docker host docker-2 and the
 /// cluster prod-eu ("Prod"), and its security cases: one that declared the incident, closed since;
 /// open ones naming web-1 (in another case), prod-eu, or nothing the incident affects; a closed
