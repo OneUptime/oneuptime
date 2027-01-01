@@ -8,7 +8,7 @@ use crate::governance::{
     generate_webhook_secret_key, is_webhook_secret_key_shape, validate_runbook_inputs,
     RunbookInputsRefusal, RUNBOOK_INPUTS_MAX_BYTES,
 };
-use crate::linked_records::Linked;
+use crate::linked_records::{Linked, RUN_NOT_FOUND_MESSAGE};
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, FromRequestParts, Path, State},
@@ -580,12 +580,14 @@ fn linked_records(body: &Value) -> Result<Linked, Response> {
     })
 }
 
-/// Refuses `principal` who may not move `run` along for the private record it is linked to. A
-/// run of another project is left to the engine, which refuses it.
+/// Refuses `principal` who may not move `run` along for the private record it is linked to. One
+/// who does not see that record is told `not_found`, which is what the route says of a run that
+/// is not there. A run of another project is left to the engine, which refuses it.
 pub(super) async fn check_may_advance(
     state: &RunbookServerState,
     principal: &OperatorPrincipal,
     run: Option<&RunbookExecution>,
+    not_found: &str,
 ) -> Result<(), Response> {
     let run = run.filter(|run| run.project_id == principal.project_id);
     let (Some(records), Some(props), Some(run)) = (&state.linked_records, &principal.props, run)
@@ -600,7 +602,10 @@ pub(super) async fn check_may_advance(
     records
         .check_may_advance(run.id, linked, props)
         .await
-        .map_err(|refused| refusal_of(&refused))?;
+        .map_err(|refused| match refused {
+            DbError::NotFound(_) => json_error(StatusCode::NOT_FOUND, not_found),
+            refused => refusal_of(&refused),
+        })?;
     // Whoever may run its runbook moves a run along (`RunbookRunAccess.assertMayAdvance`).
     match records
         .reaches_runbook(
@@ -634,6 +639,9 @@ pub(super) async fn refuse_while_runbooks_off(state: &RunbookServerState) -> Res
     }
     Ok(())
 }
+
+/// What whoever completes or skips a step is told when there is no such step or run.
+const STEP_OR_RUN_NOT_FOUND_MESSAGE: &str = "Step or execution not found";
 
 /// What whoever starts a run is told when the records it is to be linked to could not be read.
 const LINKED_RECORDS_UNREAD_MESSAGE: &str =
@@ -714,6 +722,16 @@ pub(super) async fn handle_operator_run_runbook(
             Err(refused) => return refusal_of(&refused),
         }
     }
+    // The record a run is linked to is one its starter may read, and a private one takes a run
+    // only from its owners. It is asked first, as it says the same of a record they may not read
+    // as of one that is not there.
+    if let (Some(records), Some(props)) = (&state.linked_records, &principal.props) {
+        let may_start = records.check_may_start(principal.project_id, linked, props);
+        if let Err(refused) = may_start.await {
+            return refusal_of(&refused);
+        }
+    }
+
     if let Some(ref store) = state.pg_store {
         let not_the_projects = store
             .linked_record_of_another_project(
@@ -738,15 +756,6 @@ pub(super) async fn handle_operator_run_runbook(
                 return map_engine_error(EngineError::LinkedRecordOfAnotherProject(kind))
             }
             Err(error) => return storage_failed(&error, LINKED_RECORDS_UNREAD_MESSAGE),
-        }
-    }
-
-    // The record a run is linked to is one its starter may read, and a private one takes a run
-    // only from its owners.
-    if let (Some(records), Some(props)) = (&state.linked_records, &principal.props) {
-        let may_start = records.check_may_start(principal.project_id, linked, props);
-        if let Err(refused) = may_start.await {
-            return refusal_of(&refused);
         }
     }
 
@@ -869,9 +878,15 @@ pub(super) async fn handle_manual_step_action(
             || exec.step_executions.iter().any(|s| s.step.id == step_id)
     });
     if !is_known {
-        return json_error(StatusCode::NOT_FOUND, "Step or execution not found");
+        return json_error(StatusCode::NOT_FOUND, STEP_OR_RUN_NOT_FOUND_MESSAGE);
     }
-    if let Err(refused) = check_may_advance(&state, &principal, loaded_exec.as_ref()).await {
+    let may_advance = check_may_advance(
+        &state,
+        &principal,
+        loaded_exec.as_ref(),
+        STEP_OR_RUN_NOT_FOUND_MESSAGE,
+    );
+    if let Err(refused) = may_advance.await {
         return refused;
     }
 
@@ -920,7 +935,8 @@ pub(super) async fn handle_cancel_execution(
         Ok(run) => run,
         Err(err) => return answer_unexplained(err, ErrorField::Error),
     };
-    if let Err(refused) = check_may_advance(&state, &principal, run.as_ref()).await {
+    let may_advance = check_may_advance(&state, &principal, run.as_ref(), RUN_NOT_FOUND_MESSAGE);
+    if let Err(refused) = may_advance.await {
         return refused;
     }
 
@@ -943,10 +959,9 @@ pub(super) async fn handle_cancel_execution(
             Ok(_) => map_engine_error(EngineError::Conflict(message)),
             Err(err) => answer_unexplained(err, ErrorField::Error),
         },
-        Err(EngineError::ExecutionNotFound) => json_error(
-            StatusCode::NOT_FOUND,
-            "OneUptime could not find this runbook run. It may have been deleted.",
-        ),
+        Err(EngineError::ExecutionNotFound) => {
+            json_error(StatusCode::NOT_FOUND, RUN_NOT_FOUND_MESSAGE)
+        }
         Err(err) => map_engine_error(err),
     }
 }

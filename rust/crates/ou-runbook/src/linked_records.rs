@@ -26,8 +26,8 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// What somebody is told of a run whose record they do not see.
-const RUN_NOT_FOUND_MESSAGE: &str =
+/// What somebody is told of a run that is not there, or whose record they do not see.
+pub(crate) const RUN_NOT_FOUND_MESSAGE: &str =
     "OneUptime could not find this runbook run. It may have been deleted.";
 
 /// The records a run is linked to.
@@ -39,6 +39,26 @@ pub(crate) struct Linked {
 }
 
 impl Linked {
+    /// Each of them by itself.
+    fn each(self) -> impl Iterator<Item = Self> {
+        let none = Self::default();
+        [
+            Self {
+                incident: self.incident,
+                ..none
+            },
+            Self {
+                alert: self.alert,
+                ..none
+            },
+            Self {
+                scheduled_maintenance: self.scheduled_maintenance,
+                ..none
+            },
+        ]
+        .into_iter()
+    }
+
     /// Those that can be private.
     fn private(self) -> impl Iterator<Item = (PrivateRecordKind, Uuid)> {
         [(INCIDENT, self.incident), (ALERT, self.alert)]
@@ -78,7 +98,8 @@ impl LinkedRecords {
     }
 
     /// Refuses a run of `project` linked to a record `props` may not read, or to a private one
-    /// their permission to start runs does not reach (`assertMayStartFor`).
+    /// their permission to start runs does not reach (`assertMayStartFor`). Of one they do not
+    /// see they are told the same as of an ID that is no record's.
     pub(crate) async fn check_may_start(
         &self,
         project: Uuid,
@@ -86,11 +107,30 @@ impl LinkedRecords {
         props: &InteractionProps,
     ) -> Result<(), DbError> {
         let runs = find_table(RUNS).ok_or_else(no_runs)?;
-        self.0
-            .check_named_records_of(runs, &linked.as_run(project), props)
-            .await?;
-        for (kind, id) in linked.private() {
-            check_may_run_for(&self.0, kind, id, props).await?;
+        // An ID named by somebody who reads no such records is left to the hooks of the create,
+        // and none run here: it is looked up as for a create without them.
+        let without_hooks = InteractionProps {
+            ignore_hooks: true,
+            ..props.clone()
+        };
+        // One after the other: a refusal names all that are missing, so it would tell that one is
+        // there by naming only another.
+        for one in linked.each() {
+            let run = one.as_run(project);
+            self.0
+                .check_named_records_of(runs, &run, &without_hooks)
+                .await?;
+            for (kind, id) in one.private() {
+                let Err(refused) = check_may_run_for(&self.0, kind, id, props).await else {
+                    continue;
+                };
+                let seen = self.0.check_named_private_records(runs, &run, props).await;
+                // Only somebody who sees it is told why they may not.
+                return Err(match seen {
+                    Ok(()) | Err(DbError::NotAuthorized(_)) => refused,
+                    Err(unseen) => unseen,
+                });
+            }
         }
         Ok(())
     }
