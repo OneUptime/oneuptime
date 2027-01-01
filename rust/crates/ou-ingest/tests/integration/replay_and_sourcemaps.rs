@@ -370,6 +370,30 @@ async fn session_replay_chunks_offload_to_ou_blob_with_legacy_fallback() -> Test
     Ok(())
 }
 
+/// A source map is checked with little more memory than its text, and one of more values than are
+/// read of a map when a stack is resolved is refused.
+#[test]
+fn a_source_map_of_very_many_values_takes_no_memory_when_it_is_checked() -> TestResult {
+    let beside_it = |values: &str| {
+        format!(r#"{{"version":3,"sources":["a.ts"],"names":[{values}],"mappings":"AAAA"}}"#)
+    };
+    let most = beside_it(&vec![r#"{"":0}"#; 330_000].join(","));
+    let more = beside_it(&vec!["{}"; 1_000_000].join(","));
+    #[cfg(target_os = "linux")]
+    let before = ou_testkit::most_memory_kb()?;
+
+    assert_eq!(validate_source_map_content(&most), Ok(()));
+    let refused = validate_source_map_content(&more);
+
+    #[cfg(target_os = "linux")]
+    {
+        let taken = ou_testkit::most_memory_kb()? - before;
+        assert!(taken < 20_000, "{taken} kB");
+    }
+    assert!(refused.is_err_and(|why| why.contains("at most 1,000,000 JSON values")));
+    Ok(())
+}
+
 #[tokio::test]
 async fn source_maps_are_uploaded_replaced_and_read_back() -> TestResult {
     // 1. Path utilities parity with SourceMapResolver.test.ts

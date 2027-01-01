@@ -10,6 +10,7 @@ use base64::Engine;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde::{Serialize, Serializer};
 use serde_json::{ordinary_key, Map, Number, Value};
+use std::cell::Cell;
 use std::fmt;
 
 const TYPE_NAME: &str = "Buffer";
@@ -71,12 +72,16 @@ fn byte_of(value: &Value) -> Option<u8> {
 /// everything else is read as `serde_json` reads it.
 ///
 /// # Errors
-/// When `json` is not one JSON value.
-pub fn read_holding_bytes(json: &[u8]) -> serde_json::Result<Value> {
+/// When `json` is not one JSON value, and ([`serde_json::Error::is_data`]) when its lists hold
+/// more than `most_items` beside the bytes of `Buffer`s.
+pub fn read_holding_bytes(json: &[u8], most_items: usize) -> serde_json::Result<Value> {
     let mut reader = serde_json::Deserializer::from_slice(json);
-    let read = AnyValue.deserialize(&mut reader)?;
+    let any_value = AnyValue {
+        items_left: &Cell::new(most_items),
+    };
+    let read = any_value.deserialize(&mut reader)?;
     reader.end()?;
-    Ok(read.into_value())
+    any_value.made_of(read)
 }
 
 /// A value while its body is read.
@@ -88,21 +93,37 @@ enum Read {
     Buffer(Vec<u8>),
 }
 
-impl Read {
-    fn into_value(self) -> Value {
-        match self {
-            Self::Value(value) => value,
-            Self::Bytes(bytes) => bytes.into(),
-            Self::Buffer(bytes) => {
+#[derive(Clone, Copy)]
+struct AnyValue<'c> {
+    /// How many items of lists may still become values.
+    items_left: &'c Cell<usize>,
+}
+
+impl AnyValue<'_> {
+    /// Counts `items` that become values.
+    fn count<E: Error>(self, items: usize) -> Result<(), E> {
+        let left = self.items_left.get().checked_sub(items);
+        self.items_left
+            .set(left.ok_or_else(|| E::custom("too many items"))?);
+        Ok(())
+    }
+
+    /// `read` as a value, with one for each of its bytes.
+    fn made_of<E: Error>(self, read: Read) -> Result<Value, E> {
+        if let Read::Bytes(bytes) | Read::Buffer(bytes) = &read {
+            self.count(bytes.len())?;
+        }
+        Ok(match read {
+            Read::Value(value) => value,
+            Read::Bytes(bytes) => bytes.into(),
+            Read::Buffer(bytes) => {
                 Value::from_iter([("type", Value::from(TYPE_NAME)), ("data", bytes.into())])
             }
-        }
+        })
     }
 }
 
-struct AnyValue;
-
-impl<'de> DeserializeSeed<'de> for AnyValue {
+impl<'de> DeserializeSeed<'de> for AnyValue<'_> {
     type Value = Read;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Read, D::Error> {
@@ -110,7 +131,7 @@ impl<'de> DeserializeSeed<'de> for AnyValue {
     }
 }
 
-impl<'de> Visitor<'de> for AnyValue {
+impl<'de> Visitor<'de> for AnyValue<'_> {
     type Value = Read;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -147,16 +168,18 @@ impl<'de> Visitor<'de> for AnyValue {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Read, A::Error> {
         let mut bytes = Vec::new();
-        while let Some(item) = list.next_element_seed(Self)? {
-            let item = item.into_value();
+        while let Some(item) = list.next_element_seed(self)? {
+            let item = self.made_of(item)?;
             if let Some(byte) = byte_of(&item) {
                 bytes.push(byte);
                 continue;
             }
+            self.count(bytes.len() + 1)?;
             let mut values: Vec<Value> = bytes.into_iter().map(Value::from).collect();
             values.push(item);
-            while let Some(item) = list.next_element_seed(Self)? {
-                values.push(item.into_value());
+            while let Some(item) = list.next_element_seed(self)? {
+                self.count(1)?;
+                values.push(self.made_of(item)?);
             }
             return Ok(Read::Value(values.into()));
         }
@@ -168,17 +191,17 @@ impl<'de> Visitor<'de> for AnyValue {
         // The last field that may be a part of a `Buffer`, which is not made into values yet.
         let mut part: Option<(String, Read)> = None;
         while let Some(name) = fields.next_key()?.map(ordinary_key) {
-            let read = fields.next_value_seed(Self)?;
-            if let Some((earlier, read)) = part.take_if(|_| is_part(&name, &read)) {
-                map.insert(earlier, read.into_value());
-            }
+            let read = fields.next_value_seed(self)?;
             // Of two fields with one name the last counts.
             part.take_if(|(earlier, _)| *earlier == name);
+            if let Some((earlier, read)) = part.take_if(|_| is_part(&name, &read)) {
+                map.insert(earlier, self.made_of(read)?);
+            }
             if is_part(&name, &read) {
                 map.remove(&name);
                 part = Some((name, read));
             } else {
-                map.insert(name, read.into_value());
+                map.insert(name, self.made_of(read)?);
             }
         }
         let is_all_but_the_part =
@@ -191,7 +214,7 @@ impl<'de> Visitor<'de> for AnyValue {
                 return Ok(Read::Value(hold_bytes(&bytes)));
             }
             Some((name, read)) => {
-                map.insert(name, read.into_value());
+                map.insert(name, self.made_of(read)?);
             }
             None => {}
         }
@@ -258,7 +281,7 @@ mod tests {
 
     /// `json` as it is read, and written again as clients read it.
     fn read_and_sent(json: &str) -> serde_json::Result<String> {
-        read_holding_bytes(json.as_bytes()).map(|read| AsSent(&read).to_json())
+        read_holding_bytes(json.as_bytes(), 1000).map(|read| AsSent(&read).to_json())
     }
 
     #[test]
@@ -268,7 +291,7 @@ mod tests {
         let held = json!({ "_type": "Buffer", "value": { "type": "Buffer", "base64": "AGj/" } });
         let body = |file: &Value| json!({ "data": { "file": file, "name": "a" }, "list": [file] });
 
-        let read = read_holding_bytes(body(&sent).to_string().as_bytes())?;
+        let read = read_holding_bytes(body(&sent).to_string().as_bytes(), 1)?;
 
         assert_eq!(read, body(&held));
         assert_eq!(serde_json::to_value(AsSent(&read))?, body(&sent));
@@ -278,6 +301,40 @@ mod tests {
         }
         assert_eq!(hold_bytes(&[0, 104, 255]), held);
         assert_eq!(bytes_of_buffer(&hold_bytes(&[])), Some(Vec::new()));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_bytes_of_a_file_may_be_any_number() -> serde_json::Result<()> {
+        let file = hold_bytes(&[7; 10]);
+        let sent = AsSent(&file).to_json();
+        let (of_no_kind, with_more) = (
+            sent.replace(r#""_type":"Buffer","#, ""),
+            sent.replace(r#""_type""#, r#""a":[1],"_type""#),
+        );
+        for (json, items) in [
+            (sent.as_str(), 0),
+            (&format!("[{sent},{sent}]"), 2),
+            (r#"{"a":[1,2,3],"b":"text","c":4}"#, 3),
+            (r#"{"data":[1,2,3],"data":[4]}"#, 1),
+            (r#"[1,2,300,4,"text",{"a":null}]"#, 6),
+            ("[[1,2],[],[300]]", 6),
+            (&of_no_kind, 10),
+            (&with_more, 11),
+        ] {
+            let read = read_holding_bytes(json.as_bytes(), items)?;
+            assert_eq!(
+                AsSent(&read).to_json(),
+                AsSent(&serde_json::from_str(json)?).to_json()
+            );
+            let Some(fewer) = items.checked_sub(1) else {
+                continue;
+            };
+            let refused = read_holding_bytes(json.as_bytes(), fewer);
+            assert!(refused.is_err_and(|refusal| refusal.is_data()), "{json}");
+        }
+        let no_json = read_holding_bytes(b"[1", 0);
+        assert!(no_json.is_err_and(|refusal| !refusal.is_data()));
         Ok(())
     }
 

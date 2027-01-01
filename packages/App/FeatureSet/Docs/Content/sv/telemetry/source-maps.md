@@ -109,7 +109,7 @@ done
 
 ## Gränser
 
-Varje `.map`-fil får vara upp till 50 MB, men ingressen begränsar också **hela begärans kropp** till 50 MB, så ladda upp stora maps en per begäran. Upp till 50 filer tas emot per begäran, och en version (tjänst + version) kan totalt innehålla högst 1 000 maps; en uppladdning som skulle överskrida det avvisas med ett meddelande som nämner gränsen. Ett bygge som skapar fler maps än en begäran tar emot skickar helt enkelt flera begäranden: uppladdningar för samma version läggs ihop.
+Varje `.map`-fil får vara upp till 50 MB, men ingressen begränsar också **hela begärans kropp** till 50 MB, så ladda upp stora maps en per begäran. En map får också innehålla högst 1 000 000 JSON-värden, en fast gräns som är flera gånger högre än vad även en mycket stor bundle behöver; en map med fler avvisas, så dela upp koden i mindre bundlar. Upp till 50 filer tas emot per begäran, och en version (tjänst + version) kan totalt innehålla högst 1 000 maps; en uppladdning som skulle överskrida det avvisas med ett meddelande som nämner gränsen. Ett bygge som skapar fler maps än en begäran tar emot skickar helt enkelt flera begäranden: uppladdningar för samma version läggs ihop.
 
 Installationer i egen drift kan ändra dessa. Alla fem är vanliga miljövariabler, och Helm-diagrammet exponerar dem under `sourceMaps` i `values.yaml`:
 

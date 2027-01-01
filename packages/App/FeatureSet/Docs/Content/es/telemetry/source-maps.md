@@ -109,7 +109,7 @@ done
 
 ## Límites
 
-Cada archivo `.map` puede ocupar hasta 50 MB, pero el ingress también limita el **cuerpo completo de la petición** a 50 MB, así que suba los maps grandes de uno en uno. Se aceptan hasta 50 archivos por petición, y una versión (servicio + versión) puede contener como máximo 1000 maps en total; una subida que superara esa cifra se rechaza con un mensaje que nombra el límite. Un build que genere más maps de los que acepta una petición simplemente envía varias peticiones: las subidas de una misma versión se acumulan.
+Cada archivo `.map` puede ocupar hasta 50 MB, pero el ingress también limita el **cuerpo completo de la petición** a 50 MB, así que suba los maps grandes de uno en uno. Un map también puede contener como máximo 1.000.000 de valores JSON, un límite fijo varias veces superior a lo que necesita incluso un bundle muy grande; un map con más valores se rechaza, así que divida el código en bundles más pequeños. Se aceptan hasta 50 archivos por petición, y una versión (servicio + versión) puede contener como máximo 1000 maps en total; una subida que superara esa cifra se rechaza con un mensaje que nombra el límite. Un build que genere más maps de los que acepta una petición simplemente envía varias peticiones: las subidas de una misma versión se acumulan.
 
 Las instalaciones autoalojadas pueden cambiar estos valores. Los cinco son variables de entorno normales, y el chart de Helm los expone en `sourceMaps` dentro de `values.yaml`:
 

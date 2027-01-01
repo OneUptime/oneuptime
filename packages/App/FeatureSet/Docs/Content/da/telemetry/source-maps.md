@@ -109,7 +109,7 @@ done
 
 ## Grænser
 
-Hver `.map`-fil må være op til 50 MB, men ingressen begrænser også **hele anmodningens body** til 50 MB, så upload store maps én pr. anmodning. Op til 50 filer accepteres pr. anmodning, og én udgivelse (tjeneste + version) kan i alt rumme højst 1.000 maps; en upload, der ville overskride det, afvises med en besked, der nævner grænsen. Et build, der laver flere maps, end én anmodning accepterer, sender bare flere anmodninger: uploads til samme udgivelse lægges sammen.
+Hver `.map`-fil må være op til 50 MB, men ingressen begrænser også **hele anmodningens body** til 50 MB, så upload store maps én pr. anmodning. En map må også højst indeholde 1.000.000 JSON-værdier, en fast grænse, der er flere gange højere, end selv et meget stort bundle har brug for; en map med flere afvises, så byg koden til mindre bundles. Op til 50 filer accepteres pr. anmodning, og én udgivelse (tjeneste + version) kan i alt rumme højst 1.000 maps; en upload, der ville overskride det, afvises med en besked, der nævner grænsen. Et build, der laver flere maps, end én anmodning accepterer, sender bare flere anmodninger: uploads til samme udgivelse lægges sammen.
 
 Selvhostede installationer kan ændre disse. Alle fem er almindelige miljøvariabler, og Helm-chartet stiller dem til rådighed under `sourceMaps` i `values.yaml`:
 

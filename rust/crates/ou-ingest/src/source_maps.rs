@@ -19,9 +19,10 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use ou_config::js_json;
+use ou_config::{js, js_json};
 use ou_model_hooks::telemetry_source_map::{
-    compress_source_map_brotli, inflate_source_map_brotli, with_source_map,
+    compress_source_map_brotli, hold_source_map_values, inflate_source_map_brotli, with_source_map,
+    SourceMapFields,
 };
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
@@ -29,6 +30,7 @@ use ou_telemetry::ingest_refusals::{count_key_refusal, TelemetryIngestRefusalRea
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, ServiceResolutionError};
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -65,20 +67,21 @@ pub struct SourceMapBundle {
 
 /// Validates that `content` is a conformant Source Map v3 JSON document.
 pub fn validate_source_map_content(content: &str) -> Result<(), String> {
-    let val: Value =
-        js_json::from_str(content).map_err(|_| "Source map is not valid JSON.".to_string())?;
-    let Some(obj) = val.as_object() else {
+    let not_json = |_| "Source map is not valid JSON.".to_string();
+    js_json::from_str::<IgnoredAny>(content).map_err(not_json)?;
+    if !js::trim(content).starts_with('{') {
         return Err("Source map must be a JSON object.".to_string());
-    };
+    }
+    hold_source_map_values(content)?;
+    let map: SourceMapFields = js_json::from_str(content).map_err(not_json)?;
     // Node compares with `!== 3`, so 3.0 is version 3 too.
-    if obj.get("version").and_then(Value::as_f64) != Some(3.0) {
+    let version = map.version.as_ref().map(|it| it.get().parse::<f64>());
+    if version != Some(Ok(3.0)) {
         return Err(
             "Source map must be version 3 (the version field must be the number 3).".to_string(),
         );
     }
-    let has_mappings = obj.get("mappings").is_some_and(Value::is_string);
-    let has_sections = obj.get("sections").is_some_and(Value::is_array);
-    if !has_mappings && !has_sections {
+    if !map.has_mappings() {
         return Err("Source map must have a mappings string or a sections array.".to_string());
     }
     Ok(())

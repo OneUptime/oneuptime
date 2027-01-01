@@ -1976,6 +1976,33 @@ fn an_upload_is_read_in_little_more_memory_than_its_file() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// What takes a value for each of its numbers is held to as many of them as any other request.
+#[test]
+fn numbers_that_are_no_file_are_refused_before_they_take_memory(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let table = find_pg_table("File").ok_or("File")?;
+    for number in ["0", "256"] {
+        let numbers = vec![number; 3_000_000].join(",");
+        let body = Bytes::from(format!(r#"{{"data":{{"file":[{numbers}]}}}}"#));
+        drop(numbers);
+        #[cfg(target_os = "linux")]
+        let before = ou_testkit::most_memory_kb()?;
+
+        let read = parse_record_body(table, &body);
+
+        #[cfg(target_os = "linux")]
+        {
+            let taken = ou_testkit::most_memory_kb()? - before;
+            assert!(taken < 100_000, "{taken} kB");
+        }
+        assert!(matches!(
+            read,
+            Err(DbError::BadData(why)) if why.starts_with("The request body holds more than 1,000,000 JSON values")
+        ));
+    }
+    Ok(())
+}
+
 /// `A4-T8-01`: `BaseApiRouter` enforces `ServerProducts` `ProductWriteRefusal` across
 /// create, update-item, delete-item, and move-item when a product is switched off, while
 /// reads (`get-list`, `count`) remain allowed.

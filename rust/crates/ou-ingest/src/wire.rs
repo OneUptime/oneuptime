@@ -1569,7 +1569,8 @@ impl BodyRefusal {
     }
 }
 
-/// Counts what `text` takes once it is read as JSON. `false` where it is something else.
+/// Counts what `text` takes once it is read as JSON. `false` where it is something else, also JSON
+/// that breaks off: nothing of that is counted, and it is not to be read.
 pub(crate) fn count_json(text: &[u8], unpacked: &mut Unpacked) -> Result<bool, UnpackedTooLarge> {
     if js_json::from_slice::<IgnoredAny>(text).is_err() {
         return Ok(false);

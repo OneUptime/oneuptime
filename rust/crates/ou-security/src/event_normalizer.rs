@@ -18,6 +18,7 @@ use crate::log_parsers::security_device::{
     read_device_severity, read_device_time, read_field, record_of, DeviceRecord,
 };
 use crate::normalized_event::{NormalizedEvent, StoredTimeRange};
+use serde::de::IgnoredAny;
 use serde_json::Value;
 
 /// The formats a security event may be sent in.
@@ -76,7 +77,9 @@ impl SentEvents {
         body: &str,
         mut count: impl FnMut(&str) -> Result<(), E>,
     ) -> Result<Option<Self>, E> {
-        let Some(body) = parse(body) else {
+        // JSON that breaks off is none. Nobody counted its values, so they are not read until there.
+        let is_json = serde_json::from_str::<IgnoredAny>(body).is_ok();
+        let Some(body) = is_json.then(|| parse(body)).flatten() else {
             let events = events_of_lines(body, &mut count)?;
             return Ok((!events.is_empty()).then(|| Self {
                 events,

@@ -3,7 +3,9 @@
 use super::*;
 use ou_config::{each_once, js_json};
 use ou_db_pg::PgRow;
-use ou_security::http_guards::SameOriginRequest;
+use ou_security::http_guards::{
+    GzipBodyError, JsonElementLimit, RequestBodyLimit, SameOriginRequest,
+};
 use ou_security::request_body::BodyRefusal;
 use ou_wire::{keys_as_written, WireError};
 use std::cell::Cell;
@@ -62,12 +64,21 @@ pub(super) fn parse_record_body(
     }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| DbError::BadData(BodyRefusal::NotJson.to_string()))?;
-    let read = read_holding_bytes(text.as_bytes()).or_else(|refusal| {
-        match js_json::readable(text.as_bytes()) {
-            Some(fixed) => read_holding_bytes(fixed.as_bytes()),
-            None => Err(refusal),
-        }
-    });
+    // The body of a file may have a number for each of its bytes. Beside them it holds as many
+    // values as any other.
+    let limit = RequestBodyLimit::large().values;
+    let read =
+        read_holding_bytes(text.as_bytes(), limit).or_else(|refusal| {
+            match js_json::readable(text.as_bytes()) {
+                Some(fixed) => read_holding_bytes(fixed.as_bytes(), limit),
+                None => Err(refusal),
+            }
+        });
+    if read.as_ref().is_err_and(serde_json::Error::is_data) {
+        let passed = JsonElementLimit::Values;
+        let refusal = GzipBodyError::TooManyJsonValues { passed, limit };
+        return Err(DbError::BadData(refusal.to_string()));
+    }
     sanitized(read)
 }
 

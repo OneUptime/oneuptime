@@ -585,6 +585,10 @@ fn unpack_firehose_delivery(
             }
             _ => UnreadableDelivery::malformed(FIREHOSE_NOT_UNPACKED_MESSAGE),
         })?;
+    // Its id may be any JSON, and a record may say nothing.
+    Unpacked::default()
+        .json(&json)
+        .map_err(|refusal| UnreadableDelivery::too_large(&refusal.to_string()))?;
     let envelope = read_envelope(&json)?;
     let mut records = Vec::with_capacity(envelope.records.len());
     let (mut unpacked_bytes, mut unreadable) = (0, 0);

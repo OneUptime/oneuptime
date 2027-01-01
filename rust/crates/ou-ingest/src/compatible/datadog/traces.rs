@@ -345,8 +345,9 @@ fn tagged_events(
     tags: &Tags,
     unpacked: &mut Unpacked,
 ) -> Result<Vec<OtlpSpanEvent>, UnpackedTooLarge> {
-    let events = tagged_list(tags, "events").into_iter();
+    let events = tagged_list(tags, "events", unpacked)?;
     events
+        .into_iter()
         .map(|event| {
             Ok(event_named(
                 event["name"].as_str().unwrap_or(""),
@@ -364,7 +365,7 @@ fn tagged_links(
     unpacked: &mut Unpacked,
 ) -> Result<Vec<OtlpSpanLink>, UnpackedTooLarge> {
     let mut links = Vec::new();
-    for link in tagged_list(tags, "_dd.span_links") {
+    for link in tagged_list(tags, "_dd.span_links", unpacked)? {
         let number = |name: &str| id_of(&MsgpackValue::from(link[name].clone()));
         // An id of 64 bits has at most 20 digits in decimal.
         let hex_id = |name: &str, length: usize| {
@@ -391,12 +392,19 @@ fn tagged_links(
 }
 
 /// The entries of a tag that is a list in JSON, none for any other.
-fn tagged_list(tags: &Tags, name: &str) -> Vec<Value> {
+fn tagged_list(
+    tags: &Tags,
+    name: &str,
+    unpacked: &mut Unpacked,
+) -> Result<Vec<Value>, UnpackedTooLarge> {
     let list = tag_text(tags, name);
-    match list.starts_with('[').then(|| js_json::from_str(list)) {
-        Some(Ok(entries)) => entries,
-        _ => Vec::new(),
+    if !list.starts_with('[') {
+        return Ok(Vec::new());
     }
+    Ok(match read_json(list.as_bytes(), unpacked)? {
+        Some(Value::Array(entries)) => entries,
+        _ => Vec::new(),
+    })
 }
 
 fn tagged_attributes(

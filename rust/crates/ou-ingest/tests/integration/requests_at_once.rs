@@ -14,18 +14,19 @@ use serde_json::json;
 use std::time::Duration;
 use tower::ServiceExt as _;
 
+/// A message as Pub/Sub pushes it.
+fn pushed(text: &str) -> Sent {
+    let push = json!({ "message": { "messageId": "1", "data": BASE64_STD.encode(text) } });
+    let push = push.to_string().into_bytes();
+    sent("/gcp-pubsub/v1/logs", JSON, push, "LogItemV3")
+}
+
 /// Two routes whose requests are too small to come to much.
 fn small_requests() -> [Sent; 2] {
-    let push = json!({ "message": { "messageId": "1", "data": BASE64_STD.encode("paid") } });
     // An agent that says only which one it is.
     let agent = [&[0x0a, 16], [7; 16].as_slice()].concat();
     [
-        sent(
-            "/gcp-pubsub/v1/logs",
-            JSON,
-            push.to_string().into_bytes(),
-            "LogItemV3",
-        ),
+        pushed("paid"),
         sent("/opamp/v1", PROTOBUF, agent, "LogItemV3"),
     ]
 }
@@ -95,8 +96,10 @@ async fn a_request_that_takes_more_than_is_left_is_to_come_again() -> TestResult
     };
     let budget = decode_budget::configure(1024 * 1024);
     let _others = budget.acquire(1, None).await?;
+    // A message is one record, and its entry may hold many values.
+    let entry = pushed(&format!(r#"{{"labels":{}}}"#, records.list()));
     let mut wrong = Vec::new();
-    for request in requests(&records)? {
+    for request in requests(&records)?.into_iter().chain([entry]) {
         let named = format!("{} as {}", request.uri, request.content_type);
         let (status, answer, rows) = answer(request).await?;
         let says_why = answer.contains("Send this one again in a few seconds.");

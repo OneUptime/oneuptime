@@ -25,7 +25,7 @@ pub(crate) struct Records {
 
 impl Records {
     /// A list of objects without a field.
-    fn list(&self) -> String {
+    pub(crate) fn list(&self) -> String {
         format!("[{{}}{}]", ",{}".repeat(self.objects - 1))
     }
 
@@ -56,11 +56,26 @@ fn metrics(records: &Records) -> [Sent; 6] {
     ]
 }
 
-fn traces(records: &Records) -> [Sent; 2] {
-    let traces = format!("[{}]", records.list()).into_bytes();
+fn traces(records: &Records) -> [Sent; 4] {
+    let json = |traces: String| {
+        sent(
+            "/datadog/v0.3/traces",
+            JSON,
+            traces.into_bytes(),
+            "SpanItemV3",
+        )
+    };
+    // A tag holds a list as text. What is in its one entry is never looked at.
+    let in_a_tag = |name: &str| {
+        let list = format!(r#"[{{"x":{}}}]"#, records.list());
+        let span = json!({ "trace_id": 1, "span_id": 2, "name": "web", "meta": { name: list } });
+        json(json!([[span]]).to_string())
+    };
     let of_the_agent = records.messages(5);
     [
-        sent("/datadog/v0.3/traces", JSON, traces, "SpanItemV3"),
+        json(format!("[{}]", records.list())),
+        in_a_tag("events"),
+        in_a_tag("_dd.span_links"),
         sent(
             "/datadog/api/v0.2/traces",
             PROTOBUF,
@@ -229,6 +244,39 @@ async fn a_request_of_many_small_records_is_held_to_a_limit() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A delivery of Firehose's is counted before it is read, whatever its records hold: its id may be
+/// any JSON, and a record may say nothing. One of thousands of lines is no more than usual.
+#[tokio::test]
+async fn a_firehose_delivery_is_held_to_a_limit_before_it_is_read() -> TestResult {
+    let many = MANY.list();
+    let line = json!({ "data": BASE64_STD.encode("order 7 is paid") });
+    let usual = json!({
+        "requestId": "delivery-1",
+        "timestamp": 1_766_500_000_000_u64,
+        "records": vec![line; 10_000],
+    });
+    for (delivery, expected) in [
+        (usual.to_string(), (StatusCode::OK, 10_000)),
+        (
+            format!(r#"{{"requestId":{many},"records":[]}}"#),
+            (StatusCode::PAYLOAD_TOO_LARGE, 0),
+        ),
+        (
+            format!(r#"{{"requestId":"delivery-1","records":{many}}}"#),
+            (StatusCode::PAYLOAD_TOO_LARGE, 0),
+        ),
+    ] {
+        let begin: String = delivery.chars().take(40).collect();
+        let uri = "/aws-firehose/v1/logs";
+        let request = sent(uri, JSON, delivery.into_bytes(), "LogItemV3");
+        let (status, answer, rows) = answer(request).await?;
+        assert_eq!((status, rows), expected, "{begin}: {answer}");
+        let is_told = answer.contains(" MB once its records are unpacked");
+        assert_eq!(is_told, !status.is_success(), "{begin}: {answer}");
+    }
     Ok(())
 }
 

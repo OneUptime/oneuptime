@@ -271,6 +271,23 @@ async fn a_request_with_nothing_to_store_is_refused_and_one_that_cannot_be_filed
     Ok(())
 }
 
+/// JSON that breaks off is no JSON. Its values are not read until there: nobody counted them.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_body_that_breaks_off_takes_no_memory_for_its_values() -> TestResult {
+    let (app, _) = ingest(&Pipeline::in_memory()?, Uuid::new_v4());
+    let body = format!("[{}", r#"{"":0},"#.repeat(500_000));
+    let before = ou_testkit::most_memory_kb()?;
+
+    let answered = post(&app, "", &[], &body).await?;
+
+    let taken = ou_testkit::most_memory_kb()? - before;
+    let unreadable = json!({ "error": "Security events body must be valid JSON." });
+    assert_eq!(answered, (StatusCode::BAD_REQUEST, unreadable));
+    assert!(taken < 20_000, "{taken} kB");
+    Ok(())
+}
+
 /// The project's rules that run in real time hear of an event before it is stored (#18824): the
 /// sender of one they cannot be told of is asked for it again.
 #[tokio::test]
