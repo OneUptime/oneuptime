@@ -8,13 +8,13 @@ pub(super) use std::sync::{Arc, OnceLock};
 
 use ou_config::each_once;
 pub(super) use ou_db_pg::record_privacy::{
-    service_narrowing, should_bypass_record_privacy, ServiceRequest,
+    seen_conditions, service_narrowing, should_bypass_record_privacy, ServiceRequest,
 };
 pub(super) use ou_db_pg::{
     effective_column_permissions, effective_relation_permissions, operational_wildcard_for,
-    other_parent_rule, parent_access_rule, DatabaseRequestType, HeldPermissions, InteractionProps,
-    PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission, UserType,
+    other_parent_rule, parent_access_rule, DatabaseRequestType, DbError, FindBy, HeldPermissions,
+    InteractionProps, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 pub(super) use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 pub(super) use serde_json::{json, Map, Value};

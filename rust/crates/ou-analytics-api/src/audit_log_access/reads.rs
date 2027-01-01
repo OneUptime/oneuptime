@@ -995,19 +995,58 @@ pub(super) async fn read_related_table(
     };
     if is_read_by_every_reader_of_relation(name_col) {
         if let (Some(tenant_col), Some(pid)) = (table.tenant_column, project_id) {
-            return read_through_relation(table, ids, name_col_name, tenant_col, pid, pg_pool)
-                .await;
+            return read_through_relation(
+                table,
+                ids,
+                name_col_name,
+                tenant_col,
+                pid,
+                props,
+                pg_pool,
+            )
+            .await;
         }
     }
     read_as_reader(table, ids, name_col_name, props, pg_pool).await
 }
 
+/// Those of the records `named` reads that are private, or a part of a private record, and that
+/// `props` does not see (`PrivateRecordReadFilter.getSeenConditions`), deleted or not.
+async fn unseen_private_records(
+    service: &PgService,
+    table: &'static PgTableDescriptor,
+    named: &FindBy,
+    props: &InteractionProps,
+) -> Result<HashSet<String>, DbError> {
+    let privacy = seen_conditions(table.table_name, props);
+    if privacy.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut find = named.clone();
+    find.select = Some(Map::from_iter([("_id".to_string(), Value::Bool(true))]));
+    find.include_deleted = true;
+    let every = service.find_with(table, find.clone()).await?.rows;
+    find.narrowed_by = privacy;
+    let seen = service.find_with(table, find).await?.rows;
+    let id_of = |row: &Map<String, Value>| row.get("_id").and_then(read_id_of_value);
+    let seen: HashSet<String> = seen.iter().filter_map(id_of).collect();
+    Ok(every
+        .iter()
+        .filter_map(id_of)
+        .filter(|id| !seen.contains(id))
+        .collect())
+}
+
+/// What every reader of a record that names `ids` is told of them: their names in `name_col`.
+/// A private record that `props` does not see is hidden, as it is where the record naming it is
+/// read.
 pub(super) async fn read_through_relation(
     table: &'static PgTableDescriptor,
     ids: &[String],
     name_col: &str,
     tenant_col: &str,
     project_id: &str,
+    props: &InteractionProps,
     pg_pool: Option<&PgPool>,
 ) -> HashMap<String, RelatedRecordEntry> {
     let mut records = HashMap::new();
@@ -1034,21 +1073,15 @@ pub(super) async fn read_through_relation(
 
     let mut root_props = InteractionProps::root();
     root_props.ignore_hooks = true;
-    let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-    let rows = match service
-        .find_by(
-            table,
-            query,
-            Some(&select),
-            None,
-            0,
-            limit,
-            &root_props,
-            false,
-        )
-        .await
-    {
-        Ok(res) => res.rows,
+    let mut named = FindBy::new(query, root_props);
+    named.select = Some(select);
+    named.limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+    let read = async {
+        let unseen = unseen_private_records(&service, table, &named, props).await?;
+        Ok::<_, DbError>((unseen, service.find_with(table, named).await?.rows))
+    };
+    let (unseen, rows) = match read.await {
+        Ok(read) => read,
         Err(err) => {
             debug!(
                 table = table.table_name,
@@ -1081,6 +1114,9 @@ pub(super) async fn read_through_relation(
         records
             .entry(id.clone())
             .or_insert_with(RelatedRecordEntry::deleted);
+    }
+    for id in unseen {
+        records.insert(id, RelatedRecordEntry::hidden());
     }
     records
 }
