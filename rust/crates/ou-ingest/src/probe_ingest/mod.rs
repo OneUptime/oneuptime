@@ -74,6 +74,7 @@ use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, Ingest
 use ou_runtime::requests::end_with_client;
 use ou_runtime::turns::out_of_the_way;
 use ou_security::http_guards::count_json_values;
+use ou_security::wrong_key_limit::MAX_ID_LENGTH;
 use ou_security::{
     ClientIpResolver, ComponentKeyKind, GzipBodyError, RequestBodyLimit, WrongComponentKeyLimit,
     WrongKeyRefusal,
@@ -861,6 +862,14 @@ impl ProbeIngestState {
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
                 MISSING_PROBE_ID_OR_KEY_MESSAGE,
+            ));
+        }
+        // The log and the notes of refused probes keep the id as it was sent, and anybody can send
+        // one. No probe has an id this long.
+        if id_raw.len() > MAX_ID_LENGTH {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                WRONG_PROBE_ID_OR_KEY_MESSAGE,
             ));
         }
 

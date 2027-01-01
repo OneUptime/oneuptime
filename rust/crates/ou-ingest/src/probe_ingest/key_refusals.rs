@@ -91,6 +91,33 @@ impl ProbeIngestState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::LocalCacheBackend;
+    use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn an_id_longer_than_any_probes_is_refused_and_not_kept(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (state, _, _) = ProbeIngestState::in_memory();
+        let state = state.with_heartbeat_stores(ProbeHeartbeatStores {
+            cache: Some(Arc::new(LocalCacheBackend::new(16))),
+            ..ProbeHeartbeatStores::default()
+        });
+        for (length, kept) in [(1024 * 1024, 0), (65, 0), (64, 64)] {
+            let sent = json!({ "probeId": "a".repeat(length), "probeKey": "a-guess" });
+            let request = Request::post("/alive")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(sent.to_string()))?;
+            let answer = router(state.clone()).oneshot(request).await?;
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{length}");
+            let said = answer.into_body().collect().await?.to_bytes();
+            let said: Value = serde_json::from_slice(&said)?;
+            assert_eq!(said["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE, "{length}");
+            let ids = state.key_refusals.lately.lock().1.clone();
+            let characters: usize = ids.iter().map(String::len).sum();
+            assert_eq!(characters, kept, "an id of {length} characters");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_probes_refusal_is_noted_once_in_ten_seconds_and_those_of_fifty_probes(
