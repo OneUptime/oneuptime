@@ -325,8 +325,8 @@ pub async fn read_role(
 }
 
 /// The row a role's permission gives a workflow (`getRoleRows`): none for one scoped to what
-/// its holder owns (`isRolePermissionGivenToApiKeys`); its labels, lower-cased, sorted and
-/// each once, only when it is scoped to labels (`getCopyScope`).
+/// its holder owns (`isRolePermissionGivenToApiKeys`), or to labels that are all deleted; its
+/// labels, lower-cased, sorted and each once, only when it is scoped to labels (`getCopyScope`).
 fn role_row(row: &Map<String, Value>) -> Option<UserPermission> {
     let permission = row
         .get("permission")
@@ -351,6 +351,9 @@ fn role_row(row: &Map<String, Value>) -> Option<UserPermission> {
             .collect();
         label_ids.sort();
         label_ids.dedup();
+        if label_ids.is_empty() {
+            return None;
+        }
     }
     Some(UserPermission {
         label_ids,

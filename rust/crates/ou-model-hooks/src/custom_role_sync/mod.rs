@@ -111,7 +111,8 @@ impl CopyChanges {
 }
 
 /// The permissions of the role its copies hold, and whether the number of its permissions, which
-/// the role keeps, was brought up to date.
+/// the role keeps, was brought up to date. They stay until the copies are written: the delete of a
+/// label holds them before their copies as well, so neither waits for the other in a circle.
 async fn load_role_permissions_and_update_count(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project_id: Uuid,
@@ -121,7 +122,8 @@ async fn load_role_permissions_and_update_count(
     let role_perm_rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
         r#"SELECT _id, permission, scope
            FROM "CustomRolePermission"
-           WHERE "projectId" = $1 AND "customRoleId" = $2 AND "deletedAt" IS NULL"#,
+           WHERE "projectId" = $1 AND "customRoleId" = $2 AND "deletedAt" IS NULL
+           ORDER BY _id FOR KEY SHARE"#,
     )
     .bind(project_id)
     .bind(custom_role_id)
@@ -182,6 +184,9 @@ async fn load_role_permissions_and_update_count(
                 scope,
             }
         })
+        // Limited to labels that are all deleted, one gives nothing: a copy without them would be
+        // for the whole project.
+        .filter(|perm| perm.scope != "Labels" || !perm.labels.is_empty())
         .collect();
     Ok((role_perms, counted.rows_affected() > 0))
 }
@@ -289,10 +294,11 @@ async fn reconcile_team_permission_copies(
         }
     }
 
-    // Delete stale TeamPermission copies BEFORE creating missing ones!
+    // Delete stale TeamPermission copies BEFORE creating missing ones! Their labels go with them,
+    // not before: whoever deletes a label has the permissions first, in this order.
     if !changes.removed.is_empty() {
         sqlx::query(
-            r#"DELETE FROM "TeamPermissionLabel" WHERE "teamPermissionId" = ANY($1::uuid[])"#,
+            r#"SELECT 1 FROM "TeamPermission" WHERE _id = ANY($1::uuid[]) ORDER BY _id FOR UPDATE"#,
         )
         .bind(&changes.removed)
         .execute(&mut **tx)
@@ -448,7 +454,7 @@ async fn reconcile_api_key_permission_copies(
 
     if !changes.removed.is_empty() {
         sqlx::query(
-            r#"DELETE FROM "ApiKeyPermissionLabel" WHERE "apiKeyPermissionId" = ANY($1::uuid[])"#,
+            r#"SELECT 1 FROM "ApiKeyPermission" WHERE _id = ANY($1::uuid[]) ORDER BY _id FOR UPDATE"#,
         )
         .bind(&changes.removed)
         .execute(&mut **tx)
@@ -718,7 +724,9 @@ impl CopyHolders {
     }
 }
 
-async fn sync_and_refresh(
+/// Reconciles the copies of a custom role ([`sync_custom_role`]), and has whoever held one that
+/// changed asked what they may do again.
+pub(crate) async fn sync_and_refresh(
     pool: &PgPool,
     cache: Option<&Arc<dyn HookCache>>,
     permissions: &PermissionRefreshRelay,

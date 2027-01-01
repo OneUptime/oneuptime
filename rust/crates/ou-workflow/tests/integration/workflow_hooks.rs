@@ -2085,6 +2085,31 @@ async fn run_as_give_authority_global_variables_and_owned_scope_refusal() -> Tes
         "Owned-scoped permissions must not be granted to a workflow: {:?}",
         loaded_role.rows
     );
+    // Nor is one limited to labels that are all deleted: without them, it would be for the whole
+    // project.
+    let of_deleted_labels = seed(
+        &harness.pool,
+        "CustomRole",
+        json!({ "projectId": PROJECT, "name": "Role B", "slug": format!("role-b-{}", Uuid::new_v4().simple()) }),
+        json!({}),
+    )
+    .await?;
+    seed(
+        &harness.pool,
+        "CustomRolePermission",
+        json!({
+            "projectId": PROJECT,
+            "customRoleId": of_deleted_labels,
+            "permission": "MonitorMember",
+            "scope": "Labels",
+        }),
+        json!({}),
+    )
+    .await?;
+    let role_b = run_as::read_role(&harness.service, &of_deleted_labels, PROJECT)
+        .await?
+        .ok_or("Role B exists")?;
+    assert!(role_b.rows.is_empty(), "{:?}", role_b.rows);
 
     let mut wf_props = InteractionProps {
         user_type: UserType::Workflow,

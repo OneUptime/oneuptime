@@ -24,7 +24,7 @@ use ou_cache::testing::each_server_cache;
 use ou_cache::{
     CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, PubSubEvent, ServerCache,
 };
-use ou_db_pg::DbError;
+use ou_db_pg::{DbError, UserTenantAccessPermission};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -1087,5 +1087,114 @@ async fn soft_deleted_team_confers_no_permissions_or_membership() -> TestResult 
     let props = props_of_person_in_project(&pool, &uid, ACME).await?;
     assert!(props.user_team_ids.is_empty());
     assert!(props.user_tenant_access_permission.is_empty());
+    Ok(())
+}
+
+/// What `set` allows and blocks: each permission with whether it is a block, and its labels.
+fn rows_of(set: Option<UserTenantAccessPermission>) -> Vec<(String, bool, Vec<String>)> {
+    let rows = set.map(|set| set.permissions).unwrap_or_default();
+    rows.into_iter()
+        .map(|row| (row.permission, row.is_block_permission, row.label_ids))
+        .collect()
+}
+
+/// A permission that was limited to labels is limited to them when they are gone: it reaches
+/// nothing, and takes nothing away. One that keeps a label keeps to it, and one that never had any
+/// is for the whole project. Labels never limited one for what its holder owns.
+#[tokio::test]
+async fn a_permission_whose_labels_are_all_gone_reaches_nothing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let gone = "c0000000-0000-4000-8000-000000000003";
+    let kept = "c0000000-0000-4000-8000-000000000001";
+    let (team, key) = (ENGINEERS, "90000000-0000-4000-8000-000000000001");
+    for (permission, is_block, labels) in [
+        ("ReadAlert", false, vec![gone]),
+        ("EditAlert", true, vec![gone]),
+        ("ReadHost", false, vec![gone, kept]),
+        ("EditHost", true, vec![]),
+    ] {
+        for (table, holder, id) in [
+            ("TeamPermission", "teamId", team),
+            ("ApiKeyPermission", "apiKeyId", key),
+        ] {
+            let row = Uuid::new_v4();
+            run(
+                &pool,
+                &format!(
+                    r#"INSERT INTO "{table}" ("_id", "version", "projectId", "{holder}", "permission", "isBlockPermission")
+                       VALUES ('{row}', 1, '{ACME}', '{id}', '{permission}', {is_block})"#
+                ),
+            )
+            .await?;
+            let join_column = format!("{}{}Id", table[..1].to_lowercase(), &table[1..]);
+            for label in &labels {
+                run(
+                    &pool,
+                    &format!(
+                        r#"INSERT INTO "{table}Label" ("{join_column}", "labelId") VALUES ('{row}', '{label}')"#
+                    ),
+                )
+                .await?;
+            }
+        }
+    }
+    let owned = Uuid::new_v4();
+    run(
+        &pool,
+        &format!(
+            r#"WITH owned AS (
+                   INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+                   VALUES ('{owned}', 1, '{ACME}', '{team}', 'DeleteHost', false, 'Owned')
+                   RETURNING "_id"
+               )
+               INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId")
+               SELECT "_id", '{gone}' FROM owned"#
+        ),
+    )
+    .await?;
+    let cache = Arc::new(LocalCacheBackend::new(10_000));
+    let new_server = || {
+        PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+            .with_clock(FixedClock::at(NOW_MS))
+            .with_shared_cache(cache.clone())
+    };
+    let signed_in = new_server();
+    signed_in.refresh_all_permissions(ALICE).await?;
+    let after_a_sign_in = new_server()
+        .get_user_tenant_permissions(ALICE, ACME)
+        .await?;
+    signed_in
+        .refresh_permissions_in_project(ALICE, ACME)
+        .await?;
+    let after_a_change = signed_in.get_user_tenant_permissions(ALICE, ACME).await?;
+    let mut props = props_of_person_in_project(&pool, ALICE, ACME).await?;
+    let for_a_job = props.user_tenant_access_permission.remove(ACME);
+    let of_the_key = match signed_in
+        .resolve_api_key(Uuid::parse_str(DEPLOY_BOT)?)
+        .await?
+    {
+        Some(ResolvedApiKey::Project { permissions, .. }) => Some(permissions),
+        _ => None,
+    };
+    for (read, set) in [
+        ("after a sign-in", after_a_sign_in),
+        ("after a change", after_a_change),
+        ("for a job", for_a_job),
+        ("of the key", of_the_key),
+    ] {
+        let mut added: Vec<_> = rows_of(set)
+            .into_iter()
+            .filter(|(name, ..)| name.ends_with("Alert") || name.ends_with("Host"))
+            .collect();
+        added.sort();
+        let mut of_host = vec![
+            ("DeleteHost".to_string(), false, Vec::new()),
+            ("EditHost".to_string(), true, Vec::new()),
+            ("ReadHost".to_string(), false, vec![kept.to_string()]),
+        ];
+        // An API key owns nothing, and is given nothing for what it owns.
+        of_host.retain(|(name, ..)| read != "of the key" || name != "DeleteHost");
+        assert_eq!(added, of_host, "{read}");
+    }
     Ok(())
 }

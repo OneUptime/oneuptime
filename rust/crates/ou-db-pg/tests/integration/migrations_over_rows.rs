@@ -649,3 +649,119 @@ async fn what_a_privacy_rule_hid_before_has_no_mark_for_the_status_pages() -> Te
     }
     Ok(())
 }
+
+/// A permission of a team, an API key or a custom role whose labels are all deleted goes, as it does
+/// with the label since, instead of reaching the whole project; and so does one that nobody is given
+/// any more. One that keeps a label, and one that never had any, stay, as does one for what its holder
+/// owns, which labels do not limit. A custom role's permission has the scope Labels only with a label:
+/// with none left, it goes as well.
+#[tokio::test]
+async fn a_permission_goes_when_its_labels_are_gone_or_nobody_is_given_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let id = Uuid::from_u128;
+    let [project, holder, live, gone, long_gone] = [id(1), id(2), id(3), id(4), id(5)];
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Shop', 'shop');
+           INSERT INTO public."Label" ("_id", "version", "projectId", "name", "slug", "color", "deletedAt")
+           VALUES ('{live}', 1, '{project}', 'Tills', 'tills', '#000000', NULL),
+                  ('{gone}', 1, '{project}', 'Fax', 'fax', '#000000', now()),
+                  ('{long_gone}', 1, '{project}', 'Telex', 'telex', '#000000', '2026-01-01T00:00:00Z');
+           INSERT INTO public."Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{holder}', 1, '{project}', 'Shop floor', 'shop-floor');
+           INSERT INTO public."ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt", "apiKey")
+           VALUES ('{holder}', 1, '{project}', 'Tills', 'tills', now(), 'hashed');
+           INSERT INTO public."CustomRole" ("_id", "version", "projectId", "name", "slug", "permissionCount")
+           VALUES ('{holder}', 1, '{project}', 'Cashier', 'cashier', 7);"#
+    )))
+    .execute(&pool)
+    .await?;
+    let tables = [
+        ("TeamPermission", "teamId", "teamPermissionId"),
+        ("ApiKeyPermission", "apiKeyId", "apiKeyPermissionId"),
+        (
+            "CustomRolePermission",
+            "customRoleId",
+            "customRolePermissionId",
+        ),
+    ];
+    let permissions: [(&str, &[Uuid]); 7] = [
+        ("ReadAlert", &[gone]),
+        ("EditAlert", &[gone, long_gone]),
+        ("ReadMonitor", &[gone, live]),
+        ("EditMonitor", &[live]),
+        ("ReadIncident", &[]),
+        ("CustomerSupport", &[]),
+        ("ReadServiceTelemetryService", &[live]),
+    ];
+    for (table, holder_column, label_column) in tables {
+        for (permission, labels) in permissions {
+            let row: Uuid = sqlx::query_scalar(AssertSqlSafe(format!(
+                r#"INSERT INTO public."{table}" ("version", "projectId", "{holder_column}", "permission")
+                   VALUES (1, $1, $2, $3) RETURNING "_id""#
+            )))
+            .bind(project)
+            .bind(holder)
+            .bind(permission)
+            .fetch_one(&pool)
+            .await?;
+            sqlx::query(AssertSqlSafe(format!(
+                r#"INSERT INTO public."{table}Label" ("{label_column}", "labelId")
+                   SELECT $1, unnest($2::uuid[])"#
+            )))
+            .bind(row)
+            .bind(labels)
+            .execute(&pool)
+            .await?;
+        }
+    }
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        r#"UPDATE public."TeamPermission" SET "isBlockPermission" = "permission" = 'EditAlert';
+           INSERT INTO public."TeamPermission" ("version", "projectId", "teamId", "permission", "scope")
+           VALUES (1, '{project}', '{holder}', 'ReadHost', 'Labels'),
+                  (1, '{project}', '{holder}', 'DeleteHost', 'Owned');
+           INSERT INTO public."TeamPermissionLabel" ("teamPermissionId", "labelId")
+           SELECT "_id", '{gone}' FROM public."TeamPermission" WHERE "scope" = 'Owned';
+           INSERT INTO public."CustomRolePermission" ("version", "projectId", "customRoleId", "permission", "scope")
+           VALUES (1, '{project}', '{holder}', 'ReadHost', 'Labels'),
+                  (1, '{project}', '{holder}', 'DeleteHost', 'Owned');
+           INSERT INTO public."CustomRolePermissionLabel" ("customRolePermissionId", "labelId")
+           SELECT "_id", '{gone}' FROM public."CustomRolePermission" WHERE "scope" = 'Owned';"#
+    )))
+    .execute(&pool)
+    .await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "RemovePermissionsOfDeletedLabels")
+        .ok_or("no such migration")?;
+    for time in ["once", "again"] {
+        sqlx::raw_sql(AssertSqlSafe(migration.sql.clone()))
+            .execute(&pool)
+            .await?;
+        for (table, _, label_column) in tables {
+            let left: Vec<(String, i64)> = sqlx::query_as(AssertSqlSafe(format!(
+                r#"SELECT p."permission", (SELECT COUNT(*) FROM public."{table}Label" l
+                                           WHERE l."{label_column}" = p."_id")
+                   FROM public."{table}" p ORDER BY 1"#
+            )))
+            .fetch_all(&pool)
+            .await?;
+            let left: Vec<(&str, i64)> = left.iter().map(|(name, n)| (name.as_str(), *n)).collect();
+            let mut stay = vec![("EditMonitor", 1), ("ReadIncident", 0), ("ReadMonitor", 2)];
+            if table == "TeamPermission" {
+                stay.insert(1, ("ReadHost", 0));
+            }
+            if table != "ApiKeyPermission" {
+                stay.insert(0, ("DeleteHost", 1));
+            }
+            assert_eq!(left, stay, "{table}, {time}");
+        }
+        let counted: i32 =
+            sqlx::query_scalar(r#"SELECT "permissionCount" FROM public."CustomRole""#)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(counted, 4, "{time}");
+    }
+    Ok(())
+}

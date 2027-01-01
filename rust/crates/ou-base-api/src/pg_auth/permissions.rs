@@ -29,9 +29,10 @@ use std::collections::{HashMap, HashSet};
 
 /// `L1_PERMISSION_CACHE_TTL_MS`.
 const L1_TTL_MS: i64 = 30_000;
-/// `PERMISSION_ROWS_VERSION`: the last of `PERMISSION_ROW_MIGRATIONS`. A set Valkey keeps from
-/// before is read again from the rows.
-pub(crate) const PERMISSION_ROWS_VERSION: i64 = 1_809_186_970_000;
+/// `PERMISSION_ROWS_VERSION`: the last migration that changed permission rows
+/// (`RemovePermissionsOfDeletedLabels`). A set Valkey keeps from before is read again from the
+/// rows.
+pub(crate) const PERMISSION_ROWS_VERSION: i64 = 1_809_359_210_000;
 /// How long a person's teams in a project are kept.
 const TEAM_IDS_TTL_MS: i64 = 60_000;
 /// `LIMIT_MAX`.
@@ -334,7 +335,10 @@ async fn read_team_ids(
 
 /// What `team_ids`, the teams a person is on in a project, grant them there now
 /// (`refreshUserTenantAccessPermission`, nothing kept): the rows of every one of them, after the
-/// two every member holds, and `ProjectUser`; `None` for a person who is on none.
+/// two every member holds, and `ProjectUser`; `None` for a person who is on none. A row whose
+/// labels are all deleted is for nothing that is left, and is not among them: read without its
+/// labels, it would be for the whole project. One for what its holder owns is, as its labels do not
+/// limit it.
 async fn read_tenant_permission(
     pool: &PgPool,
     project_id: &str,
@@ -355,6 +359,14 @@ async fn read_tenant_permission(
         INNER JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
         WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = $2::uuid
             AND tp."deletedAt" IS NULL
+            AND (
+                tp."scope" = 'Owned'
+                OR NOT EXISTS (SELECT 1 FROM "TeamPermissionLabel" tpl
+                            WHERE tpl."teamPermissionId" = tp."_id")
+                OR EXISTS (SELECT 1 FROM "TeamPermissionLabel" tpl
+                           JOIN "Label" l ON l."_id" = tpl."labelId" AND l."deletedAt" IS NULL
+                           WHERE tpl."teamPermissionId" = tp."_id")
+            )
         ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
     )
     .bind(team_ids)
@@ -742,9 +754,10 @@ impl PgAuthResolver {
         Ok(())
     }
 
-    /// Every permission row of the teams of `projects`, read at once, each under the project it
-    /// is granted in when it is granted there on a team of theirs, newest first
-    /// (`buildUserTenantAccessPermissions`); none read when they are on no team.
+    /// Every permission row of the teams of `projects`, read at once as [`read_tenant_permission`]
+    /// reads those of one, each under the project it is granted in when it is granted there on a
+    /// team of theirs, newest first (`buildUserTenantAccessPermissions`); none read when they are
+    /// on no team.
     async fn permission_rows_of(
         &self,
         projects: &[(String, Vec<String>)],
@@ -782,6 +795,14 @@ impl PgAuthResolver {
             INNER JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
             WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = ANY($2::uuid[])
                 AND tp."deletedAt" IS NULL
+                AND (
+                    tp."scope" = 'Owned'
+                    OR NOT EXISTS (SELECT 1 FROM "TeamPermissionLabel" tpl
+                                WHERE tpl."teamPermissionId" = tp."_id")
+                    OR EXISTS (SELECT 1 FROM "TeamPermissionLabel" tpl
+                               JOIN "Label" l ON l."_id" = tpl."labelId" AND l."deletedAt" IS NULL
+                               WHERE tpl."teamPermissionId" = tp."_id")
+                )
             ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
         )
         .bind(&team_ids)

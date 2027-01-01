@@ -427,7 +427,8 @@ impl PgAuthResolver {
     }
 
     /// `ApiKeyPermissionService.findPermissionsByApiKeyId`: the key's rows in its project, its
-    /// own and the copies of its custom roles' permissions (`CustomRoleSync`).
+    /// own and the copies of its custom roles' permissions (`CustomRoleSync`). A row whose labels
+    /// are all deleted is for nothing that is left, and is not among them.
     async fn read_api_key_permissions(
         &self,
         found: &FoundApiKey,
@@ -441,6 +442,13 @@ impl PgAuthResolver {
                 ) AS "labelIds"
             FROM "ApiKeyPermission" p
             WHERE p."apiKeyId" = $1::uuid AND p."projectId" = $2::uuid AND p."deletedAt" IS NULL
+                AND (
+                    NOT EXISTS (SELECT 1 FROM "ApiKeyPermissionLabel" pl
+                                WHERE pl."apiKeyPermissionId" = p."_id")
+                    OR EXISTS (SELECT 1 FROM "ApiKeyPermissionLabel" pl
+                               JOIN "Label" l ON l."_id" = pl."labelId" AND l."deletedAt" IS NULL
+                               WHERE pl."apiKeyPermissionId" = p."_id")
+                )
             ORDER BY p."createdAt" DESC, p."_id" ASC LIMIT $3"#,
         )
         .bind(&found.id)

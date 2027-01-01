@@ -17,13 +17,15 @@ use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PermissionRefreshRelay, PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
-use ou_testkit::TestPgDatabase;
+use ou_testkit::{until_a_statement_waits, TestPgDatabase};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
 use uuid::Uuid;
+
+mod labels_deleted;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -799,7 +801,8 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
     world: &World,
 ) -> TestResult {
     let l1 = &world.l1;
-    // The role Reporters: incidents of the label, alerts it owns (which a key never holds).
+    // The role Reporters: incidents of the label, alerts it owns (which a key never holds), and the
+    // monitors of labels that are all deleted (which are none, for whoever has the role).
     let role = Uuid::new_v4().to_string();
     sqlx::query(
         r#"INSERT INTO "CustomRole" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, 'Reporters', $1)"#,
@@ -808,7 +811,11 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
     .bind(&world.project)
     .execute(&world.pool)
     .await?;
-    for (permission, scope) in [("ReadProjectIncident", "Labels"), ("ReadAlert", "Owned")] {
+    for (permission, scope, label) in [
+        ("ReadProjectIncident", "Labels", Some(l1)),
+        ("ReadAlert", "Owned", None),
+        ("ReadProjectMonitor", "Labels", None),
+    ] {
         let id = Uuid::new_v4().to_string();
         sqlx::query(
             r#"INSERT INTO "CustomRolePermission" ("_id", "version", "projectId", "customRoleId", "permission", "scope")
@@ -821,12 +828,12 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
         .bind(scope)
         .execute(&world.pool)
         .await?;
-        if scope == "Labels" {
+        if let Some(label) = label {
             sqlx::query(
                 r#"INSERT INTO "CustomRolePermissionLabel" ("customRolePermissionId", "labelId") VALUES ($1::uuid, $2::uuid)"#,
             )
             .bind(&id)
-            .bind(l1)
+            .bind(label)
             .execute(&world.pool)
             .await?;
         }
@@ -1168,7 +1175,7 @@ async fn a_custom_roles_permission_taken_out_is_taken_from_its_teams_members(
 
 /// Deleting a label leaves what people and keys may do as it was: a permission limited to it
 /// alone goes with it - a role's, with its copies - and one that keeps another label keeps
-/// that limit.
+/// that limit. One for what its holder owns is not limited by its labels, and stays.
 async fn a_permission_goes_with_the_last_of_its_labels(world: &World) -> TestResult {
     let (l1, l2, pool) = (&world.l1, &world.l2, &world.pool);
     let reader = person(
@@ -1176,6 +1183,10 @@ async fn a_permission_goes_with_the_last_of_its_labels(world: &World) -> TestRes
         &[
             on_labels("ReadProjectIncident", &[l1]),
             on_labels("ReadAlert", &[l1, l2]),
+            Row {
+                labels: vec![l1.clone()],
+                ..owned("ReadHost")
+            },
         ],
     )
     .await?;
@@ -1193,14 +1204,15 @@ async fn a_permission_goes_with_the_last_of_its_labels(world: &World) -> TestRes
         assert_eq!(given.status, StatusCode::OK, "{}", given.body);
     }
     let role = Uuid::new_v4();
-    let role_permission = Uuid::new_v4();
+    let (role_permission, of_the_owned) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "CustomRole" ("_id", "version", "projectId", "name", "slug")
            VALUES ('{role}', 1, '{project}', 'Reporters', '{role}');
            INSERT INTO "CustomRolePermission" ("_id", "version", "projectId", "customRoleId", "permission", "scope")
-           VALUES ('{role_permission}', 1, '{project}', '{role}', 'ReadProjectMonitor', 'Labels');
+           VALUES ('{role_permission}', 1, '{project}', '{role}', 'ReadProjectMonitor', 'Labels'),
+                  ('{of_the_owned}', 1, '{project}', '{role}', 'ReadHost', 'Owned');
            INSERT INTO "CustomRolePermissionLabel" ("customRolePermissionId", "labelId")
-           VALUES ('{role_permission}', '{l1}');"#,
+           VALUES ('{role_permission}', '{l1}'), ('{of_the_owned}', '{l1}');"#,
         project = world.project,
     )))
     .execute(pool)
@@ -1255,18 +1267,21 @@ async fn a_permission_goes_with_the_last_of_its_labels(world: &World) -> TestRes
     )
     .await?;
     assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
-    for (table, join, column) in [of_keys, of_teams] {
+    for ((table, join, column), stay) in [
+        (of_keys, vec!["ReadAlert"]),
+        (of_teams, vec!["ReadAlert", "ReadHost"]),
+    ] {
         let left = held(table, join, column).await?;
         let permissions: Vec<&str> = left.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(permissions, ["ReadAlert"], "{table}");
+        assert_eq!(permissions, stay, "{table}");
     }
-    let role_permissions: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "CustomRolePermission" WHERE "customRoleId" = $1 AND "deletedAt" IS NULL"#,
+    let of_the_role: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "CustomRolePermission" WHERE "customRoleId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(role)
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await?;
-    assert_eq!(role_permissions, 0);
+    assert_eq!(of_the_role, [of_the_owned]);
 
     // The person and the key read alerts with the label left, and incidents no more.
     let read = json!({"query": {}, "select": {"_id": true}, "skip": 0, "limit": 10});
@@ -1296,6 +1311,107 @@ async fn a_permission_goes_with_the_last_of_its_labels(world: &World) -> TestRes
         assert_ne!(incidents.status, StatusCode::OK, "{}", incidents.body);
     }
     Ok(())
+}
+
+/// A permission saved at the very moment its label is deleted goes with the label too: left
+/// without it, it would reach the whole project.
+async fn a_permission_saved_while_its_label_is_deleted_goes_with_it(world: &World) -> TestResult {
+    let (l1, pool) = (&world.l1, &world.pool);
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let (reader, team) = person_in_team(world, &[]).await?;
+    let (of_team, of_key) = (Uuid::new_v4(), Uuid::new_v4());
+    let (role, of_role) = (Uuid::new_v4(), Uuid::new_v4());
+    let (name, owner) = signed_in(&owner);
+    let (_, reader) = signed_in(&reader);
+    let as_key = ("apikey", world.key_secret.as_str());
+    let reads_incidents = |credential: (&'static str, String)| async move {
+        let read = json!({"query": {}, "select": {"_id": true}, "skip": 0, "limit": 10});
+        let (name, value) = credential;
+        let asked = ask(
+            world,
+            Method::POST,
+            "/api/incident/get-list",
+            (name, &value),
+            read,
+        );
+        TestResult::<StatusCode>::Ok(asked.await?.status)
+    };
+    let (as_reader, with_key) = ((name, reader), (as_key.0, as_key.1.to_string()));
+
+    let mut saving = pool.begin().await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+           VALUES ('{of_team}', 1, '{project}', '{team}', 'ReadProjectIncident', false, 'Labels');
+           INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ('{of_team}', '{l1}');
+           INSERT INTO "ApiKeyPermission" ("_id", "version", "projectId", "apiKeyId", "permission", "isBlockPermission")
+           VALUES ('{of_key}', 1, '{project}', '{key}', 'ReadProjectIncident', false);
+           INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId") VALUES ('{of_key}', '{l1}');
+           INSERT INTO "CustomRole" ("_id", "version", "projectId", "name", "slug", "permissionCount")
+           VALUES ('{role}', 1, '{project}', 'Reporters', '{role}', 1);
+           INSERT INTO "CustomRolePermission" ("_id", "version", "projectId", "customRoleId", "permission", "scope")
+           VALUES ('{of_role}', 1, '{project}', '{role}', 'ReadProjectIncident', 'Labels');
+           INSERT INTO "CustomRolePermissionLabel" ("customRolePermissionId", "labelId") VALUES ('{of_role}', '{l1}');"#,
+        project = world.project,
+        key = world.key,
+    )))
+    .execute(&mut *saving)
+    .await?;
+    // Something else names the label as well, and is through only after the permissions are in.
+    let mut naming = pool.begin().await?;
+    sqlx::query(r#"SELECT 1 FROM "Label" WHERE "_id" = $1::uuid FOR KEY SHARE"#)
+        .bind(l1)
+        .execute(&mut *naming)
+        .await?;
+
+    let label = format!("/api/label/{l1}");
+    let deleting = ask(world, Method::DELETE, &label, (name, &owner), json!({}));
+    let meanwhile = async {
+        until_a_statement_waits(pool).await?;
+        saving.commit().await?;
+        // What the member and the key may do is read, and kept, while the label is still there.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        let read = (
+            reads_incidents(as_reader.clone()).await?,
+            reads_incidents(with_key.clone()).await?,
+        );
+        naming.rollback().await?;
+        TestResult::<(StatusCode, StatusCode)>::Ok(read)
+    };
+    let (deleted, read) = tokio::join!(deleting, meanwhile);
+    let deleted = deleted?;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert_eq!(read?, (StatusCode::OK, StatusCode::OK));
+
+    for table in ["TeamPermission", "ApiKeyPermission", "CustomRolePermission"] {
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}"
+               WHERE "projectId" = $1::uuid AND "permission" = 'ReadProjectIncident' AND "deletedAt" IS NULL"#
+        )))
+        .bind(&world.project)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(left, 0, "{table}");
+    }
+    let of_the_role: i32 =
+        sqlx::query_scalar(r#"SELECT "permissionCount" FROM "CustomRole" WHERE "_id" = $1"#)
+            .bind(role)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(of_the_role, 0);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    for credential in [as_reader, with_key] {
+        let who = credential.0;
+        assert_ne!(reads_incidents(credential).await?, StatusCode::OK, "{who}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_label_takes_the_permissions_saved_at_that_moment_with_it() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    a_permission_saved_while_its_label_is_deleted_goes_with_it(&scene(&shared).await?).await
 }
 
 #[tokio::test]

@@ -688,8 +688,8 @@ pub struct RolePermissionRow {
 
 /// The labels an API key's copy of a role's permission is written with (Node's
 /// `getApiKeyCopyLabels`): none for the whole project, or the role's for the scope Labels -
-/// or `None` when the permission is limited to what its holder owns, which gives a key, who
-/// owns nothing, nothing.
+/// or `None` when the permission gives a key nothing: one limited to what its holder owns, as a
+/// key owns nothing, and one limited to labels that are all deleted.
 pub fn api_key_copy_labels(row: &RolePermissionRow) -> Option<Vec<String>> {
     match row.scope.as_deref() {
         Some("Owned") => None,
@@ -697,7 +697,7 @@ pub fn api_key_copy_labels(row: &RolePermissionRow) -> Option<Vec<String>> {
             let mut labels: Vec<String> = row.label_ids.iter().map(|id| label_key(id)).collect();
             labels.sort();
             labels.dedup();
-            Some(labels)
+            (!labels.is_empty()).then_some(labels)
         }
         _ => Some(Vec::new()),
     }
@@ -2478,6 +2478,11 @@ mod tests {
             api_key_copy_labels(&label_row),
             Some(vec![L1.to_string(), L2.to_string()])
         );
+        let of_deleted_labels = RolePermissionRow {
+            label_ids: Vec::new(),
+            ..label_row
+        };
+        assert_eq!(api_key_copy_labels(&of_deleted_labels), None);
         let all_row = RolePermissionRow {
             permission: "ReadIncident".to_string(),
             scope: Some("All".to_string()),
