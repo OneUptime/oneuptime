@@ -111,6 +111,18 @@ Valid `GLOBAL_CALL_PROVIDER` values: `twilio`, `gateway`, `http-template`, `aws-
 
 For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
 
+## Faraz SMS
+
+[Faraz SMS](https://farazsms.com) is a leading SMS and OTP API in Iran and the Middle East. To send SMS alerts through Faraz SMS:
+
+1. Go to **Admin Dashboard > Settings > Call and SMS** and select **HTTP Template** as the SMS provider.
+2. Select the preset labeled **Faraz SMS** (configuration value `FarazSms`).
+3. Set **Endpoint URL** to `https://api.farazsms.com/ws/v1/sms/simple`.
+4. Set **From Number** to your Faraz SMS sender line, such as `3000505`.
+5. Set **API Token** to your Faraz SMS API key.
+
+Recipients must be Iranian mobile numbers. OneUptime converts numbers such as `+989120000000` to the local format `09120000000` before sending. This preset sends SMS only. See the [Faraz SMS API documentation](https://docs.farazsms.com).
+
 ## Delivery Callbacks
 
 Cloud and local providers report asynchronous delivery status and interactive keypad presses back to OneUptime using signed webhook endpoints:
