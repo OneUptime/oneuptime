@@ -45,6 +45,7 @@ use sqlx::PgPool;
 
 use crate::components::pascal_case_to_dashes;
 use crate::private_records::{is_about_private_record, private_record_columns};
+use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::run_queue::{run_id_of, PgRunQueue, QueuedRun, RunQueueError, RunRequest};
 #[cfg(any(test, feature = "testkit"))]
 use uuid::Uuid;
@@ -447,8 +448,9 @@ fn record_trigger_loop_refusal(workflow_id: &str, event: &WorkflowTriggerEvent) 
 }
 
 /// What the event hands each run as its `data` (`{ _id, miscData }`): an update's `miscData` says
-/// what it wrote (`updatedFields`), but for who changed the row and when. A column that is kept
-/// encrypted or hashed is told as the row stores it, as Node tells it.
+/// what it wrote (`updatedFields`), but for who changed the row and when. A column that the model
+/// keeps secret is told by its name alone: a run's log holds neither the secret nor what is stored
+/// of it.
 fn request_data(table: &'static PgTableDescriptor, event: &WorkflowTriggerEvent) -> Value {
     let mut data = Map::new();
     data.insert("_id".into(), Value::from(event.record_id.as_str()));
@@ -457,6 +459,17 @@ fn request_data(table: &'static PgTableDescriptor, event: &WorkflowTriggerEvent)
         updated_fields.retain(|column, _| {
             column.as_str() != "_id" && !LAST_MODIFIED_COLUMNS.contains(&column.as_str())
         });
+        for column in table
+            .columns()
+            .iter()
+            .filter(|column| column.is_kept_secret())
+        {
+            if let Some(value) = updated_fields.get_mut(column.name) {
+                if !value.is_null() {
+                    *value = Value::from(WORKFLOW_LOG_REDACTED_VALUE);
+                }
+            }
+        }
         let mut misc = Map::new();
         // `JSONFunctions.serialize(changedColumns)`: as a step hands on a record's values.
         let updated_fields = encode_row_for_wire(table, updated_fields);

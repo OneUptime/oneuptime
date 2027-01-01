@@ -512,8 +512,9 @@ async fn an_update_starts_the_workflows_watching_what_it_wrote() -> TestResult {
     Ok(())
 }
 
-/// What an update writes to an encrypted column reaches the run as the row stores it, and to a
-/// hashed one as asterisks beside its salt: never as it was given, and never a password's hash.
+/// What an update writes to an encrypted column reaches the run as a secret's place, and to a
+/// hashed one as asterisks beside its salt: never as it was given, as the row stores it, or as a
+/// password's hash. A workflow that watches the column starts all the same.
 #[tokio::test]
 async fn an_updates_secret_columns_reach_the_run_without_their_secrets() -> TestResult {
     let Some(app) = App::start(PgAuthSettings::default()).await? else {
@@ -550,6 +551,12 @@ async fn an_updates_secret_columns_reach_the_run_without_their_secrets() -> Test
     )
     .await?;
     let on_page = seed_workflow(pool, &project, "status-page-on-update", None, ON).await?;
+    let watches = |column: &str| Some(json!({ "listen-on": { column: true } }));
+    let watches_token = watches("embeddedOverallStatusToken");
+    let on_token =
+        seed_workflow(pool, &project, "status-page-on-update", watches_token, ON).await?;
+    let watches_name = watches("name");
+    seed_workflow(pool, &project, "status-page-on-update", watches_name, ON).await?;
     let password = concat!("reader", "-pass", "phrase");
     let master = concat!("master", "-pass", "phrase");
     let token = concat!("embedded", "-status", "-value");
@@ -589,7 +596,7 @@ async fn an_updates_secret_columns_reach_the_run_without_their_secrets() -> Test
     assert_ne!(cipher, token);
     assert_ne!(master_hash, master);
     let logs = run_logs(pool, &project).await?;
-    assert_eq!(logs.len(), 2, "{logs:?}");
+    assert_eq!(logs.len(), 3, "{logs:?}");
     assert_scheduled(
         run_of(&logs, &on_user)?,
         &json!({ "data": { "_id": private_user.to_string(), "miscData": {
@@ -599,15 +606,17 @@ async fn an_updates_secret_columns_reach_the_run_without_their_secrets() -> Test
             }
         } } }),
     )?;
-    assert_scheduled(
-        run_of(&logs, &on_page)?,
-        &json!({ "data": { "_id": status_page.to_string(), "miscData": {
-            "updatedFields": {
-                "embeddedOverallStatusToken": cipher,
-                "masterPassword": { "_type": "HashedString", "value": "********" }
-            }
-        } } }),
-    )?;
+    for workflow in [&on_page, &on_token] {
+        assert_scheduled(
+            run_of(&logs, workflow)?,
+            &json!({ "data": { "_id": status_page.to_string(), "miscData": {
+                "updatedFields": {
+                    "embeddedOverallStatusToken": "[REDACTED]",
+                    "masterPassword": { "_type": "HashedString", "value": "********" }
+                }
+            } } }),
+        )?;
+    }
     let queued = serde_json::to_string(
         &jobs(pool)
             .await?
@@ -615,9 +624,37 @@ async fn an_updates_secret_columns_reach_the_run_without_their_secrets() -> Test
             .map(|job| &job.payload)
             .collect::<Vec<_>>(),
     )?;
-    // Neither what was given nor the hash of a password, which a run's log would show.
-    for secret in [password, master, token, hash.as_str(), master_hash.as_str()] {
+    // Neither what was given nor what is stored of it, which a run's log would show.
+    for secret in [
+        password,
+        master,
+        token,
+        cipher.as_str(),
+        hash.as_str(),
+        master_hash.as_str(),
+    ] {
         assert!(!queued.contains(secret));
+    }
+
+    // A secret that is taken away is told as nothing.
+    app.service
+        .update_one_by_id(
+            find_table("StatusPage").ok_or("StatusPage")?,
+            status_page,
+            row(json!({ "embeddedOverallStatusToken": null })),
+            None,
+            &in_project(&project),
+        )
+        .await?;
+    let logs = run_logs(pool, &project).await?;
+    assert_eq!(logs.len(), 5, "{logs:?}");
+    for workflow in [&on_page, &on_token] {
+        assert_scheduled(
+            run_of(&logs[3..], workflow)?,
+            &json!({ "data": { "_id": status_page.to_string(), "miscData": {
+                "updatedFields": { "embeddedOverallStatusToken": null }
+            } } }),
+        )?;
     }
     Ok(())
 }
