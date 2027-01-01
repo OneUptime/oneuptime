@@ -76,6 +76,7 @@ import Includes from "../../../../Types/BaseDatabase/Includes";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import IconProp from "../../../../Types/Icon/IconProp";
 import { JSONObject, JSONValue } from "../../../../Types/JSON";
+import OneUptimeDate from "../../../../Types/Date";
 import { ButtonStyleType } from "../../../../UI/Components/Button/Button";
 import BaseModelTable, {
   ComponentProps as BaseModelTableProps,
@@ -636,6 +637,10 @@ describe("in a card without the room for them", () => {
 
   beforeEach(() => {
     setWindowWidth(LAPTOP_WIDTH);
+    // In the rows' own year, where a date has its time and no year.
+    jest
+      .spyOn(OneUptimeDate, "getCurrentDate")
+      .mockReturnValue(new Date("2026-10-01T12:00:00.000Z"));
     jest
       .spyOn(Element.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: Element): DOMRect {

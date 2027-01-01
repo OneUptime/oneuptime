@@ -830,6 +830,8 @@ describe("what stands under a state's time", () => {
   });
 
   test("a reopening on another day says the day", () => {
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(at(48 * 60));
+
     const steps: Array<EventStateStep> = stepsOf({
       entries: [
         entry(CREATED, 0),
