@@ -355,6 +355,45 @@ async fn a_probes_syslog_is_filed_under_its_devices_service_and_read_by_the_proj
     Ok(())
 }
 
+/// OneUptime reads the line that a probe heard once more. The line may be in any letters, and a
+/// character of more than one byte may stand where a header has its month, its time or its tag:
+/// it is stored as it was sent, and never the end of the process that reads it.
+#[tokio::test]
+async fn a_line_is_read_whichever_of_its_characters_takes_more_than_a_byte() -> TestResult {
+    let Some(site) = site().await? else {
+        return Ok(());
+    };
+    let templates = [
+        "<13>The link went down and up again",
+        "<13>Oct 11 22:14:15 core-sw su[421]: failed",
+        "<13>Oct 11 22:14:15 kernel: link down",
+        "<165>1 2026-12-11T22:14:15.003Z core-sw evntslog 47 ID47 [a@32473 iut=\"3\"] down",
+        "Oct 11 22:14:15 CEF:0|Acme|Wall|1|100|Blocked|5|src=198.51.100.7 act=blocked",
+    ];
+    // What the probe puts for bytes that are no text is a character of three bytes too.
+    let mut lines = Vec::new();
+    for template in templates {
+        for at in 0..template.len() {
+            for character in ["é", "€", "\u{fffd}", "🔥"] {
+                for end in [at, at + 1] {
+                    let (before, after) = (&template[..at], &template[end..]);
+                    lines.push(format!("{before}{character}{after}"));
+                }
+            }
+        }
+    }
+    assert!(lines.contains(&"<13>Th€ link went down and up again".to_string()));
+    for lines in lines.chunks(500) {
+        let stored_before = site.buffer.rows_for_table("LogItemV3").len();
+        let messages = lines.iter().map(|line| heard(SWITCH_ADDRESS, line, line));
+        let (status, answer) = site.forward(messages.collect()).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let stored = site.buffer.rows_for_table("LogItemV3").len();
+        assert_eq!(stored - stored_before, lines.len(), "{answer}");
+    }
+    Ok(())
+}
+
 /// The words for the device of an event that a pipeline named were written as they came, whatever
 /// the scrub rules hid in the rest of the log; and the severity that the pipeline gave the log did
 /// not decide how long it was kept.

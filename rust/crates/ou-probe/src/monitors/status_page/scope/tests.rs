@@ -392,6 +392,64 @@ fn a_name_is_kept_once_and_one_of_stars_alone_is_the_whole_page() {
     }
 }
 
+/// Who writes a monitor chooses its names, and may run the page it watches too. So a check
+/// reports a component once, however many of the names are its own, and takes only so many of
+/// either.
+#[tokio::test]
+async fn a_component_is_reported_once_however_many_names_are_its_own() -> TestResult {
+    let check = async |components: usize, names: Vec<String>| {
+        let component = json!({ "name": "a", "status": "operational" });
+        let page = site([
+            (
+                "/api/v2/status.json",
+                json!({ "status": { "indicator": "none" } }),
+            ),
+            (
+                "/api/v2/components.json",
+                json!({ "components": vec![component; components] }),
+            ),
+        ]);
+        let url = format!("http://{}/", serve(page).await?);
+        let step = json!({ "componentNames": names });
+        answer_of(&watching(url, &step)).await
+    };
+
+    let spellings = ["a", " A ", "\ta\n", "a*", "*a", "*a*"];
+    let names_of_all_components = [
+        vec!["a".to_string(); 700],
+        (0..700)
+            .map(|index| spellings[index % spellings.len()].to_string())
+            .collect(),
+        // Each of these is another name, and each is every component's.
+        (1..=254)
+            .map(|stars| "*".repeat(stars))
+            .flat_map(|stars| {
+                [
+                    format!("a{stars}"),
+                    format!("{stars}a"),
+                    format!("{stars}a*"),
+                ]
+            })
+            .collect(),
+    ];
+    for names in names_of_all_components {
+        let answer = check(500, names).await?;
+        assert_eq!(answer.component_statuses.len(), 500);
+        assert_eq!(answer.unmatched_component_names, None);
+        assert!(answer.component_names.is_some_and(|kept| kept.len() <= 500));
+    }
+
+    let names_of_none = (0..700).map(|index| format!("b{index}")).collect();
+    let answer = check(500, names_of_none).await?;
+    assert_eq!(answer.component_statuses.len(), 0);
+    let missed = answer.unmatched_component_names.ok_or("all were missed")?;
+    assert_eq!(missed.len(), 500);
+
+    let answer = check(6_000, vec!["a".to_string(); 3]).await?;
+    assert_eq!(answer.component_statuses.len(), 5_000);
+    Ok(())
+}
+
 #[test]
 fn a_star_stands_for_any_text() {
     for (pattern, text, is_match) in [
