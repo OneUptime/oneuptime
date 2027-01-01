@@ -194,7 +194,7 @@ De labels en de commando's zijn voor je team. Wat je template niet plaatst, voeg
 | Variabele | Wat ze bevat | Type |
 | --- | --- | --- |
 | `requestBody` | De body van het verzoek: een object als het JSON is. | `JSON` of `string` |
-| `requestHeaders` | De headers van het verzoek, op naam in kleine letters. | `Dictionary<string>` |
+| `requestHeaders` | De headers van het verzoek behalve `Cookie`, op naam in kleine letters. | `Dictionary<string>` |
 | `requestMethod` | De HTTP-methode, zoals `POST`. | `string` |
 | `incomingRequestReceivedAt` | Wanneer het verzoek werd ontvangen, als ISO 8601-tijdstempel. | `string` |
 

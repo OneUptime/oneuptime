@@ -194,7 +194,7 @@ Alerts for payments:
 | Переменная | Что содержит | Тип |
 | --- | --- | --- |
 | `requestBody` | Тело запроса: объект, если это JSON. | `JSON` или `string` |
-| `requestHeaders` | Заголовки запроса, по имени в нижнем регистре. | `Dictionary<string>` |
+| `requestHeaders` | Заголовки запроса, кроме `Cookie`, по имени в нижнем регистре. | `Dictionary<string>` |
 | `requestMethod` | Метод HTTP, например `POST`. | `string` |
 | `incomingRequestReceivedAt` | Когда запрос был получен, в виде метки времени ISO 8601. | `string` |
 

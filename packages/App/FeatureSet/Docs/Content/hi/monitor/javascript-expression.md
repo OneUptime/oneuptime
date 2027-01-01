@@ -63,7 +63,7 @@ JavaScript अभिव्यक्तियाँ Website, API, इनकमि
 | वेरिएबल | विवरण | प्रकार |
 | --- | --- | --- |
 | `requestBody` | अनुरोध की बॉडी। | `string` या `JSON` |
-| `requestHeaders` | अनुरोध के हेडर, छोटे अक्षरों वाले नामों के साथ। | `Dictionary<string>` |
+| `requestHeaders` | `Cookie` को छोड़कर अनुरोध के हेडर, छोटे अक्षरों वाले नामों के साथ। | `Dictionary<string>` |
 
 ### SQL क्वेरी मॉनिटर
 

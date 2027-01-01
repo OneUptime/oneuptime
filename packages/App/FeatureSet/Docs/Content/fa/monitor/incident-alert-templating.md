@@ -194,7 +194,7 @@ Alerts for payments:
 | متغیر | چه نگه می‌دارد | نوع |
 | --- | --- | --- |
 | `requestBody` | بدنه درخواست: وقتی JSON باشد یک شیء. | `JSON` یا `string` |
-| `requestHeaders` | سرآیندهای درخواست، بر پایه نام با حروف کوچک. | `Dictionary<string>` |
+| `requestHeaders` | سرآیندهای درخواست به‌جز `Cookie`، بر پایه نام با حروف کوچک. | `Dictionary<string>` |
 | `requestMethod` | متد HTTP، مانند `POST`. | `string` |
 | `incomingRequestReceivedAt` | زمان دریافت درخواست، به‌صورت یک مهر زمانی ISO 8601. | `string` |
 

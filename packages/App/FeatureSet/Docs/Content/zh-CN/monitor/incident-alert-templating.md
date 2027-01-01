@@ -194,7 +194,7 @@ Alerts for payments:
 | 变量 | 内容 | 类型 |
 | --- | --- | --- |
 | `requestBody` | 请求正文：为 JSON 时是对象。 | `JSON` 或 `string` |
-| `requestHeaders` | 请求标头，按小写名称。 | `Dictionary<string>` |
+| `requestHeaders` | 除 `Cookie` 外的请求标头，按小写名称。 | `Dictionary<string>` |
 | `requestMethod` | HTTP 方法，例如 `POST`。 | `string` |
 | `incomingRequestReceivedAt` | 收到请求的时间，以 ISO 8601 时间戳表示。 | `string` |
 

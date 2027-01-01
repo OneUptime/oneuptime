@@ -1597,3 +1597,57 @@ async fn an_overdue_heartbeat_is_noticed_right_after_a_restart() -> TestResult {
     }
     Ok(())
 }
+
+/// A request that was kept before its cookies were left out tells the monitor's project nothing of
+/// them, also where the text of an incident asks for them.
+#[tokio::test]
+async fn an_incident_says_nothing_of_the_cookies_that_were_kept_before() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (project, severity, _) = seed_project_with_statuses(&pool).await?;
+    let (store, domain_state) = build_domain(&pool);
+    let (evaluator, cache) = just_started(&pool, &domain_state)?;
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        evaluator,
+        Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        cache,
+    )
+    .with_received_at_store(IncomingRequestReceivedAtStore::in_memory())
+    .with_inline_only(true);
+    let now = Utc::now();
+    let mut steps = heartbeat_steps(10);
+    let offline = &mut steps["value"]["monitorStepsInstanceArray"][0]["value"]["monitorCriteria"]
+        ["value"]["monitorCriteriaInstanceArray"][0]["value"];
+    offline["createIncidents"] = json!(true);
+    offline["incidents"] = json!([{
+        "id": "inc-tpl-1",
+        "title": "Silent: {{requestHeaders.host}}",
+        "description": "Kept: {{requestHeaders.cookie}}",
+        "incidentSeverityId": severity.to_string(),
+        "autoResolveIncident": true
+    }]);
+    let (monitor, _) = seed_monitor_with_key(&pool, project, &steps, UP, "secret").await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#)
+        .bind(monitor)
+        .bind(json!({
+            "incomingRequestReceivedAt": iso(now - ChronoDuration::hours(1)),
+            "requestMethod": "GET",
+            "requestHeaders": { "host": "shop.test", "cookie": "user-token=kept-before" }
+        }))
+        .execute(&pool)
+        .await?;
+    sweep
+        .sweep(&sweep_context(JobDeadline::none()), now)
+        .await?;
+    assert_eq!(status_of(&store, monitor).await?, DOWN);
+    let (title, description): (String, String) =
+        sqlx::query_as(r#"SELECT "title", "description" FROM "Incident""#)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(title, "Silent: shop.test");
+    assert!(
+        description.starts_with("Kept: ") && !description.contains("kept-before"),
+        "{description}"
+    );
+    Ok(())
+}

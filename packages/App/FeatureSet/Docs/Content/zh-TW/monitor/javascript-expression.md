@@ -63,7 +63,7 @@ JavaScript 運算式適用於 Website、API、傳入請求、傳入電子郵件�
 | 變數 | 說明 | 類型 |
 | --- | --- | --- |
 | `requestBody` | 請求內文。 | `string` 或 `JSON` |
-| `requestHeaders` | 請求標頭，名稱為小寫。 | `Dictionary<string>` |
+| `requestHeaders` | 除 `Cookie` 外的請求標頭，名稱為小寫。 | `Dictionary<string>` |
 
 ### SQL 查詢監測器
 

@@ -194,7 +194,7 @@ The labels and the commands are for your team. What your template does not place
 | Variable | What it holds | Type |
 | --- | --- | --- |
 | `requestBody` | The request body: an object when it is JSON. | `JSON` or `string` |
-| `requestHeaders` | The request headers, by lower-case name. | `Dictionary<string>` |
+| `requestHeaders` | The request headers except `Cookie`, by lower-case name. | `Dictionary<string>` |
 | `requestMethod` | The HTTP method, such as `POST`. | `string` |
 | `incomingRequestReceivedAt` | When the request was received, as an ISO 8601 timestamp. | `string` |
 

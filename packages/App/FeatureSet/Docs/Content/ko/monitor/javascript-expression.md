@@ -63,7 +63,7 @@ JavaScript 표현식은 Website, API, 수신 요청, 수신 이메일, SQL 쿼�
 | 변수 | 설명 | 유형 |
 | --- | --- | --- |
 | `requestBody` | 요청 본문. | `string` 또는 `JSON` |
-| `requestHeaders` | 요청 헤더. 이름은 소문자입니다. | `Dictionary<string>` |
+| `requestHeaders` | `Cookie`를 제외한 요청 헤더. 이름은 소문자입니다. | `Dictionary<string>` |
 
 ### SQL 쿼리 모니터
 

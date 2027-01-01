@@ -63,7 +63,7 @@ JavaScript-expressies worden aangeboden voor monitoren van het type Website, API
 | Variabele | Beschrijving | Type |
 | --- | --- | --- |
 | `requestBody` | De body van het verzoek. | `string` of `JSON` |
-| `requestHeaders` | De headers van het verzoek, met namen in kleine letters. | `Dictionary<string>` |
+| `requestHeaders` | De headers van het verzoek behalve `Cookie`, met namen in kleine letters. | `Dictionary<string>` |
 
 ### SQL-querymonitoren
 

@@ -63,7 +63,7 @@ Le espressioni JavaScript sono offerte per i monitor di tipo Sito web, API, Rich
 | Variabile | Descrizione | Tipo |
 | --- | --- | --- |
 | `requestBody` | Il corpo della richiesta. | `string` o `JSON` |
-| `requestHeaders` | Le intestazioni della richiesta, con i nomi in minuscolo. | `Dictionary<string>` |
+| `requestHeaders` | Le intestazioni della richiesta tranne `Cookie`, con i nomi in minuscolo. | `Dictionary<string>` |
 
 ### Monitor delle query SQL
 

@@ -63,7 +63,7 @@ Las expresiones JavaScript se ofrecen para los monitores de tipo Sitio web, API,
 | Variable | Descripción | Tipo |
 | --- | --- | --- |
 | `requestBody` | El cuerpo de la solicitud. | `string` o `JSON` |
-| `requestHeaders` | Las cabeceras de la solicitud, con los nombres en minúsculas. | `Dictionary<string>` |
+| `requestHeaders` | Las cabeceras de la solicitud excepto `Cookie`, con los nombres en minúsculas. | `Dictionary<string>` |
 
 ### Monitores de consultas SQL
 

@@ -111,8 +111,17 @@ pub(crate) fn to_kept_text(request: &Value) -> Result<String, serde_json::Error>
     Ok(format!("{{{}}}", kept.join(",")))
 }
 
+/// Takes the cookies out of the headers of a request that may have come to a server of an earlier
+/// release, which kept them: they are the session of whoever opened the monitor's address in the
+/// browser they are signed in to OneUptime with.
+fn take_cookies_out(headers: &mut Value) {
+    if let Some(headers) = headers.as_object_mut() {
+        headers.retain(|name, _| !name.eq_ignore_ascii_case("cookie"));
+    }
+}
+
 /// The request kept as the JSON object `kept`, with its body's text ([`REQUEST_BODY_TEXT`]) in the
-/// order it has there; `None` when that is no JSON object.
+/// order it has there and without its cookies; `None` when that is no JSON object.
 pub(crate) fn from_kept_text(kept: &str) -> Option<Value> {
     let JsValue::Object(request) = js_json::parse(kept)? else {
         return None;
@@ -125,6 +134,7 @@ pub(crate) fn from_kept_text(kept: &str) -> Option<Value> {
     if let Some(body) = body {
         request.insert(REQUEST_BODY_TEXT.to_string(), Value::String(body));
     }
+    request.get_mut("requestHeaders").map(take_cookies_out);
     Some(Value::Object(request))
 }
 
@@ -135,9 +145,11 @@ impl IncomingRequestJobData {
         let secret_key = text(data, "secretKey")
             .filter(|key| !key.is_empty())
             .ok_or(INVALID_SECRET_KEY_MESSAGE)?;
+        let mut request_headers = data.get("requestHeaders").cloned().unwrap_or(Value::Null);
+        take_cookies_out(&mut request_headers);
         Ok(Self {
             secret_key,
-            request_headers: data.get("requestHeaders").cloned().unwrap_or(Value::Null),
+            request_headers,
             request_body: data
                 .get(REQUEST_BODY_TEXT)
                 .and_then(Value::as_str)
@@ -381,6 +393,18 @@ pub(crate) fn length_in_any_case(text: &str, secret: &[char]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_that_an_earlier_release_took_is_read_without_its_cookies(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let taken = json!({ "secretKey": "key",
+            "requestHeaders": { "cookie": "user-token=a", "Cookie": "b", "host": "shop.test" } });
+        let queued = IncomingRequestJobData::read(&taken)?.request_headers;
+        assert_eq!(queued, json!({ "host": "shop.test" }));
+        let kept = from_kept_text(&taken.to_string()).ok_or("a request")?;
+        assert_eq!(kept["requestHeaders"], queued);
+        Ok(())
+    }
 
     #[test]
     fn incoming_request_job_data_debug_redacts_secret_key() {

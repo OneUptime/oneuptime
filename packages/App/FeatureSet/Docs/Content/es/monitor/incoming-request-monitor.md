@@ -287,7 +287,7 @@ Cambie el valor por lo que su emisor envía de verdad (`"status":"firing"`, `FAI
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Solicitud entrante | Si se recibió una solicitud dentro de una ventana de tiempo | La única comprobación que puede activarse cuando no llega nada |
 | Cuerpo de la solicitud | El cuerpo de la solicitud | Coincidencia de subcadena. Los cuerpos de objeto se comparan como JSON compacto |
-| Encabezado de la solicitud | Los nombres de las cabeceras de la solicitud | Coincidencia exacta con un nombre de cabecera completo, sin distinguir mayúsculas y minúsculas |
+| Encabezado de la solicitud | Los nombres de las cabeceras de la solicitud excepto `Cookie` | Coincidencia exacta con un nombre de cabecera completo, sin distinguir mayúsculas y minúsculas |
 | Valor del encabezado de la solicitud | Los valores de las cabeceras de la solicitud | Coincidencia exacta con un valor de cabecera completo, sin distinguir mayúsculas y minúsculas |
 | Expresión de JavaScript | Cualquier expresión sobre `requestBody` y `requestHeaders` | La opción más flexible; consulte [Expresiones JavaScript](/docs/monitor/javascript-expression) |
 

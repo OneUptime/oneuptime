@@ -194,7 +194,7 @@ Alerts for payments:
 | 변수 | 담긴 내용 | 유형 |
 | --- | --- | --- |
 | `requestBody` | 요청 본문. JSON이면 객체. | `JSON` 또는 `string` |
-| `requestHeaders` | 소문자 이름으로 된 요청 헤더. | `Dictionary<string>` |
+| `requestHeaders` | `Cookie`를 제외한, 소문자 이름으로 된 요청 헤더. | `Dictionary<string>` |
 | `requestMethod` | HTTP 메서드(예: `POST`). | `string` |
 | `incomingRequestReceivedAt` | 요청을 받은 시각(ISO 8601 타임스탬프). | `string` |
 

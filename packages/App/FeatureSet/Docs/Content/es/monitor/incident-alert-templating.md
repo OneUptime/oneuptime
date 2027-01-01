@@ -194,7 +194,7 @@ Las etiquetas y los comandos son para tu equipo. Lo que tu plantilla no coloca, 
 | Variable | Qué contiene | Tipo |
 | --- | --- | --- |
 | `requestBody` | El cuerpo de la solicitud: un objeto cuando es JSON. | `JSON` o `string` |
-| `requestHeaders` | Las cabeceras de la solicitud, por nombre en minúsculas. | `Dictionary<string>` |
+| `requestHeaders` | Las cabeceras de la solicitud excepto `Cookie`, por nombre en minúsculas. | `Dictionary<string>` |
 | `requestMethod` | El método HTTP, como `POST`. | `string` |
 | `incomingRequestReceivedAt` | Cuándo se recibió la solicitud, como marca de tiempo ISO 8601. | `string` |
 

@@ -194,7 +194,7 @@ Os rótulos e os comandos são para a sua equipe. O que o seu modelo não coloca
 | Variável | O que contém | Tipo |
 | --- | --- | --- |
 | `requestBody` | O corpo da requisição: um objeto quando é JSON. | `JSON` ou `string` |
-| `requestHeaders` | Os cabeçalhos da requisição, pelo nome em minúsculas. | `Dictionary<string>` |
+| `requestHeaders` | Os cabeçalhos da requisição, exceto `Cookie`, pelo nome em minúsculas. | `Dictionary<string>` |
 | `requestMethod` | O método HTTP, como `POST`. | `string` |
 | `incomingRequestReceivedAt` | Quando a requisição foi recebida, como um carimbo de data/hora ISO 8601. | `string` |
 

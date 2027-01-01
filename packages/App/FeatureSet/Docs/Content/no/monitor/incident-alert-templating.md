@@ -194,7 +194,7 @@ Etikettene og kommandoene er for teamet ditt. Det malen din ikke plasserer, legg
 | Variabel | Hva den inneholder | Type |
 | --- | --- | --- |
 | `requestBody` | Forespørselens body: et objekt når det er JSON. | `JSON` eller `string` |
-| `requestHeaders` | Forespørselens headere, etter navn med små bokstaver. | `Dictionary<string>` |
+| `requestHeaders` | Forespørselens headere unntatt `Cookie`, etter navn med små bokstaver. | `Dictionary<string>` |
 | `requestMethod` | HTTP-metoden, som `POST`. | `string` |
 | `incomingRequestReceivedAt` | Når forespørselen ble mottatt, som et ISO 8601-tidsstempel. | `string` |
 

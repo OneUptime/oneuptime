@@ -287,7 +287,7 @@ Troque o valor pelo que seu remetente realmente emite (`"status":"firing"`, `FAI
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Requisição recebida | Se uma requisição foi recebida dentro de uma janela de tempo | A única verificação que pode disparar quando nada chega |
 | Corpo da Requisição | O corpo da requisição | Busca de substring. Corpos de objeto são comparados como JSON compacto |
-| Cabeçalho da requisição | Os nomes dos cabeçalhos da requisição | Correspondência exata com um nome de cabeçalho inteiro, sem diferenciar maiúsculas de minúsculas |
+| Cabeçalho da requisição | Os nomes dos cabeçalhos da requisição, exceto `Cookie` | Correspondência exata com um nome de cabeçalho inteiro, sem diferenciar maiúsculas de minúsculas |
 | Valor do cabeçalho da requisição | Os valores dos cabeçalhos da requisição | Correspondência exata com um valor de cabeçalho inteiro, sem diferenciar maiúsculas de minúsculas |
 | Expressão JavaScript | Qualquer expressão sobre `requestBody` e `requestHeaders` | A opção mais flexível: veja [Expressões JavaScript](/docs/monitor/javascript-expression) |
 

@@ -194,7 +194,7 @@ Alerts for payments:
 | 変数 | 内容 | 型 |
 | --- | --- | --- |
 | `requestBody` | リクエストのボディ。JSON ならオブジェクト。 | `JSON` または `string` |
-| `requestHeaders` | リクエストのヘッダー (小文字の名前で)。 | `Dictionary<string>` |
+| `requestHeaders` | `Cookie` を除くリクエストのヘッダー (小文字の名前で)。 | `Dictionary<string>` |
 | `requestMethod` | HTTP メソッド (`POST` など)。 | `string` |
 | `incomingRequestReceivedAt` | リクエストを受信した日時 (ISO 8601 タイムスタンプ)。 | `string` |
 

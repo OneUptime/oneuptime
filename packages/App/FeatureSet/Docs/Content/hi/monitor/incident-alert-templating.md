@@ -194,7 +194,7 @@ Alerts for payments:
 | वेरिएबल | इसमें क्या है | प्रकार |
 | --- | --- | --- |
 | `requestBody` | अनुरोध बॉडी: JSON हो तो ऑब्जेक्ट। | `JSON` या `string` |
-| `requestHeaders` | अनुरोध हेडर, छोटे अक्षरों वाले नाम से। | `Dictionary<string>` |
+| `requestHeaders` | `Cookie` को छोड़कर अनुरोध हेडर, छोटे अक्षरों वाले नाम से। | `Dictionary<string>` |
 | `requestMethod` | HTTP मेथड, जैसे `POST`। | `string` |
 | `incomingRequestReceivedAt` | अनुरोध कब मिला, ISO 8601 टाइमस्टैम्प के रूप में। | `string` |
 

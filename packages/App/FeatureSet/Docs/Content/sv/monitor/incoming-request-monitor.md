@@ -287,7 +287,7 @@ Det passar det vanliga fallet där avsändaren rapporterar sin egen hälsa i nyt
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Inkommande begäran | Om en förfrågan har tagits emot inom ett tidsfönster | Den enda kontrollen som kan utlösas när ingenting kommer |
 | Begärandekropp | Förfrågans kropp | Sökning efter en delsträng. Objekt som kropp jämförs som kompakt JSON |
-| Begärandehuvud | Namnen på förfrågans headers | Exakt jämförelse med ett helt headernamn, utan hänsyn till versaler och gemener |
+| Begärandehuvud | Namnen på förfrågans headers utom `Cookie` | Exakt jämförelse med ett helt headernamn, utan hänsyn till versaler och gemener |
 | Värde för begärandehuvud | Värdena i förfrågans headers | Exakt jämförelse med ett helt headervärde, utan hänsyn till versaler och gemener |
 | JavaScript-uttryck | Alla uttryck över `requestBody` och `requestHeaders` | Det flexiblaste alternativet — se [JavaScript-uttryck](/docs/monitor/javascript-expression) |
 

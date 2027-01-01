@@ -287,7 +287,7 @@ Remplacez la valeur par ce que votre expéditeur émet réellement (`"status":"f
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Requête entrante | Si une requête a été reçue dans une fenêtre de temps | La seule vérification qui peut se déclencher quand rien n'arrive |
 | Corps de la requête | Le corps de la requête | Correspondance de sous-chaîne. Les corps objets sont comparés en JSON compact |
-| En-tête de la requête | Les noms des en-têtes de la requête | Correspondance exacte avec un nom d'en-tête entier, sans tenir compte de la casse |
+| En-tête de la requête | Les noms des en-têtes de la requête sauf `Cookie` | Correspondance exacte avec un nom d'en-tête entier, sans tenir compte de la casse |
 | Valeur de l'en-tête de la requête | Les valeurs des en-têtes de la requête | Correspondance exacte avec une valeur d'en-tête entière, sans tenir compte de la casse |
 | Expression JavaScript | Toute expression sur `requestBody` et `requestHeaders` | L'option la plus souple — voir [Expressions JavaScript](/docs/monitor/javascript-expression) |
 

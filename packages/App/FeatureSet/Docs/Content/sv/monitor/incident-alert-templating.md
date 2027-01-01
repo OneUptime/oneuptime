@@ -194,7 +194,7 @@ Etiketterna och kommandona är till för ditt team. Det din mall inte placerar l
 | Variabel | Vad den innehåller | Typ |
 | --- | --- | --- |
 | `requestBody` | Förfrågans kropp: ett objekt när den är JSON. | `JSON` eller `string` |
-| `requestHeaders` | Förfrågans huvuden, efter namn med gemener. | `Dictionary<string>` |
+| `requestHeaders` | Förfrågans huvuden utom `Cookie`, efter namn med gemener. | `Dictionary<string>` |
 | `requestMethod` | HTTP-metoden, som `POST`. | `string` |
 | `incomingRequestReceivedAt` | När förfrågan togs emot, som en ISO 8601-tidsstämpel. | `string` |
 

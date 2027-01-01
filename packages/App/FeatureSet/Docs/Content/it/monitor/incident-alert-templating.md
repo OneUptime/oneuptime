@@ -194,7 +194,7 @@ Le etichette e i comandi sono per il tuo team. Ciò che il tuo modello non inser
 | Variabile | Cosa contiene | Tipo |
 | --- | --- | --- |
 | `requestBody` | Il corpo della richiesta: un oggetto quando è JSON. | `JSON` o `string` |
-| `requestHeaders` | Le intestazioni della richiesta, per nome in minuscolo. | `Dictionary<string>` |
+| `requestHeaders` | Le intestazioni della richiesta tranne `Cookie`, per nome in minuscolo. | `Dictionary<string>` |
 | `requestMethod` | Il metodo HTTP, come `POST`. | `string` |
 | `incomingRequestReceivedAt` | Quando è stata ricevuta la richiesta, come timestamp ISO 8601. | `string` |
 

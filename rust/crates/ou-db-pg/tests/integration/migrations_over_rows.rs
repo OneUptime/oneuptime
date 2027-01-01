@@ -5,7 +5,7 @@
 //! again under another id, and one with only what the table asks for. That goes for the tables
 //! and columns of the migrations before it too, which an operator may have used for months.
 
-use ou_db_pg::testing::any_record;
+use ou_db_pg::testing::{any_record, store_record};
 use ou_db_pg::{run_schema_migrations, rust_schema_migrations, SqlMigration};
 use ou_schema_ir::find_pg_table;
 use ou_testkit::quote_pg_ident;
@@ -432,5 +432,76 @@ async fn service_hours_start_empty_and_outlive_their_holiday_calendar() -> TestR
         .await?;
     let without_calendar = (set.0, set.1, None);
     assert_eq!(kept().await?, [without_calendar.clone(), without_calendar]);
+    Ok(())
+}
+
+/// A monitor kept the cookies of the last request to its address, in the copy its project reads and
+/// in the one that the heartbeat check judges again. They go, and nothing else of a request does.
+#[tokio::test]
+async fn no_monitor_keeps_the_cookies_of_a_request_it_received_before() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let request = |headers: Value| {
+        json!({ "requestHeaders": headers, "requestBody": { "cookie": "a recipe" },
+            "incomingRequestReceivedAt": "2026-12-30T10:00:00.000Z" })
+    };
+    let (with_cookies, without) = (
+        request(json!({ "cookie": "user-token=a; theme=dark", "host": "shop.example.com" })),
+        request(json!({ "host": "shop.example.com" })),
+    );
+    let of_old = request(json!("none"));
+    let kept = [
+        [Some(&with_cookies), Some(&with_cookies)],
+        [Some(&with_cookies), Some(&Value::Null)],
+        [None, Some(&with_cookies)],
+        [Some(&without), Some(&of_old)],
+        [None, None],
+    ];
+    for (id, [for_readers, as_received]) in (1..).zip(kept) {
+        let id = Uuid::from_u128(id << 104);
+        // PostgreSQL asks for a monitor's project and status again when one transaction changes
+        // the monitor twice, as the migration does.
+        for kind in ["Project", "MonitorStatus", "Monitor"] {
+            let table = find_pg_table(kind).ok_or(kind)?;
+            let record = any_record(table, id, id, |column| !column.nullable);
+            store_record(&pool, kind, &record).await?;
+        }
+        sqlx::query(
+            r#"UPDATE public."Monitor" SET "incomingMonitorRequest" = $2,
+                 "incomingMonitorRequestAsReceived" = $3 WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(for_readers)
+        .bind(as_received)
+        .execute(&pool)
+        .await?;
+    }
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "ForgetCookiesOfReceivedRequests")
+        .ok_or("no such migration")?;
+    for time in ["once", "again"] {
+        sqlx::raw_sql(AssertSqlSafe(migration.sql.clone()))
+            .execute(&pool)
+            .await?;
+        let left: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as(
+            r#"SELECT "incomingMonitorRequest", "incomingMonitorRequestAsReceived"
+               FROM public."Monitor" ORDER BY "_id""#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        let without = Some(without.clone());
+        assert_eq!(
+            left,
+            [
+                (without.clone(), without.clone()),
+                (without.clone(), Some(Value::Null)),
+                (None, without.clone()),
+                (without, Some(of_old.clone())),
+                (None, None),
+            ],
+            "{time}"
+        );
+    }
     Ok(())
 }

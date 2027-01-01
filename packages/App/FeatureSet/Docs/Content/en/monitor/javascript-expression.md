@@ -63,7 +63,7 @@ JavaScript expressions are offered for Website, API, Incoming Request, Incoming 
 | Variable         | Description                                  | Type                 |
 | ---------------- | -------------------------------------------- | -------------------- |
 | `requestBody`    | The request body.                            | `string` or `JSON`   |
-| `requestHeaders` | The request headers, with lower-case names.  | `Dictionary<string>` |
+| `requestHeaders` | The request headers except `Cookie`, with lower-case names.  | `Dictionary<string>` |
 
 ### SQL Query monitors
 

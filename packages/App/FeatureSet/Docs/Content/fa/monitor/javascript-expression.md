@@ -63,7 +63,7 @@ flowchart TB
 | متغیر | توضیح | نوع |
 | --- | --- | --- |
 | `requestBody` | بدنهٔ درخواست. | `string` یا `JSON` |
-| `requestHeaders` | هدرهای درخواست، با نام‌هایی با حروف کوچک. | `Dictionary<string>` |
+| `requestHeaders` | هدرهای درخواست به‌جز `Cookie`، با نام‌هایی با حروف کوچک. | `Dictionary<string>` |
 
 ### مانیتورهای کوئری SQL
 

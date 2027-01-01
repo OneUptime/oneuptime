@@ -63,7 +63,7 @@ Les expressions JavaScript sont proposées pour les moniteurs de type Site web, 
 | Variable | Description | Type |
 | --- | --- | --- |
 | `requestBody` | Le corps de la requête. | `string` ou `JSON` |
-| `requestHeaders` | Les en-têtes de la requête, avec des noms en minuscules. | `Dictionary<string>` |
+| `requestHeaders` | Les en-têtes de la requête sauf `Cookie`, avec des noms en minuscules. | `Dictionary<string>` |
 
 ### Moniteurs de requêtes SQL
 

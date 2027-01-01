@@ -194,7 +194,7 @@ Die Labels und die Befehle sind für Ihr Team bestimmt. Was Ihre Vorlage nicht e
 | Variable | Inhalt | Typ |
 | --- | --- | --- |
 | `requestBody` | Der Anfragetext: ein Objekt, wenn er JSON ist. | `JSON` oder `string` |
-| `requestHeaders` | Die Anfrageheader, nach Namen in Kleinbuchstaben. | `Dictionary<string>` |
+| `requestHeaders` | Die Anfrageheader außer `Cookie`, nach Namen in Kleinbuchstaben. | `Dictionary<string>` |
 | `requestMethod` | Die HTTP-Methode, etwa `POST`. | `string` |
 | `incomingRequestReceivedAt` | Wann die Anfrage empfangen wurde, als ISO-8601-Zeitstempel. | `string` |
 

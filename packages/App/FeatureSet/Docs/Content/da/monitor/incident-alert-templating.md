@@ -194,7 +194,7 @@ Seriens labels og kommandoerne er til dit team. Det, din skabelon ikke placerer,
 | Variabel | Hvad den indeholder | Type |
 | --- | --- | --- |
 | `requestBody` | Anmodningens body: et objekt, når det er JSON. | `JSON` eller `string` |
-| `requestHeaders` | Anmodningens headers, efter navn med små bogstaver. | `Dictionary<string>` |
+| `requestHeaders` | Anmodningens headers undtagen `Cookie`, efter navn med små bogstaver. | `Dictionary<string>` |
 | `requestMethod` | HTTP-metoden, som `POST`. | `string` |
 | `incomingRequestReceivedAt` | Hvornår anmodningen blev modtaget, som et ISO 8601-tidsstempel. | `string` |
 

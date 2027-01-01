@@ -194,7 +194,7 @@ Les labels et les commandes sont destinés à votre équipe. Ce que votre modèl
 | Variable | Ce qu'elle contient | Type |
 | --- | --- | --- |
 | `requestBody` | Le corps de la requête : un objet lorsqu'il est en JSON. | `JSON` ou `string` |
-| `requestHeaders` | Les en-têtes de la requête, par nom en minuscules. | `Dictionary<string>` |
+| `requestHeaders` | Les en-têtes de la requête sauf `Cookie`, par nom en minuscules. | `Dictionary<string>` |
 | `requestMethod` | La méthode HTTP, comme `POST`. | `string` |
 | `incomingRequestReceivedAt` | Le moment où la requête a été reçue, sous forme d'horodatage ISO 8601. | `string` |
 

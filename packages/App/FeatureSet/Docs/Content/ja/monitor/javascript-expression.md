@@ -63,7 +63,7 @@ JavaScript の式は、Website、API、受信リクエスト、受信メール�
 | 変数 | 説明 | 型 |
 | --- | --- | --- |
 | `requestBody` | リクエストボディ。 | `string` または `JSON` |
-| `requestHeaders` | リクエストヘッダー。名前は小文字です。 | `Dictionary<string>` |
+| `requestHeaders` | `Cookie` を除くリクエストヘッダー。名前は小文字です。 | `Dictionary<string>` |
 
 ### SQL クエリのモニター
 

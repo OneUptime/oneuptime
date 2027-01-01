@@ -287,7 +287,7 @@ Endre verdien til det avsenderen faktisk sender (`"status":"firing"`, `FAILED` o
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Innkommende forespørsel | Om en forespørsel er mottatt innenfor et tidsvindu | Den eneste kontrollen som kan utløses når ingenting kommer |
 | Forespørselstekst | Forespørselsteksten | Søk etter en delstreng. Objekter som tekst sammenlignes som kompakt JSON |
-| Forespørselshode | Navnene på forespørselens headere | Nøyaktig sammenligning med et helt headernavn, uten hensyn til store og små bokstaver |
+| Forespørselshode | Navnene på forespørselens headere unntatt `Cookie` | Nøyaktig sammenligning med et helt headernavn, uten hensyn til store og små bokstaver |
 | Verdi for forespørselshode | Verdiene til forespørselens headere | Nøyaktig sammenligning med en hel headerverdi, uten hensyn til store og små bokstaver |
 | JavaScript-uttrykk | Ethvert uttrykk over `requestBody` og `requestHeaders` | Det mest fleksible alternativet — se [JavaScript-uttrykk](/docs/monitor/javascript-expression) |
 
