@@ -1,8 +1,10 @@
-//! Which keys are real Incoming Request monitors' keys, as the ingest endpoint keeps them in the
-//! cache, under Node's names, so that either server reads what the other kept. The endpoint looks
-//! up the monitor of a key that is marked here, and answers a request without the secret that the
-//! project requires with a refusal. A request with any other key costs no database read there: it
-//! is taken, and the worker decides on it.
+//! What the cache keeps of the keys of Incoming Request monitors for the ingest endpoint, under
+//! Node's names, so that either server reads what the other kept: the monitor of a key, for a
+//! minute, and a mark for each key that is a real monitor's.
+//!
+//! The endpoint looks up the monitor of every key, and asks for no mark. Until 19.1 it did, and
+//! such a server may still run beside this one: there a request with a key that is not marked is
+//! taken, and the worker decides on it.
 //!
 //! A key is marked as its monitor is saved (`tell_of_saved_keys`), with each request that the
 //! worker finds its monitor for, and in every round of the heartbeat check
@@ -49,10 +51,9 @@ pub fn known_key(digest: &str) -> String {
 }
 
 /// Which keys are real Incoming Request monitors' keys, as the save of a
-/// monitor, the worker and the heartbeat sweep tell the endpoint
-/// (`IncomingRequestKnownKeyStore`): a key the endpoint knows is looked up
-/// there, so a request with a wrong secret is refused, and counted, before
-/// it is queued.
+/// monitor, the worker and the heartbeat sweep tell the endpoint of a server
+/// of an earlier release (`IncomingRequestKnownKeyStore`), which looks up no
+/// others. What is said of a key that is gone is for every endpoint.
 #[derive(Clone)]
 pub struct KnownKeys {
     cache: Arc<dyn CacheBackend>,

@@ -615,7 +615,7 @@ pub async fn unpack_http_body(
 }
 
 /// Whether the headers of a request say that its body is not packed.
-fn is_sent_plain(headers: &HeaderMap) -> bool {
+pub(crate) fn is_sent_plain(headers: &HeaderMap) -> bool {
     let encoding = header_str(headers, "content-encoding").unwrap_or("").trim();
     encoding.is_empty() || encoding.eq_ignore_ascii_case("identity")
 }

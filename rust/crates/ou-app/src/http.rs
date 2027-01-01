@@ -167,11 +167,9 @@ impl BodyLimits {
     }
 }
 
-/// Where what OneUptime watches reports to it: heartbeats and alerts of other tools, servers,
-/// probes and emails.
-const REPORTS_GO_TO: [&str; 8] = [
-    "incoming-request-ingest",
-    "incoming-request",
+/// Where what OneUptime watches reports to it: servers, probes and emails. Heartbeats and alerts
+/// of other tools do too, and are read by their route, which has memory of its own for them.
+const REPORTS_GO_TO: [&str; 6] = [
     "server-monitor-ingest",
     "server-monitor",
     "probe-ingest",
@@ -1321,7 +1319,7 @@ mod tests {
     };
     use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
     use ou_ingest::compatible;
-    use ou_ingest::monitor_ingest::{self, MonitorIngestState};
+    use ou_ingest::monitor_ingest::{self, IncomingRequestMonitorPolicy, MonitorIngestState};
     use ou_security::http_guards::{
         DEFAULT_REQUEST_BODY_BYTES, DEFAULT_REQUEST_BODY_JSON_VALUES, LARGE_REQUEST_BODY_BYTES,
     };
@@ -1353,6 +1351,12 @@ mod tests {
     #[tokio::test]
     async fn an_incoming_request_is_kept_without_the_request_id_it_was_given() -> TestResult {
         let (state, jobs) = MonitorIngestState::in_memory();
+        state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+            monitor_id: "monitor-1".to_string(),
+            secret_key: "any-key".to_string(),
+            require_secret: false,
+            project_secrets: Vec::new(),
+        });
         let app = wrap(monitor_ingest::router(state), &default_settings());
         for (sent, kept) in [
             (None, json!({})),
@@ -1373,6 +1377,31 @@ mod tests {
             let job = jobs.snapshot().pop().ok_or("nothing was taken")?;
             assert_eq!(job.payload["data"]["requestHeaders"], kept, "{sent:?}");
         }
+        Ok(())
+    }
+
+    /// Whoever finds the address can send to it: a body is read once its key is a monitor's.
+    #[tokio::test]
+    async fn the_body_of_an_incoming_request_for_no_monitor_is_not_unpacked() -> TestResult {
+        let (state, jobs) = MonitorIngestState::in_memory();
+        state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+            monitor_id: "monitor-1".to_string(),
+            secret_key: "a-key".to_string(),
+            require_secret: false,
+            project_secrets: Vec::new(),
+        });
+        let app = wrap(monitor_ingest::router(state), &default_settings());
+        for (key, expected) in [
+            ("a-key", StatusCode::BAD_REQUEST),
+            ("no-key", StatusCode::OK),
+        ] {
+            let request = HttpRequest::post(format!("/incoming-request/{key}"))
+                .header("content-encoding", "gzip")
+                .body(Body::from("this is no gzip"))?;
+            let answer = app.clone().oneshot(request).await?;
+            assert_eq!(answer.status(), expected, "{key}");
+        }
+        assert!(jobs.snapshot().is_empty());
         Ok(())
     }
 

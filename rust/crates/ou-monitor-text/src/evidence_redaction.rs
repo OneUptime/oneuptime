@@ -21,6 +21,7 @@ use ou_log_redaction::{is_sensitive_log_key, normalize_log_key, redact_log_strin
 use percent_encoding::percent_decode_str;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// Replacement marker matching Node's `MonitorEvidenceRedaction.REDACTED`.
@@ -175,8 +176,9 @@ pub fn is_sensitive_header_name(name: &str) -> bool {
 /// Masks credentials, email addresses, and Luhn-valid card numbers in arbitrary text
 /// (`MonitorEvidenceRedaction.redactText`). Idempotent on already-redacted text.
 pub fn redact_text(text: &str) -> String {
-    mask_text(text, |masked| {
-        mask_card_numbers(&mask_email_addresses(&masked))
+    mask_text(text, |mut masked| {
+        masked = mask_email_addresses(&masked);
+        mask_card_numbers(&masked)
     })
 }
 
@@ -188,20 +190,25 @@ pub fn redact_credentials(text: &str) -> String {
     redact_urls_in_text_with(&mask(text), |url| redact_url_with(url, mask))
 }
 
-/// Masks the credentials in `text`, then whatever else `mask_more` finds in what is left.
+/// `text` with a placeholder for each mask it has already, which no rule takes for a credential.
+fn with_masks_protected(text: &str) -> Cow<'_, str> {
+    if text.contains(REDACTED) {
+        text.replace(REDACTED, MASKED_PLACEHOLDER_STR).into()
+    } else {
+        text.into()
+    }
+}
+
+/// Masks the credentials in `text`, then whatever else `mask_more` finds in what is left. A text
+/// may be a large body: none of what it was before is kept beside what becomes of it.
 fn mask_text(text: &str, mask_more: impl FnOnce(String) -> String) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let has_masks = text.contains(REDACTED);
-    let protected = if has_masks {
-        text.replace(REDACTED, MASKED_PLACEHOLDER_STR)
-    } else {
-        text.to_string()
-    };
-
+    let protected = with_masks_protected(text);
     let after_log = redact_log_string(&protected);
-    let closed = close_markers_once(&protected, &after_log);
+    let closed = close_markers_once(&protected, after_log);
+    drop(protected);
     let masked = mask_more(closed);
 
     if masked.contains(MASKED_PLACEHOLDER) {
@@ -223,10 +230,10 @@ fn count_bracket_balance(text: &str) -> i64 {
     balance
 }
 
-fn close_markers_once(before: &str, after: &str) -> String {
-    let extra = count_bracket_balance(after) - count_bracket_balance(before);
+fn close_markers_once(before: &str, after: String) -> String {
+    let extra = count_bracket_balance(&after) - count_bracket_balance(before);
     if extra <= 0 {
-        return after.to_string();
+        return after;
     }
     let doubled = format!("{REDACTED}]");
     let mut result = String::with_capacity(after.len());
@@ -467,13 +474,7 @@ fn redact_urls_in_text_with(input: &str, redact: impl Fn(&str) -> String) -> Str
     if !input.contains("://") {
         return input.to_string();
     }
-    let has_masks = input.contains(REDACTED);
-    let text = if has_masks {
-        input.replace(REDACTED, MASKED_PLACEHOLDER_STR)
-    } else {
-        input.to_string()
-    };
-
+    let text = with_masks_protected(input);
     let bytes = text.as_bytes();
     let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
@@ -903,8 +904,9 @@ pub fn to_stored_check(
 fn redact_body(body: &Value) -> Value {
     match body {
         Value::String(text) => {
-            let masked = mask_sensitive_json_text_values(text);
-            Value::String(redact_urls_in_text(&redact_text(&masked)))
+            let mut masked = mask_sensitive_json_text_values(text);
+            masked = redact_text(&masked);
+            Value::String(redact_urls_in_text(&masked))
         }
         parsed => redact_json(parsed),
     }
@@ -1346,8 +1348,14 @@ mod tests {
 
     #[test]
     fn close_markers_depth_limit_urls_and_value_coercion_cover_edge_branches() {
-        assert_eq!(close_markers_once("a", "x[REDACTED]]y"), "x[REDACTED]y");
-        assert_eq!(close_markers_once("a]", "x[REDACTED]]y"), "x[REDACTED]]y");
+        assert_eq!(
+            close_markers_once("a", "x[REDACTED]]y".into()),
+            "x[REDACTED]y"
+        );
+        assert_eq!(
+            close_markers_once("a]", "x[REDACTED]]y".into()),
+            "x[REDACTED]]y"
+        );
         assert_eq!(redact_json_depth(&json!("hi"), MAX_DEPTH + 1), Value::Null);
         let plain_url =
             redact_urls_in_text("visit https://example.com/path and http://u:p@host.io/x");

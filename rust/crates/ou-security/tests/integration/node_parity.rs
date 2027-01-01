@@ -1402,11 +1402,11 @@ async fn request_body_limit_route_table_and_json_413_match_node() -> TestResult 
             RequestBodyLimit::large(),
             false,
         ),
-        ("/incoming-request/key", RequestBodyLimit::large(), false),
+        ("/incoming-request/key", RequestBodyLimit::large(), true),
         (
             "/incoming-request-ingest/incoming-request/key",
             RequestBodyLimit::large(),
-            false,
+            true,
         ),
         ("/fluentd/v1/logs", RequestBodyLimit::large(), true),
         (

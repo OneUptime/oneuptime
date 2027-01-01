@@ -267,7 +267,7 @@ fn keeps_a_request_as_node_keeps_it() -> TestResult {
         {
             stored[REQUEST_BODY_TEXT] = json!(js_json::stringify(body));
         }
-        assert_eq!(to_storable_json(&request.to_json()), stored, "{name}");
+        assert_eq!(to_storable_json(&request.into_json()), stored, "{name}");
     }
     let colliding = json!({ "a\u{0}": 1, "a\u{FFFD}": 2, "b\u{0}": 3 });
     assert_eq!(to_storable_json(&colliding), cases[2]["stored"]);
@@ -285,7 +285,7 @@ fn keeps_a_request_as_node_keeps_it() -> TestResult {
                     Some("full") => "readersFull",
                     other => other.ok_or("a name")?,
                 };
-                to_storable_json(&stored_request(name)?.to_json())
+                to_storable_json(&stored_request(name)?.into_json())
             }
         };
         let seen = readers_copy_for(&stored, false);
@@ -461,8 +461,9 @@ fn reads_a_queued_request_as_node_does() -> TestResult {
         (r#""{\"b\":1}""#, "requestBody"),
     ] {
         let sent = js_json::parse(sent).ok_or("the sent body")?;
-        let (queued_as, text) = queued_body(&sent);
+        let (queued_as, text, json) = queued_body(sent.clone());
         assert_eq!(queued_as, field);
+        assert_eq!(json.is_some(), field == REQUEST_BODY_TEXT);
         let job = IncomingRequestJobData::read(&json!({ "secretKey": "key", field: text }))
             .map_err(|message| message.to_string())?;
         assert_eq!(job.request_body, Some(sent));

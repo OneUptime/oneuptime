@@ -63,6 +63,9 @@ use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+mod large_requests;
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 const DOWN: &str = "c0ffee00-0000-4000-8000-0000000000aa";
@@ -1140,7 +1143,7 @@ async fn requests_left_in_valkey_are_evaluated_before_those_that_came_since() ->
                 .await?;
         }
         queue
-            .enqueue(&incoming_request_pending_job(&hash, Duration::ZERO))
+            .enqueue(&incoming_request_pending_job(&hash, None, Duration::ZERO))
             .await?;
         assert!(matches!(
             runtime.process_next_job(QUEUE).await?,
@@ -1187,22 +1190,34 @@ async fn what_waits_in_valkey_is_taken_over_when_no_older_worker_runs() -> TestR
     is_named("bull:TW9uaXRvckluZ2VzdA==:w:18.7.6").await?;
     assert!(!waiting.take_over_all().await?);
     let hash = IncomingRequestPendingStore::get_secret_key_hash(key);
-    let newest = waiting.peek_newest(&hash).await?.ok_or("nothing waits")?;
+    let newest = waiting
+        .peek_newest(&hash, None)
+        .await?
+        .ok_or("nothing waits")?;
     assert_eq!(newest.waiting, 1);
 
     is_named("").await?;
     let (one, another) = tokio::join!(waiting.take_over_all(), waiting.take_over_all());
     assert!(one? && another?, "two servers look at once");
-    let oldest = waiting.peek_oldest(&hash).await?.ok_or("nothing waits")?;
+    let oldest = waiting
+        .peek_oldest(&hash, None)
+        .await?
+        .ok_or("nothing waits")?;
     assert_eq!(
         (oldest.request_id.as_str(), oldest.failures, oldest.waiting),
         ("r1", 2, 3)
     );
     assert_eq!(oldest.payload["requestBody"]["status"], "up");
-    let newest = waiting.peek_newest(&hash).await?.ok_or("nothing waits")?;
+    let newest = waiting
+        .peek_newest(&hash, None)
+        .await?
+        .ok_or("nothing waits")?;
     assert_eq!(newest.request_id, "r3");
     let other = IncomingRequestPendingStore::get_secret_key_hash(other_key);
-    let newest = waiting.peek_newest(&other).await?.ok_or("nothing waits")?;
+    let newest = waiting
+        .peek_newest(&other, None)
+        .await?
+        .ok_or("nothing waits")?;
     assert_eq!((newest.request_id.as_str(), newest.waiting), ("r2", 2));
     let left = valkey.keys_where(|key| key != TAKEN).await?;
     assert_eq!(left, [""; 0]);
@@ -1243,7 +1258,7 @@ async fn a_request_that_waits_for_its_next_attempt_is_evaluated_after_a_restart(
             let request = request_saying(&key, "down");
             pending_store.push(&key, "r1", &request, None).await?;
             PgMonitorIngestQueueSink::new(pool.clone())
-                .enqueue(&incoming_request_pending_job(&hash, Duration::ZERO))
+                .enqueue(&incoming_request_pending_job(&hash, None, Duration::ZERO))
                 .await?;
         }
         assert!(matches!(

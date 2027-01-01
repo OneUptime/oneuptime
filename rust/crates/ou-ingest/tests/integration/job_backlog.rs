@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use ou_ingest::auth::{JobEnqueuer, MemoryIngestBuffer, PgJobEnqueuer, TelemetryState};
-use ou_ingest::monitor_ingest::ServerMonitorRecord;
+use ou_ingest::monitor_ingest::{IncomingRequestMonitorPolicy, ServerMonitorRecord};
 use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
 use ou_ingest::secondary;
 use ou_jobs::{EnqueueJob, PgJobQueue};
@@ -206,6 +206,12 @@ async fn every_job_the_routes_queue_is_on_a_queue_the_backlog_counts() -> TestRe
         monitor_id: "sm-backlog-1".to_string(),
         secret_key: "sm-key".to_string(),
         watched_processes: WatchedProcesses::default(),
+    });
+    monitors.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: "ir-backlog-1".to_string(),
+        secret_key: "ir-key".to_string(),
+        require_secret: false,
+        project_secrets: Vec::new(),
     });
     let app = ou_ingest::monitor_ingest::router(monitors);
     for uri in [

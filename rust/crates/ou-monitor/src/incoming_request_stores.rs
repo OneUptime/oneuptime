@@ -18,6 +18,7 @@ mod left_in_valkey;
 mod postgres;
 
 use crate::incoming_request::{from_kept_text, to_kept_text};
+use crate::requests_at_once::{NoRoom, Room};
 use chrono::{DateTime, Utc};
 use fred::clients::Client;
 use fred::cmd;
@@ -25,6 +26,7 @@ use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::Value as FredValue;
 use left_in_valkey::LeftIn;
 use ou_config::{ConfigWarning, EnvSource};
+use ou_runtime::turns::out_of_the_way;
 use parking_lot::Mutex;
 use postgres::{without_a_job, WaitingLists};
 use serde::{Deserialize, Serialize};
@@ -34,6 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 /// Bytes in one mebibyte (`BYTES_PER_MEGABYTE`).
 pub const BYTES_PER_MEGABYTE: usize = 1024 * 1024;
@@ -671,7 +674,7 @@ impl IncomingRequestLatestPayloadStore {
                         "Redis not connected; cannot reach the incoming request store".to_string(),
                     );
                 }
-                let serialized = to_kept_text(payload).map_err(|err| err.to_string())?;
+                let serialized = to_kept_text(payload);
                 let _: i64 = client
                     .eval(
                         LATEST_STORE_LUA,
@@ -862,13 +865,24 @@ pub struct PushedIncomingRequest {
 }
 
 /// A waiting request peeked from [`IncomingRequestPendingStore`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct PendingIncomingRequest {
     pub request_id: String,
     pub payload: Value,
     pub failures: u64,
     pub waiting: u64,
     pub skipped: SkippedIncomingRequests,
+    /// The memory it may take while it is judged.
+    _room: Room,
+}
+
+/// Why a waiting request could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum PeekError {
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    NoRoom(#[from] NoRoom),
 }
 
 /// Bounded FIFO per-monitor waiting list for incoming requests
@@ -906,27 +920,48 @@ impl IncomingRequestPendingStore {
         payload: &Value,
         limits: Option<PendingRequestLimits>,
     ) -> Result<PushedIncomingRequest, String> {
-        let kept = to_kept_text(payload).map_err(|err| err.to_string())?;
+        let kept = to_kept_text(payload);
         let hash = Self::get_secret_key_hash(secret_key);
         let limits = limits.unwrap_or(self.default_limits);
         let pushed = self.lists.push(&hash, request_id, &kept, limits).await;
         pushed.map_err(|err| err.to_string())
     }
 
-    /// Peeks the oldest waiting request.
+    /// Peeks the oldest waiting request. A large one waits for the memory that others take, those
+    /// of its `project` or all, which it has until it is dropped: nobody peeks at a second one
+    /// meanwhile.
     pub async fn peek_oldest(
         &self,
         secret_key_hash: &str,
-    ) -> Result<Option<PendingIncomingRequest>, String> {
-        self.peek(secret_key_hash, false).await
+        project: Option<Uuid>,
+    ) -> Result<Option<PendingIncomingRequest>, PeekError> {
+        self.peek(secret_key_hash, project, false).await
     }
 
-    /// Peeks the newest waiting request.
+    /// Peeks the newest waiting request, as [`Self::peek_oldest`] does the oldest.
     pub async fn peek_newest(
         &self,
         secret_key_hash: &str,
-    ) -> Result<Option<PendingIncomingRequest>, String> {
-        self.peek(secret_key_hash, true).await
+        project: Option<Uuid>,
+    ) -> Result<Option<PendingIncomingRequest>, PeekError> {
+        self.peek(secret_key_hash, project, true).await
+    }
+
+    /// The name of the newest waiting request.
+    pub(crate) async fn newest(&self, secret_key_hash: &str) -> Result<Option<String>, String> {
+        let newest = self.lists.newest(secret_key_hash).await;
+        newest.map_err(|err| err.to_string())
+    }
+
+    /// What the request `request_id` says, while it waits.
+    pub(crate) async fn payload(
+        &self,
+        secret_key_hash: &str,
+        request_id: &str,
+    ) -> Result<Option<Value>, String> {
+        let kept = self.lists.payload(secret_key_hash, request_id).await;
+        let kept = kept.map_err(|err| err.to_string())?;
+        Ok(kept.as_deref().and_then(from_kept_text))
     }
 
     /// Removes one request once evaluated (`remove`).
@@ -1014,20 +1049,30 @@ impl IncomingRequestPendingStore {
     async fn peek(
         &self,
         secret_key_hash: &str,
+        project: Option<Uuid>,
         newest: bool,
-    ) -> Result<Option<PendingIncomingRequest>, String> {
+    ) -> Result<Option<PendingIncomingRequest>, PeekError> {
+        let mut room = Room::for_request();
         loop {
-            let found = self.lists.peek(secret_key_hash, newest).await;
-            let Some(found) = found.map_err(|err| err.to_string())? else {
+            let found = self.lists.peek(secret_key_hash, newest, room.longest());
+            let Some(found) = found.await? else {
                 return Ok(None);
             };
-            if let Some(payload) = from_kept_text(&found.payload) {
+            let (length, kept) = (found.length, found.payload);
+            if let Some(needed) = room.needed_by(length, kept.as_deref()).await {
+                drop(kept);
+                room.become_of(needed, project).await?;
+                continue;
+            }
+            let read = || kept.as_deref().and_then(from_kept_text);
+            if let Some(payload) = out_of_the_way(length, read).await {
                 return Ok(Some(PendingIncomingRequest {
                     request_id: found.request_id,
                     payload,
                     failures: found.failures,
                     waiting: found.waiting,
                     skipped: found.skipped,
+                    _room: room,
                 }));
             }
             tracing::error!(
@@ -1093,7 +1138,6 @@ mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
     use serde_json::json;
-    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1234,15 +1278,15 @@ mod tests {
     fn a_kept_request_has_its_bodys_fields_in_the_order_they_were_sent() -> TestResult {
         let body = r#"{"status":"failed","job":"nightly","result":{"files":12,"bytes":0}}"#;
         let queued = json!({ "secretKey": "k", "requestBodyText": body });
-        let kept = to_kept_text(&queued)?;
+        let kept = to_kept_text(&queued);
         assert_eq!(kept, format!(r#"{{"requestBody":{body},"secretKey":"k"}}"#));
 
         let read = from_kept_text(&kept).ok_or("a request")?;
         assert_eq!(read["requestBodyText"], body);
         assert_eq!(read["requestBody"]["result"]["files"], 12);
-        assert_eq!(to_kept_text(&read)?, kept);
+        assert_eq!(to_kept_text(&read), kept);
         let of_text = json!({ "requestBody": "down" });
-        assert_eq!(from_kept_text(&to_kept_text(&of_text)?), Some(of_text));
+        assert_eq!(from_kept_text(&to_kept_text(&of_text)), Some(of_text));
         assert_eq!(from_kept_text("[1]"), None);
         Ok(())
     }
@@ -1285,7 +1329,7 @@ mod tests {
         assert!(store.has_pending(&hash).await?);
 
         // Oldest is r1, with 2 requests skipped over request limit 3.
-        let oldest = store.peek_oldest(&hash).await?.ok_or("r1")?;
+        let oldest = store.peek_oldest(&hash, None).await?.ok_or("r1")?;
         assert_eq!(oldest.request_id, "r1");
         assert_eq!(oldest.waiting, 3);
         assert_eq!(oldest.skipped.over_limit, 2);
@@ -1294,13 +1338,13 @@ mod tests {
         assert_eq!(oldest.skipped.after_failures, 0);
 
         // Newest is r5.
-        let newest = store.peek_newest(&hash).await?.ok_or("r5")?;
+        let newest = store.peek_newest(&hash, None).await?.ok_or("r5")?;
         assert_eq!(newest.request_id, "r5");
 
         // Acknowledge skipped and remove r1 -> next oldest is r4 with 0 skipped.
         store.acknowledge_skipped(&hash, &oldest.skipped).await;
         assert!(store.remove(&hash, "r1").await?);
-        let next = store.peek_oldest(&hash).await?.ok_or("r4")?;
+        let next = store.peek_oldest(&hash, None).await?.ok_or("r4")?;
         assert_eq!(next.request_id, "r4");
         assert!(!next.skipped.has_any());
 
@@ -1309,7 +1353,10 @@ mod tests {
         assert_eq!(store.count_failure(&hash, "r4").await?, 2);
         assert_eq!(store.count_failure(&hash, "r4").await?, 3);
         assert!(store.skip_after_failures(&hash, "r4").await?);
-        let r5 = store.peek_oldest(&hash).await?.ok_or("r5 after skip")?;
+        let r5 = store
+            .peek_oldest(&hash, None)
+            .await?
+            .ok_or("r5 after skip")?;
         assert_eq!(r5.request_id, "r5");
         assert_eq!(r5.skipped.after_failures, 1);
 
@@ -1337,7 +1384,7 @@ mod tests {
                 )
                 .await?;
         }
-        let b_oldest = store.peek_oldest(&byte_hash).await?.ok_or("b1")?;
+        let b_oldest = store.peek_oldest(&byte_hash, None).await?.ok_or("b1")?;
         assert_eq!(b_oldest.request_id, "b1");
         assert_eq!(b_oldest.waiting, 2);
         assert_eq!(b_oldest.skipped.over_limit, 1);
@@ -1350,7 +1397,7 @@ mod tests {
 
         let deep = deepest_request();
         store.push(&key, "deep", &deep, None).await?;
-        let waiting = store.peek_oldest(&hash).await?.ok_or("deep")?;
+        let waiting = store.peek_oldest(&hash, None).await?.ok_or("deep")?;
         assert_eq!(waiting.payload["requestBody"], deep["requestBody"]);
         assert!(store.remove(&hash, "deep").await?);
         Ok(())

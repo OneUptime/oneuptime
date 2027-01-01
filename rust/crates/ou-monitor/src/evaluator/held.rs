@@ -8,6 +8,7 @@ use crate::probe_agreement::{left_out_event, take_out_late, AssignedProbeRow};
 use crate::telemetry_monitor::exceptions::window_with_late_ones;
 use ou_model_hooks::latest_incoming_request::readers_copy_for;
 use ou_model_hooks::probe_disagreement::{self, ProbeCheck};
+use ou_wire::storable_json;
 
 /// How long the cache may take to count a check among those of the other probes.
 const COUNTED_WITHIN: Duration = Duration::from_secs(2);
@@ -974,7 +975,7 @@ impl PgMonitorEvaluator {
         keeps_content: bool,
         checked_at: Option<DateTime<Utc>>,
     ) -> Result<(), EvaluationError> {
-        let as_received = to_storable_json(request);
+        let as_received = storable_json(request);
         for keeps_content in [keeps_content, !keeps_content] {
             let written = sqlx::query(
                 r#"UPDATE "Monitor" SET "incomingRequestMonitorHeartbeatCheckedAt" =
@@ -986,7 +987,7 @@ impl PgMonitorEvaluator {
             .bind(monitor_id)
             .bind(checked_at)
             .bind(readers_copy_for(&as_received, keeps_content))
-            .bind(&as_received)
+            .bind(as_received.as_ref())
             .bind(keeps_content)
             .execute(&self.pool)
             .await?;

@@ -40,7 +40,7 @@ use crate::infra_scoping::MAX_MONITOR_WINDOW_MINUTES;
 use crate::ingest_jobs::{incoming_request_pending_job, jobs, IngestError, IngestJob};
 use crate::json::truthy;
 use crate::lock_renewal::LockLeaseRenewer;
-use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
+use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, MonitorOfKey, PresentedKey};
 use crate::monitor_sweep::{
     hold_sweep_lock, sweep_lock_renewer, BatchCount, DueMonitor, SweepClock, SweepJudges,
 };
@@ -90,6 +90,10 @@ fn is_not_checked_refusal(refusal: &str) -> bool {
         refusals::MONITOR_DISABLED_BY_MAINTENANCE,
     ]
     .contains(&refusal)
+}
+
+fn dropped(message: &str) -> IngestError {
+    IngestError::Dropped(message.to_string())
 }
 
 fn retry(error: sqlx::Error) -> IngestError {
@@ -230,18 +234,26 @@ impl IncomingRequestJob {
         judging: Judging<'_>,
         now: DateTime<Utc>,
     ) -> Result<Option<Evaluation>, IngestError> {
-        let job = IncomingRequestJobData::read(data)
-            .map_err(|message| IngestError::Dropped(message.to_string()))?;
+        let job = IncomingRequestJobData::read(data).map_err(dropped)?;
+        // One that does not say when it came is like the same request sent again.
+        let id = match judging.id {
+            None if job.ingestion_timestamp.is_some() => Some(id_of_message(&job.secret_key, data)),
+            _ => None,
+        };
+        let judging = Judging {
+            id: judging.id.or(id.as_deref()),
+            ..judging
+        };
 
         if let Some(ref coalesced_id) = job.coalesced_payload_id {
             let Some(latest_store) = &self.latest_payload_store else {
-                return self.judge_one(data, judging, now).await;
+                return self.judge_one(job, judging, now).await;
             };
             let latest = latest_store
                 .get_latest(&job.secret_key)
                 .await
                 .map_err(IngestError::Retry)?;
-            let Some(latest) = latest else {
+            let Some(mut latest) = latest else {
                 tracing::debug!(
                     "Incoming request {coalesced_id} needs no evaluation: a request at least as new was already evaluated for its monitor."
                 );
@@ -257,31 +269,29 @@ impl IncomingRequestJob {
                 id: Some(&latest.payload_id),
                 ..judging
             };
-            let result = self.judge_one(&latest.payload, of_latest, now).await;
-            match &result {
-                Ok(_) | Err(IngestError::Dropped(_)) => {
-                    latest_store
-                        .clear_if_unchanged(&job.secret_key, &latest.payload_id)
-                        .await;
-                }
-                Err(IngestError::Retry(_) | IngestError::Passing(_)) => {}
+            let result = match IncomingRequestJobData::take(&mut latest.payload) {
+                Ok(latest) => self.judge_one(latest, of_latest, now).await,
+                Err(message) => Err(dropped(message)),
+            };
+            if matches!(result, Ok(_) | Err(IngestError::Dropped(_))) {
+                latest_store
+                    .clear_if_unchanged(&job.secret_key, &latest.payload_id)
+                    .await;
             }
             return result;
         }
 
-        self.judge_one(data, judging, now).await
+        self.judge_one(job, judging, now).await
     }
 
     /// Judges one request at `now`: `Ok(None)` when it is refused by its project's secret policy,
     /// or kept and listed as not evaluated for a paused monitor.
     async fn judge_one(
         &self,
-        data: &Value,
+        job: IncomingRequestJobData,
         judging: Judging<'_>,
         now: DateTime<Utc>,
     ) -> Result<Option<Evaluation>, IngestError> {
-        let job = IncomingRequestJobData::read(data)
-            .map_err(|message| IngestError::Dropped(message.to_string()))?;
         let column = MonitorKeyColumn::IncomingRequest;
         let found = self
             .keys
@@ -343,31 +353,26 @@ impl IncomingRequestJob {
             project_id: monitor.project_id,
             monitor_id: monitor.monitor_id,
             request_headers: headers.as_object().cloned().unwrap_or_default(),
-            request_body: job
-                .request_body
-                .as_ref()
-                .map(|body| redact_monitor_secret_in_order(body, &job.secret_key)),
             request_method: job.http_method(),
             received_at,
             checked_at,
             received_via_probe_id: job.received_via_probe(),
             answered_verification: job.answered_verification(),
+            request_body: job
+                .request_body
+                .map(|body| redact_monitor_secret_in_order(body, &job.secret_key)),
         };
         let presented = PresentedKey {
             column,
             key: &job.secret_key,
             secrets: self.keys.secrets(),
         };
-        // One that does not say when it came is like the same request sent again.
-        let is_told_apart = job.ingestion_timestamp.is_some();
-        let id = judging.id.map(str::to_string);
-        let id = id.or_else(|| is_told_apart.then(|| id_of_message(&job.secret_key, data)));
-        let message = id.map(|id| MessageKey::of(&job.secret_key, &id));
+        let message = judging.id.map(|id| MessageKey::of(&job.secret_key, id));
         let evaluated = self
             .evaluator
             .of_message(message)
             .evaluate_incoming_request_with_options(
-                &request.to_json(),
+                &request.into_json(),
                 Some(presented),
                 judging.skipped,
                 now,
@@ -412,6 +417,11 @@ impl IngestJob for IncomingRequestJob {
         self.place_of(key, id_of_message(key, data))
     }
 
+    async fn project_of(&self, data: &Value) -> Option<Uuid> {
+        let found = self.monitor_of(data).await.ok().flatten();
+        found.map(|found| found.project_id)
+    }
+
     async fn judge_again(&self, data: &Value, id: &str) -> Result<Option<Evaluation>, IngestError> {
         let judging = Judging {
             id: Some(id),
@@ -422,18 +432,22 @@ impl IngestJob for IncomingRequestJob {
     }
 
     async fn give_up(&self, data: &Value, error: &str) -> Result<(), JobError> {
-        let key = data.get("secretKey").and_then(Value::as_str);
-        let column = MonitorKeyColumn::IncomingRequest;
-        let found = self
-            .keys
-            .find_monitor(column, key.unwrap_or_default(), INCOMING_REQUEST)
-            .await?;
+        let found = self.monitor_of(data).await?;
         let monitor_id = found.map(|found| found.monitor_id);
         self.evaluator.give_up_message(monitor_id, error).await
     }
 }
 
 impl IncomingRequestJob {
+    /// The monitor that a request was sent to.
+    async fn monitor_of(&self, data: &Value) -> Result<Option<MonitorOfKey>, sqlx::Error> {
+        let key = data.get("secretKey").and_then(Value::as_str);
+        let column = MonitorKeyColumn::IncomingRequest;
+        self.keys
+            .find_monitor(column, key.unwrap_or_default(), INCOMING_REQUEST)
+            .await
+    }
+
     /// Where the request `id` to the monitor with this key waits when it cannot be judged for now.
     fn place_of(&self, secret_key: &str, id: String) -> Option<MessagePlace> {
         let queue = self.evaluator.records().queue()?;
@@ -497,12 +511,14 @@ impl IncomingRequestPendingJob {
             ));
         };
 
+        let project = id_in(data, "projectId");
         let res = self
-            .work_through_pending_requests(secret_key_hash, now)
+            .work_through_pending_requests(secret_key_hash, project, now)
             .await;
         if let Err(ref err) = res {
-            if is_final_attempt && !matches!(err, IngestError::Dropped(_)) {
-                self.queue_next_job_later(secret_key_hash).await;
+            let comes_again = matches!(err, IngestError::NotItsTurn(_));
+            if is_final_attempt && !comes_again && !matches!(err, IngestError::Dropped(_)) {
+                self.queue_next_job_later(secret_key_hash, project).await;
             }
         }
         res
@@ -511,6 +527,7 @@ impl IncomingRequestPendingJob {
     async fn work_through_pending_requests(
         &self,
         secret_key_hash: &str,
+        project: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<Option<Evaluation>, IngestError> {
         self.pending_store.take_over_those_of(secret_key_hash).await;
@@ -519,18 +536,16 @@ impl IncomingRequestPendingJob {
         let mut last_eval: Option<Evaluation> = None;
 
         while tried < self.max_requests_per_job {
-            let oldest = self
-                .pending_store
-                .peek_oldest(secret_key_hash)
-                .await
-                .map_err(IngestError::Retry)?;
+            let oldest = self.pending_store.peek_oldest(secret_key_hash, project);
+            let oldest = oldest.await?;
             let Some(oldest) = oldest else {
                 return Ok(last_eval);
             };
             if let Some(place) = self.place_of(&oldest) {
                 let is_behind = place.is_behind_others().await;
                 if is_behind.map_err(|error| IngestError::Retry(error.to_string()))? {
-                    let next = incoming_request_pending_job(secret_key_hash, LOOKS_AGAIN_AFTER);
+                    let next =
+                        incoming_request_pending_job(secret_key_hash, project, LOOKS_AGAIN_AFTER);
                     self.queue
                         .enqueue(&next)
                         .await
@@ -550,13 +565,16 @@ impl IncomingRequestPendingJob {
             }
 
             if evaluates_every_request == Some(false) {
-                return self.evaluate_newest_request(secret_key_hash, now).await;
+                // The newest may need the memory that this one has.
+                drop(oldest);
+                let newest = self.evaluate_newest_request(secret_key_hash, project, now);
+                return newest.await;
             }
 
             if let Some(eval) = self
                 .evaluate_request_in_turn(
                     secret_key_hash,
-                    &oldest,
+                    oldest,
                     evaluates_every_request == Some(true),
                     now,
                 )
@@ -573,7 +591,7 @@ impl IncomingRequestPendingJob {
             .await
             .map_err(IngestError::Retry)?
         {
-            let next = incoming_request_pending_job(secret_key_hash, Duration::ZERO);
+            let next = incoming_request_pending_job(secret_key_hash, project, Duration::ZERO);
             self.queue
                 .enqueue(&next)
                 .await
@@ -583,8 +601,9 @@ impl IncomingRequestPendingJob {
         Ok(last_eval)
     }
 
-    async fn queue_next_job_later(&self, secret_key_hash: &str) {
-        let next = incoming_request_pending_job(secret_key_hash, RETRY_WAITING_REQUESTS_AFTER);
+    async fn queue_next_job_later(&self, secret_key_hash: &str, project: Option<Uuid>) {
+        let wait = RETRY_WAITING_REQUESTS_AFTER;
+        let next = incoming_request_pending_job(secret_key_hash, project, wait);
         if let Err(err) = self.queue.enqueue(&next).await {
             tracing::error!(
                 error = %err,
@@ -623,7 +642,7 @@ impl IncomingRequestPendingJob {
     async fn evaluate_request_in_turn(
         &self,
         secret_key_hash: &str,
-        request: &PendingIncomingRequest,
+        mut request: PendingIncomingRequest,
         say_what_was_skipped: bool,
         now: DateTime<Utc>,
     ) -> Result<Option<Evaluation>, IngestError> {
@@ -653,14 +672,10 @@ impl IncomingRequestPendingJob {
             is_late: false,
             skipped: note.as_ref(),
         };
-        let evaluated = match self
-            .single_job
-            .judge_one(&request.payload, judging, now)
-            .await
-        {
+        let evaluated = match self.judge_waiting(&mut request.payload, judging, now).await {
             Ok(eval) => eval,
             Err(err) => {
-                self.settle_failed_request(secret_key_hash, request, err, false)
+                self.settle_failed_request(secret_key_hash, &request, err, false)
                     .await?;
                 return Ok(None);
             }
@@ -681,14 +696,11 @@ impl IncomingRequestPendingJob {
     async fn evaluate_newest_request(
         &self,
         secret_key_hash: &str,
+        project: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<Option<Evaluation>, IngestError> {
-        let newest = self
-            .pending_store
-            .peek_newest(secret_key_hash)
-            .await
-            .map_err(IngestError::Retry)?;
-        let Some(newest) = newest else {
+        let newest = self.pending_store.peek_newest(secret_key_hash, project);
+        let Some(mut newest) = newest.await? else {
             return Ok(None);
         };
         if newest.waiting > 1 {
@@ -702,11 +714,7 @@ impl IncomingRequestPendingJob {
             id: Some(&newest.request_id),
             ..Judging::default()
         };
-        let evaluated = match self
-            .single_job
-            .judge_one(&newest.payload, judging, now)
-            .await
-        {
+        let evaluated = match self.judge_waiting(&mut newest.payload, judging, now).await {
             Ok(eval) => eval,
             Err(err) => {
                 self.settle_failed_request(secret_key_hash, &newest, err, true)
@@ -719,6 +727,17 @@ impl IncomingRequestPendingJob {
         Ok(evaluated)
     }
 
+    /// Judges a request that waited. Its body is taken out of the `payload`.
+    async fn judge_waiting(
+        &self,
+        payload: &mut Value,
+        judging: Judging<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Evaluation>, IngestError> {
+        let job = IncomingRequestJobData::take(payload).map_err(dropped)?;
+        self.single_job.judge_one(job, judging, now).await
+    }
+
     async fn settle_failed_request(
         &self,
         secret_key_hash: &str,
@@ -729,13 +748,10 @@ impl IncomingRequestPendingJob {
         if matches!(error, IngestError::Dropped(_)) {
             let newest = self
                 .pending_store
-                .peek_newest(secret_key_hash)
+                .newest(secret_key_hash)
                 .await
                 .map_err(IngestError::Retry)?;
-            let through_id = newest
-                .as_ref()
-                .map(|r| r.request_id.as_str())
-                .unwrap_or(request.request_id.as_str());
+            let through_id = newest.as_deref().unwrap_or(request.request_id.as_str());
             let _ = self
                 .pending_store
                 .remove_through(secret_key_hash, through_id)
@@ -748,10 +764,19 @@ impl IncomingRequestPendingJob {
                 "{reason} Incoming request {} waits, and is judged again before those that came after it.",
                 request.request_id
             );
-            place
-                .keep(&request.payload, 1)
+            let whole = self
+                .pending_store
+                .payload(secret_key_hash, &request.request_id)
                 .await
-                .map_err(|error| IngestError::Retry(error.to_string()))?;
+                .map_err(IngestError::Retry)?;
+            // None when it was skipped meanwhile, for newer ones.
+            if let Some(whole) = whole {
+                let project = self.single_job.project_of(&whole).await;
+                place
+                    .keep(&whole, project, 1)
+                    .await
+                    .map_err(|error| IngestError::Retry(error.to_string()))?;
+            }
             return if remove_through_on_skip {
                 self.remove_through(secret_key_hash, request).await
             } else {
@@ -842,7 +867,7 @@ pub async fn queue_jobs_of_left_waiting(
     }
     let jobs: Vec<EnqueueJob> = monitors
         .iter()
-        .map(|hash| incoming_request_pending_job(hash, Duration::ZERO))
+        .map(|hash| incoming_request_pending_job(hash, None, Duration::ZERO))
         .collect();
     queue.enqueue_many(&jobs).await?;
     tracing::info!(

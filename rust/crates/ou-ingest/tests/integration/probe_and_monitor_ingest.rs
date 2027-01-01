@@ -2120,11 +2120,22 @@ async fn incoming_bearer_tokens_are_presented_as_node_reads_them() -> TestResult
     Ok(())
 }
 
+/// Registers an incoming request monitor whose project requires no secret.
+fn register_open_monitor(state: &MonitorIngestState, key: &str) {
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: format!("monitor-of-{key}"),
+        secret_key: key.to_string(),
+        require_secret: false,
+        project_secrets: Vec::new(),
+    });
+}
+
 /// As Node's HTTP reader hands them on: a value's bytes one by one, and the values of a repeated
 /// header joined, or the first of a header that it keeps one of.
 #[tokio::test]
 async fn incoming_request_headers_are_read_as_node_reads_them() -> TestResult {
     let (state, jobs) = MonitorIngestState::in_memory();
+    register_open_monitor(&state, "any-key");
     let app = monitor_ingest::router(state);
     let mut request = Request::builder()
         .method(Method::POST)
@@ -2170,6 +2181,7 @@ async fn incoming_request_headers_are_read_as_node_reads_them() -> TestResult {
 #[tokio::test]
 async fn a_senders_cookies_are_not_kept_with_their_request() -> TestResult {
     let (state, jobs) = MonitorIngestState::in_memory();
+    register_open_monitor(&state, "any-key");
     let app = monitor_ingest::router(state);
     for (method, uri) in [
         (Method::GET, "/incoming-request/any-key"),
@@ -2209,19 +2221,16 @@ async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
     });
     let app = monitor_ingest::router(state.clone());
 
-    // A key no monitor has goes on to the worker, which decides.
+    // A request with a key no monitor has is answered as one that is taken,
+    // and dropped.
     let req = Request::builder()
         .method(Method::POST)
         .uri("/incoming-request/no-such-key")
         .header("content-type", "text/plain")
         .body(Body::from("not json {"))?;
-    assert_eq!(send(&app, req).await?.0, StatusCode::OK);
-    let job = jobs.snapshot().pop().ok_or("expected a job")?;
-    assert_eq!(job.payload["data"]["secretKey"], "no-such-key");
-    assert_eq!(job.payload["data"]["requestBody"], "not json {");
-    assert_eq!(job.payload["data"]["requestMethod"], "POST");
-    assert!(job.payload["data"].get("answeredVerification").is_none());
-    jobs.clear();
+    let (status, _, answer) = send(&app, req).await?;
+    assert_eq!((status, answer.as_slice()), (StatusCode::OK, &b"{}"[..]));
+    assert!(jobs.snapshot().is_empty());
 
     // Refused in Node's words: "not recognized" for a wrong secret or a
     // signature that was checked, "expired" when the only signatures are too
@@ -2988,6 +2997,7 @@ async fn probe_queue_size_is_the_queue_backlog_and_503_when_it_cannot_be_read() 
 #[tokio::test]
 async fn incoming_request_bodies_are_read_as_node_reads_them() -> TestResult {
     let (state, jobs) = MonitorIngestState::in_memory();
+    register_open_monitor(&state, "any-key");
     let app = monitor_ingest::router(state);
     // (Content-Type, body, what the monitor gets): StartServer's JSON and
     // form parsers, WebhookRequestBody for text/plain and +json, else {}.
@@ -3827,7 +3837,6 @@ async fn server_monitor_ingest_verifies_secret_key_before_body_decode_or_queuein
         async fn find_incoming(
             &self,
             _secret_key: &str,
-            _place_untracked: bool,
         ) -> Result<
             Option<ou_ingest::monitor_ingest::IncomingMonitorAtEdge>,
             ou_ingest::monitor_ingest::LookupError,

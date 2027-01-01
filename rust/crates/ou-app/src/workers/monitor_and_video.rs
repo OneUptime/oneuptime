@@ -227,9 +227,9 @@ impl WorkerJobHandler for RawServerMonitorIngestConsumer {
         let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
         match self.inner.apply(data).await {
             Ok(_) | Err(IngestError::Dropped(_)) => Ok(()),
-            Err(IngestError::Retry(err) | IngestError::Passing(err)) => {
-                Err(HandlerError::Failed(err))
-            }
+            Err(
+                IngestError::Retry(err) | IngestError::Passing(err) | IngestError::NotItsTurn(err),
+            ) => Err(HandlerError::Failed(err)),
         }
     }
 }
@@ -255,9 +255,11 @@ impl WorkerJobHandler for RawIncomingEmailConsumer {
         }
         match self.inner.apply(&data).await {
             Ok(_) | Err(IngestError::Dropped(_)) => Ok(()),
-            Err(IngestError::Retry(error) | IngestError::Passing(error)) => {
-                Err(HandlerError::Failed(error))
-            }
+            Err(
+                IngestError::Retry(error)
+                | IngestError::Passing(error)
+                | IngestError::NotItsTurn(error),
+            ) => Err(HandlerError::Failed(error)),
         }
     }
 }

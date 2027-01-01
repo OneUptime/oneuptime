@@ -55,7 +55,7 @@ pub(crate) fn mask_inbound_addresses(email: &Value, own: OwnAddress<'_>) -> Valu
                 .or_else(|| generated_key_length(before, rest))
         })
     };
-    redact_texts(&email.into(), &mask).into()
+    redact_texts(email.into(), &mask).into()
 }
 
 /// Whether `character` can stand in the part of an address before its `@`.

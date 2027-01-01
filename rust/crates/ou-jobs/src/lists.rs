@@ -211,6 +211,33 @@ impl PgJobQueue {
         Ok((queued, lost))
     }
 
+    /// Of the item that [`Self::take_first_in_list`] would take now, how many bytes it has and the
+    /// first `letters` of its text: a worker that needs memory for a large one waits for it first.
+    /// None when it would take none.
+    pub async fn look_at_first_in_list(
+        &self,
+        queue: &str,
+        list: &str,
+        letters: i32,
+    ) -> Result<Option<(usize, String)>, JobError> {
+        let first: Option<(i32, String)> = sqlx::query_as(
+            r#"SELECT octet_length("payload"), left("payload", $3)
+               FROM (
+                   SELECT "payload", "not_before" FROM "ou_job_list_items"
+                   WHERE "queue" = $1 AND "list" = $2
+                   ORDER BY "id"
+                   LIMIT 1
+               ) AS "first"
+               WHERE "not_before" IS NULL OR "not_before" <= NOW()"#,
+        )
+        .bind(queue)
+        .bind(list)
+        .bind(letters)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(first.map(|(length, start)| (usize::try_from(length).unwrap_or(0), start)))
+    }
+
     /// Takes the first item of `list`, counting the attempt before it is made, so that an item
     /// that ends its server is not tried for ever.
     pub async fn take_first_in_list(
@@ -485,13 +512,16 @@ mod tests {
     }
 
     /// An item that is tried again stays first and counts what it was tried; nothing after it is
-    /// taken before it is due.
+    /// taken before it is due. The next one can be looked at without taking it.
     #[tokio::test]
     async fn an_item_tried_again_keeps_its_place() -> TestResult {
         let (_db, queue) = ou_testkit::or_skip!(queue().await?);
+        let looked_at = || queue.look_at_first_in_list(QUEUE, "a", 3);
+        assert_eq!(looked_at().await?, None);
         queue
             .push_to_lists(QUEUE, &[items("a", &["one", "two"])], 100)
             .await?;
+        assert_eq!(looked_at().await?, Some((5, r#""on"#.to_string())));
         let FirstInList::Taken(item) = queue.take_first_in_list(QUEUE, "a").await? else {
             return Err("the first item was not taken".into());
         };
@@ -510,9 +540,11 @@ mod tests {
             }
             other => return Err(format!("{other:?}").into()),
         }
+        assert_eq!(looked_at().await?, None);
         queue
             .try_again_in_list(item.id, &json!("the rest of one"), 1, Duration::ZERO)
             .await?;
+        assert_eq!(looked_at().await?, Some((17, r#""th"#.to_string())));
         // A server that stops while it works on an item leaves it first, counted.
         for attempts in [2, 3] {
             match queue.take_first_in_list(QUEUE, "a").await? {

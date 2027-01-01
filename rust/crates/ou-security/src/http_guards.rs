@@ -307,11 +307,12 @@ fn build_body_route_patterns() -> HashMap<String, Vec<CompiledBodyRoutePattern>>
         RequestBodyLimit::large(),
         false,
     );
+    // Its key is in its address, and anybody can send one: only a monitor's is read.
     add(
         INCOMING_REQUEST_PREFIXES,
         &["/incoming-request/*"],
         RequestBodyLimit::large(),
-        false,
+        true,
     );
     add(
         TELEMETRY_PREFIXES,
@@ -1379,6 +1380,22 @@ impl GzipRequestBody {
         Ok(unpacked.tally.count().memory(unpacked.length))
     }
 
+    /// Reads a body to its end and keeps nothing of it, for a request that is answered without it:
+    /// many senders read no answer before all of theirs is sent. Refused as [`Self::receive`]
+    /// refuses one past the limit, or cut off.
+    pub async fn read_past(&self, mut body: Body) -> Result<(), Response<Body>> {
+        let mut length: usize = 0;
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(|_| body_cut_off_response())?;
+            let chunk = frame.into_data().unwrap_or_default();
+            length = length.saturating_add(chunk.len());
+            if length > self.limit.bytes {
+                return Err(request_body_too_large_response(self.limit.bytes));
+            }
+        }
+        Ok(())
+    }
+
     /// [`Self::read_body`], with its values counted in `tally`.
     async fn read_counting(
         &self,
@@ -1417,17 +1434,28 @@ impl GzipRequestBody {
     /// than the chunk that passes the limit. Any body that can be JSON is counted, whatever its
     /// `Content-Type` says.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
-        let Some(packing) = Packing::of(req.headers()) else {
-            let is_json = says_json(req.headers());
-            let (parts, body) = req.into_parts();
-            let read = match self.read_body(body, is_json).await {
-                Ok(read) => read,
-                Err(refusal) => return refusal,
+        if Packing::of(req.headers()).is_some() {
+            return match self.unpacked(req).await {
+                Ok(unpacked) => next.run(unpacked).await,
+                Err(refusal) => refusal,
             };
-            let held = Request::from_parts(parts, Body::from(read));
-            return next.run(held).await;
+        }
+        let is_json = says_json(req.headers());
+        let (parts, body) = req.into_parts();
+        let read = match self.read_body(body, is_json).await {
+            Ok(read) => read,
+            Err(refusal) => return refusal,
         };
+        let held = Request::from_parts(parts, Body::from(read));
+        next.run(held).await
+    }
 
+    /// `req` with its body unpacked, and headers that say so. One whose headers do not say gzip or
+    /// deflate stays as it is. A refusal is the answer.
+    pub async fn unpacked(self, req: Request<Body>) -> Result<Request<Body>, Response<Body>> {
+        let Some(packing) = Packing::of(req.headers()) else {
+            return Ok(req);
+        };
         let (mut parts, body) = req.into_parts();
         let declared_len = parts
             .headers
@@ -1438,17 +1466,13 @@ impl GzipRequestBody {
 
         let writer = LimitedDecompressWriter::new(self.limit, is_json);
         let unpacker = Unpacker::new(packing, writer);
-        match self.unpack(body, declared_len, unpacker).await {
-            Ok(inflated) => {
-                parts.headers.remove(header::CONTENT_ENCODING);
-                parts
-                    .headers
-                    .insert(header::CONTENT_LENGTH, HeaderValue::from(inflated.len()));
-                let rebuilt = Request::from_parts(parts, Body::from(inflated));
-                next.run(rebuilt).await
-            }
-            Err(err) => err.into_response(),
-        }
+        let inflated = self.unpack(body, declared_len, unpacker).await;
+        let inflated = inflated.map_err(IntoResponse::into_response)?;
+        parts.headers.remove(header::CONTENT_ENCODING);
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(inflated.len()));
+        Ok(Request::from_parts(parts, Body::from(inflated)))
     }
 }
 

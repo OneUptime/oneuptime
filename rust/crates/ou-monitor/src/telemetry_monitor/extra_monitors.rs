@@ -251,6 +251,11 @@ impl IngestJob for IncomingEmailIngestJob {
         Some(MessagePlace::new(queue, self.job_name(), address, id))
     }
 
+    async fn project_of(&self, data: &Value) -> Option<Uuid> {
+        let found = self.monitor_of(data).await.ok().flatten();
+        found.map(|found| found.project_id)
+    }
+
     async fn judge_again(&self, data: &Value, id: &str) -> Result<Option<Evaluation>, IngestError> {
         self.judge(data, Some(id)).await
     }

@@ -1591,8 +1591,8 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
     let d_pend = IncomingRequestPendingStore::postgres(nowhere, PendingRequestLimits::default());
     assert!(d_pend.push("k", "id1", &json!({}), None).await.is_err());
-    assert!(d_pend.peek_oldest("h").await.is_err());
-    assert!(d_pend.peek_newest("h").await.is_err());
+    assert!(d_pend.peek_oldest("h", None).await.is_err());
+    assert!(d_pend.peek_newest("h", None).await.is_err());
     assert!(d_pend.remove("h", "id1").await.is_err());
     assert!(d_pend.remove_through("h", "id1").await.is_err());
     assert!(d_pend.count_failure("h", "id1").await.is_err());

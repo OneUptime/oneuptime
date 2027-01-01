@@ -1124,7 +1124,6 @@ impl MonitorKeyLookup for FailingMonitorKeyLookup {
     async fn find_incoming(
         &self,
         _secret_key: &str,
-        _place_untracked: bool,
     ) -> Result<Option<IncomingMonitorAtEdge>, LookupError> {
         Err("pg down".into())
     }
