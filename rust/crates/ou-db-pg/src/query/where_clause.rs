@@ -138,6 +138,14 @@ pub enum ScopePredicate {
         /// The values.
         values: Vec<String>,
     },
+    /// The rows whose `column` holds `id`: a project's own records. A row where it is empty, a
+    /// record the installation shares with every project, is none of them.
+    ColumnIs {
+        /// The column (`"projectId"`).
+        column: String,
+        /// The ID.
+        id: Uuid,
+    },
     /// The rows whose `column` is above another column of the same row times a factor (Node's
     /// `QueryHelper.greaterThanOtherColumnTimes`): a host's load above twice its cores. A row
     /// where either is empty is none of them.
@@ -289,6 +297,10 @@ impl ScopePredicate {
                 Ok(format!("({})", parts.join(" AND ")))
             }
             Self::ColumnIn { column, values } => compile_column_in(alias, column, values, binder),
+            Self::ColumnIs { column, id } => {
+                let p = binder.push(SqlParam::Uuid(*id));
+                Ok(format!("{alias}.{} = {p}::uuid", quote_ident(column)?))
+            }
             Self::AboveOtherColumnTimes {
                 column,
                 other,

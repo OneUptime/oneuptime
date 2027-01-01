@@ -14,6 +14,10 @@
 //!   it is read through. A list leaves it out of the others, and a filter by it - as by any column
 //!   of the related record that is no label of the relation's - matches only the records the
 //!   caller reads it on, since a match says what the column holds.
+//! - **A record of no project**, or of another one (the AI provider, the probe or the AI agent an
+//!   installation shares with every project), is told by what a read through the relation shows of
+//!   it: a filter and an order by any other column of it, and through a relation of it, find what
+//!   they compare on the records of the request's project alone.
 //!
 //! OneUptime itself and a server admin read and filter by everything.
 
@@ -324,7 +328,8 @@ pub(crate) fn needs_filter_conditions(
 /// What a filter through a relation to `related` adds beside the caller's own conditions there
 /// (Node's `RelatedRecordReach.addToRelationFilters`): for each column or relation it compares
 /// that is no label of the relation's, the related records the caller reads it on - by their
-/// grants in `project`, when the read is one of several projects.
+/// grants in `project`, when the read is one of several projects. Those grants reach the records
+/// of their project: of any other, only what a read through the relation shows is compared.
 pub(crate) fn filter_conditions(
     related: &PgTableDescriptor,
     filter: &Map<String, Value>,
@@ -336,24 +341,36 @@ pub(crate) fn filter_conditions(
     }
     let in_project = project.map(|project| props.pinned_to_tenant(&project.to_string()));
     let props = in_project.as_ref().unwrap_or(props);
+    let project = props.normalized_tenant_id();
+    let of_the_project = related
+        .tenant_column
+        .zip(project.and_then(|id| Uuid::parse_str(&id).ok()))
+        .map(|(column, id)| ScopePredicate::ColumnIs {
+            column: column.to_string(),
+            id,
+        });
     let mut conditions: Vec<ScopePredicate> = Vec::new();
     for name in filter.keys() {
-        let reached = if let Some(column) = find_column(related, name) {
+        let (is_shown, reached) = if let Some(column) = find_column(related, name) {
             if is_excluded_for_read_with_props(column.name, props)
                 || is_read_by_every_reader_of_relation(column)
             {
                 continue;
             }
-            related_reach(related, column, props)
+            (
+                is_held_to_its_own_read(column),
+                related_reach(related, column, props),
+            )
         } else if let Some(relation) = find_relation(related, name) {
             if is_excluded_for_read_with_props(relation.property_name, props) {
                 continue;
             }
-            related_reach_for_relation(related, relation, props)
+            (false, related_reach_for_relation(related, relation, props))
         } else {
             continue;
         };
-        for condition in reached {
+        let of_the_project = of_the_project.clone().filter(|_| !is_shown);
+        for condition in of_the_project.into_iter().chain(reached) {
             if !conditions.contains(&condition) {
                 conditions.push(condition);
             }

@@ -900,8 +900,8 @@ fn sort_leaf_value_sql(
 }
 
 /// Join/filter conditions for walking relation `rel_name` (`join_column`) from `table` (`alias`)
-/// to `target` (`sub`) during a sort, including soft-delete filtering, record privacy, and
-/// leaf-column reach when `leaf_column` is `Some`.
+/// to `target` (`sub`) during a sort, including soft-delete filtering, record privacy, and where
+/// the caller reads `read` there: the column ordered by, or the relation followed from there.
 #[allow(clippy::too_many_arguments)]
 fn sort_relation_conditions(
     table: &PgTableDescriptor,
@@ -910,7 +910,7 @@ fn sort_relation_conditions(
     join_column: &str,
     target: &PgTableDescriptor,
     sub: &str,
-    leaf_column: Option<&str>,
+    read: &str,
     props: &InteractionProps,
     binder: &mut ParamBinder,
 ) -> Result<Vec<String>, DbError> {
@@ -922,24 +922,21 @@ fn sort_relation_conditions(
         conditions.push(format!("{sub}.\"deletedAt\" IS NULL"));
     }
     let mut held = crate::record_privacy::relation_conditions(table, rel_name, props, true);
-    if let Some(column) = leaf_column {
-        let mut read = Map::new();
-        read.insert(column.to_string(), Value::Bool(true));
-        if props.is_multi_tenant_request
-            && props.normalized_tenant_id().is_none()
-            && !props.is_root
-            && !props.is_master_admin
+    let read = Map::from_iter([(read.to_string(), Value::Bool(true))]);
+    if props.is_multi_tenant_request
+        && props.normalized_tenant_id().is_none()
+        && !props.is_root
+        && !props.is_master_admin
+    {
+        if let Some(expr) =
+            multi_tenant_related_sort_condition(table, alias, target, sub, &read, props, binder)?
         {
-            if let Some(expr) = multi_tenant_related_sort_condition(
-                table, alias, target, sub, &read, props, binder,
-            )? {
-                conditions.push(expr);
-            }
-        } else {
-            held.extend(crate::related_columns::filter_conditions(
-                target, &read, props, None,
-            ));
+            conditions.push(expr);
         }
+    } else {
+        held.extend(crate::related_columns::filter_conditions(
+            target, &read, props, None,
+        ));
     }
     for condition in &held {
         conditions.push(condition.compile(sub, binder)?);
@@ -984,7 +981,7 @@ fn sort_value_sql(
         join_column,
         target,
         &sub,
-        rest.is_empty().then_some(column),
+        rest.first().map_or(column, String::as_str),
         props,
         binder,
     )?;
@@ -1014,7 +1011,6 @@ fn sort_item_with_joins(
     let mut cur_table = table;
     let mut cur_alias = alias.to_string();
     for (idx, rel_name) in item.relations.iter().enumerate() {
-        let is_last = idx + 1 == item.relations.len();
         let unknown = || {
             DbError::BadData(format!(
                 "Unknown sort column '{rel_name}' on '{}'.",
@@ -1024,15 +1020,11 @@ fn sort_item_with_joins(
         let rel = find_relation(cur_table, rel_name).ok_or_else(unknown)?;
         let join_column = rel.join_column.ok_or_else(unknown)?;
         let target = relation_target(rel)?;
-        let leaf_filter_key = if is_last {
-            let mut read = Map::new();
-            read.insert(item.column.clone(), Value::Bool(true));
-            crate::related_columns::needs_filter_conditions(target, &read, props)
-                .then(|| item.column.clone())
-        } else {
-            None
-        };
-        let key = (cur_alias.clone(), rel_name.clone(), leaf_filter_key);
+        let read = item.relations.get(idx + 1).unwrap_or(&item.column);
+        let reads = Map::from_iter([(read.clone(), Value::Bool(true))]);
+        let held_by = crate::related_columns::needs_filter_conditions(target, &reads, props)
+            .then(|| read.clone());
+        let key = (cur_alias.clone(), rel_name.clone(), held_by);
         let next_alias = if let Some(existing) = joined_aliases.get(&key) {
             existing.clone()
         } else {
@@ -1049,7 +1041,7 @@ fn sort_item_with_joins(
                 join_column,
                 target,
                 &sub,
-                is_last.then_some(item.column.as_str()),
+                read,
                 props,
                 binder,
             )?;

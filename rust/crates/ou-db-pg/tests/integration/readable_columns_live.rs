@@ -888,6 +888,274 @@ async fn an_order_through_two_relations_is_for_who_reads_every_record() -> TestR
     Ok(())
 }
 
+/// A record of the project may name one of no project: an AI provider, a probe or an AI agent the
+/// installation shares with every project, whose labels are all a project is shown of it. A filter
+/// and an order through the relation say what they compare, so they tell nothing else of it
+/// either, while they compare every column of the project's own records.
+#[tokio::test]
+async fn a_relation_tells_only_the_labels_of_a_record_outside_the_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    const ELSEWHERE: &str = "b5000000-0000-4000-8000-000000000002";
+    let id = |number: usize| format!("d9000000-0000-4000-8000-{number:012}");
+    let (ours, theirs, shared) = (
+        format!("'{PROJECT}'"),
+        format!("'{ELSEWHERE}'"),
+        "NULL".to_string(),
+    );
+    let person = |number: usize, name: &str| {
+        format!(
+            "('{}', 1, '{name}@example.com', '{name}', '{name}')",
+            id(number)
+        )
+    };
+    let provider = |number: usize, project: &str, name: &str, host: &str, maker: usize| {
+        format!(
+            "('{}', 1, {project}, '{name}', '{name}', 'OpenAI', 'https://{host}.example.com', '{{\"region\": \"{host}\"}}', '{}', {project} IS NULL)",
+            id(number),
+            id(maker)
+        )
+    };
+    let log = |number: usize, provider: usize, text: &str| {
+        format!(
+            "('{}', 1, '{PROJECT}', '{}', '{text}', 'Success')",
+            id(number),
+            id(provider)
+        )
+    };
+    let probe = |number: usize, project: &str, name: &str, place: &str| {
+        format!("('{}', 1, {project}, '{name}', '{name}', 'key-{number}', '19.1.0', '{place}', '{{\"engineId\": \"{name}\"}}', {project} IS NULL)", id(number))
+    };
+    let device = |number: usize, probe: usize, name: &str| {
+        format!(
+            "('{}', 1, '{PROJECT}', '{name}', '{name}', '{name}', '{}')",
+            id(number),
+            id(probe)
+        )
+    };
+    let agent = |number: usize, project: &str, name: &str| {
+        format!("('{}', 1, {project}, '{name}', '{name}', 'key-{number}', '19.1.0', 'Fixes code', {project} IS NULL)", id(number))
+    };
+    let pull_request = |number: usize, agent: usize, title: &str| {
+        format!(
+            "('{}', 1, '{PROJECT}', '{title}', '{}')",
+            id(number),
+            id(agent)
+        )
+    };
+    let incident = |number: usize, project: &str, probe: usize, title: &str| {
+        format!(
+            "('{}', 1, {project}, '{title}', '{title}', '{STATE}', '{SEVERITY}', '{}')",
+            id(number),
+            id(probe)
+        )
+    };
+    run(&pool, vec![
+        format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{ELSEWHERE}', 1, 'Umbrella', 'umbrella')"),
+        format!("INSERT INTO \"User\" (_id, version, email, slug, name) VALUES {}, {}, {}, {}", person(1, "mia"), person(2, "nora"), person(3, "zoe"), person(4, "ada")),
+        format!("INSERT INTO \"LlmProvider\" (_id, version, \"projectId\", name, slug, \"llmType\", \"baseUrl\", \"additionalParams\", \"createdByUserId\", \"isGlobalLlm\") VALUES {}, {}, {}, {}", provider(11, &ours, "Ours 1", "m", 1), provider(12, &ours, "Ours 2", "n", 2), provider(13, &shared, "Shared 1", "z", 3), provider(14, &shared, "Shared 2", "a", 4)),
+        format!("INSERT INTO \"LlmLog\" (_id, version, \"projectId\", \"llmProviderId\", \"statusMessage\", status) VALUES {}, {}, {}, {}", log(21, 11, "by ours 1"), log(22, 12, "by ours 2"), log(23, 13, "by shared 1"), log(24, 14, "by shared 2")),
+        format!("INSERT INTO \"Probe\" (_id, version, \"projectId\", name, slug, key, \"probeVersion\", description, \"snmpTrapReceiver\", \"isGlobalProbe\") VALUES {}, {}, {}", probe(31, &ours, "Ours", "Basement"), probe(32, &shared, "Shared", "Frankfurt"), probe(33, &theirs, "Theirs", "Attic")),
+        format!("INSERT INTO \"NetworkDevice\" (_id, version, \"projectId\", name, slug, hostname, \"probeId\") VALUES {}, {}", device(41, 31, "on ours"), device(42, 32, "on shared")),
+        format!("INSERT INTO \"AIAgent\" (_id, version, \"projectId\", name, slug, key, \"aiAgentVersion\", description, \"isGlobalAIAgent\") VALUES {}, {}", agent(51, &ours, "Ours"), agent(52, &shared, "Shared")),
+        format!("INSERT INTO \"AIAgentTaskPullRequest\" (_id, version, \"projectId\", title, \"aiAgentId\") VALUES {}, {}", pull_request(61, 51, "by ours"), pull_request(62, 52, "by shared")),
+        format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{STATE}', 1, '{PROJECT}', 'Identified', 'identified', '#ff0000', 1)"),
+        format!("INSERT INTO \"IncidentSeverity\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{SEVERITY}', 1, '{PROJECT}', 'Critical', 'critical', '#ff0000', 1)"),
+        format!("INSERT INTO \"Incident\" (_id, version, \"projectId\", title, slug, \"currentIncidentStateId\", \"incidentSeverityId\", \"createdByProbeId\") VALUES {}, {}, {}, {}", incident(71, &ours, 31, "ours by ours"), incident(72, &ours, 32, "ours by shared"), incident(73, &theirs, 33, "theirs by theirs"), incident(74, &theirs, 32, "theirs by shared")),
+    ])
+    .await?;
+
+    let allow = |role| vec![UserPermission::allow(role)];
+    let (viewer, owner) = (caller(allow("Viewer")), caller(allow("ProjectOwner")));
+    // Somebody who reads both projects, asking for what is in any of them.
+    let mut of_both = viewer.clone();
+    of_both.tenant_id = None;
+    of_both.is_multi_tenant_request = true;
+    of_both.user_tenant_access_permission.insert(
+        ELSEWHERE.to_string(),
+        UserTenantAccessPermission {
+            permissions: allow("Viewer"),
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let (logs, devices) = (("LlmLog", "statusMessage"), ("NetworkDevice", "name"));
+    let pull_requests = ("AIAgentTaskPullRequest", "title");
+    let incidents = ("Incident", "title");
+    let listed = async |(name, column): (&str, &str),
+                        query: &Value,
+                        sort: &Value,
+                        props: &InteractionProps|
+           -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let select = object(json!({ column: true }));
+        let found = service
+            .find_by(
+                table(name)?,
+                object(query.clone()),
+                Some(&select),
+                Some(&object(sort.clone())),
+                0,
+                100,
+                props,
+                false,
+            )
+            .await?;
+        let texts = found
+            .rows
+            .iter()
+            .filter_map(|row| row.get(column)?.as_str());
+        Ok(texts.map(str::to_string).collect())
+    };
+
+    let text = |value: &str| json!({ "_type": "Search", "value": value });
+    let of_our_providers = &["by ours 1", "by ours 2"][..];
+    let of_shared_providers = &["by shared 1", "by shared 2"][..];
+    for (reader, kind, filter, found) in [
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "baseUrl": text("example.com") } }),
+            of_our_providers,
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "baseUrl": { "_type": "NotNull" } } }),
+            of_our_providers,
+        ),
+        (
+            &owner,
+            logs,
+            json!({ "llmProvider": { "additionalParams": text("region") } }),
+            of_our_providers,
+        ),
+        (
+            &owner,
+            logs,
+            json!({ "llmProvider": { "createdByUserId": { "_type": "NotNull" } } }),
+            of_our_providers,
+        ),
+        (
+            &owner,
+            logs,
+            json!({ "llmProvider": { "createdByUser": { "name": { "_type": "NotNull" } } } }),
+            of_our_providers,
+        ),
+        (
+            &viewer,
+            devices,
+            json!({ "probe": { "description": { "_type": "NotNull" } } }),
+            &["on ours"],
+        ),
+        (
+            &viewer,
+            pull_requests,
+            json!({ "aiAgent": { "description": text("code") } }),
+            &["by ours"],
+        ),
+        (
+            &of_both,
+            incidents,
+            json!({ "createdByProbe": { "description": { "_type": "NotNull" } } }),
+            &["ours by ours", "theirs by theirs"],
+        ),
+        // By what every reader of the relation reads, and by which record it is.
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "name": text("shared") } }),
+            of_shared_providers,
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "isGlobalLlm": true } }),
+            of_shared_providers,
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "_id": id(13) } }),
+            &["by shared 1"],
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": id(13) }),
+            &["by shared 1"],
+        ),
+        (
+            &of_both,
+            incidents,
+            json!({ "createdByProbe": { "isGlobalProbe": true } }),
+            &["ours by shared", "theirs by shared"],
+        ),
+        // What a global probe says of itself to every project whose devices it polls.
+        (
+            &viewer,
+            devices,
+            json!({ "probe": { "snmpTrapReceiver": { "_type": "NotNull" } } }),
+            &["on ours", "on shared"],
+        ),
+    ] {
+        let found_by = listed(kind, &filter, &json!({ "_id": "ASC" }), reader).await?;
+        assert_eq!(found_by, found, "{filter}");
+    }
+
+    // Shared records stand where those that hold nothing do, each before the next by its ID.
+    for (reader, kind, sort, order) in [
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "baseUrl": "ASC" } }),
+            &["by ours 1", "by ours 2", "by shared 1", "by shared 2"][..],
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "baseUrl": "DESC" } }),
+            &["by shared 1", "by shared 2", "by ours 2", "by ours 1"],
+        ),
+        (
+            &owner,
+            logs,
+            json!({ "llmProvider": { "createdByUser": { "name": "ASC" } } }),
+            &["by ours 1", "by ours 2", "by shared 1", "by shared 2"],
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "name": "DESC" } }),
+            &["by shared 2", "by shared 1", "by ours 2", "by ours 1"],
+        ),
+        (
+            &of_both,
+            incidents,
+            json!({ "createdByProbe": { "description": "ASC" } }),
+            &[
+                "theirs by theirs",
+                "ours by ours",
+                "ours by shared",
+                "theirs by shared",
+            ],
+        ),
+    ] {
+        let order_by = listed(kind, &json!({}), &sort, reader).await?;
+        assert_eq!(order_by, order, "{sort}");
+    }
+
+    // And a read through the relation shows what it always showed of a shared one.
+    let select = json!({ "probe": { "snmpTrapReceiver": true } });
+    let by_shared = json!({ "probe": { "isGlobalProbe": true } });
+    assert_eq!(
+        rows(&service, "NetworkDevice", (by_shared, select), &viewer).await?,
+        json!([{
+            "_id": id(42),
+            "probe": { "_id": id(32), "snmpTrapReceiver": { "engineId": "Shared" } }
+        }])
+    );
+    Ok(())
+}
+
 /// Filtering a delete by a column the caller reads only on labelled records must narrow the delete
 /// to records carrying those labels, even when the caller holds project-wide Delete permission.
 #[tokio::test]

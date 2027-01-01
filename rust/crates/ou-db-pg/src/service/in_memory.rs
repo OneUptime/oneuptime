@@ -376,6 +376,10 @@ pub(super) fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePr
             .get(column)
             .and_then(Value::as_str)
             .is_some_and(|value| values.iter().any(|one| one == value)),
+        ScopePredicate::ColumnIs { column, id } => row
+            .get(column)
+            .and_then(|value| extract_uuid(value).ok())
+            .is_some_and(|value| value == *id),
         ScopePredicate::AboveOtherColumnTimes {
             column,
             other,
