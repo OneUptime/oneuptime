@@ -46,8 +46,6 @@ const API_KEY_LAST_SEEN_KEY: &str = "__api_key_cache_all__";
 const MARKED_FOR_MS: i64 = 10 * 60_000;
 /// `MASTER_API_KEY_CACHE_TTL_MS`.
 const MASTER_API_KEY_TTL_MS: i64 = 60_000;
-/// `LIMIT_MAX`.
-const LIMIT_MAX: i64 = 10_000;
 
 /// A key found (`CachedApiKey`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,8 +425,9 @@ impl PgAuthResolver {
     }
 
     /// `ApiKeyPermissionService.findPermissionsByApiKeyId`: the key's rows in its project, its
-    /// own and the copies of its custom roles' permissions (`CustomRoleSync`). A row whose labels
-    /// are all deleted is for nothing that is left, and is not among them.
+    /// own and the copies of its custom roles' permissions (`CustomRoleSync`): all of them, as a
+    /// row left out would leave out what it blocks. But a row whose labels are all deleted is for
+    /// nothing that is left, and is not among them.
     async fn read_api_key_permissions(
         &self,
         found: &FoundApiKey,
@@ -449,11 +448,10 @@ impl PgAuthResolver {
                                JOIN "Label" l ON l."_id" = pl."labelId" AND l."deletedAt" IS NULL
                                WHERE pl."apiKeyPermissionId" = p."_id")
                 )
-            ORDER BY p."createdAt" DESC, p."_id" ASC LIMIT $3"#,
+            ORDER BY p."createdAt" DESC, p."_id" ASC"#,
         )
         .bind(&found.id)
         .bind(&found.project_id)
-        .bind(LIMIT_MAX)
         .fetch_all(&self.pool)
         .await
         .map_err(database_error)?;

@@ -1098,6 +1098,61 @@ fn rows_of(set: Option<UserTenantAccessPermission>) -> Vec<(String, bool, Vec<St
         .collect()
 }
 
+/// However many teams somebody is on, and however many permissions an API key has, each of them
+/// counts: the oldest block as well as the newest.
+#[tokio::test]
+async fn the_oldest_of_very_many_teams_and_permissions_count() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let dana = Uuid::new_v4().to_string();
+    let rows = format!(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ('{dana}', 1, 'dana@example.com', 'dana');
+           INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               SELECT lpad(n::text, 32, '0')::uuid, 1, '{ACME}', 'Team ' || n, 'team-' || n
+               FROM generate_series(1, 10002) n;
+           INSERT INTO "TeamMember" ("version", "createdAt", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               SELECT 1, timestamptz '2026-01-01' + n * interval '1 minute', '{ACME}',
+                   lpad(n::text, 32, '0')::uuid, '{dana}', true
+               FROM generate_series(1, 10002) n;
+           INSERT INTO "TeamPermission" ("version", "projectId", "teamId", "permission", "isBlockPermission")
+               VALUES (1, '{ACME}', lpad('1', 32, '0')::uuid, 'ReadProjectIncident', true),
+                      (1, '{ACME}', lpad('2', 32, '0')::uuid, 'ProjectOwner', false);
+           INSERT INTO "ApiKeyPermission" ("version", "createdAt", "projectId", "apiKeyId", "permission", "isBlockPermission")
+               SELECT 1, timestamptz '2026-01-01' + n * interval '1 minute', '{ACME}',
+                   '90000000-0000-4000-8000-000000000001',
+                   CASE n WHEN 1 THEN 'ReadAlert' ELSE 'ReadMonitor' END, n = 1
+               FROM generate_series(1, 10002) n;"#
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(rows))
+        .execute(&pool)
+        .await?;
+    let server = PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+        .with_clock(FixedClock::at(NOW_MS));
+    let held = |rows: &[(String, bool, Vec<String>)], permission: &str, is_block: bool| {
+        rows.iter()
+            .any(|row| row.0 == permission && row.1 == is_block)
+    };
+    let is_whole = |rows: Vec<(String, bool, Vec<String>)>| {
+        held(&rows, "ReadProjectIncident", true) && held(&rows, "ProjectOwner", false)
+    };
+
+    server.refresh_permissions_in_project(&dana, ACME).await?;
+    let set = server.get_user_tenant_permissions(&dana, ACME).await?;
+    assert!(is_whole(rows_of(set)), "built again after a change");
+    assert_eq!(server.get_user_team_ids(&dana, ACME).await?.len(), 10_002);
+    let mut props = props_of_person_in_project(&pool, &dana, ACME).await?;
+    assert_eq!(props.user_team_ids.len(), 10_002);
+    let set = props.user_tenant_access_permission.remove(ACME);
+    assert!(is_whole(rows_of(set)), "read for a job");
+
+    let key = server.resolve_api_key(Uuid::parse_str(DEPLOY_BOT)?).await?;
+    let Some(ResolvedApiKey::Project { permissions, .. }) = key else {
+        return Err("the key is not known".into());
+    };
+    let rows = rows_of(Some(permissions));
+    assert!(held(&rows, "ReadAlert", true), "of {} rows", rows.len());
+    Ok(())
+}
+
 /// A permission that was limited to labels is limited to them when they are gone: it reaches
 /// nothing, and takes nothing away. One that keeps a label keeps to it, and one that never had any
 /// is for the whole project. Labels never limited one for what its holder owns.

@@ -35,8 +35,6 @@ const L1_TTL_MS: i64 = 30_000;
 pub(crate) const PERMISSION_ROWS_VERSION: i64 = 1_809_359_210_000;
 /// How long a person's teams in a project are kept.
 const TEAM_IDS_TTL_MS: i64 = 60_000;
-/// `LIMIT_MAX`.
-const LIMIT_MAX: i64 = 10_000;
 /// `AccessTokenService.INVALIDATION_CHUNK_SIZE`: how many sets are dropped from Valkey at once.
 const INVALIDATION_CHUNK_SIZE: usize = 100;
 /// `UserPermissionUtil.TEAMLESS_PERMISSIONS`: the rows a member holds without a team.
@@ -305,8 +303,9 @@ fn global_from_json(cached: &Map<String, Value>) -> UserGlobalAccessPermission {
 }
 
 /// The teams a person is on in a project, each once: those of the memberships they accepted
-/// there. A membership that names no team is no team of theirs, as `getTeamIdsForUser` reads it
-/// (Node's read failed on one, #14066).
+/// there, all of them, as a team left out would leave out what it blocks. A membership that
+/// names no team is no team of theirs, as `getTeamIdsForUser` reads it (Node's read failed on
+/// one, #14066).
 async fn read_team_ids(
     pool: &PgPool,
     user_id: &str,
@@ -317,11 +316,10 @@ async fn read_team_ids(
         INNER JOIN "Team" t ON t."_id" = tm."teamId" AND t."deletedAt" IS NULL
         WHERE tm."userId" = $1::uuid AND tm."projectId" = $2::uuid AND tm."hasAcceptedInvitation" = true
             AND tm."deletedAt" IS NULL
-        ORDER BY tm."createdAt" DESC, tm."_id" ASC LIMIT $3"#,
+        ORDER BY tm."createdAt" DESC, tm."_id" ASC"#,
     )
     .bind(user_id)
     .bind(project_id)
-    .bind(LIMIT_MAX)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
