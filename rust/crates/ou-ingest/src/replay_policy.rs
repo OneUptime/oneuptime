@@ -554,7 +554,8 @@ impl SessionReplayGate {
                 SessionReplayPolicyRefusal::IdentifierMissing,
             ));
         }
-        let key = format!("{project_id}:{}", app_identifier.to_lowercase());
+        // As it was sent: another spelling can be another application's.
+        let key = format!("{project_id}:{app_identifier}");
         // Read before the rows: what changes while they are read is read again.
         let generation = self.generations.get(project_id).await;
         let kept = self.policies.lock().get(&key, self.clock.now());
@@ -616,15 +617,17 @@ const PROJECT_SQL: &str = r#"SELECT "isSessionReplayAllowed", "paymentProviderPl
 const CREATE_APPLICATION_SQL: &str = r#"INSERT INTO "RumApplication" ("projectId", name, slug, "appIdentifier", "otelCollectorStatus", "lastSeenAt", "isProductAnalyticsEnabled", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $2, 'connected', $4, true, 1, 'System') RETURNING "_id""#;
 
 /// `RumApplicationService.findOneBy` of the project's application of an
-/// identifier, whatever its case (`QueryHelper.findWithSameText`), newest
-/// first as Node sorts a read that names no order.
+/// identifier, whatever its case (`QueryHelper.findWithSameText`): of two,
+/// the one that is spelled so, else the oldest, under which its telemetry is
+/// filed too. PostgreSQL lower-cases both, as where it is checked that no two
+/// have the same: some letters it lower-cases in another way than this process.
 fn find_application_sql() -> String {
     let view: Vec<String> = RUM_APPLICATION_POLICY_COLUMNS
         .iter()
         .map(|column| format!(r#"'{column}', "{column}""#))
         .collect();
     format!(
-        r#"SELECT "_id"::text, "updatedAt", jsonb_build_object({}) FROM "RumApplication" WHERE "projectId" = $1::uuid AND LOWER("appIdentifier") = $2 AND "deletedAt" IS NULL ORDER BY "createdAt" DESC, "_id" ASC LIMIT 1"#,
+        r#"SELECT "_id"::text, "updatedAt", jsonb_build_object({}) FROM "RumApplication" WHERE "projectId" = $1::uuid AND LOWER("appIdentifier") = LOWER($2) AND "deletedAt" IS NULL ORDER BY "appIdentifier" = $2 DESC, "createdAt" ASC, "_id" ASC LIMIT 1"#,
         view.join(", ")
     )
 }
@@ -680,7 +683,7 @@ impl SessionReplayPolicySource for PgSessionReplayPolicySource {
         let row: Option<(String, Option<DateTime<Utc>>, Json<Map<String, Value>>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(self.find_sql.as_str()))
                 .bind(project_id)
-                .bind(trim_js(&app_identifier.to_lowercase()))
+                .bind(trim_js(app_identifier))
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.map(|(id, updated_at, Json(view))| RumApplicationRow {
@@ -873,15 +876,17 @@ impl SessionReplayPolicySource for InMemorySessionReplayPolicySource {
         project_id: &str,
         app_identifier: &str,
     ) -> Result<Option<RumApplicationRow>, PolicyReadError> {
-        let wanted = trim_js(&app_identifier.to_lowercase()).to_string();
+        let wanted = trim_js(app_identifier);
         Ok(self
             .applications
             .lock()
             .iter()
-            .rev()
-            .find(|held| {
-                held.project_id == project_id && held.app_identifier.to_lowercase() == wanted
+            .filter(|held| {
+                held.project_id == project_id
+                    && held.app_identifier.to_lowercase() == wanted.to_lowercase()
             })
+            // The first of those spelled so, else the first.
+            .min_by_key(|held| held.app_identifier != wanted)
             .map(|held| held.row.clone()))
     }
 

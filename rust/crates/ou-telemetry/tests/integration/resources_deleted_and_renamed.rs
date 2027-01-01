@@ -139,6 +139,15 @@ async fn servers() -> TestResult<Option<Servers>> {
 }
 
 impl Servers {
+    /// A server that remembers no resource, as after a restart of all that is shared.
+    fn that_remembers_nothing(&self) -> TelemetryServiceResolver {
+        let shared = Arc::new(Shared {
+            kept: LocalCacheBackend::new(1_000),
+            kept_for: Mutex::default(),
+        });
+        ingest(&self.pool, &shared, versions(&shared, &self.clock))
+    }
+
     /// The row that the telemetry `name` sends to `server` is filed under, or kept by.
     async fn row_of(
         &self,
@@ -237,6 +246,71 @@ async fn a_resource_that_got_another_name_is_found_by_it() -> TestResult {
             let there = h.row_of(&h.elsewhere, named, name).await?;
             assert_eq!(there, expected, "{named:?} {name}");
         }
+    }
+    Ok(())
+}
+
+/// PostgreSQL lower-cases an `İ`, and the `Σ` that ends a word, in another way than this process.
+#[tokio::test]
+async fn a_resource_is_found_again_however_its_name_is_written() -> TestResult {
+    let h = ou_testkit::or_skip!(servers().await?);
+    for named in NAMED {
+        for name in ["İstanbul", "ΟΔΟΣ"] {
+            let row = h.row_of(&h.here, named, name).await?;
+            let found = h.row_of(&h.that_remembers_nothing(), named, name).await?;
+            assert_eq!(found, row, "{named:?} {name}");
+        }
+    }
+
+    // Two that are one to PostgreSQL, from before that was checked: what telemetry names is the
+    // one that is spelled so, else the oldest.
+    let mut clusters = Vec::new();
+    for (name, minutes_ago) in [("prod-İndia", 10), ("prod-india", 5)] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "KubernetesCluster" ("projectId", name, slug, "clusterIdentifier", version, "createdAt") VALUES ($1::uuid, $2, $2, $2, 1, now() - make_interval(mins => $3)) RETURNING "_id""#,
+        )
+        .bind(&h.project)
+        .bind(name)
+        .bind(minutes_ago)
+        .fetch_one(&h.pool)
+        .await?;
+        clusters.push(id);
+    }
+    for (name, cluster) in [
+        ("prod-india", clusters[1]),
+        ("prod-İndia", clusters[0]),
+        ("PROD-INDIA", clusters[0]),
+    ] {
+        let found = h.row_of(&h.here, CLUSTER, name).await?;
+        assert_eq!(found, cluster, "{name}");
+    }
+
+    // A machine that was added by hand as it names itself is found, and called by small letters
+    // from then on. One that only PostgreSQL takes for it is another one.
+    for (added, named, is_it) in [
+        ("İzmir-1", "İzmir-1", true),
+        ("ΠΟΛΙΣ", "ΠΟΛΙΣ", true),
+        ("izmir-2", "İzmir-2", false),
+    ] {
+        let host: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Host" ("projectId", name, slug, "hostIdentifier", version) VALUES ($1::uuid, $2, $2, $2, 1) RETURNING "_id""#,
+        )
+        .bind(&h.project)
+        .bind(added)
+        .fetch_one(&h.pool)
+        .await?;
+        let found = h.row_of(&h.here, HOST, named).await?;
+        assert_eq!(found == host, is_it, "{named}");
+        let called = h.name_of(HOST, found).await?;
+        assert_eq!(called, Some(named.to_lowercase()));
+        let again = h.row_of(&h.that_remembers_nothing(), HOST, named).await?;
+        assert_eq!(again, found, "{named}");
+        let keeps = if is_it {
+            named.to_lowercase()
+        } else {
+            added.to_string()
+        };
+        assert_eq!(h.name_of(HOST, host).await?, Some(keeps));
     }
     Ok(())
 }

@@ -356,7 +356,7 @@ async fn a_service_is_found_by_its_telemetry_name_else_by_its_name_oldest_first(
         &[],
         logs(&[
             vec![text("service.name", "PAYMENTS")],
-            vec![text("service.name", "Billing")],
+            vec![text("service.name", "BILLING")],
             vec![text("service.name", "orders")],
         ]),
     )
@@ -716,10 +716,10 @@ async fn a_resolution_is_kept_and_shared_in_nodes_shape() -> TestResult {
     assert_eq!(status, StatusCode::OK);
     let id = services(&h.pool, project).await?[0].0.clone();
 
-    // Shared under Node's key, in Node's shape.
+    // Shared under the name as it was sent, in Node's shape.
     let shared = h
         .shared
-        .get(&format!("service-resolution-{project}:checkout"))
+        .get(&format!("service-resolution-{project}:Checkout"))
         .await?
         .ok_or("a shared resolution")?;
     assert_eq!(
@@ -739,7 +739,7 @@ async fn a_resolution_is_kept_and_shared_in_nodes_shape() -> TestResult {
         &h.app,
         SERVER_TOKEN,
         &[],
-        logs(&[vec![text("service.name", "checkout")]]),
+        logs(&[vec![text("service.name", "Checkout")]]),
     )
     .await?;
     assert_eq!(filed(&h.wal).await?[1].0, id);
@@ -750,7 +750,7 @@ async fn a_resolution_is_kept_and_shared_in_nodes_shape() -> TestResult {
     let other = TelemetryServiceResolver::new(store.clone(), h.shared.clone());
     assert!(format!("{other:?}").contains("TelemetryServiceResolver"));
     assert_eq!(
-        other.resolve_service(project, "CHECKOUT").await?.service_id,
+        other.resolve_service(project, "Checkout").await?.service_id,
         id
     );
     h.shared

@@ -345,6 +345,23 @@ async fn a_cluster_kubernetes_costs_name_first_is_added_once_and_told_on_its_fee
                 && line.ends_with(&format!("/kubernetes/{id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
         "{told:?}"
     );
+
+    // Of two that PostgreSQL does not tell apart the costs are of the one that is spelled so, else
+    // of the oldest, as the cluster's other telemetry is.
+    let capitals: String = sqlx::query_scalar(
+        r#"INSERT INTO "KubernetesCluster" ("projectId", name, slug, "clusterIdentifier", version, "createdAt") VALUES ($1::uuid, 'PROD-EU', 'PROD-EU', 'PROD-EU', 1, now() - interval '1 day') RETURNING "_id"::text"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    for (name, cluster) in [
+        ("prod-eu", &id),
+        ("PROD-EU", &capitals),
+        ("Prod-EU", &capitals),
+    ] {
+        let found = find_or_create_cluster(Some(&pool), &project_id, name).await?;
+        assert_eq!(&found.id, cluster, "{name}");
+    }
     Ok(())
 }
 

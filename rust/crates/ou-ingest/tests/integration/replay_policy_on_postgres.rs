@@ -174,27 +174,40 @@ async fn an_applications_policy_is_read_from_its_row_as_node_reads_it() -> TestR
     assert_eq!(policy.capture_trigger, "Always");
     assert!(policy.capture_user_identity);
 
-    // Of two that differ in case, the newest.
-    let newer = insert_app(pool, project, "SHOP").await?;
-    execute(
-        pool,
-        r#"UPDATE "RumApplication" SET "createdAt" = now() + interval '1 minute' WHERE "_id" = $1::uuid"#,
-        &newer,
-    )
-    .await?;
-    assert_eq!(
-        policy_id(&gate().resolve_policy(project, "shop").await?),
-        Some(newer.clone())
-    );
+    // Of two that PostgreSQL does not tell apart, the one that is spelled so, else the oldest:
+    // one that came later does not change what a page is told. It takes an `İ` for an `i`.
+    let mut later = Vec::new();
+    for identifier in ["SHOP", "shop-india", "shop-İndia"] {
+        let id = insert_app(pool, project, identifier).await?;
+        execute(
+            pool,
+            r#"UPDATE "RumApplication" SET "createdAt" = clock_timestamp() + interval '1 minute' WHERE "_id" = $1::uuid"#,
+            &id,
+        )
+        .await?;
+        later.push(id);
+    }
+    let asked = gate();
+    for (identifier, expected) in [
+        ("SHOP", &later[0]),
+        ("Shop", &shop),
+        ("shop", &shop),
+        ("shop-india", &later[1]),
+        ("Shop-India", &later[1]),
+        ("shop-İndia", &later[2]),
+    ] {
+        let found = policy_id(&asked.resolve_policy(project, identifier).await?);
+        assert_eq!(found.as_ref(), Some(expected), "{identifier}");
+    }
     // A deleted one is not read.
     execute(
         pool,
         r#"UPDATE "RumApplication" SET "deletedAt" = now() WHERE "_id" = $1::uuid"#,
-        &newer,
+        &later[0],
     )
     .await?;
     assert_eq!(
-        policy_id(&gate().resolve_policy(project, "shop").await?),
+        policy_id(&gate().resolve_policy(project, "SHOP").await?),
         Some(shop.clone())
     );
 
@@ -435,7 +448,7 @@ async fn a_policy_is_kept_a_minute_and_a_change_elsewhere_felt_within_a_second()
     )
     .await?;
     assert_eq!(
-        sample(&gate.resolve_policy(project, "SHOP").await?),
+        sample(&gate.resolve_policy(project, "shop").await?),
         Some(100.0)
     );
     clock.advance(Duration::from_millis(60_001));

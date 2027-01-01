@@ -373,29 +373,35 @@ impl PgTelemetryServiceStore {
         self
     }
 
-    /// The oldest row of `kind` found by `lookup_key`, case aside. A machine whose row spells
-    /// its name another way is called `lookup_key` from now on: that is how its telemetry names
-    /// it, and its pages and monitors ask for the name its row has.
+    /// The row of `kind` found by `identifier`, case aside, as [`FIND_BY_TELEMETRY_NAME_SQL`]
+    /// finds a service's, or by the name `as_sent` to the letter: for some letters, as the `İ`,
+    /// the small ones in a machine's `identifier` are not those that PostgreSQL makes. A machine
+    /// whose row spells its name another way is called `identifier` from now on: that is how its
+    /// telemetry names it, and its pages and monitors ask for the name its row has.
     pub(super) async fn find_resource(
         &self,
         project_id: &str,
         kind: NonServiceResourceKind,
-        lookup_key: &str,
+        identifier: &str,
+        as_sent: &str,
     ) -> Result<Option<ServiceRow>, ServiceResolutionError> {
         let ResourceTable {
             table, identity, ..
         } = kind.table();
         let find = format!(
             r#"SELECT "_id"::text, "retainTelemetryDataForDays", "telemetryRetentionConfig",
-                      "{identity}" = $2
+                      "{identity}" = $2 AS is_spelled_so
                FROM "{table}"
-               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("{identity}") = $2
-               ORDER BY "createdAt" ASC LIMIT 1"#
+               WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL
+                 AND LOWER("{identity}") IN (LOWER($2), LOWER($3))
+                 AND (LOWER("{identity}") = LOWER($2) OR "{identity}" = $3)
+               ORDER BY is_spelled_so DESC, "createdAt" ASC LIMIT 1"#
         );
         let found: Option<(String, Option<i32>, Option<Value>, bool)> =
             sqlx::query_as(sqlx::AssertSqlSafe(find))
                 .bind(project_id)
-                .bind(lookup_key)
+                .bind(identifier)
+                .bind(as_sent)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(store_error)?;
@@ -409,7 +415,7 @@ impl PgTelemetryServiceStore {
             );
             let spelled = sqlx::query(sqlx::AssertSqlSafe(spell))
                 .bind(&id)
-                .bind(lookup_key)
+                .bind(identifier)
                 .execute(&self.pool)
                 .await;
             if let Err(err) = spelled {
@@ -838,7 +844,6 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             let row: Option<ServiceRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(project_id)
                 .bind(&service_name)
-                .bind(same_text(&service_name))
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|err| service_error(&service_name, err))?;
@@ -897,17 +902,20 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         if kind == NonServiceResourceKind::DatabaseServer {
             return Ok(None);
         }
+        let as_sent = js_trim(&resource.identifier);
         let identifier = if kind.is_a_machine() {
-            same_text(&resource.identifier)
+            same_text(as_sent)
         } else {
-            js_trim(&resource.identifier).to_string()
+            as_sent.to_string()
         };
         let identifier = truncate_utf16(&identifier, SERVICE_NAME_MAX_LENGTH);
         if identifier.is_empty() {
             return Ok(None);
         }
-        let lookup_key = same_text(&identifier);
-        if let Some(row) = self.find_resource(project_id, kind, &lookup_key).await? {
+        if let Some(row) = self
+            .find_resource(project_id, kind, &identifier, as_sent)
+            .await?
+        {
             return Ok(Some(resolution_of(row)));
         }
         match self
@@ -921,7 +929,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             }
             // Another replica created it first.
             Err(_) => Ok(self
-                .find_resource(project_id, kind, &lookup_key)
+                .find_resource(project_id, kind, &identifier, as_sent)
                 .await?
                 .map(resolution_of)),
         }
@@ -1066,19 +1074,19 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         // `ProxmoxResourceService.findGuestClusterIdByName`: `findWithSameText`, the name
         // trimmed and compared whatever its case, and of two guests so called the newest, as
         // `findOneBy` reads with no order asked.
-        let name = host_name.trim().to_lowercase();
+        let name = host_name.trim();
         if name.is_empty() {
             return Ok(false);
         }
         let cluster: Option<String> = sqlx::query_scalar(
             r#"SELECT "proxmoxClusterId"::text FROM "ProxmoxResource"
-               WHERE "projectId" = $1::uuid AND "kind" = 'Guest' AND LOWER("name") = $2
+               WHERE "projectId" = $1::uuid AND "kind" = 'Guest' AND LOWER("name") = LOWER($2)
                  AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC
                LIMIT 1"#,
         )
         .bind(project_id)
-        .bind(&name)
+        .bind(name)
         .fetch_optional(&self.pool)
         .await
         .map_err(store_error)?;

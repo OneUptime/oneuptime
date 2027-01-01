@@ -187,6 +187,63 @@ async fn a_service_is_found_again_however_its_name_is_written() -> TestResult {
     Ok(())
 }
 
+/// PostgreSQL lower-cases an `İ` to an `i`, and this process to one with a dot above it. Two
+/// services may have names that are the same to the one, from before that was checked, and two
+/// that are the same to the other are different services.
+#[tokio::test]
+async fn telemetry_goes_to_the_service_that_is_spelled_so_else_to_the_oldest() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    // The first two were added by hand, without a service name.
+    let mut added = Vec::new();
+    for (shown, name, minutes_ago) in [
+        ("bİlling", None, 10),
+        ("billing", None, 5),
+        ("Dotted", Some("i\u{307}stanbul"), 10),
+        ("Plain", Some("İstanbul"), 5),
+    ] {
+        added.push(add_service(&h.pool, &h.project_id, shown, name, minutes_ago).await?);
+    }
+    let server = another_server(&h);
+    for (sent, service) in [
+        ("billing", &added[1]),
+        ("bİlling", &added[0]),
+        ("BILLING", &added[0]),
+        ("i\u{307}stanbul", &added[2]),
+        ("İstanbul", &added[3]),
+        ("istanbul", &added[3]),
+    ] {
+        let found = server.resolve_service(&h.project_id, sent).await?;
+        assert_eq!(&found.service_id, service, "{sent:?}");
+    }
+    Ok(())
+}
+
+/// An application that its telemetry made a second time would have no settings but the defaults:
+/// its visitors are recorded without the consent that the first asks for.
+#[tokio::test]
+async fn an_application_is_not_made_again_however_its_telemetry_spells_it() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let sent = ["shop-mobile", "SHOP-MOBILE", "shop-mobİle"];
+    for name in sent {
+        let mut app = resource(name);
+        app.push(text("browser.platform", "MacIntel"));
+        let (status, _, _) = post_logs(&h.app, SERVER_TOKEN, &[], logs(&[app])).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let apps: Vec<(String, String)> =
+        sqlx::query_as(r#"SELECT _id::text, "appIdentifier" FROM "RumApplication""#)
+            .fetch_all(&h.pool)
+            .await?;
+    let [(app, identifier)] = &apps[..] else {
+        return Err(format!("{apps:?}").into());
+    };
+    assert_eq!(identifier, sent[0]);
+    let stored = filed(&h.wal).await?;
+    assert_eq!(stored.len(), sent.len());
+    assert!(stored.iter().all(|(owner, _)| owner == app), "{stored:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_service_that_cannot_be_created_takes_nothing_else_of_its_request_with_it() -> TestResult
 {

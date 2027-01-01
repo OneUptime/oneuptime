@@ -204,14 +204,16 @@ const AUTO_RESTORE_CHECK_WINDOW_SECONDS: u64 = 600;
 /// `autoRestoreCheckMemo`: this process asks the shared gate at most once a minute a database.
 const AUTO_RESTORE_CHECK_MEMO_TTL: Duration = Duration::from_secs(60);
 
-/// `$2` is the name, and `$3` the same lower-cased here. PostgreSQL lower-cases some letters, as
-/// the `İ`, in another way, and that is the way in which no two services have the same name.
-const FIND_BY_TELEMETRY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("telemetryServiceName") IN (LOWER($2), $3) ORDER BY "createdAt" ASC LIMIT 1"#;
-const FIND_BY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND "telemetryServiceName" IS NULL AND LOWER(name) IN (LOWER($2), $3) ORDER BY "createdAt" ASC LIMIT 1"#;
+/// `$2` is the name as it was sent. PostgreSQL lower-cases it and the row's: some letters, as the
+/// `İ`, it lower-cases in another way than this process, and its way is that in which no two
+/// resources of a project are given the same name. Where two have it all the same, the row is the
+/// one that is spelled so, else the oldest.
+const FIND_BY_TELEMETRY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("telemetryServiceName") = LOWER($2) ORDER BY "telemetryServiceName" = $2 DESC, "createdAt" ASC LIMIT 1"#;
+const FIND_BY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND "telemetryServiceName" IS NULL AND LOWER(name) = LOWER($2) ORDER BY name = $2 DESC, "createdAt" ASC LIMIT 1"#;
 /// No row when the service is there already, or when another one has the name.
 const CREATE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, $4, $5, 1, 'System') ON CONFLICT DO NOTHING RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
 
-const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#;
+const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY name = $2 DESC, "createdAt" ASC LIMIT 1"#;
 const CREATE_LABEL_SQL: &str = r#"INSERT INTO "Label" ("projectId", name, slug, color, version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 1, 'System') RETURNING _id::text"#;
 
 /// Telemetry signal pillar used for per-pillar retention lookup (`TelemetryPillar`).
@@ -813,8 +815,8 @@ pub struct DatabaseFound {
 #[async_trait]
 pub trait TelemetryServiceStore: Send + Sync {
     /// The project's service named `service_name`, as Node's `findServiceByTelemetryName`
-    /// finds it: the oldest whose telemetry name is that name, case and surrounding white
-    /// space aside, else the oldest with no telemetry name whose name is.
+    /// finds it: one whose telemetry name is that name, case and surrounding white space aside,
+    /// else one with no telemetry name whose name is. Of two, the one spelled so, else the oldest.
     async fn find_service(
         &self,
         project_id: &str,

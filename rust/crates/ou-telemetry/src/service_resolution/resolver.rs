@@ -760,23 +760,25 @@ impl TelemetryServiceResolver {
         }
     }
 
-    /// What a service's row is remembered by: its name, case aside.
+    /// What a service's row is remembered by: its name as it was sent. Another spelling can be
+    /// another service's, which PostgreSQL alone can tell.
     async fn service_cache_key(&self, project_id: &str, service_name: &str) -> String {
         let names = self.names_of(project_id, SERVICE_TABLE).await;
-        format!("{names}:{}", same_text(service_name))
+        format!("{names}:{service_name}")
     }
 
     /// What a resource's row is remembered by, in this process and in the shared cache: its
-    /// kind and identifier, case aside - but a database's address as its telemetry said it.
+    /// kind and its identifier as it was sent, as [`Self::service_cache_key`] - but a machine's
+    /// name in the one spelling it is kept in.
     async fn resource_cache_keys(
         &self,
         project_id: &str,
         resource: &DiscoveredResource,
     ) -> (String, String) {
-        let identity = if resource.database.is_some() {
-            resource.identifier.clone()
-        } else {
+        let identity = if resource.kind.is_a_machine() {
             same_text(&resource.identifier)
+        } else {
+            resource.identifier.clone()
         };
         let names = self.names_of(project_id, resource.kind.table().table).await;
         let key = format!("{names}:{}:{identity}", resource.kind.cache_prefix());

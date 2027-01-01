@@ -7,7 +7,8 @@
 //!   without the spaces around them: ingest looks a resource up by the trimmed value its
 //!   telemetry reports, and would make a second one beside a stored " web-01 ".
 //! - one that is already there is refused in plain words, by its identifier first and then by
-//!   its name, archived ones included ([`refuse_clash`]).
+//!   its name, archived ones included ([`refuse_clash`]; one that has no identifier but its name
+//!   is refused by that).
 //! - a person's edit of the column its telemetry is matched on is stored trimmed, may not be
 //!   blank, and is refused when another resource of the project has it
 //!   ([`check_match_column`]). Only a change is looked up: an edit form sends the column back
@@ -500,6 +501,19 @@ fn with_archived_hint(message: String, archived: bool) -> String {
     }
 }
 
+/// The project a new resource is of.
+fn project_of(create_by: &CreateBy) -> Option<String> {
+    Some(id_of(&create_by.data, "projectId"))
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            create_by
+                .props
+                .tenant_id
+                .clone()
+                .filter(|id| !id.is_empty())
+        })
+}
+
 /// From a create's `onBeforeCreateUniqueCheck` (`refuseClash`): a person's clash with a
 /// resource of the project is refused in plain words, the identifier first, then the name.
 pub async fn refuse_clash(
@@ -511,16 +525,7 @@ pub async fn refuse_clash(
         return Ok(());
     }
     let values = &create_by.data;
-    let project_id = Some(id_of(values, "projectId"))
-        .filter(|id| !id.is_empty())
-        .or_else(|| {
-            create_by
-                .props
-                .tenant_id
-                .clone()
-                .filter(|id| !id.is_empty())
-        });
-    let Some(project_id) = project_id else {
+    let Some(project_id) = project_of(create_by) else {
         return Ok(());
     };
     let identity = read_text(values.get(naming.identity_column));
@@ -562,6 +567,66 @@ fn is_same_text(stored: Option<&Value>, value: &str) -> bool {
     }
 }
 
+/// Whether `value` is what is stored, to the letter. In another case it may be what PostgreSQL
+/// holds for another resource's: some letters, as the `İ`, it lower-cases in another way than
+/// [`is_same_text`].
+fn is_stored_so(stored: Option<&Value>, value: &str) -> bool {
+    stored.and_then(Value::as_str) == Some(value)
+}
+
+/// The refusal of a `value` that `holder` has.
+async fn refusal_of_taken(
+    ctx: HookContext<'_>,
+    match_column: &MatchColumn,
+    value: &str,
+    holder: &PgRow,
+    props: &InteractionProps,
+) -> DbError {
+    let column = match_column.column;
+    let message = with_archived_hint(match_column.taken_message(value), is_archived(holder));
+    let key_columns = vec!["projectId".to_string(), column.to_string()];
+    let holder = taken_by(ctx, holder, props).await;
+    // A name, with its code; an identifier with the code of any other taken value.
+    if column == "name" {
+        return DbError::NameTaken {
+            message,
+            key_columns,
+            constraint: None,
+            taken_by: Some(Box::new(holder)),
+        };
+    }
+    DbError::ValueTaken {
+        message,
+        key_columns,
+        constraint: None,
+        field: Some(column.to_string()),
+        taken_by: Some(Box::new(holder)),
+    }
+}
+
+/// From a create's `onBeforeCreateUniqueCheck`, of a resource that [`refuse_clash`] does not hold:
+/// a person's is refused when another resource of the project has what its telemetry is matched
+/// on, as [`check_match_column`] refuses an edit.
+async fn refuse_taken_match(
+    ctx: HookContext<'_>,
+    create_by: &CreateBy,
+    match_column: &MatchColumn,
+) -> Result<(), DbError> {
+    let value = read_text(create_by.data.get(match_column.column));
+    let Some(project_id) = project_of(create_by) else {
+        return Ok(());
+    };
+    if create_by.props.is_root || value.is_empty() {
+        return Ok(());
+    }
+    match find_holder(ctx, &project_id, match_column.column, value, None).await? {
+        Some(holder) => {
+            Err(refusal_of_taken(ctx, match_column, value, &holder, &create_by.props).await)
+        }
+        None => Ok(()),
+    }
+}
+
 /// From an update's `onBeforeUpdateUniqueCheck` (`checkMatchColumn`): a person's write of the
 /// column telemetry is matched on loses the spaces around it, may not be blank, and is refused
 /// when it would give another resource's value to the resource being saved. Nothing is looked
@@ -598,7 +663,7 @@ pub async fn check_match_column(
         .await?;
     let changing = targets
         .iter()
-        .filter(|row| !is_same_text(row.get(column), &value))
+        .filter(|row| !is_stored_so(row.get(column), &value))
         .count();
     if changing == 0 {
         return Ok(());
@@ -614,29 +679,12 @@ pub async fn check_match_column(
     if project_id.is_empty() || target_id.is_empty() {
         return Ok(());
     }
-    let Some(holder) = find_holder(ctx, &project_id, column, &value, Some(&target_id)).await?
-    else {
-        return Ok(());
-    };
-    let message = with_archived_hint(match_column.taken_message(&value), is_archived(&holder));
-    let key_columns = vec!["projectId".to_string(), column.to_string()];
-    let holder = taken_by(ctx, &holder, &update_by.props).await;
-    // A name, with its code; an identifier with the code of any other taken value.
-    if column == "name" {
-        return Err(DbError::NameTaken {
-            message,
-            key_columns,
-            constraint: None,
-            taken_by: Some(Box::new(holder)),
-        });
+    match find_holder(ctx, &project_id, column, &value, Some(&target_id)).await? {
+        Some(holder) => {
+            Err(refusal_of_taken(ctx, match_column, &value, &holder, &update_by.props).await)
+        }
+        None => Ok(()),
     }
-    Err(DbError::ValueTaken {
-        message,
-        key_columns,
-        constraint: None,
-        field: Some(column.to_string()),
-        taken_by: Some(Box::new(holder)),
-    })
 }
 
 /// The tables these hooks are registered on.
@@ -758,7 +806,7 @@ fn pick_random_distinct_color() -> &'static str {
 /// - Blank `name` falls back to `telemetryServiceName` on non-root create.
 /// - Defaults `serviceColor` from [`SERVICE_DISTINCT_COLORS`] when omitted.
 /// - Enforces `telemetryServiceName` uniqueness on non-root create & update (including legacy rows
-///   whose `telemetryServiceName` is `NULL`).
+///   whose `telemetryServiceName` is `NULL`, and a new one's `name` when it is made without one).
 /// - Preserves legacy `name` into `telemetryServiceName` when renaming a single legacy service
 ///   without explicitly setting a new `telemetryServiceName`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -820,23 +868,15 @@ impl ModelHooks for ServiceHooks {
         if create_by.props.is_root {
             return Ok(());
         }
-        let tel_name = read_text(create_by.data.get("telemetryServiceName")).to_string();
-        if tel_name.is_empty() {
-            return Ok(());
-        }
-        let project_id = Some(id_of(&create_by.data, "projectId"))
-            .filter(|id| !id.is_empty())
-            .or_else(|| {
-                create_by
-                    .props
-                    .tenant_id
-                    .clone()
-                    .filter(|id| !id.is_empty())
-            });
-        let Some(project_id) = project_id else {
+        // Without a service name of its own its telemetry is what comes under its name.
+        let found_by = ["telemetryServiceName", "name"]
+            .map(|column| read_text(create_by.data.get(column)))
+            .into_iter()
+            .find(|name| !name.is_empty());
+        let (Some(found_by), Some(project_id)) = (found_by, project_of(create_by)) else {
             return Ok(());
         };
-        assert_telemetry_service_name_available(ctx, &project_id, &tel_name, None, &create_by.props)
+        assert_telemetry_service_name_available(ctx, &project_id, found_by, None, &create_by.props)
             .await
     }
 
@@ -906,7 +946,7 @@ impl ModelHooks for ServiceHooks {
         if !effective_tel.is_empty() {
             let changing = targets
                 .iter()
-                .filter(|row| !is_same_text(row.get("telemetryServiceName"), &effective_tel))
+                .filter(|row| !is_stored_so(row.get("telemetryServiceName"), &effective_tel))
                 .count();
             if changing > 0 {
                 if targets.len() > 1 {
@@ -971,9 +1011,10 @@ impl ModelHooks for DiscoveredNameHooks {
         ctx: HookContext<'_>,
         create_by: &mut CreateBy,
     ) -> Result<(), DbError> {
-        match &self.naming {
-            Some(naming) => refuse_clash(ctx, create_by, naming).await,
-            None => Ok(()),
+        match (&self.naming, &self.match_column) {
+            (Some(naming), _) => refuse_clash(ctx, create_by, naming).await,
+            (None, Some(match_column)) => refuse_taken_match(ctx, create_by, match_column).await,
+            (None, None) => Ok(()),
         }
     }
 
