@@ -601,6 +601,75 @@ fn a_read_across_projects_keeps_the_projects_that_let_it_through(
     Ok(())
 }
 
+/// A read across projects copies its filter for each of them, and goes through the fields it
+/// selects. What is too long for that is refused before, whoever reads, and a filter by a few
+/// thousand records is not.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_is_too_long_for_many_projects_is_refused_before_it_is_copied(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let id = |number: usize| format!("00000000-0000-4000-8000-{number:012}");
+    let mut member = InteractionProps::for_user(U1, None::<&str>);
+    member.is_multi_tenant_request = true;
+    member.current_plan = Some(PlanType::Enterprise);
+    let access = UserTenantAccessPermission {
+        permissions: vec![UserPermission::allow("ReadProjectIncident")],
+        is_sso_sign_in_awaited: false,
+    };
+    member.user_tenant_access_permission = (0..42)
+        .map(|project| (id(project), access.clone()))
+        .collect();
+    let mut server_admin = member.clone();
+    server_admin.is_master_admin = true;
+    let includes = |column: &str, values: Vec<Value>| {
+        object(json!({ column: { "_type": "Includes", "value": values } }))
+    };
+    let typed_id = |number| json!({ "_type": "ObjectID", "value": id(number) });
+    let of_records = includes("_id", (0..4_000).map(typed_id).collect());
+    let too_long = includes("title", vec![json!({ "a": 0 }); 30_000]);
+    let everything = Map::new();
+    let too_many: Map<String, Value> = (0..50_000)
+        .map(|field| (field.to_string(), json!(true)))
+        .collect();
+    for reader in [&member, &server_admin] {
+        let read = |query, select| {
+            let op = DatabaseRequestType::Read;
+            rbac.check_query_permissions(incident, query, select, None, reader, op, None)
+                .map(|read| read.branches.len())
+        };
+        assert_eq!(read(&of_records, None), Ok(42));
+        let before = ou_testkit::most_memory_kb()?;
+
+        let refused = [read(&too_long, None), read(&everything, Some(&too_many))];
+
+        let taken = ou_testkit::most_memory_kb()? - before;
+        assert!(taken < 50_000, "{taken} kB");
+        let words = "This request is too long to ask of so many projects at once. Filter by fewer values, or ask for one project at a time.";
+        let refusal = || Err(DbError::BadData(words.to_string()));
+        assert_eq!(refused, [refusal(), refusal()]);
+    }
+    // Nor does each project's check go through a filter that none of them can be asked.
+    let fields = vec!["title"; 33];
+    for (filter, words) in [
+        (
+            json!({ "s": { "_type": "MultiSearch", "value": "a", "fields": fields } }),
+            "MultiSearch cannot specify more than 32 fields.",
+        ),
+        (
+            json!({ "madeUp": 0 }),
+            "Invalid column on Incident - madeUp. Column does not exist.",
+        ),
+    ] {
+        let (filter, op) = (object(filter), DatabaseRequestType::Read);
+        let refused =
+            rbac.check_query_permissions(incident, &filter, None, None, &member, op, None);
+        assert_eq!(refused.err(), Some(DbError::BadData(words.to_string())));
+    }
+    Ok(())
+}
+
 /// Someone in two projects, holding `p1` in the one and `p2` in the other.
 fn reader_in_both(p1: Vec<UserPermission>, p2: Vec<UserPermission>) -> InteractionProps {
     let mut props = InteractionProps::for_user(U1, None::<&str>);
@@ -1310,6 +1379,75 @@ fn filters_name_only_columns_the_caller_may_read() -> Result<(), Box<dyn std::er
     );
     let searched = json!({"title": typed("MultiSearch", json!({"fields": ["title"]}))});
     assert!(check(incident, &HeldPermissions::default(), searched).is_err());
+    Ok(())
+}
+
+/// A group of filters holds no groups, and a filter follows three relations. The check says so
+/// itself where it comes to more, before it follows them: a body can nest them as deep as it likes,
+/// and a server admin's is no other. What a filter asks of a column no record has any more, it asks
+/// of nobody, however deep.
+#[test]
+fn filters_nested_too_deep_are_refused_where_they_are_met() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let member = user_with_perms(P1, vec![UserPermission::allow("ProjectMember")]);
+    let mut server_admin = user_with_perms(P1, Vec::new());
+    server_admin.is_master_admin = true;
+    let in_a_group =
+        |filter: Value| json!({ "filterGroups": { "_type": "FilterGroups", "groups": [filter] } });
+    let of_the_monitor = |filter: Value| json!({ "monitors": filter });
+    let refused = |words: &str| Err(DbError::BadData(words.to_string()));
+    let no_groups_in_groups =
+        || refused("FilterGroups cannot be nested inside another FilterGroups or relation filter.");
+    for reader in [&member, &server_admin] {
+        let check = |query: Value| {
+            let read = DatabaseRequestType::Read;
+            rbac.check_query_permissions(incident, &object(query), None, None, reader, read, None)
+                .map(|_| ())
+        };
+        let by_title = json!({ "title": "db" });
+        assert_eq!(check(in_a_group(by_title.clone())), Ok(()));
+        assert_eq!(
+            check(in_a_group(in_a_group(by_title.clone()))),
+            no_groups_in_groups()
+        );
+        // Nothing in the deeper groups is looked at.
+        let secret = json!({ "monitors": { "serverMonitorSecretKey": "key" } });
+        assert_eq!(check(in_a_group(in_a_group(secret))), no_groups_in_groups());
+
+        let creator_of = |relations: &[&str]| {
+            let by_name = json!({ "createdByUser": { "name": "Ada" } });
+            relations
+                .iter()
+                .fold(by_name, |filter, relation| json!({ *relation: filter }))
+        };
+        assert_eq!(check(creator_of(&["project", "monitors"])), Ok(()));
+        assert_eq!(
+            check(creator_of(&["project", "labels", "monitors"])),
+            refused("Filter relation nesting cannot exceed 3 levels (at 'createdByUser').")
+        );
+
+        for of_nobody in [
+            json!({ "deletedByUserId": U1 }),
+            in_a_group(json!({ "deletedByUserId": U1 })),
+            of_the_monitor(json!({ "deletedByUser": { "email": "ada@example.com" } })),
+            of_the_monitor(json!({ "createdByUser": { "deletedByUserId": U1 } })),
+            of_the_monitor(json!({})),
+        ] {
+            assert_eq!(check(of_nobody.clone()), Ok(()), "{of_nobody}");
+        }
+    }
+    // Nor does it ask for the relation that leads there.
+    let reader = HeldPermissions::from_rows(&[UserPermission::allow("ReadProjectIncident")], &[]);
+    let check = |query: Value| {
+        rbac.check_query_columns_permission(incident, &object(query), &member, &reader)
+    };
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    assert!(find_relation(monitor, "createdByUser").is_some());
+    let by_creator = |filter: Value| of_the_monitor(json!({ "createdByUser": filter }));
+    assert!(check(by_creator(json!({ "name": "Ada" }))).is_err());
+    assert_eq!(check(by_creator(json!({ "deletedByUserId": U1 }))), Ok(()));
     Ok(())
 }
 

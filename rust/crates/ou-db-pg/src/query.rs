@@ -1485,6 +1485,16 @@ pub fn compile_capped_count(
     })
 }
 
+/// Refuses a grouped count by no column, or by more than it may name.
+pub(crate) fn check_number_of_groups(group_by: &[String]) -> Result<(), DbError> {
+    if group_by.is_empty() || group_by.len() > COUNT_BY_GROUP_MAX_COLUMNS {
+        return Err(DbError::BadData(format!(
+            "A grouped count names from 1 to {COUNT_BY_GROUP_MAX_COLUMNS} columns in groupBy."
+        )));
+    }
+    Ok(())
+}
+
 /// Validates and compiles a `POST /<path>/count-by-group` SQL query
 /// (`1..=3` groupable columns, `LIMIT 1001` to detect `hasMore`).
 pub fn compile_count_by_group(
@@ -1494,11 +1504,7 @@ pub fn compile_count_by_group(
     props: &InteractionProps,
     include_deleted: bool,
 ) -> Result<CompiledSql, DbError> {
-    if group_by.is_empty() || group_by.len() > COUNT_BY_GROUP_MAX_COLUMNS {
-        return Err(DbError::BadData(format!(
-            "A grouped count names from 1 to {COUNT_BY_GROUP_MAX_COLUMNS} columns in groupBy."
-        )));
-    }
+    check_number_of_groups(group_by)?;
     let mut seen = BTreeSet::new();
     let mut select_group_cols = Vec::with_capacity(group_by.len());
     let mut group_by_cols = Vec::with_capacity(group_by.len());

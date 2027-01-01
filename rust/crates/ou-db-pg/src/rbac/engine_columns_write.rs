@@ -1,6 +1,7 @@
 //! `RbacEngine` query-column, select, sort, create, and update permission checks.
 
 use super::*;
+use crate::query::where_clause::{MAX_FILTER_RELATION_DEPTH, NESTED_FILTER_GROUPS};
 
 /// Whether nobody sorts by the column or compares it in a filter, whoever reads it: a secret, or a
 /// value stored encrypted or hashed, whose stored form says nothing of what it holds.
@@ -85,6 +86,30 @@ fn strip_never_selectable_columns(
 fn asks_whether_filled_in(filter: &Value) -> bool {
     let kind = filter.get("_type").and_then(Value::as_str);
     matches!(kind, Some("IsNull" | "NotNull"))
+}
+
+/// Whether the filter `value` by `key` of `table` asks only of columns no record has any more,
+/// itself or behind the relations it follows: it compares nothing, and nobody is asked for a
+/// permission.
+fn is_of_retired_columns(table: &PgTableDescriptor, key: &str, value: &Value) -> bool {
+    if is_retired_column(table, key) {
+        return true;
+    }
+    let related = find_relation(table, key).and_then(target_table_of);
+    let Some((related, filter)) = related.zip(value.as_object()) else {
+        return false;
+    };
+    !filter.contains_key("_type")
+        && filter
+            .iter()
+            .all(|(key, value)| is_of_retired_columns(related, key, value))
+}
+
+/// Refusal of a filter that follows more relations than one may, at `relation`.
+fn too_many_relations(relation: &str) -> DbError {
+    DbError::BadData(format!(
+        "Filter relation nesting cannot exceed {MAX_FILTER_RELATION_DEPTH} levels (at '{relation}')."
+    ))
 }
 
 /// Columns OneUptime fills in whose value a create leaves out whoever sends it
@@ -182,6 +207,7 @@ impl RbacEngine {
             props,
             held,
             is_read_pinned_to_caller,
+            false,
         )
     }
 
@@ -189,7 +215,8 @@ impl RbacEngine {
     /// surely as a select does, one guess at a time. So each column and relation `query` filters
     /// by is one the caller may read - a person's own contact details only in the caller's own
     /// rows, which is asked first - and never a secret, hashed, encrypted or shown-once column. A
-    /// filter that names columns inside itself is held as a filter on each of them.
+    /// filter that names columns inside itself is held as a filter on each of them. Groups hold
+    /// no groups (`is_in_a_group`): what a body nests deeper is refused here, and not followed.
     pub(super) fn check_query_columns_permission_inner(
         &self,
         table: &PgTableDescriptor,
@@ -197,6 +224,7 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
         is_read_pinned_to_caller: bool,
+        is_in_a_group: bool,
     ) -> Result<(), DbError> {
         if !is_read_pinned_to_caller {
             check_owner_only_filter(table, query)?;
@@ -211,8 +239,10 @@ impl RbacEngine {
                 is_read_pinned_to_caller,
             )
         };
-        let retired = sanitize_retired_query(table, query);
-        for (key, val) in &retired.query {
+        for (key, val) in query {
+            if is_of_retired_columns(table, key, val) {
+                continue;
+            }
             let composite = val
                 .as_object()
                 .and_then(|filter| Some((filter.get("_type")?.as_str()?, filter)));
@@ -223,6 +253,9 @@ impl RbacEngine {
                         check_filter_on(field, true)?;
                     }
                 }
+                Some(("FilterGroups", _)) if is_in_a_group => {
+                    return Err(DbError::BadData(NESTED_FILTER_GROUPS.to_string()));
+                }
                 Some(("FilterGroups", filter)) => {
                     let groups = filter.get("groups").and_then(Value::as_array);
                     for group in groups.into_iter().flatten().filter_map(Value::as_object) {
@@ -232,6 +265,7 @@ impl RbacEngine {
                             props,
                             held,
                             is_read_pinned_to_caller,
+                            true,
                         )?;
                     }
                 }
@@ -418,14 +452,13 @@ impl RbacEngine {
         is_read_pinned_to_caller: bool,
         depth: usize,
     ) -> Result<(), DbError> {
-        if depth > crate::query::where_clause::MAX_FILTER_RELATION_DEPTH {
-            return Err(DbError::BadData(format!(
-                "Filter relation nesting cannot exceed {} levels (at '{relation_name}').",
-                crate::query::where_clause::MAX_FILTER_RELATION_DEPTH
-            )));
+        if depth > MAX_FILTER_RELATION_DEPTH {
+            return Err(too_many_relations(relation_name));
         }
-        let retired = sanitize_retired_query(target, nested);
-        for (inner_key, inner_val) in &retired.query {
+        for (inner_key, inner_val) in nested {
+            if is_of_retired_columns(target, inner_key, inner_val) {
+                continue;
+            }
             if let Some(col) = find_column(target, inner_key) {
                 if let Some(refusal) =
                     kept_columns::kept_to_owners_column_refusal(target, col, props, held)
@@ -1686,7 +1719,7 @@ impl RbacEngine {
         raw_sort: Option<&Map<String, Value>>,
         props: &InteractionProps,
     ) -> Result<(), DbError> {
-        self.check_privileged_query_columns(table, raw_query, props)?;
+        self.check_privileged_query_columns(table, raw_query, props, (false, 0))?;
         if let Some(select) = raw_select {
             self.check_privileged_select_columns(table, select, props)?;
         }
@@ -1696,14 +1729,19 @@ impl RbacEngine {
         Ok(())
     }
 
+    /// Holds the filters of `query` to the columns anybody may compare: of a whole query, of one
+    /// group of it, or of the record `depth` relations away.
     fn check_privileged_query_columns(
         &self,
         table: &PgTableDescriptor,
         query: &Map<String, Value>,
         props: &InteractionProps,
+        (is_in_a_group, depth): (bool, usize),
     ) -> Result<(), DbError> {
-        let retired = sanitize_retired_query(table, query);
-        for (key, val) in &retired.query {
+        for (key, val) in query {
+            if is_of_retired_columns(table, key, val) {
+                continue;
+            }
             let composite = val
                 .as_object()
                 .and_then(|filter| Some((filter.get("_type")?.as_str()?, filter)));
@@ -1714,10 +1752,13 @@ impl RbacEngine {
                         self.check_privileged_filter_column(table, field, true, props)?;
                     }
                 }
+                Some(("FilterGroups", _)) if is_in_a_group || depth > 0 => {
+                    return Err(DbError::BadData(NESTED_FILTER_GROUPS.to_string()));
+                }
                 Some(("FilterGroups", filter)) => {
                     let groups = filter.get("groups").and_then(Value::as_array);
                     for group in groups.into_iter().flatten().filter_map(Value::as_object) {
-                        self.check_privileged_query_columns(table, group, props)?;
+                        self.check_privileged_query_columns(table, group, props, (true, depth))?;
                     }
                 }
                 Some(("OwnedBy", _)) => {}
@@ -1736,16 +1777,20 @@ impl RbacEngine {
                         !asks_whether_filled_in(val),
                         props,
                     )?;
-                    if let Some(target) = find_relation(table, key).and_then(target_table_of) {
-                        if composite.is_none() {
-                            if let Some(nested) = val.as_object() {
-                                self.check_privileged_query_columns(target, nested, props)?;
-                            } else if let Some(items) = val.as_array() {
-                                for item in items.iter().filter_map(Value::as_object) {
-                                    self.check_privileged_query_columns(target, item, props)?;
-                                }
-                            }
+                    let related = find_relation(table, key).and_then(target_table_of);
+                    let Some(target) = related.filter(|_| composite.is_none()) else {
+                        continue;
+                    };
+                    let filters = match val {
+                        Value::Array(filters) => filters.as_slice(),
+                        one => std::slice::from_ref(one),
+                    };
+                    for filter in filters.iter().filter_map(Value::as_object) {
+                        if depth >= MAX_FILTER_RELATION_DEPTH {
+                            return Err(too_many_relations(key));
                         }
+                        let place = (is_in_a_group, depth + 1);
+                        self.check_privileged_query_columns(target, filter, props, place)?;
                     }
                 }
             }

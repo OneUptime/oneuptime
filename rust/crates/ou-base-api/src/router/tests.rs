@@ -16,6 +16,7 @@ use ou_db_pg::{
     PlanType, RbacEngine, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_schema_ir::find_pg_table;
+use std::time::{Duration, Instant};
 use tower::ServiceExt as _;
 
 const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -1875,6 +1876,71 @@ fn a_nested_body_takes_as_much_memory_as_a_flat_one() -> Result<(), Box<dyn std:
     let taken = ou_testkit::most_memory_kb()? - before;
     assert!(taken < 100_000, "{taken} kB");
     assert_eq!(serde_json::to_string(&read)?, body);
+    Ok(())
+}
+
+/// A filter is not copied for each group it is nested in while its columns are checked: groups hold
+/// no groups, and a request nobody has signed in for is told so before they are followed.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_nested_filter_takes_no_more_memory_than_its_body(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = build_test_app()?.app;
+    let filter = vec![r#"{"":{"":{"":0}}}"#; 8_000].join(",");
+    let nested_in = |levels: usize| {
+        let (opened, closed) = (
+            r#"{"filterGroups":{"_type":"FilterGroups","groups":["#.repeat(levels),
+            "]}}".repeat(levels),
+        );
+        format!(r#"{{"query":{opened}{{"note":[{filter}]}}{closed}}}"#)
+    };
+    let count = async |body: String| -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let request = Request::post("/api/reseller/count").body(Body::from(body))?;
+        let response = app.clone().oneshot(request).await?;
+        let status = response.status();
+        let body = response.into_body().collect().await?.to_bytes();
+        Ok((status, serde_json::from_slice(&body)?))
+    };
+    // The same filter in the one group it may stand in, its column refused by the compiler.
+    let (status, refusal) = count(nested_in(1)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+    let flat = ou_testkit::most_memory_kb()?;
+
+    let (status, refusal) = count(nested_in(40)).await?;
+
+    let taken = ou_testkit::most_memory_kb()? - flat;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+    assert_eq!(
+        refusal["error"],
+        "FilterGroups cannot be nested inside another FilterGroups or relation filter."
+    );
+    assert!(taken < 50_000, "{taken} kB");
+    Ok(())
+}
+
+/// Nor is a name of a filter looked for among all those that stand before it.
+#[tokio::test]
+async fn a_filter_by_many_unknown_fields_is_refused_at_once(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = build_test_app()?.app;
+    let names: Vec<String> = (0..50_000).map(|field| format!("field{field}")).collect();
+    let by_each: Map<String, Value> = names.iter().cloned().map(|name| (name, json!(0))).collect();
+    let searched = json!({ "_type": "MultiSearch", "value": "a", "fields": names });
+    let in_a_group = json!({ "_type": "FilterGroups", "groups": [by_each] });
+    for (path, body) in [
+        ("count", json!({ "query": { "search": searched } })),
+        ("count", json!({ "query": { "filterGroups": in_a_group } })),
+        ("count", json!({ "query": by_each })),
+        ("count-by-group", json!({ "query": {}, "groupBy": names })),
+    ] {
+        let path = format!("/api/reseller/{path}");
+        let started = Instant::now();
+        let (status, _, answer) = send_req(&app, Method::POST, &path, &[], Some(body)).await?;
+        let took = started.elapsed();
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert!(took < Duration::from_secs(2), "{took:?}: {answer}");
+    }
     Ok(())
 }
 

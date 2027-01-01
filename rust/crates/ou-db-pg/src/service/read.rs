@@ -13,8 +13,9 @@ use crate::pending_invitee_profiles::{self, MembershipRecord, ProfileReader, Wit
 use crate::project_references::{self};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, TakenBy};
 use crate::query::{
-    compile_capped_count, compile_count_by_group, compile_paged_find_with_sort_keys, extract_uuid,
-    PagedFindPlan, ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation,
+    check_number_of_groups, compile_capped_count, compile_count_by_group,
+    compile_paged_find_with_sort_keys, extract_uuid, PagedFindPlan, ScopePredicate,
+    ScopedQueryBranch, SelectPlan, SelectedRelation,
 };
 use crate::rbac::RbacEngine;
 use crate::record_memory::{bytes_of, RecordMemory};
@@ -902,6 +903,7 @@ impl PgService {
         props: &InteractionProps,
         include_deleted: bool,
     ) -> Result<CountByGroupResult, DbError> {
+        check_number_of_groups(group_by)?;
         // What the count would count (Node's narrowGroupedCountQuery).
         let mut count_by = CountBy::new(query, props.clone());
         let privacy = service_narrowing(table.table_name, props, ServiceRequest::Count);

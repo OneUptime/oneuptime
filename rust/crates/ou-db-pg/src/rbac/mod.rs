@@ -28,10 +28,11 @@ use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission, UserType,
 };
 use crate::query::{
-    extract_uuid, is_selected, sanitize_retired_query, validate_uuid, ScopePredicate,
+    compile_branches_where, extract_uuid, is_selected, validate_uuid, ParamBinder, ScopePredicate,
     ScopedQueryBranch,
 };
 use crate::record_actor::is_decided_by_server;
+use crate::record_memory::check_asked_of_projects;
 use crate::related_columns::{
     check_owner_only_filter, check_owner_only_names, is_held_to_caller, is_held_to_its_own_read,
     is_read_by_every_reader_of_relation, owner_only_refusal, owner_only_relation_refusal,

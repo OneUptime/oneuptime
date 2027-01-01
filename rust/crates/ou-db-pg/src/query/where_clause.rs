@@ -789,6 +789,10 @@ pub struct ScopedQueryBranch {
 /// Maximum nesting depth of related-record filter objects (`{ a: { b: { c: ... } } }`).
 pub(crate) const MAX_FILTER_RELATION_DEPTH: usize = 3;
 
+/// Refusal of a group of filters that holds groups, or stands in a filter through a relation.
+pub(crate) const NESTED_FILTER_GROUPS: &str =
+    "FilterGroups cannot be nested inside another FilterGroups or relation filter.";
+
 /// Maximum total nested relation `EXISTS` subqueries per branch of a compiled `WHERE` clause.
 const MAX_FILTER_RELATION_SUBQUERIES: usize = 64;
 
@@ -935,10 +939,7 @@ fn compile_field_predicate(
             Some(ObjectType::FilterGroups) => {
                 composite_key(key, FILTER_GROUPS_QUERY_KEY, "A filter of several groups")?;
                 if opts.scalar_only || opts.in_nested_relation {
-                    return Err(DbError::BadData(
-                        "FilterGroups cannot be nested inside another FilterGroups or relation filter."
-                            .to_string(),
-                    ));
+                    return Err(DbError::BadData(NESTED_FILTER_GROUPS.to_string()));
                 }
                 return compile_filter_groups(table, alias, map, props, binder);
             }

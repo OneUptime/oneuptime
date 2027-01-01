@@ -439,38 +439,29 @@ pub(crate) fn group_refusal<'a>(
 /// each once: its keys, and for a filter whose key is no column, the fields of a free-text search,
 /// the columns each group of a filter of several groups compares, and the relations a filter by
 /// linked records names. A filter by owners compares none: it reads the owner tables.
-fn columns_compared(query: &Map<String, Value>, named: &mut Vec<String>) {
-    let mut add = |name: &str| {
-        if !named.iter().any(|each| each == name) {
-            named.push(name.to_string());
-        }
-    };
+fn columns_compared<'a>(query: &'a Map<String, Value>, named: &mut BTreeSet<&'a str>) {
     for (key, value) in query {
         match value.get("_type").and_then(Value::as_str) {
             Some("MultiSearch") => {
                 let fields = value.get("fields").and_then(Value::as_array);
-                for field in fields.into_iter().flatten().filter_map(Value::as_str) {
-                    add(field);
-                }
+                named.extend(fields.into_iter().flatten().filter_map(Value::as_str));
             }
             Some("FilterGroups") => {
                 let groups = value.get("groups").and_then(Value::as_array);
                 for group in groups.into_iter().flatten().filter_map(Value::as_object) {
-                    let mut in_group = Vec::new();
-                    columns_compared(group, &mut in_group);
-                    for column in &in_group {
-                        add(column);
-                    }
+                    columns_compared(group, named);
                 }
             }
             Some("LinkedTo") => {
                 let relations = value.get("relations").and_then(Value::as_object);
                 for relation in relations.into_iter().flat_map(Map::keys) {
-                    add(relation);
+                    named.insert(relation);
                 }
             }
             Some("OwnedBy") => {}
-            _ => add(key),
+            _ => {
+                named.insert(key);
+            }
         }
     }
 }
@@ -520,7 +511,7 @@ pub(crate) fn query_narrowing(
     ) {
         return Vec::new();
     }
-    let mut compared = Vec::new();
+    let mut compared = BTreeSet::new();
     columns_compared(query, &mut compared);
     let user = props
         .user_id
@@ -821,10 +812,10 @@ mod tests {
             "linked": { "_type": "LinkedTo", "relations": { "labels": ["x"] } },
             "owners": { "_type": "OwnedBy", "userIds": ["x"] },
         });
-        let mut compared = Vec::new();
-        columns_compared(query.as_object().unwrap_or(&Map::new()), &mut compared);
-        compared.sort();
-        let mut expected = [
+        let query = query.as_object().cloned().unwrap_or_default();
+        let mut compared = BTreeSet::new();
+        columns_compared(&query, &mut compared);
+        let expected = [
             ADDRESS,
             "description",
             "labels",
@@ -832,8 +823,7 @@ mod tests {
             "name",
             "slug",
         ];
-        expected.sort_unstable();
-        assert_eq!(compared, expected);
+        assert_eq!(compared, expected.into());
     }
 
     fn narrowing_of(rows: Vec<UserPermission>, query: Value) -> TestResult<Vec<ScopePredicate>> {

@@ -137,9 +137,10 @@ impl JsonKey {
             _ => match asked {
                 Value::Null => self.is_empty(),
                 Value::Array(values) => return self.is_each(values, " OR ", binder),
-                // An object, or a list, that has all of this one in it.
+                // An object, or a list, that has all of this one in it. As text it takes a small
+                // part of the memory, in a read across projects once for each of them.
                 Value::Object(_) => {
-                    let part = binder.push(SqlParam::Json(asked.clone()));
+                    let part = binder.push(SqlParam::Text(asked.to_string()));
                     format!("({} @> CAST({part} AS JSONB))", self.json)
                 }
                 _ => self.is(asked, binder)?,
@@ -391,6 +392,28 @@ mod tests {
         ] {
             assert_eq!(keys_asked(&filter), None, "{filter}");
         }
+        Ok(())
+    }
+
+    /// In a read across projects, each of them asks for the object, and holds it until it has run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_object_asked_for_takes_no_more_memory_than_its_text() -> TestResult {
+        let owner = json!({"Owner": {"kind": "team"}});
+        let (sql, params) = compiled(owner)?;
+        assert_eq!(sql, "(((c -> CAST($1 AS TEXT)) @> CAST($2 AS JSONB)))");
+        let text = |text: &str| SqlParam::Text(text.to_string());
+        assert_eq!(params, vec![text("Owner"), text(r#"{"kind":"team"}"#)]);
+
+        // A filter may come as text itself, which counts as one value of the request.
+        let teams = vec![r#"{"":0}"#; 14_000].join(",");
+        let filter = json!(format!(r#"{{"Owner":{{"teams":[{teams}]}}}}"#));
+        let before = ou_testkit::most_memory_kb()?;
+        let of_projects = (0..42).map(|_| compiled(filter.clone()));
+        let of_projects = of_projects.collect::<Result<Vec<_>, _>>()?;
+        let taken = ou_testkit::most_memory_kb()? - before;
+        assert_eq!(of_projects.len(), 42);
+        assert!(taken < 50_000, "{taken} kB");
         Ok(())
     }
 
