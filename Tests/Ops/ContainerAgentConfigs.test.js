@@ -572,6 +572,49 @@ function composeFiles() {
     .sort();
 }
 
+/*
+ * Compose merges an override's list into the file's, and before 5.6 refuses
+ * the whole configuration when the same item is then in it twice. An override
+ * commonly has "no-new-privileges:true", so no agent's file may (#22349).
+ * Podman 3 takes the option without a value only, and refuses to start a
+ * container with any other spelling.
+ */
+describe("no-new-privileges in the agents' files", () => {
+  test.each(composeFiles())(
+    "%s starts beside an override file that sets it too",
+    (file) => {
+      const spelled = file.startsWith("agents/PodmanAgent/")
+        ? "no-new-privileges"
+        : "no-new-privileges=true";
+      const services = Object.values(yaml.load(readRepoFile(file)).services);
+      const options = services
+        .flatMap((service) => {
+          return service.security_opt || [];
+        })
+        .filter((option) => {
+          return option.includes("no-new-privileges");
+        });
+
+      // The host's AI agent runs the host's own commands, and does not set it.
+      expect(options.length > 0).toBe(!file.startsWith("agents/HostAIAgent/"));
+      expect(
+        options.filter((option) => {
+          return option !== spelled;
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test("the Podman agent's installer spells it as Podman 3 takes it", () => {
+    const script = readRepoFile("agents/PodmanAgent/install.sh");
+
+    expect(script.match(/--security-opt\S*/g)).toEqual([
+      "--security-opt=no-new-privileges",
+      "--security-opt=no-new-privileges",
+    ]);
+  });
+});
+
 // Every service that runs a collector: not the one-shot `validate` checks.
 function collectorServices() {
   return composeFiles().flatMap((file) => {

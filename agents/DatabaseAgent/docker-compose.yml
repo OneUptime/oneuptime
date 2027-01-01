@@ -21,7 +21,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # Deliberately no container_name: one agent monitors ONE database, so a
     # machine watching several databases runs several copies of this file
     # in several directories, and Compose names each container after its
@@ -145,7 +145,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # The same way to the database as the collector's (uncomment
     # network_mode: host here too if you did it there).
     extra_hosts:

@@ -143,7 +143,7 @@ describe("the database path", () => {
     );
     expect(database.read_only).toBe(true);
     expect(database.cap_drop).toEqual(["ALL"]);
-    expect(database.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(database.security_opt).toEqual(["no-new-privileges=true"]);
     expect(database.ports).toBeUndefined();
     expect(database.user).toBe("65532:65532");
   });

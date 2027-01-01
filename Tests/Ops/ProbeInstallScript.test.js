@@ -151,10 +151,12 @@ describe("the custom probe's install script", () => {
     expect(custom.cap_add).toEqual(["NET_RAW", "NET_BIND_SERVICE"]);
     // Docker before 26 gives a user other than root neither of them with
     // no-new-privileges, and the probe cannot ping (rust/Dockerfile.probe).
-    expect(custom.security_opt ?? []).not.toContain("no-new-privileges:true");
+    expect((custom.security_opt ?? []).join(" ")).not.toContain(
+      "no-new-privileges",
+    );
     // The browser runner uses no capability.
     expect(services["browser-runner"].security_opt).toContain(
-      "no-new-privileges:true",
+      "no-new-privileges=true",
     );
   });
 

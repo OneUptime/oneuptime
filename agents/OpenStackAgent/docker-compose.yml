@@ -17,7 +17,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     environment:
@@ -108,7 +108,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     command:
       - --multi-cloud
       - --os-client-config=/etc/openstack/clouds.yaml
@@ -166,7 +166,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     command:
       - --multi-cloud
       - --os-client-config=/etc/openstack/clouds.yaml
@@ -229,7 +229,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     environment:
       - NOVA_DATABASE_URL=${NOVA_DATABASE_URL:-}
       - NOVA_API_DATABASE_URL=${NOVA_API_DATABASE_URL:-}
@@ -259,7 +259,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     command:
       - --multi-cloud
       - --os-client-config=/etc/openstack/clouds.yaml
@@ -310,7 +310,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       # The credential the exporter reads. A credential of the agent's own, below, needs
       # none of it: set OPENSTACK_AI_CLOUDS_FILE=/dev/null then.

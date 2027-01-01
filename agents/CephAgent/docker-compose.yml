@@ -22,7 +22,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
       # Uncomment (together with the filelog receiver and logs pipeline in
@@ -81,7 +81,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # ./ceph holds the cluster's minimal ceph.conf (ceph config
     # generate-minimal-conf) and client.oneuptime-ai's keyring,
     # ceph.client.oneuptime-ai.keyring — owned by UID 1000 with mode 600,

@@ -660,7 +660,7 @@ const INSTALL_SPECS: Readonly<
       "    cap_drop:",
       "      - ALL",
       "    security_opt:",
-      "      - no-new-privileges:true",
+      "      - no-new-privileges=true",
       "    volumes:",
       "      # The certificates the collector trusts for Xen Orchestra, never created",
       "      - type: bind",

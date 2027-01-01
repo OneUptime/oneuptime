@@ -243,7 +243,7 @@ describe("agents/ProxmoxAgent/docker-compose.yml, the pve-api-failover service",
     expect(FAILOVER.user).toBe("100:101");
     expect(FAILOVER.read_only).toBe(true);
     expect(FAILOVER.cap_drop).toEqual(["ALL"]);
-    expect(FAILOVER.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(FAILOVER.security_opt).toEqual(["no-new-privileges=true"]);
     expect(FAILOVER.restart).toBe("unless-stopped");
     expect(FAILOVER.logging).toEqual({
       driver: "json-file",

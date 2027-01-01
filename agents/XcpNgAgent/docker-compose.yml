@@ -24,7 +24,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
       # The certificates the collector trusts for Xen Orchestra, and nothing
@@ -103,7 +103,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       # The certificates the collector trusts for Xen Orchestra, which the AI
       # agent trusts too, and nothing else. Written out in full, as the
