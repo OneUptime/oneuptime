@@ -68,7 +68,7 @@ use ou_http_kit::SsrfPolicy;
 use ou_sandbox::js::regexp::JsRegExp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::mysql::{MySqlConnection, MySqlRow};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
 use sqlx::postgres::{PgConnection, PgRow};
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, Row as _};
 use std::collections::{BTreeMap, HashSet};
@@ -82,6 +82,8 @@ pub const SEARCH_PROBE_ENGINE: &str = "search";
 
 pub use search_sampler::probe_search_ssrf_policy;
 use search_sampler::sample_search_store_with_policy;
+#[cfg(test)]
+pub(crate) use sql_sampler::connect_mysql_at;
 use sql_sampler::sample_database;
 pub use sql_sampler::{
     quote_mysql_identifier, quote_postgres_identifier, quote_sql_server_identifier,

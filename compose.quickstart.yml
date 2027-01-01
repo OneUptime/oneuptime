@@ -1200,7 +1200,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     networks:
       - oneuptime
     depends_on:
@@ -1259,7 +1259,7 @@ services:
       - SETUID
       - SETGID
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     networks:
       - oneuptime
     sysctls:
@@ -1372,7 +1372,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
       - seccomp=./compose.quickstart.seccomp.json
     depends_on:
       init-secrets:

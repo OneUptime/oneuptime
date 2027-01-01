@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import OneUptimeDate from "../../../Types/Date";
@@ -1145,6 +1145,7 @@ describe("the Setup check card: a Cursor account", () => {
 describe("a sentence that ends on a date with its own stop", () => {
   afterEach(() => {
     setDateDisplayLanguage(null);
+    jest.restoreAllMocks();
   });
 
   test("ends with one stop", () => {
@@ -1178,6 +1179,8 @@ describe("a sentence that ends on a date with its own stop", () => {
     }, "de");
 
     setDateDisplayLanguage("de");
+    // In another year the date ends on that year, not on a stop.
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
 
     // The date is German, with its own stop.
     expect(formatLlmUsageDay("2026-10-09T00:00:00.000Z")).toMatch(

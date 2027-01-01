@@ -112,7 +112,8 @@ impl BillingMailer for TakesEveryEmail {
 
 /// Stages logs of today that cost `usd` and were never charged, as the daily report writes a day's.
 async fn owe_for_logs(pool: &sqlx::PgPool, project: Uuid, usd: f64) -> Result<(), sqlx::Error> {
-    let today = Utc::now().date_naive();
+    // Of a day that is over, as what is reported is: today may be a month's first.
+    let yesterday = Utc::now().date_naive() - ChronoDuration::days(1);
     sqlx::query(
         r#"INSERT INTO "TelemetryUsageBilling"
            (_id, version, "projectId", day, "productType", "dataIngestedInGB", "totalCostInUSD",
@@ -121,9 +122,9 @@ async fn owe_for_logs(pool: &sqlx::PgPool, project: Uuid, usd: f64) -> Result<()
     )
     .bind(Uuid::new_v4())
     .bind(project)
-    .bind(usage_day_string(today))
+    .bind(usage_day_string(yesterday))
     .bind(usd)
-    .bind(start_of_day(today))
+    .bind(start_of_day(yesterday))
     .execute(pool)
     .await?;
     Ok(())
