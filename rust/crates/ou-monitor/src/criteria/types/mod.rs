@@ -309,16 +309,8 @@ fn parse_float(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(n) => n.as_f64().filter(|v| v.is_finite()),
         Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                trimmed
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite())
-                    .or_else(|| convert_to_number(Some(&Value::String(s.clone()))))
-            }
+            let parsed = ou_config::js::parse_float(s);
+            parsed.is_finite().then_some(parsed)
         }
         _ => None,
     }
@@ -1807,6 +1799,113 @@ mod tests {
         .ok()
         .flatten()
         .is_some());
+    }
+
+    #[test]
+    fn parse_float_preserves_decimals_with_unit_suffixes_and_rejects_invalid() {
+        for (input, expected) in [
+            ("0.9", 0.9),
+            ("0.9 s", 0.9),
+            ("0.5%", 0.5),
+            ("85.5%", 85.5),
+            ("1.5 GB", 1.5),
+            ("-0.5%", -0.5),
+            ("100", 100.0),
+            ("1.5e-2%", 0.015),
+            (" 0.25 ms", 0.25),
+            ("\u{feff}0.5%", 0.5),
+            ("1e", 1.0),
+            // Matches ECMAScript `Number.parseFloat("0x1F") === 0` (unlike `convert_to_number`).
+            ("0x1F", 0.0),
+        ] {
+            assert_eq!(
+                parse_float(Some(&json!(input))),
+                Some(expected),
+                "{input:?}"
+            );
+        }
+        for bad in [
+            "",
+            "   ",
+            "abc",
+            "ms",
+            ".",
+            "-",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "+Infinity",
+            "1e999",
+            "inf",
+            "-inf",
+            "\u{85}1.5",
+        ] {
+            assert_eq!(parse_float(Some(&json!(bad))), None, "{bad:?}");
+        }
+        assert_eq!(parse_float(Some(&json!(0.9))), Some(0.9));
+        assert_eq!(parse_float(Some(&json!(-12.5))), Some(-12.5));
+        for non_numeric in [json!(true), json!(null), json!({})] {
+            assert_eq!(parse_float(Some(&non_numeric)), None, "{non_numeric:?}");
+        }
+        assert_eq!(parse_float(None), None);
+    }
+
+    #[test]
+    fn metric_criteria_compares_decimal_threshold_strings_with_unit_suffixes() -> Result<(), String>
+    {
+        let now = Utc::now();
+        let is_above = |value: f64, unit: &str, threshold: &str| -> Result<bool, String> {
+            let check = json!({
+                "startAndEndDate": {
+                    "_type": "InBetween",
+                    "startValue": "2026-03-04T11:55:00.000Z",
+                    "endValue": "2026-03-04T12:00:00.000Z"
+                },
+                "dataPointIntervalMs": 60000,
+                "metricViewConfig": {
+                    "queryConfigs": [{
+                        "metricAliasData": {
+                            "metricVariable": "a",
+                            "title": "",
+                            "description": "",
+                            "legend": "",
+                            "legendUnit": unit
+                        },
+                        "metricQueryData": {
+                            "filterData": { "metricName": "test.metric", "aggegationType": "Avg" }
+                        }
+                    }],
+                    "formulaConfigs": []
+                },
+                "metricResult": [{
+                    "data": [{ "timestamp": "2026-03-04T11:59:00.000Z", "value": value }]
+                }]
+            });
+            let filter = filter_map(json!({
+                "checkOn": extra_check_on::METRIC_VALUE,
+                "filterType": filter_type::GREATER_THAN,
+                "value": threshold,
+                "metricMonitorOptions": { "metricAlias": "a", "metricAggregationType": "Average" }
+            }));
+            Ok(
+                judge_extended_filter(monitor(monitor_type::METRICS, now), &check, &filter)
+                    .map_err(|err| err.to_string())?
+                    .is_some(),
+            )
+        };
+
+        for (value, unit, threshold, expected) in [
+            (0.5, "s", "0.9 s", false),
+            (1.0, "s", "0.9 s", true),
+            (85.2, "%", "85.5%", false),
+        ] {
+            assert_eq!(
+                is_above(value, unit, threshold)?,
+                expected,
+                "{value} {unit} > {threshold}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
