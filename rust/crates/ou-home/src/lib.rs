@@ -40,4 +40,13 @@ pub(crate) mod test_support {
     ) -> Result<T, Box<dyn std::error::Error>> {
         Ok(tokio::time::timeout(TASK_LIMIT, task).await??)
     }
+
+    /// A `git` that reads nobody's settings: those of whoever runs the tests may sign each
+    /// commit, or run hooks.
+    pub(crate) fn git_command() -> std::process::Command {
+        let mut git = std::process::Command::new("git");
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        git
+    }
 }
