@@ -121,6 +121,11 @@ const ROUTING_PREFIX_TOKENS: &[&str] = &[
     "models",
 ];
 
+/// The longest name that is looked up, in bytes: several times what the longest ones come to, a
+/// cloud's path of resources or an ARN, and a project's own prefix has at most 100 characters. Each
+/// routing token before a name makes another name of it, nearly as long.
+const LONGEST_MODEL_NAME: usize = 512;
+
 fn push_unique(candidates: &mut Vec<String>, candidate: String) {
     if !candidates.contains(&candidate) {
         candidates.push(candidate);
@@ -136,12 +141,14 @@ impl LlmModelPriceService {
     /// The names `model` is looked up by (`normalizedCandidates`): as written, without the path
     /// and the routing tokens before it, and for a Claude model the id Anthropic's API gives it
     /// (`anthropic/claude-sonnet-4.5` is `claude-sonnet-4-5`). A gateway's own name for a Claude
-    /// model is not read so: the gateway charges its own way.
+    /// model is not read so: the gateway charges its own way. A name longer than any model's has
+    /// none, as an unknown model has no price.
     pub fn normalized_candidates(model: &str) -> Vec<String> {
-        let norm = trim(model).to_lowercase();
-        if norm.is_empty() {
+        let model = trim(model);
+        if model.is_empty() || model.len() > LONGEST_MODEL_NAME {
             return Vec::new();
         }
+        let norm = model.to_lowercase();
         let mut cands = vec![norm.clone()];
         let last_seg = norm
             .rsplit_once('/')
