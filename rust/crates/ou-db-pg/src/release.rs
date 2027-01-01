@@ -420,6 +420,13 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_359_180_000, name: "KeepProblemsOfVSphereObjects"),
         migration!(timestamp: 1_809_359_190_000, name: "OwnersAndPrivacyByMonitorType"),
         migration!(timestamp: 1_809_359_195_000, name: "ForgetCookiesOfReceivedRequests"),
+        SqlMigration {
+            timestamp: 1_809_359_200_000,
+            name: "ListRecordsOfAProjectByTime".to_string(),
+            sql: include_str!("../migrations/1809359200000-ListRecordsOfAProjectByTime.sql")
+                .to_string(),
+            non_transactional: true,
+        },
         migration!(timestamp: 1_809_359_215_000, name: "KeepWhoseKeysAre"),
         migration!(timestamp: 1_809_359_222_000, name: "GlobalRecordsHaveNoProject"),
         migration!(timestamp: 1_809_359_240_000, name: "HideWhatPrivacyRulesMadePrivate"),

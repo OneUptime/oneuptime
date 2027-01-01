@@ -3093,6 +3093,16 @@
       "name": null,
       "columns": [
         "projectId",
+        "lastDetectedAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
         "securityCaseStatusId"
       ],
       "unique": false,

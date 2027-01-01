@@ -4872,6 +4872,16 @@
       "name": null,
       "columns": [
         "projectId",
+        "declaredAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
         "postmortemStatusId"
       ],
       "unique": false,
