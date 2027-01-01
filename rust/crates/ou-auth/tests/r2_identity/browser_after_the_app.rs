@@ -149,6 +149,9 @@ async fn after_the_apps_sign_in_the_browsers_own_stays_in_the_browser() -> TestR
             "{location}"
         );
         assert_eq!(browser.0, BTreeMap::new());
+        // The app sends the code to this server alone.
+        let server = query_value(&location, "serverOrigin")?;
+        assert_eq!(server, format!("https://{HOST}"));
         let code = query_value(&location, "code")?;
         let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
         let (status, _, answer) = app

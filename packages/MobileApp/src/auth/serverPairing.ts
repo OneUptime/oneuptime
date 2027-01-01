@@ -17,7 +17,11 @@ export const SERVER_PAIRING_SCHEME: string = "oneuptime";
 export const SERVER_PAIRING_HOST: string = "connect";
 export const SERVER_PAIRING_PREFIX: string = `${SERVER_PAIRING_SCHEME}://${SERVER_PAIRING_HOST}`;
 
-const HTTP_URL_PATTERN: RegExp = /^https?:\/\/[^/\s?#]+(?:\/[^\s?#]*)?$/i;
+/*
+ * No user part, and no backslash, which a client may read as a slash: an address that begins with
+ * one server's name must not lead to another.
+ */
+const HTTP_URL_PATTERN: RegExp = /^https?:\/\/[^/\\\s?#@]+(?:\/[^\s?#]*)?$/i;
 const BARE_HTTP_PATTERN: RegExp = /^https?:\/\/$/i;
 
 export interface ServerPairingResult {

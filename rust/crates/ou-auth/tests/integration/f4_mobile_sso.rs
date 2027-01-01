@@ -84,7 +84,9 @@ async fn a_hand_off_the_store_does_not_take_is_refused() -> TestResult {
     assert!(MobileSsoHandOff::start_flow(&store, &request())
         .await
         .is_err());
-    let created = MobileSsoHandOff::create_authorization_code(&store, &request(), &sign_in()).await;
+    let server = "https://oneuptime.example.com";
+    let created =
+        MobileSsoHandOff::create_authorization_code(&store, &request(), &sign_in(), server).await;
     assert!(created.is_err());
     Ok(())
 }

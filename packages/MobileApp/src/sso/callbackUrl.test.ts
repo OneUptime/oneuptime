@@ -820,6 +820,18 @@ describe("A one-time code callback", () => {
     ).toEqual({ status: "code", code: CODE, state: STATE });
   });
 
+  // An empty name is kept apart from none: no server sends it.
+  test.each(["https://oneuptime.example.com", ""])(
+    "is read with the server it names: '%s'",
+    (serverOrigin: string) => {
+      expect(
+        parseSsoCallbackUrl(
+          `${SSO_CALLBACK_URL}?code=${CODE}&state=${STATE}&serverOrigin=${encodeURIComponent(serverOrigin)}`,
+        ),
+      ).toEqual({ status: "code", code: CODE, state: STATE, serverOrigin });
+    },
+  );
+
   test("is read the same with the slash some platforms add", () => {
     expect(
       parseSsoCallbackUrl(`${SSO_CALLBACK_URL}/?code=${CODE}&state=${STATE}`),

@@ -237,10 +237,13 @@ impl MobileSsoHandOff {
 
     /// Seals `sign_in` with AES-256-GCM keyed by `SHA256("oneuptime-mobile-sso-sealing-key:" || code)`,
     /// stores under `mobile-sso-code-<s256(code)>` (120s TTL), and returns `(code, deep_link)`.
+    /// The link names its server, `server_origin`, so that the app gives the code to no other
+    /// server, which could trade it in here.
     pub async fn create_authorization_code(
         store: &dyn ChallengeStore,
         request: &MobileSsoHandOffRequest,
         sign_in: &MobileSsoSignIn,
+        server_origin: &str,
     ) -> Result<(String, String), AuthError> {
         let validated = Self::validate_request(request)?;
         let code = generate_webauthn_challenge();
@@ -262,7 +265,8 @@ impl MobileSsoHandOff {
         }
         let mut qs = url::form_urlencoded::Serializer::new(String::new());
         qs.append_pair("code", &code)
-            .append_pair("state", &validated.state);
+            .append_pair("state", &validated.state)
+            .append_pair("serverOrigin", server_origin);
         let callback = format!("{MOBILE_SSO_CALLBACK_URL}?{}", qs.finish());
         Ok((code, callback))
     }

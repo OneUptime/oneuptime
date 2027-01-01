@@ -127,6 +127,8 @@ export type SsoCallbackResult =
       status: "code";
       code: string;
       state: string;
+      // The address of the server that made the link. Older servers do not name theirs.
+      serverOrigin: string | undefined;
     }
   | {
       // The server reported a failure and told us why.
@@ -230,7 +232,12 @@ export function parseSsoCallbackUrl(
       };
     }
 
-    return { status: "code", code, state };
+    return {
+      status: "code",
+      code,
+      state,
+      serverOrigin: params["serverOrigin"],
+    };
   }
 
   if (!accessToken || !refreshToken || !refreshTokenExpiresAt) {
