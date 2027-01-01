@@ -24,7 +24,7 @@ ARG BASE_TAG=12-slim
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/runner:19.0.0 AS release
+FROM oneuptime/runner:19.1.0 AS release
 
 FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 
@@ -71,10 +71,10 @@ RUN chown 0:0 /usr/lib/oneuptime-runner \
 # The release's labels that Iron Bank's schema does not let
 # hardening_manifest.yaml carry.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
-LABEL org.opencontainers.image.revision="f8623dbfa367822f14e5190d7f86c935ebf183b0"
+LABEL org.opencontainers.image.revision="3e41b4a8ac9eac49a954921882353fbfaad7bd61"
 
-ENV GIT_SHA=f8623dbfa367822f14e5190d7f86c935ebf183b0
-ENV APP_VERSION=19.0.0
+ENV GIT_SHA=3e41b4a8ac9eac49a954921882353fbfaad7bd61
+ENV APP_VERSION=19.1.0
 ENV NODE_OPTIONS=--use-openssl-ca
 ENV PORT=3875
 

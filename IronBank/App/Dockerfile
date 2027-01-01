@@ -33,15 +33,15 @@ ARG BASE_TAG=12-slim
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/app:enterprise-19.0.0 AS release
+FROM oneuptime/app:enterprise-19.1.0 AS release
 
 FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 
 USER root
 
-# ca-certificates for outbound TLS; libgssapi-krb5-2, libldap-2.5-0, liblz4-1,
-# and libzstd1 for the PostgreSQL 16/17/18 pg_dump and pg_restore binaries
-# copied from the release (PGDG's libpq.so.5 is copied from the release below
+# ca-certificates for outbound TLS; liblz4-1 and libzstd1 for the PostgreSQL
+# 16/17/18 pg_dump and pg_restore binaries copied from the release (its
+# libpq.so.5, built without Kerberos and LDAP, is copied from the release below
 # because Debian 12's libpq5 is PostgreSQL 15 and lacks PG 17/18 symbols); and
 # numeric nonroot 1000:1000, the user rust/Dockerfile.app runs as, with the
 # telemetry write-ahead log's directory (TELEMETRY_WAL_DIR) its own, as there.
@@ -49,7 +49,7 @@ USER root
 # nothing else.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libgssapi-krb5-2 libldap-2.5-0 liblz4-1 libzstd1 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates liblz4-1 libzstd1 \
     && update-ca-certificates \
     && groupadd --gid 1000 --system nonroot \
     && useradd --uid 1000 --gid 1000 --system --no-create-home --shell /usr/sbin/nologin nonroot \
@@ -69,11 +69,11 @@ COPY --from=release /usr/src /usr/src
 # com.oneuptime.edition.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
 LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
-LABEL org.opencontainers.image.revision="f8623dbfa367822f14e5190d7f86c935ebf183b0"
+LABEL org.opencontainers.image.revision="3e41b4a8ac9eac49a954921882353fbfaad7bd61"
 LABEL com.oneuptime.edition="enterprise"
 
-ENV APP_VERSION=19.0.0
-ENV GIT_SHA=f8623dbfa367822f14e5190d7f86c935ebf183b0
+ENV APP_VERSION=19.1.0
+ENV GIT_SHA=3e41b4a8ac9eac49a954921882353fbfaad7bd61
 ENV ONEUPTIME_FILES_ROOT=/usr/src
 ENV PORT=3002
 ENV APP_ROLE=all
