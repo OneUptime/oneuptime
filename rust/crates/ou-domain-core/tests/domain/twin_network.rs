@@ -690,7 +690,7 @@ impl NetworkInventoryStore for TwinStore {
         &self,
         project_id: &str,
         site_ids: &[String],
-    ) -> Result<usize, DomainError> {
+    ) -> Result<Vec<String>, DomainError> {
         let Some(pg) = self.pg().await? else {
             return self
                 .memory()

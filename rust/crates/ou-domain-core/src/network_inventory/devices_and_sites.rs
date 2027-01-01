@@ -168,15 +168,40 @@ pub(super) async fn network_site_delete_empty_sites(
     let deleted = if deletable_ids.is_empty() {
         0
     } else {
-        state
-            .store
-            .delete_empty_network_sites(&project_id, &deletable_ids)
-            .await?
+        delete_empty_sites(&state, &project_id, &props, &deletable_ids).await?
     };
     Ok(Json(json!({
         "deletedCount": deleted,
         "keptCount": asked.saturating_sub(deleted),
     })))
+}
+
+/// Deletes those of the sites `site_ids` that nothing uses, and answers how many. The project's
+/// audit log is told that `props` deleted each of them, as the delete of one site tells it.
+async fn delete_empty_sites(
+    state: &CoreDomainState,
+    project_id: &str,
+    props: &InteractionProps,
+    site_ids: &[String],
+) -> Result<usize, DomainError> {
+    let delete = state.store.delete_empty_network_sites(project_id, site_ids);
+    let Some((pool, sites)) = state.store.pg_pool().zip(find_table("NetworkSite")) else {
+        return Ok(delete.await?.len());
+    };
+    let as_uuids = |ids: &[String]| -> Vec<Uuid> {
+        ids.iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect()
+    };
+    let service = rbac::pg_service_for(state, pool);
+    let held = service
+        .rows_before_delete(sites, &as_uuids(site_ids), props)
+        .await?;
+    let deleted = delete.await?;
+    service
+        .record_deletes_in_audit_log(sites, &as_uuids(&deleted), held, props)
+        .await;
+    Ok(deleted.len())
 }
 
 #[cfg(test)]

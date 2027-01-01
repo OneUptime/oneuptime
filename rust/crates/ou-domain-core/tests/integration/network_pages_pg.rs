@@ -12,17 +12,19 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    PgService, PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    PgService, PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_security::rate_limit::ManualClock;
 use ou_testkit::or_skip;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -281,6 +283,72 @@ async fn a_block_on_the_statuses_is_obeyed_and_one_on_monitors_is_not_theirs() -
     for page in &refused {
         assert!(page.ends_with(reason), "{page}");
     }
+    Ok(())
+}
+
+/// The empty sites somebody deletes at once are each in the audit log, with what they were, as one
+/// deleted on its own page is. One that is kept is in none.
+#[tokio::test]
+async fn each_empty_site_deleted_at_once_is_in_the_audit_log() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    sqlx::raw_sql(include_str!("../fixtures/network_pages.sql"))
+        .execute(&pool)
+        .await?;
+    let [closed, sold, campus, annex] = [1, 2, 3, 4].map(Uuid::from_u128);
+    for (site, name, above) in [
+        (closed, "Closed store", None),
+        (sold, "Sold store", None),
+        (campus, "Campus", None),
+        (annex, "Annex", Some(campus)),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "parentSiteId")
+               VALUES ($1, 1, $2, $3, $1::text, $4)"#,
+        )
+        .bind(site)
+        .bind(Uuid::parse_str(PROJECT)?)
+        .bind(name)
+        .bind(above)
+        .execute(&pool)
+        .await?;
+    }
+    let told = Arc::new(RecordingAuditEmitter::default());
+    let config = PgServiceConfig {
+        audit_emitter: Some(told.clone()),
+        ..PgServiceConfig::default()
+    };
+    let records = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config);
+    let people = nobody_yet();
+    let token = sign_in(&people, OWNER, &["NetworkMember"])?;
+    let app = server_for(&pool, people, Some(Arc::new(records)));
+
+    // The campus has a site below it.
+    let asked = json!({ "siteIds": [closed, campus, sold] });
+    let route = "/network-site/delete-empty-sites";
+    let answer = ask(&app, &token, route, &asked).await?;
+    assert_eq!(answer, (200, json!({ "deletedCount": 2, "keptCount": 1 })));
+    let mut deleted: Vec<_> = told
+        .deletes()
+        .into_iter()
+        .map(|(entry, was)| {
+            assert_eq!(entry.table_name, "NetworkSite");
+            assert_eq!(entry.tenant_id.as_deref(), Some(PROJECT));
+            assert_eq!(entry.user_id.as_deref(), Some(OWNER));
+            (entry.record_id, was["name"].clone())
+        })
+        .collect();
+    deleted.sort_by(|one, other| one.0.cmp(&other.0));
+    assert_eq!(
+        deleted,
+        [
+            (closed.to_string(), json!("Closed store")),
+            (sold.to_string(), json!("Sold store")),
+        ]
+    );
+    // Asked again, nothing goes and nothing is told.
+    let answer = ask(&app, &token, route, &asked).await?;
+    assert_eq!(answer, (200, json!({ "deletedCount": 0, "keptCount": 3 })));
+    assert_eq!(told.events().len(), 2);
     Ok(())
 }
 

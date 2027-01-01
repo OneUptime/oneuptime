@@ -646,7 +646,7 @@ async fn a_site_that_is_deleted_as_an_empty_one_has_its_alert_resolved() -> Test
     let deleted = PgCoreStore::new(world.pool.clone())
         .delete_empty_network_sites(&project.to_string(), &[hq.to_string()])
         .await?;
-    assert_eq!(deleted, 1);
+    assert_eq!(deleted, [hq.to_string()]);
     world.do_what_is_owed().await?;
     assert_eq!(world.alerts().await?, [(alert, false)]);
     Ok(())

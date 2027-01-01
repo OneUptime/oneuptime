@@ -331,8 +331,9 @@ pub(super) async fn openstack_notice_turn_on(
             .user_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
-        sqlx::query(
-            r#"UPDATE "OpenStackProjectNotice"
+        let turn_on = async {
+            sqlx::query(
+                r#"UPDATE "OpenStackProjectNotice"
                SET "isEnabled" = TRUE,
                    "previewSeenAt" = NOW(),
                    "previewSeenByUserId" = $2,
@@ -340,19 +341,22 @@ pub(super) async fn openstack_notice_turn_on(
                    "previewToken" = NULL,
                    "updatedAt" = NOW()
                WHERE "_id" = $1"#,
-        )
-        .bind(notice_uuid)
-        .bind(caller_user_id)
-        // It holds a copy of the webhook's address, so it is kept encrypted at rest as it is.
-        .bind(ou_crypto::encrypt(
-            &recipient,
-            &state.config.encryption_secret,
-        ))
-        .execute(pool)
-        .await
-        .map_err(|e| {
-            DomainError::ServiceUnavailable(format!("Could not enable project notice: {e}"))
-        })?;
+            )
+            .bind(notice_uuid)
+            .bind(caller_user_id)
+            // It holds a copy of the webhook's address, so it is kept encrypted at rest as it is.
+            .bind(ou_crypto::encrypt(
+                &recipient,
+                &state.config.encryption_secret,
+            ))
+            .execute(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("Could not enable project notice: {e}"))
+            })
+        };
+        let notice = ("OpenStackProjectNotice", nid.as_str(), project_id.as_str());
+        told_to_audit_log(&state, &props, notice, &["isEnabled"], turn_on).await?;
 
         return Ok(Json(json!({})));
     }
@@ -443,21 +447,25 @@ pub(super) async fn openstack_notice_turn_off(
             "OpenStack project notice not found.",
         )
         .await?;
-        let res = sqlx::query(
-            r#"UPDATE "OpenStackProjectNotice"
+        let turn_off = async {
+            sqlx::query(
+                r#"UPDATE "OpenStackProjectNotice"
                SET "isEnabled" = FALSE,
                    "previewedRecipient" = NULL,
                    "previewToken" = NULL,
                    "updatedAt" = NOW()
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(notice_uuid)
-        .bind(pid)
-        .execute(pool)
-        .await
-        .map_err(|e| {
-            DomainError::ServiceUnavailable(format!("Could not disable project notice: {e}"))
-        })?;
+            )
+            .bind(notice_uuid)
+            .bind(pid)
+            .execute(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!("Could not disable project notice: {e}"))
+            })
+        };
+        let notice = ("OpenStackProjectNotice", nid.as_str(), project_id.as_str());
+        let res = told_to_audit_log(&state, &props, notice, &["isEnabled"], turn_off).await?;
         if res.rows_affected() == 0 {
             return Err(DomainError::NotFound(
                 "OpenStack project notice not found.".to_string(),

@@ -296,7 +296,9 @@ async fn a_site_being_saved_counts_for_what_comes_after_it() -> TestResult {
                     let project = sites.project.to_string();
                     let empty = [above.to_string()];
                     match store.delete_empty_network_sites(&project, &empty).await {
-                        Ok(deleted) => Err(DbError::BadData(format!("{deleted} deleted"))),
+                        Ok(deleted) => {
+                            Err(DbError::BadData(format!("{} deleted", deleted.len())))
+                        }
                         Err(error) => Err(DbError::Database(error.to_string())),
                     }
                 }
