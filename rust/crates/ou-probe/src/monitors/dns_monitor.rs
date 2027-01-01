@@ -547,6 +547,8 @@ mod tests {
                 (None, A, 30, ip([10, 0, 0, 2])),
             ]),
             "nodata.test" => reply(&[]),
+            // A name of 401 bytes, and none has more than 255.
+            "endless.test" => reply(&[(Some(&["a"; 200].join(".")), A, 60, ip([10, 0, 0, 1]))]),
             "onlyalias.test" => reply(&[(None, CNAME, 60, dns_name("target.test"))]),
             "chain.test" => reply(&[
                 (None, CNAME, 60, dns_name("target.test")),
@@ -847,15 +849,17 @@ mod tests {
         .await;
         assert_eq!(records(&answer).len(), 2);
 
-        let server = FakeDns::start(zone).await?;
-        let malformed = question("malformed.test", DnsRecordType::A);
-        let answer = resolve(malformed, &[server.address], Duration::from_millis(250)).await;
-        // c-ares closes the connection on garbage and asks again.
-        assert_eq!(
-            answer.map_err(|error| error.message(malformed)),
-            Err("queryA EBADRESP malformed.test".to_string())
-        );
-        assert_eq!(server.queries().len(), 4);
+        for garbage in ["malformed.test", "endless.test"] {
+            let server = FakeDns::start(zone).await?;
+            let asked = question(garbage, DnsRecordType::A);
+            let answer = resolve(asked, &[server.address], Duration::from_millis(250)).await;
+            // c-ares closes the connection on garbage and asks again.
+            assert_eq!(
+                answer.map_err(|error| error.message(asked)),
+                Err(format!("queryA EBADRESP {garbage}"))
+            );
+            assert_eq!(server.queries().len(), 4);
+        }
         Ok(())
     }
 

@@ -241,6 +241,63 @@ fn dns_codec_rejects_malformed_packets() -> TestResult {
     Ok(())
 }
 
+/// A name takes 255 bytes at most, one before each label and the zero at its end included
+/// (RFC 1035, 2.3.4), wherever in the packet its parts are.
+#[test]
+fn a_name_that_is_longer_than_a_name_can_be_is_refused() -> TestResult {
+    let label = |length: usize| "a".repeat(length);
+    let refused = |reason: &str| Err(DnsWireError::MalformedPacket(reason.to_string()));
+    let too_long = refused("name longer than 255 bytes");
+
+    let owned_by = |last: usize| {
+        let name = [63, 63, 63, last].map(label).join(".");
+        let answer = build_mock_dns_response(1, &name, 1, false, &[192, 0, 2, 1]);
+        (name, decode_dns_response(&answer))
+    };
+    let (longest, read) = owned_by(61);
+    assert_eq!(read?.answers[0].name, longest);
+    assert_eq!(owned_by(62).1, too_long);
+
+    // An alias for a name that begins with a label of its own and goes on as the question's.
+    let asked = [63, 63, 63].map(label).join(".");
+    let alias_for = |first: u8, end: &[u8]| {
+        let label = label(usize::from(first));
+        let name = [&[first], label.as_bytes(), end].concat();
+        decode_dns_response(&build_mock_dns_response(1, &asked, 5, false, &name))
+    };
+    let question = [0xc0, 0x0c];
+    let longest = format!("{}.{asked}", label(61));
+    assert_eq!(alias_for(61, &question)?.answers[0].display_value, longest);
+    assert_eq!(alias_for(62, &question), too_long);
+
+    // A length with one of its first two bits alone is no label's, and no pointer's.
+    for length in [0x40, 0x80, 0xbf] {
+        assert_eq!(alias_for(length, &[0]), refused("unknown kind of label"));
+    }
+    Ok(())
+}
+
+/// Every record of an answer can point to one name. A server that filled a packet of 64 KB with
+/// that name had a probe copy it for each of them, gigabytes in all.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_answer_whose_records_share_a_long_name_takes_little_memory() -> TestResult {
+    const RECORDS: u8 = 100;
+    let name = vec!["a".repeat(63); 1_000].join(".");
+    let mut answer = build_mock_dns_response(1, &name, 5, false, &[0xc0, 0x0c]);
+    let record = answer.split_off(answer.len() - 14);
+    answer.extend(record.repeat(usize::from(RECORDS)));
+    answer[7] = RECORDS;
+
+    ou_testkit::forget_most_memory()?;
+    let before = ou_testkit::most_memory_kb()?;
+    let read = decode_dns_response(&answer);
+    let took = ou_testkit::most_memory_kb()? - before;
+    assert!(took < 4_000, "{took} KB for {} bytes", answer.len());
+    assert!(read.is_err());
+    Ok(())
+}
+
 #[test]
 fn dnssec_rr_parsing_and_chain_evaluation() -> TestResult {
     // DNSKEY RDATA: flags=257 (KSK), proto=3, alg=13 (ECDSAP256SHA256), pubkey bytes
