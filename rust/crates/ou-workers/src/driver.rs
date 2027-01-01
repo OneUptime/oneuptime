@@ -886,7 +886,9 @@ impl WorkerRuntime {
                 Err(err) => {
                     drop((place, round));
                     say_queue_error(queue, &err);
-                    wait_for_work(&wake, look_again, &mut stop).await;
+                    if !matches!(err, WorkerError::GaveUpJob(_)) {
+                        wait_for_work(&wake, look_again, &mut stop).await;
+                    }
                 }
             }
         }
@@ -980,7 +982,9 @@ impl WorkerRuntime {
                 Err(err) => {
                     drop((place, round));
                     say_queue_error(queue, &err);
-                    wait_for_work(&wake, look_again, &mut stop).await;
+                    if !matches!(err, WorkerError::GaveUpJob(_)) {
+                        wait_for_work(&wake, look_again, &mut stop).await;
+                    }
                 }
             }
         }

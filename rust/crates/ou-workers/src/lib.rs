@@ -189,6 +189,10 @@ pub enum WorkerError {
     /// later.
     #[error("worker queue error: {0}")]
     Unanswered(String),
+    /// A job that cannot be read was given up. It is about that job alone: the next one can be
+    /// taken at once.
+    #[error("worker queue error: {0}")]
+    GaveUpJob(String),
     /// Worker attempted to pull jobs before the boot gate opened.
     #[error("worker boot gate is closed; datastores and boot migrations must complete first")]
     BootGateClosed,
@@ -202,10 +206,10 @@ pub enum WorkerError {
 
 impl From<JobError> for WorkerError {
     fn from(error: JobError) -> Self {
-        if error.may_pass() {
-            Self::Unanswered(error.to_string())
-        } else {
-            Self::Queue(error.to_string())
+        match error {
+            JobError::Payload { .. } => Self::GaveUpJob(error.to_string()),
+            _ if error.may_pass() => Self::Unanswered(error.to_string()),
+            _ => Self::Queue(error.to_string()),
         }
     }
 }

@@ -1,9 +1,10 @@
-//! JSON the server stores: made so that PostgreSQL takes it, and read back however deep it nests.
+//! JSON the server stores: made so that PostgreSQL takes it, and read back whatever it holds.
 //!
 //! serde_json reads 127 levels and refuses the next. A request's body may use nearly all of
 //! them and is then stored inside something else (a queue job's payload, a row): a document
 //! written without complaint that could never be read again. Node had no such limit, and what
-//! it stored may nest deeper still.
+//! it stored may nest deeper still. There is also a key that serde_json keeps for itself
+//! ([`SERDE_JSON_KEY`]), and people may give any name to what they save.
 
 use serde::de::{
     DeserializeOwned, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
@@ -16,16 +17,14 @@ use std::fmt;
 /// `null`. Twice what a request can send, and little enough for any thread's stack.
 pub const STORED_JSON_LEVELS: usize = 256;
 
-/// How serde_json words its own limit.
-const RECURSION_LIMIT: &str = "recursion limit exceeded";
+/// The key that serde_json keeps for itself (`RawValue`). Where it is the first of an object, a
+/// `Value` is not read as the object: the text under it is read as a document of its own in the
+/// object's place, and anything else under it fails the whole document.
+pub const SERDE_JSON_KEY: &str = "$serde_json::private::RawValue";
 
 /// Reads `text`, JSON the server stored: fails only where it is no JSON, and never for how
-/// deep it nests ([`STORED_JSON_LEVELS`]).
+/// deep it nests ([`STORED_JSON_LEVELS`]) or for a key in it ([`SERDE_JSON_KEY`]).
 pub fn read_stored_json(text: &str) -> Result<Value, serde_json::Error> {
-    match serde_json::from_str(text) {
-        Err(err) if err.to_string().starts_with(RECURSION_LIMIT) => {}
-        read => return read,
-    }
     let mut json = serde_json::Deserializer::from_str(text);
     // `Levels` keeps the limit in its place: past it nothing is read into, and serde_json
     // skips a value without recursing.
@@ -372,6 +371,35 @@ mod tests {
             );
             // And it is written as it was read.
             assert_eq!(read_stored_json(&serde_json::to_string(&read)?)?, read);
+        }
+        Ok(())
+    }
+
+    /// serde_json keeps one key for itself. Where it stands first in an object, `Value` reads the
+    /// text under it as a document of its own, and refuses the whole for anything else there.
+    #[test]
+    fn a_key_that_serde_json_keeps_for_itself_is_read_as_any_other() -> TestResult {
+        for under_it in ["5", r#""[1,2]""#, r#""no document""#, r#"{"a":1}"#, "null"] {
+            let object = format!(r#"{{"{SERDE_JSON_KEY}":{under_it},"z":[1]}}"#);
+            for text in [
+                object.clone(),
+                format!("[{object},{object}]"),
+                nested(200, &object),
+            ] {
+                let read = read_stored_json(&text)?;
+                assert_eq!(serde_json::to_string(&read)?, text);
+            }
+        }
+        Ok(())
+    }
+
+    /// PostgreSQL writes a number with all its digits.
+    #[test]
+    fn the_largest_number_is_read_from_all_its_digits() -> TestResult {
+        for largest in [f64::MAX, f64::MIN] {
+            let digits = format!("{largest}");
+            assert!(digits.len() >= 309, "{digits}");
+            assert_eq!(read_stored_json(&digits)?, json!(largest));
         }
         Ok(())
     }

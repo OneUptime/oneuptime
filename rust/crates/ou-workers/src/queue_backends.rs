@@ -358,7 +358,7 @@ impl WorkerQueueBackend for PgQueueBackend {
         self.inner
             .claim_next(queue.as_str(), worker_id, lease)
             .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
+            .map_err(WorkerError::from)
     }
 
     async fn claim_next_capped(
@@ -371,7 +371,7 @@ impl WorkerQueueBackend for PgQueueBackend {
         self.inner
             .claim_next_capped_per_project(queue.as_str(), worker_id, lease, max_per_project)
             .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
+            .map_err(WorkerError::from)
     }
 
     async fn claim_raw_next_small_capped(
@@ -384,7 +384,7 @@ impl WorkerQueueBackend for PgQueueBackend {
         self.inner
             .claim_next_small_capped_per_project(raw_queue, worker_id, lease, max_per_project)
             .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
+            .map_err(WorkerError::from)
     }
 
     async fn claim_raw_next(
@@ -396,7 +396,7 @@ impl WorkerQueueBackend for PgQueueBackend {
         self.inner
             .claim_next(raw_queue, worker_id, lease)
             .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
+            .map_err(WorkerError::from)
     }
 
     async fn claim_raw_next_small(
@@ -408,7 +408,7 @@ impl WorkerQueueBackend for PgQueueBackend {
         self.inner
             .claim_next_small(raw_queue, worker_id, lease)
             .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
+            .map_err(WorkerError::from)
     }
 
     async fn ack(&self, job_id: i64, worker_id: &str) -> Result<bool, WorkerError> {

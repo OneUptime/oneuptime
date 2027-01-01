@@ -29,7 +29,7 @@ use ou_runtime::own_telemetry::with_queueing_trace;
 use ou_wire::{read_stored_json, storable_json, storable_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::postgres::PgListener;
+use sqlx::postgres::{PgListener, PgRow};
 use sqlx::{Acquire as _, PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
@@ -86,6 +86,27 @@ const MAX_WORKER_ID_LEN: usize = 128;
 /// How much the payload of a small job takes at most as PostgreSQL stores it, which is packed
 /// (`32 KiB`, [`PgJobQueue::claim_next_small`]).
 const SMALL_JOB_STORED_BYTES: i32 = 32 * 1024;
+
+/// How many jobs that cannot be read one claim gives up at most, each with a statement of its
+/// own: a claim answers in time, and the next goes on from there.
+const MOST_GIVEN_UP_BY_A_CLAIM: usize = 20;
+
+/// Gives up job `$1`, which worker `$2` holds, for error `$3`. Its payload goes to the dead
+/// letters without leaving PostgreSQL.
+const GIVE_UP_SQL: &str = r#"WITH "given_up" AS (
+       UPDATE "ou_jobs"
+       SET "status" = 'dead_letter', "locked_by" = NULL, "lease_expires_at" = NULL,
+           "last_error" = $3, "updated_at" = NOW()
+       WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2
+       RETURNING "id", "queue", "payload", "attempts", "last_error", "created_at", "processed_at",
+                 "stack_trace", "logs"
+   )
+   INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts",
+                                      "last_error", "created_at", "processed_at", "processed_by",
+                                      "stack_trace", "logs")
+   SELECT "id", "queue", "payload", "attempts", "last_error", "created_at", "processed_at", $2,
+          "stack_trace", "logs"
+   FROM "given_up""#;
 
 /// Active worker count grouped by release version (`QueueWorkerRelease`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,8 +176,8 @@ pub enum JobError {
     /// Underlying PostgreSQL failure.
     #[error("job queue database error: {0}")]
     Sqlx(#[from] sqlx::Error),
-    /// A claimed job whose payload is no JSON this server reads. Its lease lapses and its
-    /// attempts run out, as any job's no worker can run.
+    /// A claimed job whose payload is no JSON this server reads. It failed for good, as any job
+    /// that no worker can run.
     #[error("job {job_id}'s payload cannot be read: {source}")]
     Payload {
         /// The job's id in `ou_jobs`.
@@ -371,6 +392,25 @@ pub fn retry_backoff_for_attempt(base: Duration, max_backoff: Duration, attempts
         .unwrap_or(0)
         .min(16);
     base.saturating_mul(1u32 << shift).min(max_backoff)
+}
+
+/// The job a claim took.
+fn claimed_job(row: &PgRow) -> Result<ClaimedJob, JobError> {
+    let id = row.try_get("id")?;
+    Ok(ClaimedJob {
+        id,
+        queue: row.try_get("queue")?,
+        payload: read_stored_json(row.try_get("payload")?)
+            .map_err(|source| JobError::Payload { job_id: id, source })?,
+        attempts: row.try_get("attempts")?,
+        max_attempts: row.try_get("max_attempts")?,
+        lease_expires_at: row.try_get("lease_expires_at")?,
+        priority: row.try_get("priority")?,
+        idempotency_key: row.try_get("idempotency_key")?,
+        created_at: row.try_get("created_at")?,
+        available_at: row.try_get("available_at")?,
+        processed_at: row.try_get("processed_at")?,
+    })
 }
 
 /// Claims the next ready job on queue `$1` for worker `$2`, leased for `$3`
@@ -1105,6 +1145,9 @@ impl PgJobQueue {
         .await
     }
 
+    /// The next job that can be read. One that cannot is given up on the way: nobody could run
+    /// it, and every other would wait behind it. After [`MOST_GIVEN_UP_BY_A_CLAIM`] of them this
+    /// answers with the last one's error, and the next claim goes on from there.
     async fn claim(
         &self,
         queue: &str,
@@ -1114,55 +1157,66 @@ impl PgJobQueue {
         max_per_project: Option<i64>,
     ) -> Result<Option<ClaimedJob>, JobError> {
         let lease_secs = lease.as_secs_f64().max(0.001);
-        let row = match max_per_project {
-            Some(cap) if queue == TELEMETRY_MONITOR_QUEUE_NAME => {
-                sqlx::query(CLAIM_NEXT_OF_FEWEST_RUNNING_SQL)
-                    .bind(worker_id)
-                    .bind(lease_secs)
-                    .bind(most_stored_bytes)
-                    .bind(cap)
-                    .fetch_optional(&self.pool)
-                    .await?
+        let mut given_up = 0;
+        loop {
+            let row = match max_per_project {
+                Some(cap) if queue == TELEMETRY_MONITOR_QUEUE_NAME => {
+                    sqlx::query(CLAIM_NEXT_OF_FEWEST_RUNNING_SQL)
+                        .bind(worker_id)
+                        .bind(lease_secs)
+                        .bind(most_stored_bytes)
+                        .bind(cap)
+                        .fetch_optional(&self.pool)
+                        .await?
+                }
+                Some(cap) => {
+                    sqlx::query(CLAIM_NEXT_CAPPED_PER_PROJECT_SQL)
+                        .bind(queue)
+                        .bind(worker_id)
+                        .bind(lease_secs)
+                        .bind(most_stored_bytes)
+                        .bind(cap)
+                        .fetch_optional(&self.pool)
+                        .await?
+                }
+                None => {
+                    sqlx::query(CLAIM_NEXT_SQL)
+                        .bind(queue)
+                        .bind(worker_id)
+                        .bind(lease_secs)
+                        .bind(most_stored_bytes)
+                        .fetch_optional(&self.pool)
+                        .await?
+                }
+            };
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            match claimed_job(&row) {
+                Err(error @ JobError::Payload { .. }) => {
+                    self.give_up(row.try_get("id")?, worker_id, &error.to_string())
+                        .await?;
+                    tracing::error!("A job of queue {queue} failed for good: {error}");
+                    given_up += 1;
+                    if given_up == MOST_GIVEN_UP_BY_A_CLAIM {
+                        return Err(error);
+                    }
+                }
+                claimed => return claimed.map(Some),
             }
-            Some(cap) => {
-                sqlx::query(CLAIM_NEXT_CAPPED_PER_PROJECT_SQL)
-                    .bind(queue)
-                    .bind(worker_id)
-                    .bind(lease_secs)
-                    .bind(most_stored_bytes)
-                    .bind(cap)
-                    .fetch_optional(&self.pool)
-                    .await?
-            }
-            None => {
-                sqlx::query(CLAIM_NEXT_SQL)
-                    .bind(queue)
-                    .bind(worker_id)
-                    .bind(lease_secs)
-                    .bind(most_stored_bytes)
-                    .fetch_optional(&self.pool)
-                    .await?
-            }
-        };
+        }
+    }
 
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let id: i64 = row.try_get("id")?;
-        Ok(Some(ClaimedJob {
-            id,
-            queue: row.try_get("queue")?,
-            payload: read_stored_json(row.try_get("payload")?)
-                .map_err(|source| JobError::Payload { job_id: id, source })?,
-            attempts: row.try_get("attempts")?,
-            max_attempts: row.try_get("max_attempts")?,
-            lease_expires_at: row.try_get("lease_expires_at")?,
-            priority: row.try_get("priority")?,
-            idempotency_key: row.try_get("idempotency_key")?,
-            created_at: row.try_get("created_at")?,
-            available_at: row.try_get("available_at")?,
-            processed_at: row.try_get("processed_at")?,
-        }))
+    /// Gives up a job that nobody can run, however many attempts it has left ([`GIVE_UP_SQL`]).
+    /// Nothing, if `worker_id` does not hold it any more.
+    async fn give_up(&self, job_id: i64, worker_id: &str, error: &str) -> Result<(), JobError> {
+        sqlx::query(GIVE_UP_SQL)
+            .bind(job_id)
+            .bind(worker_id)
+            .bind(error)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Marks a claimed job completed and releases its lease. When the completed job carried a
@@ -2184,6 +2238,86 @@ mod tests {
             assert_eq!(dead[0].original_job_id, id);
             assert_eq!(dead[0].payload, deep.payload);
         }
+        Ok(())
+    }
+
+    /// What a sender wrote is claimed as it was queued, whatever its keys: serde_json keeps one
+    /// for itself, under which it reads a text as a document of its own and refuses all else.
+    #[tokio::test]
+    async fn a_job_is_claimed_as_it_was_queued_whatever_its_keys(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let queue = PgJobQueue::new(db.connect().await?);
+        queue.ensure_schema().await?;
+        let lease = Duration::from_secs(30);
+        for under_it in [json!(1), json!("[1, 2]"), json!("no document"), json!({})] {
+            // PostgreSQL puts the shorter key first.
+            let longer = "a key of more than thirty characters";
+            let sent = json!({ "data": { longer: 1, ou_wire::SERDE_JSON_KEY: under_it } });
+            queue
+                .enqueue(&EnqueueJob::new("Workflow", sent.clone()))
+                .await?;
+            let claimed = queue.claim_next("Workflow", "worker-a", lease).await?;
+            assert_eq!(claimed.ok_or("the job")?.payload, sent);
+        }
+        Ok(())
+    }
+
+    /// A job that nobody can read is a failed job at once, and the claim goes on to the next. Of
+    /// many such jobs a claim gives up some and says so: the next one goes on from there.
+    #[tokio::test]
+    async fn a_job_that_cannot_be_read_holds_up_no_other() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        let lease = Duration::from_secs(30);
+        // A number beyond what a float holds: PostgreSQL stores it, and no reader takes it.
+        let unreadable = |many: i32| {
+            sqlx::query(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload")
+                   SELECT 'Workflow', jsonb_build_object('at', n, 'number', 1e400)
+                   FROM generate_series(1, $1) n"#,
+            )
+            .bind(many)
+            .execute(&pool)
+        };
+        let good = EnqueueJob::new("Workflow", json!({ "good": true }));
+
+        unreadable(2).await?;
+        queue.enqueue(&good).await?;
+        let claimed = queue.claim_next("Workflow", "worker-a", lease).await?;
+        assert_eq!(claimed.ok_or("the good one")?.payload, good.payload);
+        let dead = queue.latest_dead_letters("Workflow", 10).await?;
+        assert_eq!(dead.len(), 2);
+        for dead in dead {
+            assert_eq!((dead.attempts, dead.payload), (1, Value::Null));
+            assert_eq!(dead.processed_by.as_deref(), Some("worker-a"));
+            let error = dead.last_error.unwrap_or_default();
+            assert!(error.contains("cannot be read"), "{error}");
+        }
+        // Its payload is kept as it was, and nobody holds it any more.
+        let kept: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            r#"SELECT j."status", j."locked_by", j."payload" = d."payload"
+               FROM "ou_jobs" j JOIN "ou_job_dead_letters" d ON d."original_job_id" = j."id""#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(kept, vec![("dead_letter".to_string(), None, true); 2]);
+
+        unreadable(i32::try_from(MOST_GIVEN_UP_BY_A_CLAIM)? + 1).await?;
+        queue.enqueue(&good).await?;
+        let claim = || queue.claim_next_small("Workflow", "worker-a", lease);
+        let given_up = claim().await;
+        assert!(
+            matches!(given_up, Err(JobError::Payload { .. })),
+            "{given_up:?}"
+        );
+        assert!(claim()
+            .await?
+            .is_some_and(|job| job.payload == good.payload));
+        assert!(claim().await?.is_none());
         Ok(())
     }
 

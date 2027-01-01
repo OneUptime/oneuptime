@@ -120,6 +120,52 @@ async fn a_job_is_retried_as_node_retries_it_then_fails() -> TestResult {
     Ok(())
 }
 
+/// Jobs that nobody can read are failed ones as soon as their worker comes to them, and the job
+/// behind them does not wait: each cost the whole queue the time its worker rests when
+/// PostgreSQL fails.
+#[tokio::test]
+async fn jobs_that_cannot_be_read_hold_up_no_other() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    runtime.also_work_raw_queue("raw-with-unreadable", QueueName::Worker, "Test:Next");
+    let next = Probe::new();
+    runtime
+        .dictionary()
+        .register_handler("Test:Next", Some(30_000), next.handler());
+    for queue in ["Worker", "raw-with-unreadable"] {
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload")
+               SELECT $1, jsonb_build_object('jobName', 'Test:Next', 'number', 1e400)
+               FROM generate_series(1, 200)"#,
+        )
+        .bind(queue)
+        .execute(&pool)
+        .await?;
+        let job = EnqueueJob::new(queue, json!({ "jobName": "Test:Next", "data": {} }));
+        backend_on(&pool).enqueue(&job).await?.ok_or("queued")?;
+    }
+
+    // A worker gives up twenty at a time: the rests after them would take 50 seconds.
+    let driving = drive(&runtime, quick());
+    eventually("run both good jobs", Duration::from_secs(40), || async {
+        Ok(next.runs() == 2)
+    })
+    .await?;
+    // Of the failed ones a queue keeps the newest hundred.
+    let (still_to_do, failed): (i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT COUNT(*) FROM "ou_jobs"
+                   WHERE "payload"->'number' IS NOT NULL AND "status" <> 'dead_letter'),
+                  (SELECT COUNT(*) FROM "ou_job_dead_letters")"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(still_to_do, 0);
+    assert!(failed >= 200, "{failed}");
+    driving.stop(WITHIN).await?;
+    Ok(())
+}
+
 /// A panic in a job is that job's failure: it is tried again as any failed job is and then
 /// kept with what the panic said, and the one worker of its queue takes the next job
 /// meanwhile (#16911).
