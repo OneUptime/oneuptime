@@ -134,7 +134,8 @@ impl InMemoryQueueBackend {
 
     /// The next job of `raw_queue`, claimed; where `most_bytes` is given, of those whose data
     /// takes no more; where `max_per_project` is given, skipping any project that already holds
-    /// that many running jobs on `raw_queue`.
+    /// that many running jobs on `raw_queue`. Of the checks of telemetry monitors it is then one of
+    /// the project that runs the fewest.
     fn claim(
         &self,
         raw_queue: &str,
@@ -163,6 +164,13 @@ impl InMemoryQueueBackend {
         } else {
             HashMap::new()
         };
+        let running_of = |job: &InMemoryJobRow| {
+            let project = job.payload.pointer("/data/projectId");
+            let project = project.and_then(Value::as_str).map(str::to_ascii_lowercase);
+            let running = project.and_then(|project| running_by_project.get(&project));
+            running.copied().unwrap_or(0)
+        };
+        let fewest_first = raw_queue == QueueName::TelemetryMonitorEvaluation.as_str();
         let id = guard
             .values()
             .filter(|j| {
@@ -170,21 +178,14 @@ impl InMemoryQueueBackend {
                     && j.status == InMemoryJobStatus::Queued
                     && j.available_at <= now
                     && most_bytes.is_none_or(|most| json_memory(&j.payload) <= most)
-                    && max_per_project.is_none_or(|cap| {
-                        j.payload
-                            .pointer("/data/projectId")
-                            .and_then(Value::as_str)
-                            .is_none_or(|pid| {
-                                running_by_project
-                                    .get(&pid.to_ascii_lowercase())
-                                    .copied()
-                                    .unwrap_or(0)
-                                    < cap
-                            })
-                    })
+                    && max_per_project.is_none_or(|cap| running_of(j) < cap)
             })
             // Highest priority first, then the longest due, then the oldest.
-            .min_by_key(|j| (std::cmp::Reverse(j.priority), j.available_at, j.id))?
+            .min_by_key(|j| {
+                let running = if fewest_first { running_of(j) } else { 0 };
+                let order = (std::cmp::Reverse(j.priority), j.available_at, j.id);
+                (running, order)
+            })?
             .id;
 
         let lease_ms = i64::try_from(lease.as_millis().max(1)).unwrap_or(60_000);

@@ -1878,8 +1878,9 @@ async fn telemetry_monitor_evaluator_live_clickhouse_and_worker_job() -> TestRes
         .contains(&TELEMETRY_EVALUATION_QUEUE));
 
     let queue = PgJobQueue::new(pool.clone());
+    let log_monitor = (seeded.project_id, log_monitor_id);
     let job_id = queue
-        .enqueue(&telemetry_evaluation_job(log_monitor_id, now))
+        .enqueue(&telemetry_evaluation_job(log_monitor, now))
         .await?
         .ok_or("enqueue telemetry evaluation job")?;
     let outcome = runtime.process_next_job(TELEMETRY_EVALUATION_QUEUE).await?;

@@ -114,8 +114,12 @@ pub(super) const MAX_GROUP_BY_ATTRS: usize = 10;
 
 /// Creates the [`EnqueueJob`] on `QueueName::TelemetryMonitorEvaluation` that judges `monitor_id`
 /// by the window that ended at `due_at`, however late it runs and however often it is tried. One
-/// check of a monitor waits or runs at a time.
-pub fn telemetry_evaluation_job(monitor_id: Uuid, due_at: DateTime<Utc>) -> EnqueueJob {
+/// check of a monitor waits or runs at a time. The queue keeps some of its slots for projects that
+/// run few, so the job names its project.
+pub fn telemetry_evaluation_job(
+    (project_id, monitor_id): (Uuid, Uuid),
+    due_at: DateTime<Utc>,
+) -> EnqueueJob {
     let mut job = EnqueueJob::new(
         TELEMETRY_EVALUATION_QUEUE.as_str(),
         json!({
@@ -124,6 +128,7 @@ pub fn telemetry_evaluation_job(monitor_id: Uuid, due_at: DateTime<Utc>) -> Enqu
             "dueAt": due_at.to_rfc3339(),
             "data": {
                 "monitorId": monitor_id.to_string(),
+                "projectId": project_id.to_string(),
             },
         }),
     );
@@ -134,6 +139,7 @@ pub fn telemetry_evaluation_job(monitor_id: Uuid, due_at: DateTime<Utc>) -> Enqu
 
 /// The check of a monitor that is due.
 struct DueCheck {
+    project_id: Uuid,
     monitor_id: Uuid,
     /// When it was due: the end of the window it judges.
     due_at: DateTime<Utc>,
@@ -158,6 +164,7 @@ impl DueCheck {
             .filter(|stored| check_after(*stored) > now)
             .unwrap_or(now);
         Ok(Self {
+            project_id: row.try_get("projectId")?,
             monitor_id,
             due_at,
             next_at: check_after(due_at),
@@ -293,7 +300,8 @@ impl TelemetryMonitorEvaluator {
             };
 
             let rows = sqlx::query(
-                r#"SELECT m."_id", m."monitoringInterval", m."telemetryMonitorNextMonitorAt"
+                r#"SELECT m."_id", m."projectId", m."monitoringInterval",
+                          m."telemetryMonitorNextMonitorAt"
                    FROM "Monitor" m
                    JOIN "Project" p ON p."_id" = m."projectId"
                    WHERE m."monitorType" = ANY($1::text[])
@@ -323,7 +331,8 @@ impl TelemetryMonitorEvaluator {
             for row in rows {
                 let check = DueCheck::of_row(&row, now)?;
                 after_id = Some(check.monitor_id);
-                let job = telemetry_evaluation_job(check.monitor_id, check.due_at);
+                let ids = (check.project_id, check.monitor_id);
+                let job = telemetry_evaluation_job(ids, check.due_at);
                 let queued = queue.enqueue(&job).await.map_err(|err| {
                     EvaluationError::Locked(format!(
                         "failed to enqueue telemetry monitor job: {err}"
@@ -545,7 +554,8 @@ impl TelemetryMonitorEvaluator {
             .map(ToString::to_string)
             .collect();
         let rows = sqlx::query(
-            r#"SELECT m."_id", m."monitoringInterval", m."telemetryMonitorNextMonitorAt"
+            r#"SELECT m."_id", m."projectId", m."monitoringInterval",
+                      m."telemetryMonitorNextMonitorAt"
                FROM "Monitor" m
                JOIN "Project" p ON p."_id" = m."projectId"
                WHERE m."monitorType" = ANY($1::text[])

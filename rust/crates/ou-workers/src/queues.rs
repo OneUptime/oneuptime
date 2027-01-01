@@ -439,14 +439,28 @@ impl QueueName {
     /// Maximum concurrent running jobs allowed for any single project on `self`, given the
     /// queue's total concurrency `at_once`. `RecordCreatedFollowUp` caps each project to a
     /// quarter of the queue's slots (at least 1) so one project's hung chat server cannot
-    /// occupy every follow-up slot and starve other projects.
+    /// occupy every follow-up slot and starve other projects. On `TelemetryMonitorEvaluation`
+    /// it is so for the slots of [`Self::kept_for_others`] alone.
     pub const fn max_per_project_for(self, at_once: usize) -> Option<usize> {
         match self {
-            Self::RecordCreatedFollowUp => {
+            Self::RecordCreatedFollowUp | Self::TelemetryMonitorEvaluation => {
                 let quarter = at_once / 4;
                 Some(if quarter == 0 { 1 } else { quarter })
             }
             _ => None,
+        }
+    }
+
+    /// How many of the `at_once` slots of `self` no project gets that runs as many jobs as
+    /// [`Self::max_per_project_for`] says. All of `RecordCreatedFollowUp`'s; a quarter of
+    /// `TelemetryMonitorEvaluation`'s: a server with a single project judges its monitors in the
+    /// others, and where there are more, one whose monitors take long leaves these to the rest. The
+    /// fewer of them are left, the fewer a project may run that gets one.
+    pub const fn kept_for_others(self, at_once: usize) -> usize {
+        match self {
+            Self::RecordCreatedFollowUp => at_once,
+            Self::TelemetryMonitorEvaluation => at_once / 4,
+            _ => 0,
         }
     }
 }

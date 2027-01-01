@@ -13,7 +13,7 @@ use crate::cron::{
     run_handler, BasicCronOptions, BasicCronRegistry, FnBasicCronTask, HandlerError, JobDictionary,
     ServerAlertsCheckStore, WorkerJobContext, WorkerJobHandler, SERVER_ALERTS_STANDBY_JOB_NAME,
 };
-use crate::driver::JobsToTake;
+use crate::driver::{JobsToTake, OfProjects};
 use crate::execution::{
     execute_scheduled_job, handle_unknown_worker_job, retire_legacy_dispatched_schedule,
     CronLeaseStore, CronLockConfig, ProcessRegistry, ScheduledExecutionParams, ScheduledJobOutcome,
@@ -798,7 +798,8 @@ impl WorkerRuntime {
         queue: QueueName,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
-        self.claim_job_of(queue, lease, JobsToTake::Any).await
+        let of = OfProjects::BelowShare(usize::MAX);
+        self.claim_job_of(queue, lease, JobsToTake::Any, of).await
     }
 
     /// [`Self::claim_job`] of the jobs that `queue`'s worker takes now.
@@ -807,6 +808,7 @@ impl WorkerRuntime {
         queue: QueueName,
         lease: Duration,
         takes: JobsToTake,
+        of: OfProjects,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
         if !self.is_boot_gate_open() {
             return Err(WorkerError::BootGateClosed);
@@ -815,7 +817,13 @@ impl WorkerRuntime {
             return Ok(None);
         }
         let at_once = self.config.concurrency_for(queue).max(1);
-        let max_per_project = queue.max_per_project_for(at_once);
+        let max_per_project = match of {
+            OfProjects::BelowShare(most) => {
+                let share = queue.max_per_project_for(at_once);
+                share.map(|share| share.min(most))
+            }
+            OfProjects::All => None,
+        };
         let worker = &self.config.worker_id;
         match (takes, max_per_project) {
             (JobsToTake::Any, Some(cap)) => {

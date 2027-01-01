@@ -94,7 +94,8 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
     ) -> Result<Option<ClaimedJob>, WorkerError>;
 
     /// [`Self::claim_next`], skipping projects that already have `max_per_project` running jobs
-    /// on `queue`. Defaults to [`Self::claim_next`] for backends without per-project tracking.
+    /// on `queue`. On [`QueueName::TelemetryMonitorEvaluation`] the project that runs the fewest
+    /// goes first. Defaults to [`Self::claim_next`] for backends without per-project tracking.
     async fn claim_next_capped(
         &self,
         queue: QueueName,
