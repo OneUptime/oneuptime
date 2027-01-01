@@ -1853,7 +1853,7 @@ async fn each_hour_vercel_is_told_what_a_team_used_and_each_month_what_it_owes()
 
     // Last month is over: it is invoiced once, a line for each kind of charge and plan. Its
     // invoice waits two hours: in a month's first ones, the month before it is the last invoiced.
-    let month = start_of_month(Utc::now() - ChronoDuration::hours(3));
+    let month = start_of_month(Utc::now() - ChronoDuration::hours(2));
     let last_month = month - ChronoDuration::days(10);
     sqlx::query(r#"UPDATE "VercelMarketplaceInstallation" SET "createdAt" = $1"#)
         .bind(last_month)
