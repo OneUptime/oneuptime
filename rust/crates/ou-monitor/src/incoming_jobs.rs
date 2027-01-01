@@ -27,9 +27,8 @@ use crate::heartbeat_state::{
     MonitorHeartbeatState, CHECK_STAMP_WRITE_EVERY_SECONDS,
 };
 use crate::incoming_request::{
-    from_kept_text, iso_time, object_id_json, redact_monitor_secret,
-    redact_monitor_secret_in_order, to_millisecond, IncomingMonitorRequest, IncomingRequestJobData,
-    INCOMING_REQUEST,
+    iso_time, object_id_json, redact_monitor_secret, redact_monitor_secret_in_order,
+    to_millisecond, IncomingMonitorRequest, IncomingRequestJobData, INCOMING_REQUEST,
 };
 use crate::incoming_request_stores::{
     IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
@@ -42,7 +41,8 @@ use crate::json::truthy;
 use crate::lock_renewal::LockLeaseRenewer;
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, MonitorOfKey, PresentedKey};
 use crate::monitor_sweep::{
-    hold_sweep_lock, sweep_lock_renewer, BatchCount, DueMonitor, SweepClock, SweepJudges,
+    cut_where_steps_are_large, hold_sweep_lock, next_page_size, sweep_lock_renewer, BatchCount,
+    DueMonitor, SweepClock, SweepJudges,
 };
 pub use crate::monitor_sweep::{
     sweep_lock_key, MONITOR_SWEEP_CONCURRENCY, SWEEP_BATCH_SIZE, SWEEP_LOCK_REFRESH_INTERVAL,
@@ -60,7 +60,7 @@ use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -881,6 +881,11 @@ pub async fn queue_jobs_of_left_waiting(
 // 3. MonitorSweepEvaluationJob (`processMonitorSweepEvaluationFromQueue`)
 // ============================================================================
 
+/// The kind of the heartbeat sweep's checks, each of which is judged on the latest request that its
+/// monitor got. The request may be large, so its job reads it and the check does not carry it, as
+/// those of the kind `incoming-request` did, which a server of an earlier release still queues.
+const LATEST_INCOMING_REQUEST: &str = "incoming-request-latest";
+
 /// Consumer on `MonitorIngest` that processes sweep-dispatched monitor evaluations
 /// (`ProcessMonitorSweepEvaluation.ts`), allowing sweeps to fan out horizontally
 /// across all worker pods.
@@ -931,7 +936,7 @@ impl MonitorSweepEvaluationJob {
                     Ok(None)
                 }
             }
-            "incoming-request" => {
+            "incoming-request" | LATEST_INCOMING_REQUEST => {
                 let mut payload = data
                     .get("payload")
                     .and_then(Value::as_object)
@@ -955,11 +960,15 @@ impl MonitorSweepEvaluationJob {
                         Value::String(iso_time(to_millisecond(now))),
                     );
                 }
-                settle(
+                let check = Value::Object(payload);
+                let evaluated = if kind == LATEST_INCOMING_REQUEST {
+                    self.evaluator.evaluate_latest_request(&check, now).await
+                } else {
                     self.evaluator
-                        .evaluate_incoming_request(&Value::Object(payload), None, now)
-                        .await,
-                )
+                        .evaluate_incoming_request(&check, None, now)
+                        .await
+                };
+                settle(evaluated)
             }
             "server-monitor" => {
                 let payload = data.get("payload").and_then(Value::as_object);
@@ -1073,7 +1082,8 @@ struct SweptMonitor {
     monitor_id: Uuid,
     project_id: Uuid,
     steps: Value,
-    as_received: Option<Value>,
+    /// When the latest request came that is kept with it.
+    received_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     /// Its URL key, as stored (encrypted or plaintext).
     stored_key: Option<String>,
@@ -1130,10 +1140,10 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, heartbeat: Chec
 }
 
 /// The enabled Incoming Request monitors of active projects after `after`,
-/// by id (`runMonitorSweep`'s page).
+/// by id (`runMonitorSweep`'s page). Of their latest requests only the time: those may be large.
 const SWEEP_PAGE_SQL: &str = r#"
     SELECT m."_id", m."projectId", m."monitorSteps", m."createdAt",
-           m."incomingMonitorRequestAsReceived"::text AS "asReceived",
+           m."incomingMonitorRequestAsReceived" ->> 'incomingRequestReceivedAt' AS "receivedAt",
            m."incomingRequestSecretKey", m."currentMonitorStatusId"
     FROM "Monitor" m
     JOIN "Project" p ON p."_id" = m."projectId"
@@ -1300,15 +1310,17 @@ impl CheckHeartbeat {
         let failed = |error: sqlx::Error| {
             HandlerError::failed_because(format!("{CHECK_HEARTBEAT}: {error}"), &error)
         };
+        let page_sql = cut_where_steps_are_large(SWEEP_PAGE_SQL);
+        let mut page_size = SWEEP_BATCH_SIZE;
         let mut cursor: Option<Uuid> = None;
         let mut judged = 0u64;
         let mut dispatched = 0u64;
         while clock.is_acquired() {
-            let rows = sqlx::query(SWEEP_PAGE_SQL)
+            let rows = sqlx::query(AssertSqlSafe(page_sql.as_str()))
                 .bind(INCOMING_REQUEST)
                 .bind(&statuses)
                 .bind(cursor)
-                .bind(SWEEP_BATCH_SIZE)
+                .bind(page_size)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(failed)?;
@@ -1319,10 +1331,10 @@ impl CheckHeartbeat {
                         monitor_id: row.try_get("_id")?,
                         project_id: row.try_get("projectId")?,
                         steps: steps_of_row(row)?,
-                        as_received: row
-                            .try_get::<Option<String>, _>("asReceived")?
-                            .as_deref()
-                            .and_then(from_kept_text),
+                        received_at: row
+                            .try_get::<Option<String>, _>("receivedAt")?
+                            .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+                            .map(|at| at.to_utc()),
                         created_at: row.try_get("createdAt")?,
                         stored_key: row.try_get("incomingRequestSecretKey")?,
                         current_status_id: row.try_get("currentMonitorStatusId")?,
@@ -1339,8 +1351,9 @@ impl CheckHeartbeat {
             let (page_judged, page_dispatched) = self.check_page(ctx, &page, clock).await;
             judged += page_judged;
             dispatched += page_dispatched;
-            if rows.len() < SWEEP_BATCH_SIZE as usize {
-                break;
+            match next_page_size(&rows, page_size, SWEEP_BATCH_SIZE).map_err(failed)? {
+                Some(size) => page_size = size,
+                None => break,
             }
         }
         Ok((judged, dispatched))
@@ -1541,7 +1554,8 @@ impl CheckHeartbeat {
         let track_inputs: Vec<(Option<String>, DateTime<Utc>)> = eligible
             .iter()
             .map(|monitor| {
-                let stored = stored_received_at(monitor)
+                let stored = monitor
+                    .received_at
                     .or_else(|| hb_arrivals.get(&monitor.monitor_id).copied())
                     .unwrap_or(monitor.created_at);
                 let merged = match hb_arrivals.get(&monitor.monitor_id).copied() {
@@ -1663,7 +1677,7 @@ impl CheckHeartbeat {
         // 6. Horizontal bulk fan-out to MonitorIngest (unless MONITOR_SWEEP_INLINE_ONLY=true).
         let judges = SweepJudges {
             job_name: CHECK_HEARTBEAT,
-            kind: "incoming-request",
+            kind: LATEST_INCOMING_REQUEST,
             queue: self.sweep_queue.as_deref().filter(|_| !self.inline_only),
             concurrency: self.inline_concurrency,
         };
@@ -1672,7 +1686,7 @@ impl CheckHeartbeat {
             let evaluator = evaluator.clone();
             async move {
                 evaluator
-                    .evaluate_incoming_request(&request, None, checked_at)
+                    .evaluate_latest_request(&request, checked_at)
                     .await
             }
         };
@@ -1739,34 +1753,18 @@ pub fn shortest_heartbeat_window_minutes(steps: &Value) -> i64 {
     shortest.unwrap_or(DEFAULT_HEARTBEAT_GRACE_WINDOW_MINUTES)
 }
 
-fn stored_received_at(monitor: &SweptMonitor) -> Option<DateTime<Utc>> {
-    monitor
-        .as_received
-        .as_ref()
-        .and_then(|v| v.get("incomingRequestReceivedAt"))
-        .and_then(Value::as_str)
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .map(|at| at.with_timezone(&Utc))
-}
-
-/// The request a monitor is judged on by the sweep: its latest, as it
-/// arrived, with when it arrived (merging any newer arrival from
-/// `IncomingRequestReceivedAtStore` / `MonitorHeartbeatState`, or when the
-/// monitor was made when none did) as of `checked_at`, checked only for when
-/// it was received.
+/// The sweep's check of a monitor: when its latest request arrived (merging
+/// any newer arrival from `IncomingRequestReceivedAtStore` /
+/// `MonitorHeartbeatState`, or when the monitor was made when none did) as of
+/// `checked_at`, checked only for when it was received. What the request says
+/// is read when it is judged.
 fn heartbeat_request(
     monitor: &SweptMonitor,
     live_arrival: Option<DateTime<Utc>>,
     checked_at: DateTime<Utc>,
 ) -> (Value, DateTime<Utc>) {
-    let mut request: Map<String, Value> = monitor
-        .as_received
-        .as_ref()
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let stored = stored_received_at(monitor);
-    let latest_received = match (stored, live_arrival) {
+    let mut request = Map::new();
+    let latest_received = match (monitor.received_at, live_arrival) {
         (Some(a), Some(b)) => a.max(b),
         (Some(a), None) => a,
         (None, Some(b)) => b,

@@ -3,11 +3,13 @@ use super::*;
 use crate::criteria::date_at;
 use crate::criteria_types::is_only_missed;
 use crate::evaluation_events::probe_agreement;
-use crate::incoming_request::iso_time;
+use crate::heartbeat_state::HeartbeatArrivalKind;
+use crate::incoming_request::{from_kept_text, iso_time};
 use crate::probe_agreement::{left_out_event, take_out_late, AssignedProbeRow};
 use crate::telemetry_monitor::exceptions::window_with_late_ones;
 use ou_model_hooks::latest_incoming_request::readers_copy_for;
 use ou_model_hooks::probe_disagreement::{self, ProbeCheck};
+use ou_runtime::turns::out_of_the_way;
 use ou_wire::storable_json;
 
 /// How long the cache may take to count a check among those of the other probes.
@@ -459,6 +461,74 @@ impl PgMonitorEvaluator {
                 .await;
         }
         Ok(result)
+    }
+
+    /// [`Self::evaluate_latest_request`] with the monitor held, and with `room` for the request; or
+    /// how much it needs, when that is more.
+    pub(super) async fn evaluate_latest_request_held(
+        &self,
+        monitor_id: Uuid,
+        check: &Value,
+        room: &Room,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<ControlFlow<Evaluation, usize>, EvaluationError> {
+        let latest: Option<(Option<i32>, Option<String>)> = sqlx::query_as(
+            r#"WITH "latest" AS MATERIALIZED (
+                   SELECT "incomingMonitorRequestAsReceived"::text AS "request"
+                   FROM "Monitor" WHERE "_id" = $1
+               )
+               SELECT octet_length("request"),
+                      CASE WHEN octet_length("request") <= $2 THEN "request" END
+               FROM "latest""#,
+        )
+        .bind(monitor_id)
+        .bind(room.longest())
+        .fetch_optional(&self.pool)
+        .await?;
+        let (length, text) = latest.unwrap_or_default();
+        let length = usize::try_from(length.unwrap_or(0)).unwrap_or(0);
+        if let Some(needed) = room.needed_by(length, text.as_deref()).await {
+            return Ok(ControlFlow::Continue(needed));
+        }
+        let read = || text.as_deref().and_then(from_kept_text);
+        let request = out_of_the_way(length, read).await;
+        drop(text);
+        let request = request.unwrap_or_else(|| json!({}));
+        let request = self.as_checked_by(check, monitor_id, request, now).await;
+        let evaluated = self
+            .evaluate_incoming_held(monitor_id, &request, None, None, now, guard)
+            .await?;
+        Ok(ControlFlow::Break(evaluated))
+    }
+
+    /// The latest `request` of a monitor, checked for when it came as `check` says: one that came
+    /// while the check waited for its turn is never taken for silence.
+    async fn as_checked_by(
+        &self,
+        check: &Value,
+        monitor_id: Uuid,
+        mut request: Value,
+        now: DateTime<Utc>,
+    ) -> Value {
+        const RECEIVED_AT: &str = "incomingRequestReceivedAt";
+        let kind = HeartbeatArrivalKind::IncomingRequest;
+        let arrived = match &self.heartbeat_state {
+            Some(state) => state.get_latest_arrivals(kind, &[monitor_id]).await,
+            None => HashMap::new(),
+        };
+        let written = [&request, check].map(|known| date_at(known.get(RECEIVED_AT)));
+        let latest = written
+            .into_iter()
+            .chain([arrived.get(&monitor_id).copied()]);
+        let latest = latest.flatten().max();
+        let checked_at = date_at(check.get("checkedAt")).unwrap_or(now);
+        let received_at = latest.map_or(checked_at, |latest| latest.min(checked_at));
+        if let (Some(request), Some(check)) = (request.as_object_mut(), check.as_object()) {
+            request.extend(check.clone());
+            request.insert(RECEIVED_AT.to_string(), json!(iso_time(received_at)));
+        }
+        request
     }
 
     /// Has a check for silence judge the latest report there is (`keepServerReport`): one that came

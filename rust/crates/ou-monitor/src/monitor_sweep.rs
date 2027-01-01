@@ -13,6 +13,8 @@ use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use ou_workers::rotation::RotationRun;
 use serde_json::Value;
+use sqlx::postgres::PgRow;
+use sqlx::Row;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,6 +27,10 @@ pub const MONITOR_SWEEP_CONCURRENCY: usize = 10;
 /// How many monitors a run reads at a time (`MONITOR_SWEEP_BATCH_SIZE`).
 pub const SWEEP_BATCH_SIZE: i64 = 100;
 
+/// How much text the steps of the monitors have that a run reads at a time, but for those of the
+/// last one. Read, they may take seventy times as much memory.
+const STEPS_AT_A_TIME_BYTES: usize = 1024 * 1024;
+
 /// Bulk enqueue chunk size (`TelemetryQueueService.addMonitorSweepEvaluationJobsBulk`).
 const SWEEP_BULK_CHUNK_SIZE: usize = 500;
 
@@ -33,6 +39,39 @@ pub const SWEEP_LOCK_TTL: Duration = Duration::from_secs(60);
 
 /// How often the sweep refreshes its distributed lock lease while running.
 pub const SWEEP_LOCK_REFRESH_INTERVAL: Duration = Duration::from_secs(20);
+
+/// The statement `page`, which reads monitors by their `"_id"` with their `"monitorSteps"`, cut short
+/// where these are large. [`next_page_size`] says how many monitors the next page asks for.
+pub(crate) fn cut_where_steps_are_large(page: &str) -> String {
+    format!(
+        r#"SELECT * FROM (
+               SELECT *, COUNT(*) OVER () AS "found",
+                      SUM(octet_length("monitorSteps"::text)) OVER (
+                          ORDER BY "_id" ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                      ) AS "stepsBefore"
+               FROM ({page}) AS "page"
+           ) AS "page"
+           WHERE COALESCE("stepsBefore", 0) < {STEPS_AT_A_TIME_BYTES}
+           ORDER BY "_id""#
+    )
+}
+
+/// How many monitors the page after `rows` asks for, `most` of them at the most; `None` after the
+/// last page. For `rows` it was `asked`. PostgreSQL measures the steps of all that are asked for, so
+/// where few fit into a page the next one asks for few.
+pub(crate) fn next_page_size(
+    rows: &[PgRow],
+    asked: i64,
+    most: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    let found: i64 = match rows.first() {
+        Some(row) => row.try_get("found")?,
+        None => 0,
+    };
+    let came = i64::try_from(rows.len()).unwrap_or(most);
+    let is_last = found < asked && came == found;
+    Ok((!is_last).then(|| (2 * came).min(most)))
+}
 
 /// The sweep's lock (`Semaphore.lock` of `monitor-heartbeat-sweep`).
 pub fn sweep_lock_key(job_name: &str) -> String {

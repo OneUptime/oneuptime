@@ -79,6 +79,7 @@ use crate::records::{
     MonitorRecordResources, MonitorRecords, Opening, RecordEvidence, RecordKind, RecordsError,
     Resolution, Resolving,
 };
+use crate::requests_at_once::{NoRoom, Room};
 use crate::retry_hints::has_recovery_condition;
 use crate::silent_series::CannotRunWatch;
 use crate::stored_check::{with_fewer_series, CheckToKeep};
@@ -102,6 +103,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -192,6 +194,9 @@ pub enum EvaluationError {
     /// Other checks have the memory that this one needs, and give it back once they are judged.
     #[error("Other checks hold the memory there is for what they read")]
     Busy,
+    /// Others take the memory that what is judged needs.
+    #[error(transparent)]
+    NoRoom(#[from] NoRoom),
 }
 
 impl EvaluationError {
@@ -210,7 +215,7 @@ impl EvaluationError {
                     | DomainError::TooManyRequestsWithRetryAfter { .. }
             ),
             Self::Records(error) => error.may_pass(),
-            Self::Locked(_) | Self::Telemetry(_) | Self::Busy => true,
+            Self::Locked(_) | Self::Telemetry(_) | Self::Busy | Self::NoRoom(_) => true,
         }
     }
 }
@@ -1457,6 +1462,31 @@ impl PgMonitorEvaluator {
     ) -> Result<Evaluation, EvaluationError> {
         self.evaluate_incoming_request_with_options(request, presented_key, None, now)
             .await
+    }
+
+    /// Judges an Incoming Request monitor again on the latest request it got, for when that came:
+    /// the heartbeat sweep's `check`, which says as of when, and when the sweep knew the last one
+    /// to have come. The request may be large, and is read once there is memory for it.
+    pub async fn evaluate_latest_request(
+        &self,
+        check: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor_id = id_in(check, "monitorId")
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let project = id_in(check, "projectId");
+        let mut room = Room::for_request();
+        loop {
+            let guard = self.hold_lock(monitor_id).await?;
+            let evaluated = self
+                .evaluate_latest_request_held(monitor_id, check, &room, now, &guard)
+                .await;
+            guard.release().await;
+            match evaluated? {
+                ControlFlow::Break(evaluation) => return Ok(evaluation),
+                ControlFlow::Continue(needed) => room.become_of(needed, project).await?,
+            }
+        }
     }
 
     /// Like [`Self::evaluate_incoming_request`], carrying an optional

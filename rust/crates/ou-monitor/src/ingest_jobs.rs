@@ -166,6 +166,7 @@ impl From<EvaluationError> for IngestError {
         let words = error.to_string();
         match error {
             EvaluationError::Refused(_) | EvaluationError::NotJudged(_) => Self::Dropped(words),
+            EvaluationError::NoRoom(_) => Self::NotItsTurn(words),
             error if error.may_pass() => Self::Passing(words),
             _ => Self::Retry(words),
         }

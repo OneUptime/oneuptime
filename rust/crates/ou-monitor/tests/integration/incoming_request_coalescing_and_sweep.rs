@@ -1666,3 +1666,50 @@ async fn an_incident_says_nothing_of_the_cookies_that_were_kept_before() -> Test
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_request_that_comes_while_the_check_for_silence_waits_is_no_silence() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (store, domain_state) = build_domain(&pool);
+    let (evaluator, cache) = just_started(&pool, &domain_state)?;
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        evaluator.clone(),
+        Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        cache,
+    )
+    .with_received_at_store(IncomingRequestReceivedAtStore::in_memory())
+    .with_sweep_queue(Arc::new(PgMonitorIngestQueueSink::new(pool.clone())));
+    let job: Arc<dyn IngestJob> = Arc::new(MonitorSweepEvaluationJob::new(evaluator));
+    let worker = build_worker_runtime(&pool, &[job]).await?;
+
+    let now = Utc::now();
+    let latest_came = |monitor: Uuid, minutes_ago: i64| {
+        let received_at = now - ChronoDuration::minutes(minutes_ago);
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .bind(json!({ "incomingRequestReceivedAt": iso(received_at) }))
+    };
+    let mut monitors = Vec::new();
+    for _ in 0..2 {
+        let (monitor, _) =
+            seed_monitor_with_key(&pool, project, &heartbeat_steps(1), UP, "secret").await?;
+        latest_came(monitor, 5).execute(&pool).await?;
+        monitors.push(monitor);
+    }
+    let context = sweep_context(JobDeadline::none());
+    let swept = sweep.sweep(&context, now).await?;
+    assert_eq!(swept.dispatched_to_queue, 2);
+
+    latest_came(monitors[0], 0).execute(&pool).await?;
+    for _ in &monitors {
+        assert!(worker.process_next_job(QUEUE).await?.is_some());
+    }
+    for (monitor, status) in monitors.into_iter().zip([UP, DOWN]) {
+        assert_eq!(status_of(&store, monitor).await?, status);
+    }
+    Ok(())
+}

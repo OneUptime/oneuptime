@@ -1,23 +1,32 @@
-//! What the large requests of monitors take of the server's memory while it judges them.
+//! What the large requests and emails of monitors take of the server's memory while it judges
+//! them: those that have just come, and the last ones of monitors that may have gone silent.
 
 use super::{
-    build_domain, build_evaluator, build_worker_runtime, pending_job, queued_pending_jobs,
-    request_saying, seed_monitor_with_key, seed_project_with_statuses, status_of,
-    ungrouped_body_steps, TestResult, DOWN, UP,
+    build_domain, build_evaluator, build_worker_runtime, heartbeat_steps, iso, pending_job,
+    queued_pending_jobs, request_saying, seed_monitor_with_key, seed_project_with_statuses,
+    status_of, sweep_context, ungrouped_body_steps, TestResult, DOWN, UP,
 };
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::PgCoreStore;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
-use ou_monitor::incoming_jobs::{MonitorIngestQueueSink, PgMonitorIngestQueueSink};
+use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
+use ou_monitor::incoming_jobs::{
+    CheckHeartbeat, MonitorIngestQueueSink, MonitorSweepEvaluationJob, PgMonitorIngestQueueSink,
+};
 use ou_monitor::incoming_request_stores::{IncomingRequestPendingStore, PendingRequestLimits};
 use ou_monitor::ingest_jobs::{incoming_request_pending_job, QUEUE};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_testkit::{
     forget_most_memory, most_memory_kb, or_skip, TestClickHouseDatabase, TestPgDatabase,
 };
+use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
 use ou_workers::WorkerRuntime;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::Arc;
@@ -94,6 +103,52 @@ impl Server {
                 .await?;
         }
         pool.close().await;
+        Ok(())
+    }
+
+    /// `count` monitors of a `monitor_type` whose `column` has held `mebibytes` of text in the
+    /// field `text` since half an hour ago, when their last request or email came, `received_at`.
+    async fn silent_monitors(
+        &self,
+        count: usize,
+        (monitor_type, steps): (&str, &Value),
+        (column, text, received_at): (&str, &str, &str),
+        mebibytes: usize,
+    ) -> Result<Vec<Uuid>, Box<dyn Error>> {
+        let mut monitors = Vec::new();
+        for _ in 0..count {
+            let (monitor, _) = self.monitor(steps).await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "Monitor" SET "monitorType" = $2, "{column}" =
+                       jsonb_build_object($3::text, $4::text, $5::text, repeat('x', $6))
+                   WHERE "_id" = $1"#
+            )))
+            .bind(monitor)
+            .bind(monitor_type)
+            .bind(received_at)
+            .bind(iso(Utc::now() - ChronoDuration::minutes(30)))
+            .bind(text)
+            .bind(i32::try_from(mebibytes * MIB)?)
+            .execute(&self.pool)
+            .await?;
+            monitors.push(monitor);
+        }
+        Ok(monitors)
+    }
+
+    /// The sweep of silent monitors, which leaves them to the workers.
+    fn sweep(&self) -> CheckHeartbeat {
+        let cache = Arc::new(LocalCacheBackend::new(1_000));
+        let (pool, evaluator) = (self.pool.clone(), self.evaluator.clone());
+        CheckHeartbeat::new(pool, evaluator, cache.clone(), cache)
+            .with_sweep_queue(Arc::new(PgMonitorIngestQueueSink::new(self.pool.clone())))
+    }
+
+    /// The monitors so far are nobody's business any more.
+    async fn are_done(&self) -> TestResult {
+        sqlx::query(r#"UPDATE "Monitor" SET "disableActiveMonitoring" = TRUE"#)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -188,6 +243,129 @@ async fn large_requests_of_several_monitors_are_judged_a_few_at_a_time() -> Test
         let grown = grown_since(before)?;
         server.are_down(&monitors).await?;
         assert!(grown < most, "{grown} MiB");
+    }
+    Ok(())
+}
+
+/// Where a monitor keeps its latest request: the column, and in it the body and when it came.
+const LATEST_REQUEST: (&str, &str, &str) = (
+    "incomingMonitorRequestAsReceived",
+    "requestBody",
+    "incomingRequestReceivedAt",
+);
+
+/// Steps of a monitor that is down when all of `filters` are met.
+fn steps_with(filters: Value) -> Value {
+    let mut steps = heartbeat_steps(1);
+    steps["value"]["monitorStepsInstanceArray"][0]["value"]["monitorCriteria"]["value"]
+        ["monitorCriteriaInstanceArray"][0]["value"]["filters"] = filters;
+    steps
+}
+
+/// The sweep looks at a page of monitors of all projects at once. It needs to know when their
+/// last requests came, and only the job that judges one of them reads the request itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_heartbeat_sweep_leaves_the_last_requests_where_they_are() -> TestResult {
+    const LARGE: usize = 6;
+    const MONITORS: usize = 8;
+    let server = or_skip!(Server::start().await?);
+    let steps = steps_with(json!([
+        { "checkOn": "Incoming Request", "filterType": "Not Recieved In Minutes", "value": 1 },
+        { "checkOn": "Request Body", "filterType": "Contains", "value": "x" },
+    ]));
+    let sweep = server.sweep();
+    let job = Arc::new(MonitorSweepEvaluationJob::new(server.evaluator.clone()));
+    let worker = build_worker_runtime(&server.pool, &[job]).await?;
+    for (mebibytes, most_of_sweep, most_of_job) in [(1, usize::MAX, usize::MAX), (LARGE, 24, 70)] {
+        let of_type = ("Incoming Request", &steps);
+        let silent = server
+            .silent_monitors(MONITORS, of_type, LATEST_REQUEST, mebibytes)
+            .await?;
+        forget_most_memory()?;
+        let before = most_memory_kb()?;
+        let context = sweep_context(JobDeadline::none());
+        let swept = sweep.sweep(&context, Utc::now()).await?;
+        assert_eq!(swept.dispatched_to_queue, MONITORS as u64);
+        let grown = grown_since(before)?;
+        assert!(grown < most_of_sweep, "the sweep: {grown} MiB");
+
+        forget_most_memory()?;
+        let before = most_memory_kb()?;
+        for _ in 0..MONITORS {
+            assert!(worker.process_next_job(QUEUE).await?.is_some());
+        }
+        let grown = grown_since(before)?;
+        server.are_down(&silent).await?;
+        assert!(grown < most_of_job, "its jobs: {grown} MiB");
+        server.are_done().await?;
+    }
+    Ok(())
+}
+
+/// It needs a page's steps, which take much more memory than their text. Where they are large, the
+/// page has few monitors, and the others come with the next ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_heartbeat_sweep_reads_large_steps_of_a_few_monitors_at_a_time() -> TestResult {
+    const MONITORS: usize = 16;
+    let server = or_skip!(Server::start().await?);
+    let sweep = server.sweep();
+    let of_type = ("Incoming Request", &heartbeat_steps(1));
+    for (notes, most) in [(500, usize::MAX), (50_000, 200)] {
+        server
+            .silent_monitors(MONITORS, of_type, LATEST_REQUEST, 0)
+            .await?;
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "monitorSteps" = "monitorSteps" || jsonb_build_object(
+                   'notes', (SELECT jsonb_agg('{"": 0}'::jsonb) FROM generate_series(1, $1)))"#,
+        )
+        .bind(notes)
+        .execute(&server.pool)
+        .await?;
+        forget_most_memory()?;
+        let before = most_memory_kb()?;
+        let context = sweep_context(JobDeadline::none());
+        let swept = sweep.sweep(&context, Utc::now()).await?;
+        assert_eq!(swept.dispatched_to_queue, MONITORS as u64);
+        let grown = grown_since(before)?;
+        assert!(grown < most, "{grown} MiB");
+        server.are_done().await?;
+    }
+    Ok(())
+}
+
+/// The same of the monitors that wait for emails, whose sweep judges each of them itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sweep_of_mailboxes_reads_one_email_at_a_time() -> TestResult {
+    const LARGE: usize = 6;
+    const MONITORS: usize = 8;
+    let server = or_skip!(Server::start().await?);
+    let steps = steps_with(json!([
+        { "checkOn": "Email Received", "filterType": "Not Recieved In Minutes", "value": 1 },
+    ]));
+    let stored = (
+        "incomingEmailMonitorRequest",
+        "emailBody",
+        "emailReceivedAt",
+    );
+    let spec = find_job_spec("IncomingEmailMonitor:CheckOnlineStatus", false)
+        .ok_or("the catalog has the job")?;
+    let sweep =
+        IncomingEmailOnlineStatusExecutor::new(server.pool.clone(), server.evaluator.clone());
+    for (mebibytes, most) in [(1, usize::MAX), (LARGE, 60)] {
+        let of_type = ("Incoming Email", &steps);
+        let silent = server
+            .silent_monitors(MONITORS, of_type, stored, mebibytes)
+            .await?;
+        forget_most_memory()?;
+        let before = most_memory_kb()?;
+        let none = JobDeadline::none();
+        let context = WorkerJobContext::new(spec.name, spec.queue, json!({}), none);
+        let swept = sweep.execute(spec, &context).await?;
+        assert_eq!(swept.records_processed, MONITORS as u64);
+        let grown = grown_since(before)?;
+        server.are_down(&silent).await?;
+        assert!(grown < most, "{grown} MiB");
+        server.are_done().await?;
     }
     Ok(())
 }
