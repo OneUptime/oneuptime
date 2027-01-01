@@ -68,7 +68,7 @@ fn unreadable(field: &str, error: impl std::error::Error + 'static) -> HandlerEr
 /// probe sent, or its values in a job that an earlier build queued.
 fn resources<'a>(report: &'a Value, field: &str) -> Result<Vec<Cow<'a, str>>, HandlerError> {
     let resources: Result<Vec<Cow<str>>, serde_json::Error> = match report.get(field) {
-        Some(Value::String(list)) => serde_json::from_str(list)
+        Some(Value::String(list)) => serde_json::borrowed_from_str(list)
             .map(|each: Vec<&RawValue>| each.into_iter().map(|one| one.get().into()).collect()),
         Some(Value::Array(each)) => each
             .iter()

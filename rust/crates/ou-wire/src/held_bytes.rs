@@ -9,7 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde::{Serialize, Serializer};
-use serde_json::{Map, Number, Value};
+use serde_json::{ordinary_key, Map, Number, Value};
 use std::fmt;
 
 const TYPE_NAME: &str = "Buffer";
@@ -167,7 +167,7 @@ impl<'de> Visitor<'de> for AnyValue {
         let mut map = Map::new();
         // The last field that may be a part of a `Buffer`, which is not made into values yet.
         let mut part: Option<(String, Read)> = None;
-        while let Some(name) = fields.next_key::<String>()? {
+        while let Some(name) = fields.next_key()?.map(ordinary_key) {
             let read = fields.next_value_seed(Self)?;
             if let Some((earlier, read)) = part.take_if(|_| is_part(&name, &read)) {
                 map.insert(earlier, read.into_value());

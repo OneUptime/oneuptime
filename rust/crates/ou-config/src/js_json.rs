@@ -19,7 +19,7 @@ use indexmap::IndexMap;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Number, Value};
+use serde_json::{ordinary_key, with_ordinary_keys, Map, Number, Value};
 
 use crate::js::{json_number, number_to_string};
 use crate::js_remade::{remade, Made, Opened};
@@ -507,7 +507,7 @@ impl JsObject {
         let fields = self.fields.get_or_insert_default();
         match array_index(&key) {
             Some(index) => fields.indexed.insert(index, value),
-            None => fields.named.insert(key, value),
+            None => fields.named.insert(ordinary_key(key), value),
         };
     }
 
@@ -576,8 +576,9 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
 /// the first that is no JSON, and that one's error.
 pub fn documents(text: &str) -> (Vec<Value>, Option<serde_json::Error>) {
     let read = |text: &str| {
+        let text = with_ordinary_keys(text.as_bytes());
         let mut documents = Vec::new();
-        for document in serde_json::Deserializer::from_str(text).into_iter() {
+        for document in serde_json::Deserializer::from_slice(&text).into_iter() {
             match document {
                 Ok(document) => documents.push(document),
                 Err(refusal) => return (documents, Some(refusal)),
@@ -1465,6 +1466,28 @@ mod tests {
         );
         assert_eq!(read(r#"["\ud83d"] nothing"#), (json!([["\u{fffd}"]]), true));
         assert_eq!(read(""), (json!([]), false));
+    }
+
+    /// serde_json keeps this key for itself: the text under it would be read as JSON of its own.
+    #[test]
+    fn no_key_has_its_text_read_as_json() -> Result<(), serde_json::Error> {
+        const KEY: &str = "$serde_json::private::RawValue";
+        let json = json!({ KEY: "[1,2]" }).to_string();
+        let form = JsObject::from([(KEY, "[1,2]".into())]);
+        for read in [
+            from_str(&json)?,
+            from_slice(json.as_bytes())?,
+            Value::Array(documents(&json).0),
+            Value::from(parse(&json).unwrap_or_default()),
+            Value::from(from_str::<JsValue>(&json)?),
+            Value::from(JsValue::from(form)),
+        ] {
+            let written = read.to_string();
+            assert!(written.contains(r#""[1,2]""#), "{written}");
+            // It stays so for whoever reads it with serde_json itself, such as sqlx.
+            assert!(!written.contains(KEY), "{written}");
+        }
+        Ok(())
     }
 
     #[test]

@@ -26,6 +26,7 @@ members = [
     "crates/ou-blob",
     "crates/ou-cache",
     "crates/ou-delivery-ledger",
+    "crates/ou-serde-json",
     "crates/ou-sqlx",
     "crates/ou-db-pg",
     "crates/ou-db-ch",
@@ -207,9 +208,12 @@ libc = "0.2"
 rustls-native-certs = "0.8"
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
+# JSON, with the key that serde_json keeps for itself read as any other (ou-serde-json). It alone
+# uses serde_json itself.
+serde_json = { package = "ou-serde-json", version = "19.1.0", path = "crates/ou-serde-json" }
 # `float_roundtrip`: a number is read to its last digit, as JavaScript reads it. Without it, one
 # in ten of those with 15 digits or more is read as the number next to it.
-serde_json = { version = "1", features = ["float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json-itself = { package = "serde_json", version = "1", features = ["float_roundtrip", "raw_value", "unbounded_depth"] }
 sha1 = "0.10"
 sha2 = "0.10"
 # Sockets that take IPv4 and IPv6, or one of the two, as asked: a program's own port (ou-runtime)
@@ -411,6 +415,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.ou-wire]
+opt-level = 3
+
+[profile.release.package.ou-serde-json]
 opt-level = 3
 
 [profile.release.package.serde_json]

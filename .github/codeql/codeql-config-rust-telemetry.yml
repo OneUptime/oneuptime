@@ -24,6 +24,7 @@ paths:
   - rust/crates/ou-model-hooks
   - rust/crates/ou-runtime
   - rust/crates/ou-security
+  - rust/crates/ou-serde-json
   - rust/crates/ou-sqlx
   - rust/crates/ou-wire
   # This part's own.

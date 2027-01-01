@@ -19,7 +19,7 @@ const CATALOGUES: &str = include_str!("platform_metric_units.json");
 
 /// The unit by monitor type and metric name.
 static UNITS: LazyLock<HashMap<(&'static str, &'static str), &'static str>> = LazyLock::new(|| {
-    let catalogues: Catalogues = serde_json::from_str(CATALOGUES).unwrap_or_default();
+    let catalogues: Catalogues = serde_json::borrowed_from_str(CATALOGUES).unwrap_or_default();
     let mut units = HashMap::new();
     for (monitor_type, names_by_unit) in catalogues {
         for (unit, names) in names_by_unit {

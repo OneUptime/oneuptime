@@ -462,12 +462,13 @@ fn read_envelope(
         #[serde(borrow)]
         rows: Option<&'a RawValue>,
     }
-    let envelope: Envelope = serde_json::from_slice(body)
+    let body = &serde_json::with_ordinary_keys(body);
+    let envelope: Envelope = serde_json::borrowed_from_slice(body)
         .map_err(|_| Unreadable::Post("Invalid JSON writer insert body."))?;
     *named = table_of(&envelope.table_name);
     let rows = envelope.rows.map_or("", RawValue::get);
-    let rows: Vec<&RawValue> =
-        serde_json::from_str(rows).map_err(|_| Unreadable::Post("rows array is required."))?;
+    let rows: Vec<&RawValue> = serde_json::borrowed_from_str(rows)
+        .map_err(|_| Unreadable::Post("rows array is required."))?;
     let table = table_of(&envelope.table_name);
     let table = table.ok_or(Unreadable::Post("tableName is required."))?;
     let mut payload = Vec::with_capacity(body.len());

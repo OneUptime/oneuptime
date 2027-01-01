@@ -186,7 +186,8 @@ pub fn read_price_list_text(text: &str) -> Option<PriceList> {
             Ok(None)
         }
     }
-    serde_json::Deserializer::from_str(text)
+    let text = serde_json::with_ordinary_keys(text.as_bytes());
+    serde_json::Deserializer::from_slice(&text)
         .deserialize_any(Prices)
         .ok()
         .flatten()

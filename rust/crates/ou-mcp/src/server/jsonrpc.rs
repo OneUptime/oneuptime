@@ -283,7 +283,7 @@ fn sort_orders(parsed: &Value, body: &[u8]) -> Vec<Vec<String>> {
     let Value::Array(messages) = parsed else {
         return vec![sort_order_of(parsed, body)];
     };
-    let texts: Vec<&RawValue> = serde_json::from_slice(body).unwrap_or_default();
+    let texts: Vec<&RawValue> = serde_json::borrowed_from_slice(body).unwrap_or_default();
     messages
         .iter()
         .zip(texts)

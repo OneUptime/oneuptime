@@ -521,8 +521,9 @@ struct Place {
 /// no document of records.
 fn records_of(value: &[u8]) -> Option<Vec<(String, Value)>> {
     let text = String::from_utf8_lossy(value);
-    let document: HashMap<String, &RawValue> = serde_json::from_str(&text).ok()?;
-    let records: Vec<&RawValue> = serde_json::from_str(document.get("records")?.get()).ok()?;
+    let document: HashMap<String, &RawValue> = serde_json::borrowed_from_str(&text).ok()?;
+    let records = document.get("records")?.get();
+    let records: Vec<&RawValue> = serde_json::borrowed_from_str(records).ok()?;
     Some(
         records
             .into_iter()

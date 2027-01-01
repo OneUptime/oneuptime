@@ -613,6 +613,18 @@ mod tests {
         }
     }
 
+    /// A row holds what somebody's telemetry says, and serde_json would read the text under this
+    /// key as JSON of its own.
+    #[test]
+    fn a_text_in_a_row_is_not_read_as_json() -> Result<(), Box<dyn std::error::Error>> {
+        const KEY: &str = "$serde_json::private::RawValue";
+        let line = json!({ "attributes": { KEY: "[1,2]" } }).to_string();
+        let row: Value = deserialize_clickhouse_json_row(&line)?;
+        let attributes = row["attributes"].as_object().ok_or("no attributes")?;
+        assert!(attributes.values().eq([&json!("[1,2]")]), "{row}");
+        Ok(())
+    }
+
     #[test]
     fn de_u64_and_i64_accept_numbers_and_quoted_strings_and_reject_out_of_range(
     ) -> Result<(), Box<dyn std::error::Error>> {
