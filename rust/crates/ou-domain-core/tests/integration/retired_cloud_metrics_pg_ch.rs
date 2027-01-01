@@ -32,7 +32,7 @@ use ou_domain_core::retired_cloud_metrics::moves::{
 };
 use ou_domain_core::retired_cloud_metrics::project_reads::{self, CloudRetiredMetricReads};
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
-use ou_testkit::or_skip;
+use ou_testkit::{forget_most_memory, most_memory_kb, or_skip};
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -831,6 +831,55 @@ async fn a_page_of_monitors_is_read_after_the_last_one_and_every_page_is_moved()
         .fetch_one(&pool)
         .await?;
     assert_eq!(u64::try_from(told)?, total);
+    Ok(())
+}
+
+/// Each monitor and each dashboard is read at its turn: many large ones together may be more than
+/// fits into memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_monitors_and_dashboards_are_moved_one_at_a_time() -> TestResult {
+    const OF_EACH: u64 = 12;
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let queries = vec![query("a", PUBSUB_PUBLISH_OPERATIONS_METRIC, topic(), &[])];
+    let steps = monitor_steps(queries, vec![], "a", 1.0);
+    let deps = deps_of(&pool, None);
+    // The first round makes ready what is needed once.
+    for (large, notes, most_mib) in [
+        ("Monitor", 1, u64::MAX),
+        ("Monitor", 25_000, 100),
+        ("Dashboard", 1, u64::MAX),
+        ("Dashboard", 25_000, 100),
+    ] {
+        let column = if large == "Monitor" {
+            "monitorSteps"
+        } else {
+            "dashboardViewConfig"
+        };
+        for _ in 0..OF_EACH {
+            if large == "Monitor" {
+                seed_monitor(&pool, project, "Metrics", &steps).await?;
+            } else {
+                seed_dashboard(&pool, project.0, &chart_board(3.0), false).await?;
+            }
+        }
+        // Small objects take many times more memory than text.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{large}" SET "{column}" = "{column}" || jsonb_build_object(
+                   'notes', (SELECT jsonb_agg('{{"": 0}}'::jsonb) FROM generate_series(1, $1)))
+               WHERE "{column}"::text LIKE '%send_message_operation_count%'"#
+        )))
+        .bind(notes)
+        .execute(&pool)
+        .await?;
+
+        forget_most_memory()?;
+        let before = most_memory_kb()?;
+        let result = run_job(&deps).await??;
+        let grown = (most_memory_kb()? - before) / 1024;
+        assert_eq!(result.records_processed, OF_EACH, "{}", result.summary);
+        assert!(grown < most_mib, "{large}: {grown} MiB");
+    }
     Ok(())
 }
 

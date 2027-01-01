@@ -228,23 +228,24 @@ pub fn one_of_many<T>(
     .ok()
 }
 
-/// The JSON in `column` of one of the rows that were read together, for what writes it back
-/// changed or moves it elsewhere: `Null` for nothing, and `None` where it cannot be read, or not
-/// all of it ([`STORED_JSON_LEVELS`]). That row stays as it is, and is logged as [`one_of_many`]
-/// does.
+/// The JSON in `column` of `row`, for what writes it back changed or moves it elsewhere: `Null` for
+/// nothing, and an error where it cannot be read, or not all of it ([`STORED_JSON_LEVELS`]).
+pub fn read_whole_json(row: &PgRow, column: &str) -> Result<Value, sqlx::Error> {
+    let stored = row.try_get::<Option<StoredJson>, _>(column)?;
+    let json = stored.map_or(Value::Null, |StoredJson(json)| json);
+    if nests_deeper_than(&json, STORED_JSON_LEVELS - 1) {
+        return Err(sqlx::Error::ColumnDecode {
+            index: column.to_string(),
+            source: "it nests too deep to be read whole".into(),
+        });
+    }
+    Ok(json)
+}
+
+/// [`read_whole_json`] of one of the rows that were read together, and `None` where it fails: that
+/// row stays as it is, and is logged as [`one_of_many`] does.
 pub fn whole_json(row: &PgRow, column: &str, what: &'static str, id: Uuid) -> Option<Value> {
-    let read = row.try_get::<Option<StoredJson>, _>(column);
-    let whole = read.and_then(|stored| {
-        let json = stored.map_or(Value::Null, |StoredJson(json)| json);
-        if nests_deeper_than(&json, STORED_JSON_LEVELS - 1) {
-            return Err(sqlx::Error::ColumnDecode {
-                index: column.to_string(),
-                source: "it nests too deep to be read whole".into(),
-            });
-        }
-        Ok(json)
-    });
-    one_of_many(what, Some(id), whole)
+    one_of_many(what, Some(id), read_whole_json(row, column))
 }
 
 #[cfg(test)]

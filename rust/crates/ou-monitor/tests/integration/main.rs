@@ -42,6 +42,7 @@ mod inventory_item_after_a_refresh;
 mod judged;
 mod kept_status;
 mod kept_telemetry;
+mod large_steps;
 mod late_crashes;
 mod latest_readings;
 mod managed_device_alerts;

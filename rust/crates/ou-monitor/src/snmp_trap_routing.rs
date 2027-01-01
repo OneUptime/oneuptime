@@ -7,6 +7,7 @@ use crate::criteria::stored_id;
 use crate::device_names::DeviceNames;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
+use crate::monitor_sweep::{cut_where_steps_are_large, next_page_size};
 use crate::probe_store::{active_project_sql, active_statuses};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use ou_db_ch::change_events::change_event_attr::ORIGINAL_TIME;
@@ -1182,29 +1183,51 @@ pub(crate) async fn find_steps_of_device(
     device_id: Uuid,
 ) -> Result<Vec<(Uuid, Option<String>)>, sqlx::Error> {
     let mut found = Vec::new();
-    for (monitor_id, steps) in find_monitors_of_device(pool, project_id, device_id).await? {
-        let of_device = steps_naming(&steps, device_id).into_iter();
-        found.extend(of_device.map(|step| (monitor_id, stored_id(step.get("id")))));
-    }
+    read_steps_of_device(pool, project_id, device_id, |monitor_id, step| {
+        found.push((monitor_id, stored_id(step.get("id"))));
+    })
+    .await?;
     Ok(found)
 }
 
-/// The `Network Device` monitors that watch a device, each with its steps.
-pub(crate) async fn find_monitors_of_device(
+/// Has `read` look at the steps that name a device, each with its monitor, of the `Network Device`
+/// monitors that watch it. Steps may be large, so only those of a few monitors are there at a time.
+pub(crate) async fn read_steps_of_device(
     pool: &PgPool,
     project_id: Uuid,
     device_id: Uuid,
-) -> Result<Vec<(Uuid, Value)>, sqlx::Error> {
+    mut read: impl FnMut(Uuid, &Value),
+) -> Result<(), sqlx::Error> {
+    const MONITORS_AT_A_TIME: i64 = 100;
     let monitor_ids = find_monitors_for_network_device(pool, project_id, device_id).await?;
     if monitor_ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    sqlx::query_as(
-        r#"SELECT "_id", COALESCE("monitorSteps", 'null') FROM "Monitor" WHERE "_id" = ANY($1)"#,
-    )
-    .bind(&monitor_ids)
-    .fetch_all(pool)
-    .await
+    let sql = cut_where_steps_are_large(
+        r#"SELECT "_id", "monitorSteps" FROM "Monitor"
+           WHERE "_id" = ANY($1) AND ($2::uuid IS NULL OR "_id" > $2)
+           ORDER BY "_id" LIMIT $3"#,
+    );
+    let (mut after_id, mut page_size) = (None::<Uuid>, Some(MONITORS_AT_A_TIME));
+    while let Some(size) = page_size {
+        let monitors = sqlx::query(AssertSqlSafe(sql.as_str()))
+            .bind(&monitor_ids)
+            .bind(after_id)
+            .bind(size)
+            .fetch_all(pool)
+            .await?;
+        page_size = next_page_size(&monitors, size, MONITORS_AT_A_TIME)?;
+        for monitor in &monitors {
+            let id: Uuid = monitor.try_get("_id")?;
+            after_id = Some(id);
+            let steps: Option<Value> = monitor.try_get("monitorSteps")?;
+            let steps = steps.unwrap_or(Value::Null);
+            for step in steps_naming(&steps, device_id) {
+                read(id, step);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Those of a monitor's `steps` that watch the device `device_id`.
@@ -1252,7 +1275,7 @@ async fn find_monitors_for_network_device(
     // Fallback scan for legacy monitors referencing `networkDeviceId` in `monitorSteps`.
     let dev_str = device_id.to_string();
     let rows = sqlx::query(
-        r#"SELECT "_id", "monitorSteps" FROM "Monitor"
+        r#"SELECT "_id" FROM "Monitor"
            WHERE "projectId" = $1
              AND "monitorType" = 'Network Device'
              AND "deletedAt" IS NULL

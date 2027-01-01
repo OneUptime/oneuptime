@@ -22,6 +22,7 @@ use crate::criteria::stored_id;
 use crate::criteria_types::extra_check_on;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::incoming_request::iso_time;
+use crate::monitor_sweep::{cut_where_steps_are_large, next_page_size};
 use crate::probe_behind::LateWork;
 use crate::probe_store::{active_project_sql, active_statuses};
 use crate::receiving_coverage::ReceivingCoverage;
@@ -530,7 +531,7 @@ impl Sweep<'_> {
             }
             None => None,
         };
-        let monitors = sqlx::query(
+        let sql = cut_where_steps_are_large(
             r#"SELECT m."_id", m."monitorSteps", m."createdAt"
                FROM "MonitorNetworkDevice" mnd
                INNER JOIN "Monitor" m ON m."_id" = mnd."monitorId"
@@ -540,45 +541,57 @@ impl Sweep<'_> {
                  AND m."monitorType" = 'Network Device'
                  AND m."deletedAt" IS NULL
                  AND m."isArchived" = FALSE
-                 AND m."disableActiveMonitoring" = FALSE"#,
-        )
-        .bind(device.id)
-        .bind(device.project_id)
-        .fetch_all(self.pool)
-        .await?;
+                 AND m."disableActiveMonitoring" = FALSE
+                 AND ($3::uuid IS NULL OR m."_id" > $3)
+               ORDER BY m."_id" ASC
+               LIMIT $4"#,
+        );
         let spell = spell_of(Some(device));
         let mut waits_for = None;
-        for monitor in monitors {
-            let id = monitor.try_get("_id")?;
-            let Some(steps) = one_of_many("monitor", Some(id), steps_of_row(&monitor)) else {
-                continue;
-            };
-            let steps = steps_to_judge(&steps, device.id);
-            if steps.is_empty() {
-                continue;
+        let mut after_id: Option<Uuid> = None;
+        let mut page_size = Some(STALE_DEVICE_PAGE_SIZE);
+        while let Some(size) = page_size {
+            let monitors = sqlx::query(AssertSqlSafe(sql.as_str()))
+                .bind(device.id)
+                .bind(device.project_id)
+                .bind(after_id)
+                .bind(size)
+                .fetch_all(self.pool)
+                .await?;
+            page_size = next_page_size(&monitors, size, STALE_DEVICE_PAGE_SIZE)?;
+            for monitor in &monitors {
+                let id: Uuid = monitor.try_get("_id")?;
+                after_id = Some(id);
+                let Some(steps) = one_of_many("monitor", Some(id), steps_of_row(monitor)) else {
+                    continue;
+                };
+                let steps = steps_to_judge(&steps, device.id);
+                if steps.is_empty() {
+                    continue;
+                }
+                let polls = classify_stale_poll(
+                    device,
+                    probe,
+                    monitor.try_get("createdAt")?,
+                    base_cutoff,
+                    backlog_cutoff,
+                    self.now,
+                );
+                if polls.state == StalePollState::WaitingForProbe {
+                    waits_for = probe;
+                }
+                let (StalePollState::Stale, Some(why)) = (polls.state, &polls.reason) else {
+                    continue;
+                };
+                let silence = Silence {
+                    project_id: device.project_id,
+                    device_id: device.id,
+                    probe_id: device.probe_id,
+                    spell: &spell,
+                    why,
+                };
+                self.judge(id, &steps, &silence, summary).await;
             }
-            let polls = classify_stale_poll(
-                device,
-                probe,
-                monitor.try_get("createdAt")?,
-                base_cutoff,
-                backlog_cutoff,
-                self.now,
-            );
-            if polls.state == StalePollState::WaitingForProbe {
-                waits_for = probe;
-            }
-            let (StalePollState::Stale, Some(why)) = (polls.state, &polls.reason) else {
-                continue;
-            };
-            let silence = Silence {
-                project_id: device.project_id,
-                device_id: device.id,
-                probe_id: device.probe_id,
-                spell: &spell,
-                why,
-            };
-            self.judge(id, &steps, &silence, summary).await;
         }
         if let Some(probe) = waits_for {
             summary.count_waiting(probe);
@@ -592,7 +605,7 @@ impl Sweep<'_> {
         &self,
         summary: &mut StalePollSweepSummary,
     ) -> Result<(), EvaluationError> {
-        let sql = format!(
+        let sql = cut_where_steps_are_large(&format!(
             r#"SELECT mnd."_id", mnd."monitorId", mnd."networkDeviceId", m."projectId",
                       m."monitorSteps"
                FROM "MonitorNetworkDevice" mnd
@@ -612,17 +625,18 @@ impl Sweep<'_> {
                ORDER BY mnd."_id" ASC
                LIMIT $2"#,
             active_project_sql("$3")
-        );
+        ));
         let spell = spell_of(None);
         let mut after_id: Option<Uuid> = None;
+        let mut page_size = STALE_DEVICE_PAGE_SIZE;
         while !self.is_over() {
             let rows = sqlx::query(AssertSqlSafe(sql.as_str()))
                 .bind(after_id)
-                .bind(STALE_DEVICE_PAGE_SIZE)
+                .bind(page_size)
                 .bind(active_statuses())
                 .fetch_all(self.pool)
                 .await?;
-            let is_last_page = (rows.len() as i64) < STALE_DEVICE_PAGE_SIZE;
+            let next_size = next_page_size(&rows, page_size, STALE_DEVICE_PAGE_SIZE)?;
             for row in &rows {
                 if self.is_over() {
                     return Ok(());
@@ -642,8 +656,9 @@ impl Sweep<'_> {
                 let steps = steps_to_judge(&steps, silence.device_id);
                 self.judge(id, &steps, &silence, summary).await;
             }
-            if is_last_page {
-                return Ok(());
+            match next_size {
+                Some(size) => page_size = size,
+                None => return Ok(()),
             }
         }
         Ok(())
