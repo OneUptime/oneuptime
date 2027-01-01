@@ -122,7 +122,7 @@ describe("IronBank/App runs the Rust Enterprise image the release runs", () => {
 
     expect(runCommands).toEqual(
       expect.arrayContaining([
-        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libgssapi-krb5-2 libldap-2.5-0 liblz4-1 libzstd1",
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates liblz4-1 libzstd1",
         "update-ca-certificates",
         "groupadd --gid 1000 --system nonroot",
         "useradd --uid 1000 --gid 1000 --system --no-create-home --shell /usr/sbin/nologin nonroot",

@@ -41,7 +41,7 @@ The Dockerfile copies these out of the release's image, which
 These go onto Iron Bank's Debian 12 image. The release compiles the App on
 Debian 12 and takes the PostgreSQL tools from it, so they run unchanged. The
 Dockerfile then installs `ca-certificates`, and the libraries the PostgreSQL
-tools link: `libgssapi-krb5-2`, `libldap-2.5-0`, `liblz4-1` and `libzstd1`.
+tools link: `liblz4-1` and `libzstd1`.
 
 It sets the release's environment, entrypoint (`/usr/local/bin/oneuptime`) and
 health check. The source is
