@@ -532,6 +532,8 @@ test.describe("Incidents -> Postmortems", () => {
   }: {
     page: Page;
   }) => {
+    // In the incidents' own year: a date of another year is wider by it.
+    await page.clock.setFixedTime(new Date("2026-10-25T12:00:00.000Z"));
     await openList(page, "&lang=de");
 
     await expect(

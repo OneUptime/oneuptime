@@ -610,9 +610,12 @@ fn key_of(resource: &Value) -> Fallible<String> {
 
 /// The first moment of this month.
 fn this_month() -> DateTime<Utc> {
-    let now = Utc::now();
-    let start = Utc.with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0);
-    start.single().unwrap_or(now)
+    start_of_month(Utc::now())
+}
+
+fn start_of_month(at: DateTime<Utc>) -> DateTime<Utc> {
+    let start = Utc.with_ymd_and_hms(at.year(), at.month(), 1, 0, 0, 0);
+    start.single().unwrap_or(at)
 }
 
 #[tokio::test]
@@ -1848,8 +1851,9 @@ async fn each_hour_vercel_is_told_what_a_team_used_and_each_month_what_it_owes()
     assert_eq!(usage[0]["periodValue"], json!(1), "Ada");
     assert!(cloud.installation().await?["billingDataSentAt"].is_string());
 
-    // Last month is over: it is invoiced once, a line for each kind of charge and plan.
-    let month = this_month();
+    // Last month is over: it is invoiced once, a line for each kind of charge and plan. Its
+    // invoice waits two hours: in a month's first ones, the month before it is the last invoiced.
+    let month = start_of_month(Utc::now() - ChronoDuration::hours(3));
     let last_month = month - ChronoDuration::days(10);
     sqlx::query(r#"UPDATE "VercelMarketplaceInstallation" SET "createdAt" = $1"#)
         .bind(last_month)
