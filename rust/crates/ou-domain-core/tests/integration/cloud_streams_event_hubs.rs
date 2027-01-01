@@ -38,7 +38,7 @@ use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::cloud_streams::azure::StreamOffsets;
 use ou_domain_core::cloud_streams::event_hubs::{
     EventHubBatch, EventHubNamespace, EventHubsDelivery, EventHubsProblem, EventHubsStream,
-    KafkaConnector, KafkaStream,
+    KafkaConnector, KafkaStream, AZURE_EVENT_HUBS_PORTIONS_AT_ONCE as AT_ONCE,
 };
 use ou_domain_core::cloud_streams::kafka_client::KafkaClientError;
 use ou_domain_core::cloud_streams::kafka_protocol::{crc32c, KafkaReader, KafkaWriter};
@@ -50,11 +50,13 @@ use ou_domain_core::live_clients::WORKER_QUEUE_NAME;
 use ou_jobs::{ClaimedJob, PgJobQueue};
 use ou_notifications::email_service::MailService;
 use ou_runtime::app_metrics::telemetry_ingest;
+use ou_runtime::job_places::JobPlaces;
 use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -199,6 +201,11 @@ struct Broker {
     /// The most events of a partition one fetch brings, and how long it asks to wait after it.
     events_per_fetch: usize,
     throttle_ms: i32,
+    /// Of how many partitions one fetch brings events, and whether its answer names the others.
+    partitions_per_fetch: usize,
+    names_the_others: bool,
+    /// How many fetches it answered.
+    fetches: AtomicUsize,
 }
 
 fn varint(value: i64) -> Vec<u8> {
@@ -289,6 +296,9 @@ impl Broker {
             tokens: Mutex::new(Vec::new()),
             events_per_fetch: usize::MAX,
             throttle_ms: 0,
+            partitions_per_fetch: usize::MAX,
+            names_the_others: true,
+            fetches: AtomicUsize::new(0),
         }
     }
 
@@ -381,12 +391,9 @@ impl Broker {
                 request.int8()?;
                 request.array_count(10)?;
                 let topic = request.string()?.unwrap_or_default();
-                let count = request.array_count(100)?.unwrap_or(0);
-                out.int32(self.throttle_ms)
-                    .array_count(1)?
-                    .string(Some(&topic))?
-                    .array_count(count)?;
-                for _ in 0..count {
+                let mut answers = Vec::new();
+                let mut room = self.partitions_per_fetch;
+                for _ in 0..request.array_count(100)?.unwrap_or(0) {
                     let partition = request.int32()?;
                     let offset = request.int64()?;
                     request.int32()?;
@@ -400,17 +407,31 @@ impl Broker {
                     let values: Vec<&str> = brought.copied().collect();
                     let packed = self.packed.lock().get(&partition).cloned();
                     let records = match packed {
+                        _ if room == 0 => Vec::new(),
                         Some((batches, latest)) if offset < latest => batches,
                         None if !values.is_empty() => batch(offset, &values)?,
                         _ => Vec::new(),
                     };
-                    out.int32(partition)
+                    if room == 0 && !self.names_the_others {
+                        continue;
+                    }
+                    room -= usize::from(!records.is_empty());
+                    let mut answer = KafkaWriter::new();
+                    answer
+                        .int32(partition)
                         .int16(0)
                         .int64(self.latest(partition))
                         .int64(self.latest(partition))
                         .array_count(0)?
                         .bytes(Some(&records))?;
+                    answers.push(answer.into_bytes());
                 }
+                out.int32(self.throttle_ms)
+                    .array_count(1)?
+                    .string(Some(&topic))?
+                    .array_count(answers.len())?
+                    .raw(&answers.concat());
+                self.fetches.fetch_add(1, Ordering::Relaxed);
             }
             other => return Err(format!("the broker was sent request {other}").into()),
         }
@@ -533,7 +554,7 @@ impl KafkaConnector for StallingConnector<'_> {
 /// A partition, and the offset and text of each event handed on from it.
 type Batch = (i32, Vec<(i64, String)>);
 
-/// What the read handed on; it refuses all while `refuse` is set.
+/// What the read handed on; it refuses all while `refuse` is set, and more batches than `room`.
 #[derive(Default)]
 struct Recording {
     batches: Mutex<Vec<Batch>>,
@@ -543,12 +564,23 @@ struct Recording {
     /// Each namespace's batches passed over, how many, and what is said of the first.
     skipped: Mutex<Vec<(String, u32, String)>>,
     refuse: Mutex<bool>,
+    room: Mutex<Option<usize>>,
+    /// How long each batch takes it, also one that it is at when this is changed.
+    takes: Mutex<Duration>,
+    /// How many came to it, whether it took them or not.
+    came: AtomicUsize,
 }
 
 #[async_trait]
 impl EventHubsDelivery for Recording {
     async fn deliver(&self, batch: EventHubBatch<'_>) -> Result<(), String> {
-        if *self.refuse.lock() {
+        self.came.fetch_add(1, Ordering::Relaxed);
+        let began = Instant::now();
+        while began.elapsed() < *self.takes.lock() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let taken = self.batches.lock().len();
+        if *self.refuse.lock() || self.room.lock().is_some_and(|room| taken >= room) {
             return Err("the telemetry queue is full".to_string());
         }
         self.batches.lock().push((
@@ -918,6 +950,51 @@ async fn a_read_names_the_event_hubs_it_had_no_time_for() -> TestResult {
     Ok(())
 }
 
+/// One fetch may have no room for every partition that holds events. Those it left out come next,
+/// in the same read or in the one after it, and none waits until those before it are read to
+/// their end.
+#[tokio::test]
+async fn partitions_a_fetch_had_no_room_for_come_next() -> TestResult {
+    let (_fake, base) = start_fake_azure().await?;
+    let clouds = clouds(&base)?;
+    let settings = settings()?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let events = [
+        "{\"records\":[1]}",
+        "{\"records\":[2]}",
+        "{\"records\":[3]}",
+    ];
+    // An event hub says that it brought nothing of them; what the reader itself did not come to
+    // is not in the answer.
+    for (region, names_the_others) in [("eastus", true), ("westus", false)] {
+        let of_each = (0..3).map(|partition| (partition, (0, events.to_vec())));
+        let connector = FakeConnector::to(Arc::new(Broker {
+            events_per_fetch: 1,
+            partitions_per_fetch: 1,
+            names_the_others,
+            ..Broker::holding(of_each.collect())
+        }));
+        let stream = EventHubsStream {
+            clouds: &clouds,
+            settings: &settings,
+            us_government: false,
+            connector: &connector,
+        };
+        let hub = [namespace_in(region)];
+        let recording = Recording::default();
+        let mut offsets = StreamOffsets::new();
+        // An event has 15 bytes: two of them are past the most a read takes of an event hub.
+        for _ in 0..5 {
+            let read = stream.read(&hub, &offsets, 20, deadline, &recording).await;
+            offsets = read.offsets;
+        }
+        let batches = recording.batches.lock();
+        let read_of: Vec<i32> = batches.iter().map(|(partition, _)| *partition).collect();
+        assert_eq!(read_of, [0, 1, 2, 0, 1, 2, 0, 1, 2], "{region}");
+    }
+    Ok(())
+}
+
 /// What an event hub let go of before it was read is told, and the rest is read (#18736).
 #[tokio::test]
 async fn events_an_event_hub_let_go_of_unread_are_told() -> TestResult {
@@ -1004,6 +1081,135 @@ async fn a_refused_token_is_no_access_and_events_not_taken_fail_the_read() -> Te
         Some("Events read could not be handed on: the telemetry queue is full")
     );
     assert!(full.offsets.lock().is_empty());
+    Ok(())
+}
+
+/// A packed batch may hold very much more than a fetch asks for. Its events are handed on in
+/// portions. Those before a portion that was not taken, or that there was no time for, are not
+/// handed on again.
+#[tokio::test]
+async fn the_events_of_a_packed_batch_are_handed_on_in_portions() -> TestResult {
+    let (_fake, base) = start_fake_azure().await?;
+    let clouds = clouds(&base)?;
+    let settings = settings()?;
+    let broker = Arc::new(Broker::holding(BTreeMap::from([(0, (0, Vec::new()))])));
+    let event = "0".repeat(400 * 1024);
+    let packed = gzip(&records(&[event.as_str(); 5])?)?;
+    let held = (framed(0, 1, 5, &packed)?, 5);
+    broker.packed.lock().insert(0, held);
+    let connector = FakeConnector::to(broker);
+    let stream = EventHubsStream {
+        clouds: &clouds,
+        settings: &settings,
+        us_government: false,
+        connector: &connector,
+    };
+    let recording = Recording::default();
+
+    // The first read's second portion is not taken. The next read begins with it, which takes all
+    // the time there is, and the last one reads the rest.
+    let mut reads = Vec::new();
+    let mut offsets = StreamOffsets::new();
+    let (second, no_time) = (Duration::from_secs(1), Duration::ZERO);
+    for (room, time, takes) in [
+        (Some(1), second * 30, no_time),
+        (None, second, second),
+        (None, second * 30, no_time),
+    ] {
+        *recording.room.lock() = room;
+        *recording.takes.lock() = takes;
+        let deadline = Instant::now() + time;
+        let read = stream
+            .read(&[namespace()], &offsets, 1 << 26, deadline, &recording)
+            .await;
+        reads.push((read.events, read.failed.is_some(), read.read_on_after));
+        offsets = read.offsets;
+    }
+    let taken: Vec<Vec<i64>> = recording
+        .batches
+        .lock()
+        .iter()
+        .map(|(_, events)| events.iter().map(|(offset, _)| *offset).collect())
+        .collect();
+    assert_eq!(taken, [vec![0, 1], vec![2, 3], vec![4]]);
+    assert_eq!(
+        reads,
+        [
+            (2, true, None),
+            (2, false, Some(Duration::ZERO)),
+            (1, false, None)
+        ]
+    );
+    let moved = recording.offsets.lock();
+    let moved: Vec<i64> = moved.iter().map(|(_, _, offset)| *offset).collect();
+    assert_eq!(moved, [2, 4, 5]);
+    Ok(())
+}
+
+/// What the events of a portion take once they are decoded is many times their size, so that the
+/// server takes only a few portions at a time, however many event hubs are read. A read that waits
+/// for its place keeps no other job from the database, and when its time is over it leaves the
+/// events to the next one.
+#[tokio::test]
+async fn a_few_portions_of_events_are_handed_on_at_a_time() -> TestResult {
+    let (_fake, base) = start_fake_azure().await?;
+    let clouds = clouds(&base)?;
+    let settings = settings()?;
+    let mut connector = FakeConnector::to(broker(HUB_TOKEN));
+    let late_broker = broker(HUB_TOKEN);
+    let others = BTreeMap::from([(HOST.to_string(), Arc::clone(&late_broker))]);
+    connector.others = others;
+    let stream = EventHubsStream {
+        clouds: &clouds,
+        settings: &settings,
+        us_government: false,
+        connector: &connector,
+    };
+    let second = Duration::from_secs(1);
+    let none_read = StreamOffsets::new();
+
+    // Three reads of four event hubs each, whose events are not taken for now.
+    let hubs = ["centralus", "northeurope", "uksouth", "westus"].map(namespace_in);
+    let slow = Recording::default();
+    *slow.takes.lock() = second * 60;
+    let deadline = Instant::now() + second * 60;
+    let reads = (0..3).map(|_| stream.read(&hubs, &none_read, 1 << 20, deadline, &slow));
+
+    // The read of a fifth one is the only job that may use the database.
+    let fifth = [namespace()];
+    let recording = Recording::default();
+    let jobs = Arc::new(JobPlaces::new(1, &[]));
+    let late = async {
+        while slow.came.load(Ordering::Relaxed) < AT_ONCE {
+            tokio::time::sleep(second / 100).await;
+        }
+        let until = Instant::now() + second * 2;
+        let read = stream.read(&fifth, &none_read, 1 << 20, until, &recording);
+        let read = jobs.take("Worker").await.hold_while(read);
+        let another_job = async {
+            while late_broker.fetches.load(Ordering::Relaxed) == 0 && Instant::now() < until {
+                tokio::time::sleep(second / 100).await;
+            }
+            tokio::time::sleep(second / 5).await;
+            drop(jobs.take("Worker").await);
+            Instant::now()
+        };
+        let (read, began) = tokio::join!(read, another_job);
+        assert_eq!((read.events, read.read_on_after), (0, Some(Duration::ZERO)));
+        assert_eq!(read.read_first, [NAMESPACE]);
+        assert!(began < until, "another job waited for the read to end");
+        assert_eq!(slow.came.load(Ordering::Relaxed), AT_ONCE);
+        *slow.takes.lock() = Duration::ZERO;
+        read.offsets
+    };
+    let (reads, offsets) = tokio::join!(futures::future::join_all(reads), late);
+    assert_eq!(reads.iter().map(|read| read.events).sum::<usize>(), 48);
+
+    let deadline = Instant::now() + second * 30;
+    let read = stream.read(&fifth, &offsets, 1 << 20, deadline, &recording);
+    let read = read.await;
+    assert_eq!((read.events, read.read_on_after), (4, None));
+    assert_eq!(recording.batches.lock().len(), 2);
     Ok(())
 }
 

@@ -59,7 +59,7 @@ use ou_workers::execution::{
 };
 use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
@@ -175,13 +175,16 @@ impl std::fmt::Debug for StreamReadDeps<'_> {
 }
 
 /// What this process keeps of a connection, with when it was read.
-type Kept<T> = Mutex<HashMap<String, (Instant, T)>>;
+pub(super) type Kept<T> = Mutex<HashMap<String, (Instant, T)>>;
 
 static NAMESPACES: LazyLock<Kept<Vec<EventHubNamespace>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static RESOURCES: LazyLock<Kept<HashMap<String, AzureStreamResource>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static RETENTIONS: LazyLock<Kept<Duration>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// By namespace, the partitions that were read in the round the last read ended in: the next read
+/// goes on with the others.
+pub(super) static ROUNDS: LazyLock<Kept<Vec<i32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn kept<T: Clone>(store: &Kept<T>, key: &str, ttl: Duration) -> Option<T> {
     store
@@ -191,7 +194,7 @@ fn kept<T: Clone>(store: &Kept<T>, key: &str, ttl: Duration) -> Option<T> {
         .map(|(_, value)| value.clone())
 }
 
-fn keep<T>(store: &Kept<T>, key: &str, value: T) {
+pub(super) fn keep<T>(store: &Kept<T>, key: &str, value: T) {
     let mut store = store.lock();
     while store.len() >= MAX_CACHED_CONNECTIONS && !store.contains_key(key) {
         let oldest = store
@@ -212,6 +215,7 @@ pub fn reset() {
     NAMESPACES.lock().clear();
     RESOURCES.lock().clear();
     RETENTIONS.lock().clear();
+    ROUNDS.lock().clear();
 }
 
 /// The key metrics each resource type is read with, from what the connection's reads keep
@@ -369,7 +373,7 @@ async fn with_cached_offsets(
 
 /// Resources as they go to the ingest: each chunk at most `limit` datapoints or records, a
 /// resource never split (`AwsFirehoseIngestService.chunk`).
-fn chunk(resources: &[DeliveredResource], limit: usize) -> Vec<Vec<Value>> {
+fn chunk(resources: Vec<DeliveredResource>, limit: usize) -> Vec<Vec<Value>> {
     let mut chunks = Vec::new();
     let mut current: Vec<Value> = Vec::new();
     let mut count = 0;
@@ -378,7 +382,7 @@ fn chunk(resources: &[DeliveredResource], limit: usize) -> Vec<Vec<Value>> {
             chunks.push(std::mem::take(&mut current));
             count = 0;
         }
-        current.push(delivered.resource.clone());
+        current.push(delivered.resource);
         count += delivered.count;
     }
     if !current.is_empty() {
@@ -409,24 +413,19 @@ impl Delivery<'_> {
             Utc::now().timestamp_millis(),
         );
         let source = self.connection_id.to_string();
-        for resources in chunk(&decoded.resource_metrics, MAX_DATAPOINTS_PER_JOB) {
+        // The resources move into what is handed on: `json!` would copy them.
+        for resources in chunk(decoded.resource_metrics, MAX_DATAPOINTS_PER_JOB) {
+            let metrics = Value::from_iter([("resourceMetrics", resources)]);
             self.deps
                 .importer
-                .import_metrics(
-                    self.project_id,
-                    &source,
-                    &json!({ "resourceMetrics": resources }),
-                )
+                .import_metrics(self.project_id, &source, &metrics)
                 .await?;
         }
-        for resources in chunk(&decoded.resource_logs, MAX_LOG_RECORDS_PER_JOB) {
+        for resources in chunk(decoded.resource_logs, MAX_LOG_RECORDS_PER_JOB) {
+            let logs = Value::from_iter([("resourceLogs", resources)]);
             self.deps
                 .importer
-                .import_logs(
-                    self.project_id,
-                    &source,
-                    &json!({ "resourceLogs": resources }),
-                )
+                .import_logs(self.project_id, &source, &logs)
                 .await?;
         }
         self.sightings.lock().extend(decoded.sightings);
@@ -1011,6 +1010,7 @@ async fn try_read_azure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn definitions_are_read_as_the_reads_keep_them() {
@@ -1071,7 +1071,8 @@ mod tests {
             resource: json!({ "count": count }),
             count,
         };
-        let chunks = chunk(&[resource(6), resource(5), resource(20), resource(1)], 10);
+        let resources = [6, 5, 20, 1].map(resource).to_vec();
+        let chunks = chunk(resources, 10);
         assert_eq!(
             chunks,
             vec![
@@ -1081,7 +1082,7 @@ mod tests {
                 vec![json!({ "count": 1 })],
             ]
         );
-        let chunks = chunk(&[resource(3), resource(3), resource(5)], 10);
+        let chunks = chunk([3, 3, 5].map(resource).to_vec(), 10);
         assert_eq!(chunks.len(), 2);
     }
 
