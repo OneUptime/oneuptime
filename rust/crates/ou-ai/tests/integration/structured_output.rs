@@ -2,7 +2,9 @@
 //! packages/Common/Utils/AI/StructuredOutput.ts where the port follows it.
 
 use ou_ai::*;
+use ou_runtime::turns::WorkTime;
 use serde_json::json;
+use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -191,7 +193,8 @@ fn a_schema_is_checked_as_validate_schema_node_checks_it() -> TestResult {
 }
 
 fn errors(value: serde_json::Value, schema: serde_json::Value) -> Vec<(String, String)> {
-    validate_against_json_schema(&value, &schema)
+    let mut time = WorkTime::up_to(Duration::from_secs(60));
+    validate_against_json_schema(&value, &schema, &mut time)
         .into_iter()
         .map(|e| (e.path, e.message))
         .collect()

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use ou_ai::tool_frame::frame;
 use ou_ai::*;
 use ou_runtime::app_metrics::automation::{AI_TOOL_CALL_COUNT, AI_TOOL_CALL_DURATION};
+use ou_runtime::testing::OtherWork;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
@@ -1174,6 +1175,25 @@ async fn structured_output_is_repaired_within_what_is_left() -> TestResult {
     assert_eq!(result.llm_call_count, 3);
     assert_eq!(result.total_tokens, 15 + 7);
     assert!(script.asked.lock()[2].request_timeout_in_ms.is_some());
+    Ok(())
+}
+
+/// To hold a long answer against its schema takes a while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn other_work_goes_on_while_an_answer_is_read() -> TestResult {
+    let reads = async {
+        let others = OtherWork::begin();
+        let mut request = step();
+        // Each number is compared with all that come after it.
+        request.output_schema = Some(json!({ "uniqueItems": true }));
+        let numbers = Value::from((0..2_000).collect::<Vec<u32>>()).to_string();
+        let runs = || async {
+            let (run, _) = runner(vec![answer(&numbers)]);
+            run.run(&request).await.is_ok_and(|result| result.success)
+        };
+        (runs().await, others.goes_on_during(runs).await)
+    };
+    assert_eq!(tokio::spawn(reads).await?, (true, true));
     Ok(())
 }
 
