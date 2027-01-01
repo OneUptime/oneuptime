@@ -2753,6 +2753,49 @@ async fn inbound_emails_are_read_as_node_reads_them() -> TestResult {
     Ok(())
 }
 
+/// Each address that an email went to gets a job with the whole email, and one delivery takes no
+/// more of the queue than this.
+#[tokio::test]
+async fn an_email_is_queued_for_a_hundred_addresses_and_in_a_hundred_megabytes_at_most(
+) -> TestResult {
+    const MEGABYTE: usize = 1024 * 1024;
+    let (logged, _guard) = crate::logged::Logged::start();
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    state.set_inbound_email(
+        Some("in.example.com".to_string()),
+        Some("email-secret".to_string()),
+    );
+    let app = probe_ingest::router(state);
+    for (addresses, length, queued) in [
+        (3, 1, 3),
+        (1_000, 1, 100),
+        (10, 20 * MEGABYTE, 4),
+        (2, 45 * MEGABYTE, 2),
+    ] {
+        let to = (1..=addresses).map(|n| format!("ops-{n}@in.example.com"));
+        let email = json!({
+            "envelope": { "to": to.collect::<Vec<_>>() },
+            "text": "a".repeat(length),
+        });
+        let request = Request::post("/incoming-email/sendgrid/email-secret")
+            .header("content-type", "application/json")
+            .body(Body::from(email.to_string()))?;
+        let (status, _, _) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::OK);
+        let waiting = jobs.snapshot().into_iter();
+        let names: Vec<Value> = waiting
+            .map(|job| job.payload["data"]["customLocalPart"].clone())
+            .collect();
+        jobs.clear();
+        let first: Vec<String> = (1..=queued).map(|n| format!("ops-{n}")).collect();
+        assert_eq!(names, first, "{addresses} addresses, {length} characters");
+        let left_out = format!("the first {queued} of the {addresses} addresses");
+        let said = logged.with(&left_out).len();
+        assert_eq!(said, usize::from(queued < addresses), "{left_out}");
+    }
+    Ok(())
+}
+
 /// SendGrid hands an email's text on in the character set that it was written in, and says which
 /// that is.
 #[tokio::test]

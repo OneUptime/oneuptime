@@ -2,14 +2,21 @@ use super::*;
 use crate::wire::{
     map_wire_codec_error, multipart_parts, read_body_within, BodyReadRefusal, ParsedMultipart,
 };
-use ou_config::js;
 use ou_config::js_json::{js_to_string, JsValue};
 use ou_config::limits::MAX_FORM_FILES;
+use ou_config::{each_once, js};
 use ou_monitor::email_addresses::parse_addresses;
 use ou_security::request_body::text_in;
 
 /// Node's refusal of an email addressed to nothing on the inbound domain.
 pub const INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE: &str = "Invalid recipient. The email was not sent to the address of a monitor or a workflow on the inbound email domain.";
+
+/// The most addresses one email is queued for, each with a copy of it. A mail server need take no
+/// more than 100 with one email (RFC 5321, 4.5.3.1.8), and these are all of one domain.
+const MAX_COPIES: usize = 100;
+
+/// The most bytes those copies come to: two of the largest email there is.
+const MAX_BYTES_OF_COPIES: usize = 2 * LARGE_BODY_LIMIT;
 
 /// An email as SendGrid's Inbound Parse posts it: a form, or the same fields as JSON.
 enum PostedEmail {
@@ -266,11 +273,11 @@ pub(super) async fn incoming_email_sendgrid(
         Err(refusal) => return refusal,
     };
     let inbound_domain = domain.trim().to_lowercase();
-    let mut recipients: Vec<(&'static str, String)> = Vec::new();
-    for address in email.recipients() {
-        let recipient = recipient_of(&address, &inbound_domain);
-        recipients.extend(recipient.filter(|recipient| !recipients.contains(recipient)));
-    }
+    let addresses = email.recipients();
+    let recipients = addresses
+        .iter()
+        .filter_map(|address| recipient_of(address, &inbound_domain));
+    let mut recipients = each_once(recipients);
     if recipients.is_empty() {
         return json_error(
             StatusCode::BAD_REQUEST,
@@ -296,6 +303,16 @@ pub(super) async fn incoming_email_sendgrid(
     }
     if let Some(attachments) = email.attachments() {
         data["attachments"] = Value::Array(attachments);
+    }
+    if recipients.len() > 1 {
+        let copies = (MAX_BYTES_OF_COPIES / data.to_string().len()).clamp(1, MAX_COPIES);
+        if recipients.len() > copies {
+            tracing::warn!(
+                "An inbound email was sent to more addresses than one email is read for. It is read for the first {copies} of the {} addresses.",
+                recipients.len()
+            );
+            recipients.truncate(copies);
+        }
     }
     // One after the other: the jobs of an email with large attachments would not all fit in
     // memory at once.
