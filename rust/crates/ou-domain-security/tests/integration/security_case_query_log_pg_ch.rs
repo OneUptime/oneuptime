@@ -23,8 +23,10 @@ use uuid::Uuid;
 
 /// Whom the case is about: an address, a user and a host.
 const NAMED: [&str; 3] = ["203.0.113.9", "mallory@example.com", "laptop-7.example.com"];
-/// How many events the project has that are about others.
-const OTHERS: u32 = 200_000;
+/// How many events the project has that are about others. ClickHouse reads blocks of 8,192 rows:
+/// the case's, and by chance, for each value, one in a hundred of the others. Of 200,000 events
+/// that was now and then more than a tenth.
+const OTHERS: u32 = 1_000_000;
 /// A rule about the address each web attack comes from.
 const RULE: &str = "
 title: Web attack
