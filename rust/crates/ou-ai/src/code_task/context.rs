@@ -383,23 +383,16 @@ pub(crate) fn normalize_path(raw: Option<&Value>) -> Result<String, DbError> {
     let Some(raw) = raw.and_then(Value::as_str) else {
         return Err(bad(NEEDS_PATH));
     };
-    let mut path = js_trim(raw).replace('\\', "/");
-    loop {
-        if let Some(rest) = path.strip_prefix("./") {
-            path = rest.to_string();
-        } else if let Some(rest) = path.strip_prefix('/') {
-            path = rest.to_string();
-        } else {
-            break;
-        }
+    let written = js_trim(raw).replace('\\', "/");
+    let mut path = written.as_str();
+    while let Some(rest) = path.strip_prefix("./").or_else(|| path.strip_prefix('/')) {
+        path = rest;
     }
-    while path.ends_with('/') && path.len() > 1 {
-        path.pop();
-    }
-    if path.is_empty() || path == "/" {
+    let path = path.trim_end_matches('/');
+    if path.is_empty() {
         return Err(bad(NEEDS_PATH));
     }
-    if utf16_len(&path) > MAX_PATH_LENGTH {
+    if utf16_len(path) > MAX_PATH_LENGTH {
         return Err(bad(format!(
             "A path can be at most {MAX_PATH_LENGTH} characters long."
         )));
@@ -1076,6 +1069,7 @@ pub(crate) fn carried_records(context: &[Value]) -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn context_is_read_as_node_reads_it() -> Result<(), DbError> {
@@ -1108,6 +1102,21 @@ mod tests {
         );
         assert_eq!(read_list(None)?, Vec::new());
         Ok(())
+    }
+
+    /// A path is read in a time that follows its length, whatever it begins with.
+    #[test]
+    fn a_path_that_begins_with_very_many_slashes_is_read_as_fast_as_any_other() {
+        for start in ["/", "./", "\\"] {
+            let path = format!("{}src/login.ts", start.repeat(1_000_000));
+            let list = json!([{ "type": "File", "path": path }]);
+            let asked = Instant::now();
+            let read = read_list(Some(&list));
+            let took = asked.elapsed();
+            let path = "src/login.ts".to_string();
+            assert_eq!(read.ok(), Some(vec![ContextInput::File { path }]));
+            assert!(took < Duration::from_secs(3), "{start}: {took:?}");
+        }
     }
 
     #[test]
