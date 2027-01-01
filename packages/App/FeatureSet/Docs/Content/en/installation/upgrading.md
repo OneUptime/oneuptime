@@ -694,9 +694,15 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   access log, and to its error log when the app did not answer. The access log
   now says `[REDACTED]` in place of the key, and the error log leaves these
   addresses out. Logs from before the upgrade still hold the keys: if anyone
-  who should not have them could read those logs, replace the keys. A proxy,
-  WAF or CDN of yours in front of OneUptime still logs whole addresses, unless
-  you configure it not to.
+  who should not have them could read those logs, replace the keys. From the
+  release after 19.1.0, the ingress also keeps out the private links to a
+  request that a form emails, and the sign-up link of a new server's first
+  account. Logs of 19.1.0 and earlier can still hold them. The sign-up link is
+  of no use once the account exists, but a link to a request keeps working: if
+  anyone who should not have it could read those logs, turn **Follow-Ups** off
+  for the form. The links it has emailed are then closed until you turn
+  follow-ups on again. A proxy, WAF or CDN of yours in front of OneUptime still
+  logs whole addresses, unless you configure it not to.
 - **From 19.1.0, OneUptime's own ClickHouse runs 26.8, a version with
   long-term support.** ClickHouse fixes 26.8 for a year; it stopped fixing
   26.7 in October. There is nothing to do: the upgrade restarts ClickHouse

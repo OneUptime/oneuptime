@@ -23,18 +23,21 @@ const test = require("node:test");
 
 const {
   ORDINARY_ADDRESSES,
+  QUERY_PARAMETERS_THAT_ARE_NO_KEY,
   ROUTES_WITHOUT_A_KEY,
   ROUTES_WITH_A_KEY,
   holdsAKey,
   listAddressesWithAKey,
   listUnknownServiceAddresses,
   readPagesWithAParameter,
+  readSensitiveQueryParameters,
   readServiceAddresses,
   readTokenPages,
   sampleOf,
   withoutRustTests,
 } = require("./AddressesWithAKey");
 const {
+  HANDS_KEYS_ON,
   getDirectives,
   getLocationBlocks,
   getServerBlocks,
@@ -75,6 +78,125 @@ function isSilent(location) {
 
 function nameOf(serverBlock) {
   return getDirectives(serverBlock.body, "listen")[0];
+}
+
+// The server for OneUptime's own address. The others take customers' domains.
+function isOneUptimesOwn(serverBlock) {
+  return getDirectives(serverBlock.body, "server_name")[0].startsWith(
+    "server_name localhost ingress",
+  );
+}
+
+/*
+ * nginx.conf's map that sets $`variable` by what the access log keeps of a
+ * request: a function from the address, and the Referer, to the value.
+ */
+function readMapOfTheLog(variable) {
+  const map = new RegExp(
+    `^\\s*map "?([^"\\n]+?)"? \\$${variable} \\{\\n([\\s\\S]*?)^\\s*\\}`,
+    "m",
+  ).exec(nginxConf);
+
+  assert.ok(map, `nginx.conf has no map that sets $${variable}`);
+
+  const [, source, body] = map;
+  let otherwise;
+  const rules = [];
+
+  for (const line of body.split("\n")) {
+    const rule = /^\s*(?:default|"~([^*\s].*)")\s+"?([\w-]*)"?;$/.exec(line);
+
+    if (rule && rule[1]) {
+      rules.push({ pattern: new RegExp(rule[1]), value: rule[2] });
+    } else if (rule) {
+      otherwise = rule[2];
+    } else {
+      assert.equal(line.trim(), "", `a line of the map $${variable}`);
+    }
+  }
+
+  return (address, referer = "") => {
+    const values = {
+      uri: pathOf(address),
+      oneuptime_logged_request: loggedRequest.write(
+        `GET ${sampleOf(address)} HTTP/1.1`,
+      ),
+      oneuptime_logged_referer: loggedReferer.write(sampleOf(referer)),
+    };
+    const text = source.replace(/\$(\w+)/g, (_match, name) => {
+      assert.ok(name in values, `$${variable} goes by $${name}`);
+
+      return values[name];
+    });
+    const rule = rules.find(({ pattern }) => {
+      return pattern.test(text);
+    });
+
+    return rule ? rule.value : otherwise;
+  };
+}
+
+/*
+ * The location that `location` hands a request to when the error line of it
+ * would hold a key, if it does that.
+ */
+function locationForKeys(locations, location) {
+  if (!HANDS_KEYS_ON.test(location.body)) {
+    return null;
+  }
+
+  const [, name] =
+    /^error_page 418 = (@\w+);$/.exec(
+      getDirectives(location.body, "error_page").join("\n"),
+    ) || [];
+  const other = locations.find(({ spec }) => {
+    return spec === name;
+  });
+
+  assert.ok(other, `location ${location.spec} hands a key to ${name}`);
+
+  return other;
+}
+
+/*
+ * The location that answers a request, and whose error log gets its lines: the
+ * one its path names, or the one that hands it on to.
+ */
+function servingLocation(locations, address, referer = "") {
+  const location = resolveNestedLocation(locations, pathOf(address));
+  const forKeys = locationForKeys(locations, location);
+
+  return forKeys &&
+    readMapOfTheLog("oneuptime_error_line_holds_a_key")(address, referer) ===
+      "1"
+    ? forKeys
+    : location;
+}
+
+/*
+ * The headers nginx adds to what a location answers: its own or, where it has
+ * none, those of the location around it, or else the server's.
+ */
+function addedHeaders(serverBlock, locations, location) {
+  const around = locations.find(({ nested }) => {
+    return nested.includes(location);
+  });
+  const ofTheServer = locations.reduceRight(
+    (body, { startIndex, endIndex }) => {
+      return body.slice(0, startIndex) + body.slice(endIndex);
+    },
+    serverBlock.body,
+  );
+
+  return (
+    [location.body, around ? around.body : "", ofTheServer]
+      .map((body) => {
+        return getDirectives(body, "add_header");
+      })
+      .find((headers) => {
+        return headers.length > 0;
+      }) || []
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -163,6 +285,34 @@ test("every page that takes a token from its address is one the browser hides it
   }
 });
 
+test("every key a page takes from its query is one the access log leaves out", () => {
+  /*
+   * SensitiveUrlToken.ejs names them for the browser. One that is added there
+   * and not to nginx's rules is kept from the tags on the page, and written to
+   * the log with every visit.
+   */
+  const names = readSensitiveQueryParameters();
+
+  for (const name of names) {
+    const line = loggedRequest.write(
+      sampleOf(`GET /accounts/a-page?first=1&${name}={KEY}&last=1 HTTP/1.1`),
+    );
+
+    assert.equal(
+      holdsAKey(line),
+      name in QUERY_PARAMETERS_THAT_ARE_NO_KEY,
+      `${name} is in SENSITIVE_QUERY_PARAMETERS (SensitiveUrlToken.ejs), and a request with it is written as ${line}: add it to the last rule of both maps in nginx.conf, and an address with it to ADDRESSES_WITH_A_KEY_IN_THE_QUERY (Tests/AddressesWithAKey.js), or say in QUERY_PARAMETERS_THAT_ARE_NO_KEY why a log may hold it`,
+    );
+  }
+
+  for (const name of Object.keys(QUERY_PARAMETERS_THAT_ARE_NO_KEY)) {
+    assert.ok(
+      names.includes(name),
+      `SensitiveUrlToken.ejs does not name ${name} any more: take it out of QUERY_PARAMETERS_THAT_ARE_NO_KEY`,
+    );
+  }
+});
+
 // ---------------------------------------------------------------------------
 // The access log
 // ---------------------------------------------------------------------------
@@ -231,6 +381,13 @@ test("a line keeps the address up to its key", () => {
       "/accounts/register?email=ada%40example.com&token={KEY}",
       "/accounts/register?[REDACTED]",
     ],
+    ["/accounts/form/{ID}?followUp={KEY}", "/accounts/form/{ID}?[REDACTED]"],
+    [
+      "/status-page/{ID}/requests?formId={ID}&followUp={KEY}",
+      "/status-page/{ID}/requests?[REDACTED]",
+    ],
+    // A form on a domain of its own.
+    ["/?followUp={KEY}", "/?[REDACTED]"],
     [
       "/accounts/login?redirectUrl=%2Fa%3FpageToken%3D{KEY}",
       "/accounts/login?[REDACTED]",
@@ -319,8 +476,16 @@ test("the location that serves an address with a key writes no error line", () =
   for (const serverBlock of serverBlocks) {
     const locations = getLocationBlocks(serverBlock.body);
 
-    for (const { address, errorLineMayHoldIt } of addressesWithAKey) {
-      const location = resolveNestedLocation(locations, pathOf(address));
+    for (const {
+      address,
+      errorLineMayHoldIt,
+      onlyOnACustomDomain,
+    } of addressesWithAKey) {
+      if (onlyOnACustomDomain && isOneUptimesOwn(serverBlock)) {
+        continue;
+      }
+
+      const location = servingLocation(locations, address);
 
       assert.equal(
         isSilent(location),
@@ -357,7 +522,7 @@ test("every other address keeps its error lines, and every silent location serve
     const locations = getLocationBlocks(serverBlock.body);
 
     for (const address of ORDINARY_ADDRESSES) {
-      const location = resolveNestedLocation(locations, pathOf(address));
+      const location = servingLocation(locations, address);
 
       assert.ok(
         !isSilent(location),
@@ -367,7 +532,7 @@ test("every other address keeps its error lines, and every silent location serve
 
     const serving = new Set(
       addressesWithAKey.map(({ address }) => {
-        return resolveNestedLocation(locations, pathOf(address)).spec;
+        return servingLocation(locations, address).spec;
       }),
     );
 
@@ -401,9 +566,10 @@ test("a location inside another hands a request on as that one does", () => {
     for (const outer of getLocationBlocks(serverBlock.body)) {
       for (const location of outer.nested) {
         inner++;
+        // It has no error lines, so it need not hand a key on for that.
         assert.deepEqual(
           handsOn(location.body),
-          handsOn(outer.body),
+          handsOn(outer.body.replace(HANDS_KEYS_ON, "")),
           `${nameOf(serverBlock)}: ${location.spec} inside ${outer.spec}`,
         );
         // resolveNestedLocation() handles `~` and `~*` regex locations.
@@ -419,6 +585,116 @@ test("a location inside another hands a request on as that one does", () => {
   }
 
   assert.ok(inner > 15, `only ${inner} locations inside another`);
+});
+
+test("a request that another location takes for its key is served as the rest are", () => {
+  const does = (body) => {
+    return body
+      .split("\n")
+      .map((line) => {
+        return line.trim().replace(/\s+/g, " ");
+      })
+      .filter((line) => {
+        return !/^(\}|(error_log|error_page|if|return)\s.*)?$/.test(line);
+      });
+  };
+  let handingOn = 0;
+
+  for (const serverBlock of serverBlocks) {
+    const locations = getLocationBlocks(serverBlock.body);
+
+    for (const location of locations) {
+      const forKeys = locationForKeys(locations, location);
+
+      if (!forKeys) {
+        continue;
+      }
+
+      handingOn++;
+      assert.deepEqual(
+        does(forKeys.body),
+        does(location.body),
+        `${nameOf(serverBlock)}: ${forKeys.spec}, for ${location.spec}`,
+      );
+      // Plain HTTP goes to https first, where everything does (BILLING_ENABLED).
+      assert.ok(
+        location.body.indexOf("return 301 ") <
+          location.body.indexOf("return 418;"),
+      );
+    }
+  }
+
+  // The root of a domain of a customer's own, with and without TLS.
+  assert.equal(handingOn, 2);
+});
+
+// ---------------------------------------------------------------------------
+// The Referer, on a customer's domain
+// ---------------------------------------------------------------------------
+
+/*
+ * When no service answers there, the visitor gets nginx's own page, which has
+ * nothing to keep the browser from naming the address it is on as it asks for
+ * the next thing, the icon. nginx ends an error line with the Referer.
+ */
+const customersServers = serverBlocks.filter((serverBlock) => {
+  return !isOneUptimesOwn(serverBlock);
+});
+
+test("nginx has the browser name no address with a key, where a failure shows nginx's own page", () => {
+  const header =
+    "add_header Referrer-Policy $oneuptime_referrer_policy always;";
+
+  assert.equal(customersServers.length, 2);
+
+  for (const serverBlock of customersServers) {
+    const locations = getLocationBlocks(serverBlock.body);
+
+    for (const { address } of addressesWithAKey) {
+      const location = servingLocation(locations, address);
+
+      assert.ok(
+        addedHeaders(serverBlock, locations, location).includes(header),
+        `${nameOf(serverBlock)}: location ${location.spec}, which serves ${address}, does not send "${header}"`,
+      );
+    }
+  }
+
+  const policyFor = readMapOfTheLog("oneuptime_referrer_policy");
+
+  for (const { address } of addressesWithAKey) {
+    assert.equal(policyFor(address), "no-referrer", address);
+  }
+  // No header: what the App says of its pages stands.
+  for (const address of ORDINARY_ADDRESSES) {
+    assert.equal(policyFor(address), "", address);
+  }
+});
+
+test("what names an address with a key as its Referer leaves no error line there either", () => {
+  for (const serverBlock of customersServers) {
+    const locations = getLocationBlocks(serverBlock.body);
+    const servesTheIcon = (address) => {
+      return servingLocation(
+        locations,
+        "/favicon.ico",
+        `https://status.customer.example${address}`,
+      );
+    };
+
+    for (const { address } of addressesWithAKey) {
+      const location = servesTheIcon(address);
+
+      assert.ok(
+        isSilent(location),
+        `${nameOf(serverBlock)}: asked for from ${address}, the icon is served in location ${location.spec}, which writes error lines, and with them the Referer`,
+      );
+    }
+
+    for (const address of ORDINARY_ADDRESSES) {
+      assert.ok(!isSilent(servesTheIcon(address)), address);
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -442,9 +718,13 @@ const WAYS_IN = [
   { host: "192.0.2.10", configuredHost: "localhost" },
 ];
 
-function send(nginx, { host, tls }, address) {
-  const sample = sampleOf(address);
+// Whether a way in leads to OneUptime's own server, and not to a customer's.
+function leadsToOneUptimesOwn({ host, configuredHost }) {
+  return host === configuredHost;
+}
 
+// Asks for an address from the page at `page`, and answers the response.
+function send(nginx, { host, tls }, address, page = address) {
   return new Promise((resolve, reject) => {
     const request = (tls ? https : http).request(
       {
@@ -452,10 +732,10 @@ function send(nginx, { host, tls }, address) {
         port: tls ? nginx.tlsPort : nginx.port,
         servername: host,
         rejectUnauthorized: false,
-        path: sample,
+        path: sampleOf(address),
         headers: {
           Host: host,
-          Referer: `https://${host}${sample}`,
+          Referer: `https://${host}${sampleOf(page)}`,
           // curl -u <key>: as telemetry takes it.
           Authorization: `Basic ${Buffer.from(`${sampleOf("{KEY}")}:`).toString(
             "base64",
@@ -465,7 +745,7 @@ function send(nginx, { host, tls }, address) {
       (response) => {
         response.resume();
         response.on("end", () => {
-          resolve(response.statusCode);
+          resolve(response);
         });
       },
     );
@@ -479,10 +759,10 @@ const realNginxSkipReason =
   nginxSkipReason || (hasOpenssl ? false : "openssl not on PATH");
 
 /*
- * Sends every address by every way in, to services at `port`, and answers
- * { access, error }: what nginx wrote. `mayBeSent` picks the addresses.
+ * Runs `visit` for every address by every way in, with the services at `port`,
+ * and answers { access, error }: what nginx wrote.
  */
-async function logsOfEveryAddress(port, mayBeSent) {
+async function logsOfEveryAddress(port, visit) {
   const certificates = makeTestCertificates();
   const logs = { access: "", error: "" };
 
@@ -507,11 +787,10 @@ async function logsOfEveryAddress(port, mayBeSent) {
           }
 
           for (const entry of addressesWithAKey) {
-            if (mayBeSent(entry)) {
-              await send(nginx, way, entry.address);
-            }
+            await visit(nginx, way, entry);
           }
 
+          await send(nginx, way, "/");
           await send(nginx, way, "/an-ordinary-address-by-every-way");
         }
 
@@ -559,8 +838,11 @@ test(
   { skip: realNginxSkipReason, timeout: 120000 },
   async () => {
     const received = [];
+    // As the App says of a page on a customer's domain.
+    const appsPolicy = "strict-origin-when-cross-origin";
     const service = http.createServer((request, response) => {
       received.push(request.url);
+      response.setHeader("Referrer-Policy", appsPolicy);
       response.end("ok");
     });
 
@@ -571,8 +853,17 @@ test(
     try {
       const { access } = await logsOfEveryAddress(
         service.address().port,
-        () => {
-          return true;
+        async (nginx, way, { address }) => {
+          const { headers } = await send(nginx, way, address);
+
+          // nginx's comes after the App's, and a browser goes by the last.
+          if (!leadsToOneUptimesOwn(way)) {
+            assert.match(
+              headers["referrer-policy"] || "",
+              /(^|, )no-referrer$/,
+              `${way.host}${address}`,
+            );
+          }
         },
       );
 
@@ -596,6 +887,19 @@ test(
       received.filter(holdsAKey).length >= addressesWithAKey.length * 3,
       `the services got ${received.filter(holdsAKey).length} keys`,
     );
+
+    // By every way, and through another location on a customer's domain.
+    for (const { address, onlyOnACustomDomain } of addressesWithAKey) {
+      if (onlyOnACustomDomain) {
+        assert.equal(
+          received.filter((url) => {
+            return url === sampleOf(address);
+          }).length,
+          WAYS_IN.length,
+          address,
+        );
+      }
+    }
   },
 );
 
@@ -606,8 +910,30 @@ test(
     const [closedPort] = await reservePorts(1);
     const { access, error } = await logsOfEveryAddress(
       closedPort,
-      ({ errorLineMayHoldIt }) => {
-        return !errorLineMayHoldIt;
+      async (
+        nginx,
+        way,
+        { address, errorLineMayHoldIt, onlyOnACustomDomain },
+      ) => {
+        if (
+          errorLineMayHoldIt ||
+          (onlyOnACustomDomain && leadsToOneUptimesOwn(way))
+        ) {
+          return;
+        }
+
+        const { headers } = await send(nginx, way, address);
+
+        // OneUptime's page for a failure says so itself (UnavailablePage).
+        if (!leadsToOneUptimesOwn(way)) {
+          assert.equal(
+            headers["referrer-policy"],
+            "no-referrer",
+            `${way.host}${address}`,
+          );
+          // From a browser that names the page it is on all the same.
+          await send(nginx, way, "/favicon.ico", address);
+        }
       },
     );
 
@@ -616,11 +942,12 @@ test(
     assert.deepEqual(linesWithAKey(access), []);
     assert.deepEqual(linesWithAKey(error), []);
     // The error log is there, for every address that holds none.
-    assert.equal(
-      error.split('request: "GET /an-ordinary-address-by-every-way HTTP')
-        .length - 1,
-      WAYS_IN.length,
-      error,
-    );
+    for (const address of ["/", "/an-ordinary-address-by-every-way"]) {
+      assert.equal(
+        error.split(`request: "GET ${address} HTTP`).length - 1,
+        WAYS_IN.length,
+        error,
+      );
+    }
   },
 );

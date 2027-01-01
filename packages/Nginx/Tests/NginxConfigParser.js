@@ -252,6 +252,15 @@ function resolveNestedLocation(locations, uri) {
   return insideOf(prefix) || insideOf(chosen) || chosen;
 }
 
+/**
+ * How `location /` of the servers for customers' domains hands a request whose
+ * error line would hold a key to a location without error lines
+ * (KeysStayOutOfTheLogs.test.js). A test that holds another location to what
+ * that one does with every other request leaves it out.
+ */
+const HANDS_KEYS_ON =
+  /if \(\$oneuptime_error_line_holds_a_key = 1\) \{\s*return 418;\s*\}/;
+
 function readTemplate() {
   return fs.readFileSync(TEMPLATE_PATH, "utf8");
 }
@@ -564,4 +573,5 @@ module.exports = {
   locationRegexSource,
   resolveLocation,
   resolveNestedLocation,
+  HANDS_KEYS_ON,
 };

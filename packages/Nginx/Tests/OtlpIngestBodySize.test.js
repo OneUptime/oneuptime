@@ -43,6 +43,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { spawn, spawnSync } = require("node:child_process");
 
 const {
+  HANDS_KEYS_ON,
   NGINX_DIRECTORY,
   findBlocks,
   getDirectives,
@@ -1336,7 +1337,7 @@ test("the plaintext default server's OTLP locations keep its billing redirect", 
     for (const directive of ["return", "rewrite"]) {
       assert.deepEqual(
         getDirectives(location.body, directive),
-        getDirectives(rootLocation.body, directive),
+        getDirectives(rootLocation.body.replace(HANDS_KEYS_ON, ""), directive),
         `${spec}: ${directive}`,
       );
     }

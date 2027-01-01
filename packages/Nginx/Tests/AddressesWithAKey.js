@@ -16,7 +16,8 @@
  * nor known here fails the tests until somebody says whether it is a key. The
  * pages that take a token from their address are read from the partial that
  * takes it out of the address bar (SensitiveUrlToken.ejs), and from the
- * frontends' own routes.
+ * frontends' own routes. The names of the keys in a page's query are read from
+ * that partial too, which keeps them from the tags on the page.
  *
  * In an address, {KEY} stands for the key, {CLAIM} for a signed claim (a JWT)
  * and {ID} for an id, which a log may hold.
@@ -259,10 +260,13 @@ const PARAMETERS_THAT_ARE_NO_KEY = [
  *   errorLineMayHoldIt - why the error log may hold this one: its key is worth
  *                        nothing by the time somebody reads it there, and the
  *                        line says why a sign-in or the live connection failed.
+ *   onlyOnACustomDomain - nothing is at this address on OneUptime's own.
  */
 const ADDRESSES_WITH_A_KEY_IN_THE_QUERY = [
-  // An invitation, and the confirmation of a project's single sign-on.
+  // An invitation, the first administrator's sign-up, and the confirmation of
+  // a project's single sign-on.
   { address: "/accounts/register?email=ada%40example.com&token={KEY}" },
+  { address: "/accounts/register?setup={KEY}" },
   { address: "/accounts/sso/{ID}?invitation={KEY}&signature={KEY}" },
   {
     address:
@@ -282,6 +286,17 @@ const ADDRESSES_WITH_A_KEY_IN_THE_QUERY = [
     address:
       "/status-page-api/confirm-subscription/{ID}?verification-token={KEY}",
   },
+  // What somebody asked on a form: with the emailed link alone it is read and
+  // answered in their name. On a status page, and on the form's own page,
+  // where a password is set with a link like it.
+  { address: "/status-page/{ID}/requests?formId={ID}&followUp={KEY}" },
+  { address: "/requests?formId={ID}&followUp={KEY}" },
+  { address: "/accounts/form/{ID}?followUp={KEY}" },
+  { address: "/accounts/form/{ID}?resetPasswordToken={KEY}" },
+  // The same form on a domain of its own, which is at the root of it.
+  ...["followUp", "resetPasswordToken"].map((name) => {
+    return { address: `/?${name}={KEY}`, onlyOnACustomDomain: true };
+  }),
   // An on-call page's links, and the keys pressed on its call.
   ...["acknowledge-page", "acknowledge", "pass-on-page"].map((what) => {
     return {
@@ -337,6 +352,8 @@ const ADDRESSES_WITH_A_KEY_IN_THE_QUERY = [
 // Addresses that hold no key, which both logs keep as they are.
 const ORDINARY_ADDRESSES = [
   "/",
+  "/?request={ID}",
+  "/?utm_source=newsletter",
   "/accounts/login",
   "/accounts/reset-password",
   "/api/blocklist-feed",
@@ -553,6 +570,37 @@ function readTokenPages() {
   return pages;
 }
 
+/*
+ * The query parameters whose value the browser keeps from the tags on a page
+ * (SensitiveUrlToken.ejs), in lower case: a page that takes a new key from its
+ * query is added there.
+ */
+function readSensitiveQueryParameters() {
+  const partial = readRepositoryFile(
+    "packages/Common/Views/Partials/SensitiveUrlToken.ejs",
+  );
+  const list = /var SENSITIVE_QUERY_PARAMETERS = \[([^\]]*)\];/.exec(partial);
+
+  assert.ok(list, "SensitiveUrlToken.ejs has no SENSITIVE_QUERY_PARAMETERS");
+
+  const names = [...list[1].matchAll(/"([^"]+)"/g)].map(([, name]) => {
+    return name;
+  });
+
+  assert.ok(names.includes("token"), `read only ${names.join(", ")}`);
+
+  return names;
+}
+
+// Those of them a log may hold, each with why.
+const QUERY_PARAMETERS_THAT_ARE_NO_KEY = {
+  connect:
+    "a button somebody pressed in a chat, which is done once, for the account there that pressed it and for no other",
+  email: "who is asked to sign in or sign up, which opens nothing",
+  request:
+    "the id of a request on a form, which opens it for whoever is signed in there and follows it",
+};
+
 // The segment a constant stands for, where a page's route is built with one.
 const PAGES_NAMED_BY_A_CONSTANT = {
   ENTERPRISE_LICENSE_PAGE_PATH: "enterprise-license",
@@ -599,10 +647,10 @@ function readPagesWithAParameter() {
 }
 
 /*
- * Every address the logs are tried on, as { address, errorLineMayHoldIt }:
- * the routes', the pages' wherever a page can stand - OneUptime's own, a
- * status page's or a dashboard's preview, and the root of a domain of its own
- * - and those with a key in the query.
+ * Every address the logs are tried on, as { address, errorLineMayHoldIt,
+ * onlyOnACustomDomain }: the routes', the pages' wherever a page can stand -
+ * OneUptime's own, a status page's or a dashboard's preview, and the root of a
+ * domain of its own - and those with a key in the query.
  */
 function listAddressesWithAKey() {
   const ofRoutes = ROUTES_WITH_A_KEY.flatMap(({ addresses }) => {
@@ -626,6 +674,7 @@ function listAddressesWithAKey() {
 
 module.exports = {
   ORDINARY_ADDRESSES,
+  QUERY_PARAMETERS_THAT_ARE_NO_KEY,
   ROUTES_WITHOUT_A_KEY,
   ROUTES_WITH_A_KEY,
   SAMPLES,
@@ -633,6 +682,7 @@ module.exports = {
   listAddressesWithAKey,
   listUnknownServiceAddresses,
   readPagesWithAParameter,
+  readSensitiveQueryParameters,
   readServiceAddresses,
   readTokenPages,
   sampleOf,
