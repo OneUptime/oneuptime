@@ -675,6 +675,15 @@ async fn global_config_root_columns_validations_announcements_and_cache() -> Tes
 // 3. Runner
 // ---------------------------------------------------------------------------
 
+/// A text as a request may send it: plain, or in the envelope of a typed value.
+fn spellings_of(text: &str) -> [Value; 3] {
+    [
+        json!(text),
+        json!({ "_type": "Name", "value": text }),
+        json!({ "_type": "URL", "value": text }),
+    ]
+}
+
 #[tokio::test]
 async fn runner_invariants_default_clearing_cache_and_bundled_delete_guard() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -683,20 +692,22 @@ async fn runner_invariants_default_clearing_cache_and_bundled_delete_guard() -> 
     let root = InteractionProps::root();
     let owner = owner_props(&h);
 
-    // Non-root cannot create kubernetes-agent/ runner
-    let bad_k8s = h
-        .service
-        .create(
-            tbl,
-            row(json!({
-                "projectId": h.project_id.to_string(),
-                "name": "kubernetes-agent/prod"
-            })),
-            &owner,
-            vec![],
-        )
-        .await;
-    assert!(matches!(bad_k8s, Err(DbError::BadData(_))));
+    // Non-root cannot create kubernetes-agent/ runner, however the name is sent
+    for name in spellings_of("kubernetes-agent/prod") {
+        let bad_k8s = h
+            .service
+            .create(
+                tbl,
+                row(json!({ "projectId": h.project_id.to_string(), "name": name })),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert!(
+            matches!(bad_k8s, Err(DbError::BadData(ref refusal)) if refusal.contains("reserved")),
+            "{name}: {bad_k8s:?}"
+        );
+    }
 
     // Global runner cannot have projectId or canRunAiCommands=true
     let bad_global_proj = h
@@ -927,7 +938,10 @@ async fn kubernetes_agent_runner_cannot_be_renamed_and_posture_guards_capabiliti
         "kubernetes-agent/other",
         "plain-runner",
         " kubernetes-agent/auto-c1 ",
-    ] {
+    ]
+    .into_iter()
+    .flat_map(spellings_of)
+    {
         let renamed = h
             .service
             .update_by(
@@ -938,6 +952,31 @@ async fn kubernetes_agent_runner_cannot_be_renamed_and_posture_guards_capabiliti
         assert!(
             matches!(renamed, Err(DbError::BadData(ref msg)) if msg.contains("cannot be renamed")),
             "expected rename refusal for {new_name:?}, got: {renamed:?}"
+        );
+    }
+
+    // And no other runner takes such a name.
+    let plain = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "projectId": h.project_id.to_string(), "name": "plain" })),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let plain_id = Uuid::parse_str(plain.record["_id"].as_str().ok_or("no plain runner")?)?;
+    for name in spellings_of("kubernetes-agent/prod") {
+        let renamed = h
+            .service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(plain_id, row(json!({ "name": name })), owner.clone()),
+            )
+            .await;
+        assert!(
+            matches!(renamed, Err(DbError::BadData(ref msg)) if msg.contains("reserved")),
+            "{name}: {renamed:?}"
         );
     }
 

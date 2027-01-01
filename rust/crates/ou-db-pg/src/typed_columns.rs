@@ -8,12 +8,17 @@
 //! words for a value they cannot use. A filter is compared with what a write of the same text
 //! stores ([`compared_as_stored`]).
 //!
+//! Any other text, number or JSON value may come in such an envelope too, which is taken off where
+//! the value is bound. So it is taken off before anything looks at the write as well: a check that
+//! finds an object where it reads a text takes it for no text, and lets by what is then stored.
+//!
 //! A record's custom fields hold plain values: a moment sent typed is stored as its text there.
 
 use crate::id_values::is_blank_id;
 use crate::metadata::{find_column, keeps_its_value_when_sent_empty, CUSTOM_FIELDS_COLUMN};
 use crate::props::DbError;
 use crate::query::unwrap_typed_wire_scalar;
+use crate::query::values::out_of_envelope;
 use crate::typed_values::{domain, email, phone, refused_value, url_from_string, version};
 use ou_config::js;
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
@@ -22,7 +27,7 @@ use serde_json::{Map, Value};
 use std::borrow::Cow;
 
 /// How a column reads its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
     Email,
     Phone,
@@ -213,6 +218,48 @@ pub(crate) fn unwrap_hashed_string_for_unhashed_column(
     }
 }
 
+/// Takes the value that a write sends in an envelope (`{"_type": "Name", "value": ...}`) out of
+/// it, as `column` stores it. It stays in one where that is read:
+///
+/// - for an ID, a switch and a date, whose checks know both forms;
+/// - for a column that reads its text in a way of its own (`kind`), which is read next;
+/// - for one that keeps a hash, as the envelope may say that the value is one;
+/// - around a list or an object that is no text and no number, and is refused where it is bound.
+fn take_out_of_envelope(
+    column: &PgColumnDescriptor,
+    kind: Option<Kind>,
+    value: &mut Value,
+) -> Result<(), DbError> {
+    let inside = if column.column_type == Some("Object ID") {
+        None
+    } else {
+        out_of_envelope(column, value)?
+    };
+    unwrap_hashed_string_for_unhashed_column(column, value);
+    let Some(inside) = inside.filter(|_| value.is_object()) else {
+        return Ok(());
+    };
+    let is_text = matches!(column.sql_type, "text" | "varchar");
+    let says_it_is_hashed = is_hashed_string_column(column)
+        && value.get("_type").and_then(Value::as_str) == Some(ObjectType::HashedString.as_str());
+    let is_refused = (inside.is_object() || inside.is_array()) && column.sql_type != "jsonb";
+    if matches!(column.sql_type, "boolean" | "timestamptz")
+        || kind.is_some_and(|kind| kind != Kind::Text)
+        || says_it_is_hashed
+        || is_refused
+    {
+        return Ok(());
+    }
+    *value = match inside {
+        // As it is bound. A secret that is no text is refused.
+        Value::Number(_) | Value::Bool(_) if is_text && !column.encrypted && !column.hashed => {
+            Value::String(inside.to_string())
+        }
+        inside => inside,
+    };
+    Ok(())
+}
+
 /// Reads the values a write sends typed (Node's `JSONFunctions.deserialize`): each becomes what its
 /// column stores, or is refused. An address that is none, of a person or of a page, and a domain
 /// without a name stay as they were sent, for a hook that has its own words for one and for
@@ -226,7 +273,8 @@ pub(crate) fn read_typed_values(
         let Some(column) = find_column(table, name) else {
             continue;
         };
-        unwrap_hashed_string_for_unhashed_column(column, value);
+        let kind = kind_of(table.table_name, column);
+        take_out_of_envelope(column, kind, value)?;
         if matches!(column.sql_type, "integer" | "int4" | "smallint" | "bigint") {
             read_whole_numbers(value);
         }
@@ -236,18 +284,17 @@ pub(crate) fn read_typed_values(
         if name == CUSTOM_FIELDS_COLUMN {
             read_typed_moments(value);
         }
-        let Some(kind) = kind_of(table.table_name, column) else {
+        let Some(kind) = kind.filter(|kind| *kind != Kind::Text) else {
             continue;
         };
-        if kind == Kind::Text {
-            continue;
-        }
         let Some(typed) = typed_value_mut(value) else {
             continue;
         };
         let text = text_of(typed);
         match kind.read(&text) {
-            Ok(stored) => *typed = Value::String(stored),
+            // No address is completed to one of nothing, and none is stored.
+            Ok(_) if kind == Kind::Url && text.is_empty() => *value = Value::String(text),
+            Ok(stored) => *value = Value::String(stored),
             Err(_) if kind == Kind::Url => {}
             Err(_) if kind == Kind::Email && !js::trim(&text).is_empty() => {}
             Err(_) if kind == Kind::Domain && text.is_empty() => *typed = Value::String(text),
@@ -342,9 +389,32 @@ pub(crate) fn store_typed_values(
 mod tests {
     use super::*;
     use crate::metadata::find_table;
+    use crate::query::{bind_column_value, ParamBinder};
     use serde_json::json;
+    use std::collections::HashSet;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// The types of an envelope around a plain value.
+    const SCALARS: [&str; 17] = [
+        "ObjectID",
+        "Decimal",
+        "Name",
+        "Email",
+        "Phone",
+        "Color",
+        "Domain",
+        "Version",
+        "IP",
+        "Route",
+        "URL",
+        "Permission",
+        "Port",
+        "Hostname",
+        "HashedString",
+        "DateTime",
+        "PositiveNumber",
+    ];
 
     /// What the last Node server stores of each value or refuses it with: the request's JSON read
     /// as its API reads it (`JSONFunctions.deserialize`), then the column's own transformer.
@@ -417,8 +487,13 @@ mod tests {
                 Some(refusal) => Err(refusal.to_string()),
                 // An address of nothing is none, where Node kept "https://".
                 None if case["stored"] == json!("https://") => Ok(Value::Null),
-                // A typed color or name of nothing at all.
-                None if is_typed && case["value"].is_null() => Ok(Value::Null),
+                // A typed color or name of nothing, where Node kept "".
+                None if is_typed && !js::truthy(&case["value"]) => Ok(Value::Null),
+                // An address whose host is where its path belongs ends in a `/` as every other.
+                None if is_typed && case["value"] == json!("/relative") => {
+                    Ok(json!("https://relative/"))
+                }
+                None if is_typed && case["value"] == json!("https:///x") => Ok(json!("https://x/")),
                 None => Ok(case["stored"].clone()),
             };
             let rust = written(table, column, &sent);
@@ -563,6 +638,126 @@ mod tests {
             let mut data = Map::from_iter([("subscriberWebhook".to_string(), json!(invalid))]);
             assert!(store_typed_values(table, &mut data, is_update).is_err());
         }
+        Ok(())
+    }
+
+    /// What a check or a hook reads of a write is what its column stores, whatever envelope the
+    /// value came in: one that is still in its envelope then is refused before it is stored. An
+    /// ID, a switch and a date are read in an envelope by what checks them, and a value kept as
+    /// its hash may say in its envelope that it is one.
+    #[test]
+    fn a_value_in_an_envelope_is_checked_as_it_is_stored() -> TestResult {
+        let is_left = |column: &PgColumnDescriptor| {
+            matches!(column.sql_type, "uuid" | "boolean" | "timestamptz")
+                || column.column_type == Some("Object ID")
+                || is_hashed_string_column(column)
+        };
+        let is_text = |column: &PgColumnDescriptor| matches!(column.sql_type, "text" | "varchar");
+        let (mut stored, mut differences) = (0, Vec::new());
+        let mut kinds = HashSet::new();
+        for table in ou_schema_ir::pg_tables() {
+            for column in table.columns().iter().filter(|column| !is_left(column)) {
+                // One column of each kind: all of them differ in nothing else here.
+                let kind = kind_of(table.table_name, column);
+                if !kinds.insert((kind, column.sql_type, column.column_type, column.encrypted)) {
+                    continue;
+                }
+                // To a column that keeps no hash, a hashed text is a plain one, and a plain one is
+                // read as an address, say, once the hooks have run.
+                let reads_plain_text_later = kind.is_some_and(|kind| kind != Kind::Text);
+                for tag in SCALARS {
+                    if tag == "HashedString" && reads_plain_text_later {
+                        continue;
+                    }
+                    for value in [
+                        json!("a word"),
+                        json!("1.2.3"),
+                        json!("a@example.com"),
+                        json!("https://example.com/x"),
+                        json!("+1 (415) 555-0100"),
+                        json!(7),
+                        json!(true),
+                        json!(["a", 1]),
+                        json!({ "a": 1 }),
+                        Value::Null,
+                        json!({ "_type": "Name", "value": "in another one" }),
+                    ] {
+                        // A secret that is no text is refused where it is encrypted.
+                        if column.encrypted && is_text(column) && !value.is_string() {
+                            continue;
+                        }
+                        let sent = json!({ "_type": tag, "value": value });
+                        let mut data = Map::from_iter([(column.name.to_string(), sent.clone())]);
+                        if read_typed_values(table, &mut data).is_err() {
+                            continue;
+                        }
+                        let checked = data[column.name].clone();
+                        if store_typed_values(table, &mut data, false).is_err() {
+                            continue;
+                        }
+                        let bound = &data[column.name];
+                        if bind_column_value(column, bound, &mut ParamBinder::new()).is_err() {
+                            continue;
+                        }
+                        let kept = match unwrap_typed_wire_scalar(bound)? {
+                            plain @ (Value::Number(_) | Value::Bool(_)) if is_text(column) => {
+                                json!(plain.to_string())
+                            }
+                            plain => plain,
+                        };
+                        stored += 1;
+                        // A text with nothing in it is no value.
+                        if checked != kept && !(checked == json!("") && kept.is_null()) {
+                            differences.push(format!(
+                                "{}.{} {sent}: {checked} is checked, {kept} is stored",
+                                table.table_name, column.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let count = differences.len();
+        differences.truncate(20);
+        assert!(
+            count == 0,
+            "{count} of {stored}\n{}",
+            differences.join("\n")
+        );
+        assert!(kinds.len() > 30 && stored > 4_000, "{kinds:?} {stored}");
+        Ok(())
+    }
+
+    /// An envelope holds its type and its value: with anything beside them, or another envelope
+    /// in it, whoever checks the write could read something else than what is stored.
+    #[test]
+    fn an_envelope_holds_a_type_and_a_value_alone() -> TestResult {
+        for (table, column) in [
+            ("Runner", "name"),
+            ("NetworkDevice", "snmpV3Auth"),
+            ("Project", "logsDailyIngestionBudgetInGB"),
+            ("ProjectSMTPConfig", "fromEmail"),
+            ("ApiKey", "apiKey"),
+            ("User", "password"),
+        ] {
+            let descriptor = find_table(table).ok_or(table)?;
+            for sent in [
+                json!({ "_type": "Name", "value": "5", "_id": "another" }),
+                json!({ "_type": "HashedString", "value": "5", "isHashed": true, "was": "another" }),
+            ] {
+                let mut data = Map::from_iter([(column.to_string(), sent.clone())]);
+                let refusal = match read_typed_values(descriptor, &mut data) {
+                    Err(DbError::BadData(refusal)) => refusal,
+                    other => return Err(format!("{table}.{column} {sent}: {other:?}").into()),
+                };
+                assert!(refusal.contains(column), "{refusal}");
+                assert!(!refusal.contains("another"), "{refusal}");
+            }
+        }
+        let table = find_table("NetworkDevice").ok_or("NetworkDevice")?;
+        let twice = json!({ "_type": "Name", "value": { "_type": "Name", "value": {} } });
+        let mut data = Map::from_iter([("snmpV3Auth".to_string(), twice)]);
+        assert!(read_typed_values(table, &mut data).is_err());
         Ok(())
     }
 
