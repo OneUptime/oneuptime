@@ -146,6 +146,8 @@ Das Owners-Team behält immer mindestens ein beigetretenes Mitglied, damit ein P
 
 Wenn Ihre Rolle Personen nur aus einigen Teams entfernen kann, etwa aus denen, die Ihnen gehören, ist **Aus Projekt entfernen** für jemanden gesperrt, der auch in einem Team ist, aus dem Sie ihn nicht entfernen können, und nennt die Teams, die ihn im Projekt halten, soweit Sie sie sehen dürfen. Beim Entfernen mehrerer Personen auf einmal wird er ausgelassen, und das wird gesagt.
 
+Wo Single Sign-On oder SCIM dem Projekt von selbst Personen hinzufügt, kann jemand, dessen letztes Team [eine Berechtigung sperrt](/docs/permissions/index#erlauben-und-sperren), es nicht selbst verlassen, weil er ohne die Sperre zurückkäme: Jemand, der diese Berechtigung hat, etwa ein Projektinhaber, muss ihn aus dem Team nehmen.
+
 Das Entfernen nimmt die Person aus jedem Team des Projekts. Sie verliert sofort den Zugriff, auch wenn sie angemeldet ist, wird aus den Bereitschaftsplänen und Eskalationsregeln genommen und erhält keine Benachrichtigungen des Projekts mehr. Ihr OneUptime-Konto wird nicht gelöscht, und Sie können sie wieder einladen. [Benutzer, Teams & Berechtigungen](/docs/permissions/index#benutzer) listet alles auf, was das Verlassen eines Projekts mitnimmt.
 
 ## Andere Wege in ein Projekt

@@ -8,6 +8,7 @@
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
 
 mod cloud_streams;
+mod comes_back;
 mod delete_guards;
 mod hook_mail;
 mod invitation_emails;
@@ -25,6 +26,7 @@ mod team_member_hooks;
 mod views_timelines;
 
 pub(crate) use cloud_streams::read_cloud_streams_again;
+pub(crate) use comes_back::comes_back_without;
 pub use delete_guards::*;
 pub(crate) use hook_mail::HookMail;
 pub use invitation_emails::SEND_INVITATION_EMAIL_KEY;

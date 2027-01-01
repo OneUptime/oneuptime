@@ -215,13 +215,15 @@ impl DeletedTeamMemberSnapshot {
 /// Taking someone out of a team lifts its blocks from them (Node's
 /// `TeamMemberService.assertRemoverMayLiftBlocks`): a block on one team wins over an allow on
 /// another, so once a person is out of a team that blocks a permission, what their other
-/// teams allow reaches what the block took away. Whoever removes an accepted membership - the
-/// person leaving included - could grant every block row of its team, or the removal is
-/// refused before anything is removed. Asked only where a block is lifted from someone who
-/// keeps another accepted membership of the project once these go; nothing is refused to
-/// whoever may hand on every permission (OneUptime's own removals, a master admin, a Project
-/// Owner).
+/// teams allow reaches what the block took away. Whoever removes a membership - the person
+/// leaving included - could grant every block row of its team, or the removal is refused before
+/// anything is removed. An invitation that waits weighs as much as a membership: whoever is rid
+/// of the one that blocks would join through the other. Asked only where a block is lifted from
+/// someone who keeps another row of the project once these go, or who was in it and comes back by
+/// themselves ([`comes_back_without`]); nothing is refused to whoever may hand on every
+/// permission (OneUptime's own removals, a master admin, a Project Owner).
 pub(super) async fn assert_remover_may_lift_blocks(
+    hooks: &TeamMemberHooks,
     ctx: &HookContext<'_>,
     members: &[DeletedTeamMemberSnapshot],
     props: &InteractionProps,
@@ -246,6 +248,7 @@ pub(super) async fn assert_remover_may_lift_blocks(
         DbError::Database("The TeamMember table is not in the schema.".to_string())
     })?;
     let mut keeps_membership: HashMap<(String, String), bool> = HashMap::new();
+    let mut comes_back: HashMap<&str, bool> = HashMap::new();
     // The teams whose blocks are lifted from someone, by project and by whether that someone
     // is the remover, leaving.
     let mut lifted: BTreeMap<(String, bool), Vec<String>> = BTreeMap::new();
@@ -253,9 +256,6 @@ pub(super) async fn assert_remover_may_lift_blocks(
         let Some(team_id) = member.team_id.as_deref() else {
             continue;
         };
-        if !member.has_accepted_invitation {
-            continue;
-        }
         let key = person(member);
         let keeps = match keeps_membership.get(&key) {
             Some(keeps) => *keeps,
@@ -263,7 +263,6 @@ pub(super) async fn assert_remover_may_lift_blocks(
                 let removed = removed_by_person.get(&key).cloned().unwrap_or_default();
                 let query = json!({
                     "userId": member.user_id, "projectId": member.project_id,
-                    "hasAcceptedInvitation": true,
                     "_id": { "_type": "IncludesNone", "value": removed },
                 });
                 let kept = ctx
@@ -282,7 +281,24 @@ pub(super) async fn assert_remover_may_lift_blocks(
                 kept
             }
         };
-        if !keeps {
+        let is_lifted = match comes_back.get(team_id) {
+            _ if keeps => true,
+            _ if !member.has_accepted_invitation => false,
+            Some(comes_back) => *comes_back,
+            None => {
+                let is_back = comes_back_without(
+                    ctx.service.primary_pool(),
+                    &member.project_id,
+                    team_id,
+                    hooks.enterprise_features.as_deref(),
+                    hooks.is_billing_enabled(ctx),
+                )
+                .await?;
+                comes_back.insert(team_id, is_back);
+                is_back
+            }
+        };
+        if !is_lifted {
             continue;
         }
         let leaves = props
@@ -926,7 +942,7 @@ impl ModelHooks for TeamMemberHooks {
                 }
             }
             // A removal lifts the team's blocks from whoever stays.
-            assert_remover_may_lift_blocks(&ctx, &snapshots, &delete_by.props).await?;
+            assert_remover_may_lift_blocks(self, &ctx, &snapshots, &delete_by.props).await?;
             let kept_by_people = snapshots.iter().filter(|member| {
                 let project = member.project_id.to_ascii_lowercase();
                 member.has_accepted_invitation && scim_cache.get(&project) != Some(&true)

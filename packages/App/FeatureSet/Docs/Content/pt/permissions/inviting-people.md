@@ -146,6 +146,8 @@ Em **Usuários**, abra o menu da linha da pessoa, **⋯**, e clique em **Remover
 
 Se a sua função remove pessoas só de algumas equipes, como as que são suas, **Remover do Projeto** fica bloqueado para quem também está em uma equipe da qual você não pode removê-la, e nomeia as equipes que a mantêm no projeto, as que você pode ver. Remover várias pessoas de uma vez a deixa de fora, e diz isso.
 
+Onde o login único ou o SCIM adiciona pessoas ao projeto por conta própria, alguém cuja última equipe [bloqueia uma permissão](/docs/permissions/index#permitir-e-bloquear) não pode sair dela sozinho, porque voltaria sem o bloqueio: quem tem essa permissão, como um Proprietário do projeto, precisa tirar a pessoa da equipe.
+
 Remover alguém tira a pessoa de todas as equipes do projeto. Ela perde o acesso na hora, mesmo com a sessão aberta, sai das escalas de plantão e das regras de escalonamento e deixa de receber as notificações do projeto. A conta dela no OneUptime não é excluída, e você pode convidá-la de novo. [Usuários, equipes e permissões](/docs/permissions/index#usuários) lista tudo o que sair de um projeto leva junto.
 
 ## Outras formas de entrar

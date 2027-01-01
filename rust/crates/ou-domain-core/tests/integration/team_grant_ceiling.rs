@@ -7,6 +7,7 @@
 //! or a person, by adding them to one - only what they hold themselves; an invitation is
 //! accepted by the person invited alone; and a membership is left only through its delete.
 
+use super::leaving_a_project_cleanup_pg::put;
 use axum::body::Body;
 use axum::Router;
 use http::{Method, Request, StatusCode};
@@ -19,7 +20,7 @@ use ou_domain_core::hooks::register_model_hooks as register_domain_hooks;
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
@@ -364,6 +365,16 @@ async fn team(world: &World, name: &str, editable: bool, rows: &[Row]) -> TestRe
         }
     }
     Ok(id)
+}
+
+/// Somebody with an account who is in no team of the scene's project: their user id.
+async fn somebody_outside(world: &World) -> TestResult<String> {
+    let (_, user) = person_with_id(world, &[]).await?;
+    sqlx::query(r#"DELETE FROM "TeamMember" WHERE "userId" = $1::uuid"#)
+        .bind(&user)
+        .execute(&world.pool)
+        .await?;
+    Ok(user)
 }
 
 /// `user` in `team`, accepted: the membership's id.
@@ -833,6 +844,86 @@ async fn taking_someone_out_of_a_team_lifts_its_blocks_only_for_who_could_grant_
     Ok(())
 }
 
+/// Whoever is taken off a team while an invitation to another one waits for them joins that one
+/// without the first one's block, and whoever is taken off their last team comes back without it
+/// where the project's single sign-on, or its SCIM, puts them on another: neither is done by
+/// somebody who could not lift the block. Otherwise the last team, and the only invitation, ends as
+/// before.
+async fn whoever_can_still_join_is_rid_of_a_block_only_by_who_could_lift_it(
+    world: &World,
+) -> TestResult {
+    let readers = team(world, "Readers", true, &[allow("ReadProjectIncident")]).await?;
+    let quiet = team(world, "Quiet", true, &[block("ReadProjectIncident")]).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    let blocked_admin = person(
+        world,
+        &[allow("ProjectAdmin"), block("ReadProjectIncident")],
+    )
+    .await?;
+    let remove = |token: &str, membership: &str| {
+        let (name, value) = signed_in(token);
+        let uri = format!("/api/team-member/{membership}");
+        async move { ask(world, Method::DELETE, &uri, (name, &value), json!({})).await }
+    };
+    let refused = |answer: &Answer| {
+        assert_refused(
+            answer,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You cannot remove this member from the Quiet team: it blocks Read Incident for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+        );
+    };
+
+    // Two invitations wait: the one to the team that blocks something, and another.
+    let invited = somebody_outside(world).await?;
+    let to_readers = invite(world, &invited, &readers).await?;
+    let to_quiet = invite(world, &invited, &quiet).await?;
+    refused(&remove(&blocked_admin, &to_quiet).await?);
+    for invitation in [&to_readers, &to_quiet] {
+        let taken_back = remove(&blocked_admin, invitation).await?;
+        assert_eq!(taken_back.status, StatusCode::OK, "{}", taken_back.body);
+    }
+
+    // The team somebody is in, and an invitation to another.
+    let member = somebody_outside(world).await?;
+    let in_quiet = join(world, &member, &quiet).await?;
+    invite(world, &member, &readers).await?;
+    refused(&remove(&blocked_admin, &in_quiet).await?);
+    let removed = remove(&admin, &in_quiet).await?;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+
+    // The last team, before and after single sign-on, or SCIM, puts people on another.
+    let mut conn = world.pool.acquire().await?;
+    for (provider, teams, names) in [
+        ("ProjectSSO", "ProjectSsoTeam", "projectSsoId"),
+        ("ProjectSCIM", "ProjectScimTeam", "projectScimId"),
+    ] {
+        let member = somebody_outside(world).await?;
+        let in_quiet = join(world, &member, &quiet).await?;
+        let removed = remove(&blocked_admin, &in_quiet).await?;
+        assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+        let given = json!({ "projectId": world.project, "isEnabled": true });
+        let id = put(&mut conn, provider, given).await;
+        let id = id.map_err(|err| err.to_string())?;
+        let puts_on =
+            format!(r#"INSERT INTO "{teams}" ("{names}", "teamId") VALUES ($1, $2::uuid)"#);
+        sqlx::query(AssertSqlSafe(puts_on))
+            .bind(id)
+            .bind(&readers)
+            .execute(&mut *conn)
+            .await?;
+        let in_quiet = join(world, &member, &quiet).await?;
+        refused(&remove(&blocked_admin, &in_quiet).await?);
+        let removed = remove(&admin, &in_quiet).await?;
+        assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+        let off = format!(r#"DELETE FROM "{teams}" WHERE "{names}" = $1"#);
+        sqlx::query(AssertSqlSafe(off))
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 async fn a_custom_role_goes_to_a_team_only_from_who_could_give_it_each_permission(
     world: &World,
 ) -> TestResult {
@@ -1212,6 +1303,8 @@ async fn a_team_and_its_members_are_handed_only_what_the_giver_holds_as_the_dash
         &scene(&shared).await?,
     )
     .await?;
+    whoever_can_still_join_is_rid_of_a_block_only_by_who_could_lift_it(&scene(&shared).await?)
+        .await?;
     a_custom_role_goes_to_a_team_only_from_who_could_give_it_each_permission(
         &scene(&shared).await?,
     )

@@ -264,17 +264,6 @@ impl World {
         unchecked(&mut conn, false).await
     }
 
-    /// Makes `memberships` invitations that nobody has accepted yet.
-    async fn only_invited(&self, memberships: &[Uuid]) -> TestResult {
-        sqlx::query(
-            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "_id" = ANY($1)"#,
-        )
-        .bind(memberships)
-        .execute(&self.scene.pool)
-        .await?;
-        Ok(())
-    }
-
     /// Gives each of `people` everything somebody can have in the project.
     async fn give_everything(&self, people: &[&Person]) -> TestResult<Records> {
         let project = self.scene.project;
@@ -291,7 +280,7 @@ impl World {
 
 /// Puts a row in `table` holding `given` and, in every other column that must hold something,
 /// anything. Its connection checks no foreign key ([`unchecked`]): what it names need not exist.
-async fn put(conn: &mut PgConnection, table: &str, given: Value) -> TestResult<Uuid> {
+pub(super) async fn put(conn: &mut PgConnection, table: &str, given: Value) -> TestResult<Uuid> {
     let required: Vec<(String, String)> = sqlx::query_as(
         r#"SELECT column_name::text, data_type::text FROM information_schema.columns
            WHERE table_schema = 'public' AND table_name = $1 AND is_nullable = 'NO'"#,
@@ -769,7 +758,7 @@ async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_inv
     let members = world.scene.team("ProjectMember").await?;
     let (leaver, memberships) = world.scene.person(false, &[members]).await?;
     let (invited, invitations) = world.scene.person(false, &[members]).await?;
-    world.only_invited(&invitations).await?;
+    world.scene.only_invited(&invitations).await?;
 
     let mut conn = pool.acquire().await?;
     unchecked(&mut conn, true).await?;
@@ -858,9 +847,9 @@ async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_inv
 }
 
 /// Somebody who has not joined a project yet can be put on call there and own things. They keep all
-/// of it while an invitation to one of its teams still waits for them, however the others end:
-/// declined by them, taken back, or gone with the team. With the last one they are out, as whoever
-/// leaves is.
+/// of it while an invitation to one of its teams still waits for them, whether the others were taken
+/// back or went with their team. Once they decline one, which declines them all, they are out, as
+/// whoever leaves is.
 #[tokio::test]
 async fn somebody_invited_is_out_of_a_project_with_their_last_invitation() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -870,18 +859,16 @@ async fn somebody_invited_is_out_of_a_project_with_their_last_invitation() -> Te
         teams.push(world.scene.team(permission).await?);
     }
     let (invited, invitations) = world.scene.person(false, &teams).await?;
-    world.only_invited(&invitations).await?;
+    world.scene.only_invited(&invitations).await?;
     world.give_everything(&[&invited]).await?;
     let had = rows_naming(&pool, invited.id).await?;
 
-    world.leave(&invited, invitations[0]).await?;
-    assert_eq!(rows_naming(&pool, invited.id).await?, had, "declined");
     world.delete("TeamMember", invitations[1]).await?;
     assert_eq!(rows_naming(&pool, invited.id).await?, had, "taken back");
     world.delete("Team", teams[2]).await?;
     assert_eq!(rows_naming(&pool, invited.id).await?, had, "team deleted");
 
-    world.delete("TeamMember", invitations[3]).await?;
+    world.leave(&invited, invitations[0]).await?;
     assert_eq!(rows_naming(&pool, invited.id).await?, left_of_a_leaver());
     Ok(())
 }
@@ -897,7 +884,7 @@ async fn a_member_is_out_of_a_project_with_the_last_team_they_joined() -> TestRe
         teams.push(world.scene.team(permission).await?);
     }
     let (member, memberships) = world.scene.person(false, &teams).await?;
-    world.only_invited(&memberships[2..]).await?;
+    world.scene.only_invited(&memberships[2..]).await?;
     world.give_everything(&[&member]).await?;
     let had = rows_naming(&pool, member.id).await?;
 
@@ -944,7 +931,7 @@ async fn of_the_last_two_members_a_team_has_to_keep_one_stays() -> TestResult {
         memberships.extend(theirs);
     }
     // Whoever is only invited is no member it can keep.
-    world.only_invited(&memberships[2..]).await?;
+    world.scene.only_invited(&memberships[2..]).await?;
     memberships_go_slowly(&pool).await?;
 
     let table = find_table("TeamMember").ok_or("no such table")?;
@@ -980,7 +967,7 @@ async fn the_last_two_memberships_deleted_at_once_are_cleaned_up_after_once() ->
     ];
     let (member, memberships) = world.scene.person(false, &teams).await?;
     let (invited, invitations) = world.scene.person(false, &teams).await?;
-    world.only_invited(&invitations).await?;
+    world.scene.only_invited(&invitations).await?;
     world.give_everything(&[&member, &invited]).await?;
     world.share_a_calendar().await?;
     memberships_go_slowly(&pool).await?;

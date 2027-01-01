@@ -17,8 +17,12 @@ use axum::Router;
 use http_body_util::BodyExt as _;
 use logged::Logged;
 use new_accounts::AccountHearers;
+use ou_app::licensing::{server_features, LicensingRelay};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
+use ou_base_api::{PgAuthResolver, PgAuthSettings, HEADER_PROJECT_ID};
 use ou_db_pg::PgService;
+use ou_domain_core::{CoreDomainConfig, CoreDomainState, PgCoreStore};
 use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
@@ -147,6 +151,67 @@ impl Scene {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// `user`, signed in, leaves `team`: what an Enterprise server answers them.
+    async fn leave(&self, user: Uuid, team: Uuid) -> TestResult<(StatusCode, Value)> {
+        const SECRET: &str = "scim-people";
+        let (session, email) = (Uuid::new_v4(), self.address_of(user).await?);
+        sqlx::query(
+            r#"INSERT INTO "UserSession"
+               (_id, version, "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+               VALUES ($1, 1, $2, $1::text, now() + interval '1 day', false)"#,
+        )
+        .bind(session)
+        .bind(user)
+        .execute(&self.pool)
+        .await?;
+        let token = SessionTokenFields {
+            user_id: user.to_string(),
+            email,
+            name: "Somebody".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: true,
+            session_id: session.to_string(),
+            signed_in_at_ms: None,
+            last_active_at_ms: None,
+        };
+        let token = sign_session_token(SECRET, &token, chrono::Utc::now().timestamp() - 1, 900);
+        let access = PgAuthSettings {
+            encryption_secret: Some(SECRET.to_string()),
+            enterprise_edition: true,
+            ..PgAuthSettings::default()
+        };
+        let access =
+            PgAuthResolver::with_signing_key(self.pool.clone(), access, SECRET.to_string());
+        let config = CoreDomainConfig {
+            encryption_secret: SECRET.to_string(),
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        };
+        let store = PgCoreStore::new(self.pool.clone()).with_encryption_secret(SECRET);
+        let mut server =
+            CoreDomainState::with_in_memory_providers(config, Arc::new(access), Arc::new(store));
+        server.enterprise_features = server_features(true, false, LicensingRelay::new());
+        let membership: Uuid = sqlx::query_scalar(
+            r#"SELECT _id FROM "TeamMember" WHERE "userId" = $1 AND "teamId" = $2"#,
+        )
+        .bind(user)
+        .bind(team)
+        .fetch_one(&self.pool)
+        .await?;
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/team-member/{membership}/leave"))
+            .header("authorization", format!("Bearer {token}"))
+            .header(HEADER_PROJECT_ID, self.project.to_string())
+            .body(Body::empty())?;
+        let routes = ou_domain_core::build_router(Arc::new(server));
+        let answer = routes.oneshot(request).await?;
+        let status = answer.status();
+        let bytes = answer.into_body().collect().await?.to_bytes();
+        Ok((status, serde_json::from_slice(&bytes)?))
     }
 
     /// Makes `team` one the connection puts people in.
@@ -1211,6 +1276,44 @@ async fn the_log_says_step_by_step_what_was_done_to_a_person() -> TestResult {
         "The identity provider created the user as inactive, so they are added to no team.",
     ];
     assert_eq!(steps(&details), expected);
+    Ok(())
+}
+
+/// Somebody off all their teams is back on the connection's with the identity provider's next
+/// update of them, whatever it is about. So whoever leaves one team after the other cannot leave
+/// the last one while it blocks something for them: they would be back without that block.
+#[tokio::test]
+async fn nobody_comes_back_without_the_block_of_a_team_they_left() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (staff, contractors) = (
+        scene.team("Staff", false).await?,
+        scene.team("Contractors", false).await?,
+    );
+    scene.default_team(staff).await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission"
+           (_id, version, "projectId", "teamId", permission, "isBlockPermission", scope)
+           VALUES ($1, 1, $2, $3, 'ManageProjectBilling', true, 'All')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(scene.project)
+    .bind(contractors)
+    .execute(&scene.pool)
+    .await?;
+    let ada = scene
+        .created(json!({ "userName": "ada@acme.test" }))
+        .await?;
+    scene.join(ada, contractors, true).await?;
+
+    let (status, body) = scene.leave(ada, staff).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = scene.leave(ada, contractors).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(scene.teams_of(ada).await?, ["Contractors"]);
+    scene.patched(ada, switched(true)).await?;
+    assert_eq!(scene.teams_of(ada).await?, ["Contractors", "Staff"]);
     Ok(())
 }
 
