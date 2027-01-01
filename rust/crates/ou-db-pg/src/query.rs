@@ -64,6 +64,14 @@ pub const MAX_JSON_QUERY_KEYS: usize = 50;
 pub const MAX_JSON_QUERY_VALUES_PER_KEY: usize = 200;
 /// Maximum length of a JSONB query key, in the UTF-16 units Node counts.
 pub const MAX_JSON_QUERY_KEY_LENGTH: usize = 500;
+/// How many bytes of SQL the conditions a request asks for may come to. PostgreSQL takes a hundred
+/// times that in memory and more to plan them, and no time limit ends that half-way: the longest
+/// filter on a custom field, of 200 values, comes to 23 KB.
+const MAX_CONDITIONS_LENGTH: usize = 256 * 1024;
+/// What each project's part may always come to, in a read across a great many.
+const MIN_CONDITIONS_LENGTH: usize = 1024;
+/// How many relation subqueries each project's part may always have.
+const MIN_RELATION_SUBQUERIES: usize = 4;
 /// How many characters of text one query looks for in all, in the columns it searches for a part
 /// of what they hold. One comparison takes PostgreSQL as long as the stored text times the text
 /// looked for, and no time limit ends it half-way: this much takes about five seconds for each
@@ -164,6 +172,9 @@ pub struct ParamBinder {
     alias_counter: usize,
     relation_subqueries: usize,
     searched_characters: usize,
+    conditions_length: usize,
+    /// How many projects the query reads, each in a part of its own.
+    projects: usize,
 }
 
 impl ParamBinder {
@@ -200,9 +211,23 @@ impl ParamBinder {
         format!("{prefix}{}", self.alias_counter)
     }
 
+    /// Counts `length` more bytes of conditions that the request asks for.
+    pub(crate) fn reserve_conditions(&mut self, length: usize) -> Result<(), DbError> {
+        self.conditions_length += length;
+        if self.conditions_length > MAX_CONDITIONS_LENGTH.max(self.projects * MIN_CONDITIONS_LENGTH)
+        {
+            return Err(DbError::BadData(
+                "This query has too many conditions. Filter by fewer values at once.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Reserves one nested relation `EXISTS` subquery slot, failing closed when a query
-    /// attempts pathological branching fan-out across self-referential or deep relations.
+    /// attempts pathological branching fan-out across self-referential or deep relations. The
+    /// projects of a read across several share `max` of them, and each has a few of its own.
     pub(crate) fn reserve_relation_subquery(&mut self, max: usize) -> Result<(), DbError> {
+        let max = (max / self.projects.max(1)).max(MIN_RELATION_SUBQUERIES);
         self.relation_subqueries += 1;
         if self.relation_subqueries > max {
             return Err(DbError::BadData(
@@ -212,11 +237,12 @@ impl ParamBinder {
         Ok(())
     }
 
-    /// Counts the relation subqueries and the text looked for anew: the next project's part of the
-    /// query starts, which asks the same of rows of its own.
-    pub(crate) fn start_project_part(&mut self) {
+    /// Counts the relation subqueries and the text looked for anew: the next part of a query
+    /// across `projects` starts, which asks the same of rows of its own.
+    pub(crate) fn start_project_part(&mut self, projects: usize) {
         self.relation_subqueries = 0;
         self.searched_characters = 0;
+        self.projects = projects;
     }
 
     /// Borrows all parameters bound so far.
@@ -4668,6 +4694,117 @@ mod tests {
             wildcard_batches(["a".to_string(), too_long.clone(), "b".to_string()]),
             [vec!["a".to_string()], vec![too_long], vec!["b".to_string()]]
         );
+        Ok(())
+    }
+
+    /// A column holds one value: whether it is each of several is one question with one list, and
+    /// not one for each value, which PostgreSQL would plan one by one.
+    #[test]
+    fn a_value_is_compared_with_a_long_list_in_one_condition(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let many = |value: &dyn Fn(usize) -> Value| -> Value { (1..=1000).map(value).collect() };
+        let id = |at: usize| format!("11111111-1111-4111-8111-{at:012}");
+        for (column, values) in [
+            ("title", many(&|at| json!(format!("Outage {at}")))),
+            ("incidentNumber", many(&|at| json!(at))),
+            ("incidentSeverityId", many(&|at| json!(id(at)))),
+            (
+                "declaredAt",
+                many(&|at| json!(format!("2026-12-01T10:00:00.{at:04}Z"))),
+            ),
+            ("isPrivate", many(&|at| json!(at % 2 == 0))),
+        ] {
+            let mut binder = ParamBinder::new();
+            let asked = branch(json!({ column: typed("IncludesAll", json!({ "value": values })) }));
+            let sql = compile_branches_where(incident, "t0", &[asked], &props, true, &mut binder)?;
+            assert_eq!(binder.into_params().len(), 1, "{column}");
+            assert!(sql.len() < 100, "{column}: {sql}");
+        }
+        // One value is that value, which an index finds.
+        let only = json!({ "title": typed("IncludesAll", json!({ "value": ["Outage"] })) });
+        let sql = where_sql(incident, only, &props)?;
+        assert!(sql.ends_with(r#"t0."title" = $1"#), "{sql}");
+        Ok(())
+    }
+
+    /// What one filter may ask PostgreSQL to plan has an end, however it is written.
+    #[test]
+    fn a_query_writes_so_many_conditions_and_no_more() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let fields = |keys: usize, values: usize| {
+            let values: Vec<String> = (0..values).map(|at| format!("Value {at}")).collect();
+            let keys = (0..keys).map(|at| {
+                let any = typed("Includes", json!({ "value": values }));
+                (format!("Field {at}"), any)
+            });
+            json!({ "customFields": Value::Object(keys.collect()) })
+        };
+        where_sql(incident, fields(10, 200), &props)?;
+        where_sql(incident, fields(50, 40), &props)?;
+        let too_much = bad("This query has too many conditions. Filter by fewer values at once.");
+        assert_eq!(where_sql(incident, fields(50, 200), &props), too_much);
+        // Those of every project's part together.
+        let of_projects: Vec<ScopedQueryBranch> =
+            (1..=8).map(|_| branch(fields(10, 200))).collect();
+        let mut binder = ParamBinder::new();
+        let compiled =
+            compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder);
+        assert_eq!(compiled, too_much);
+        // A person in a great many projects asks the same short thing in each.
+        let of_projects: Vec<ScopedQueryBranch> = (0..1000)
+            .map(|at| {
+                branch(json!({
+                    "projectId": format!("11111111-1111-4111-8111-{at:012}"),
+                    "currentIncidentStateId": typed("Includes", json!({ "value": [U1, U2] })),
+                    "title": typed("Search", json!({ "value": "checkout" })),
+                }))
+            })
+            .collect();
+        let mut binder = ParamBinder::new();
+        compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder)?;
+        Ok(())
+    }
+
+    /// PostgreSQL makes a join of a condition on linked records, and what it takes to plan many
+    /// of those grows with the square of their number.
+    #[test]
+    fn a_filter_for_all_of_many_labels_makes_few_joins() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let labels = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|at| format!("11111111-1111-4111-8111-{at:012}"))
+                .collect()
+        };
+        for (count, looked_up) in [(8, 0), (9, 1), (64, 56)] {
+            let all_of = typed("IncludesAll", json!({ "value": labels(count) }));
+            let sql = where_sql(incident, json!({ "labels": all_of }), &props)?;
+            assert_eq!(sql.matches("EXISTS (").count(), count);
+            assert_eq!(sql.matches(" OR FALSE)").count(), looked_up, "{sql}");
+        }
+        let groups: Vec<Vec<String>> = labels(20).into_iter().map(|label| vec![label]).collect();
+        let of_each = typed("IncludesAnyOfGroups", json!({ "value": groups }));
+        let sql = where_sql(incident, json!({ "labels": of_each }), &props)?;
+        assert_eq!(sql.matches(" OR FALSE)").count(), 12, "{sql}");
+
+        // The projects of a read across many share them, and each has four of its own.
+        let across = |projects: usize, count: usize| {
+            let all_of = typed("IncludesAll", json!({ "value": labels(count) }));
+            let of_projects = vec![branch(json!({ "labels": all_of })); projects];
+            let mut binder = ParamBinder::new();
+            compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder)
+        };
+        across(2, 32)?;
+        across(500, 4)?;
+        for (projects, count) in [(1, 65), (2, 33), (500, 5)] {
+            assert_eq!(
+                across(projects, count),
+                bad("Query filters reference too many nested relations.")
+            );
+        }
         Ok(())
     }
 }

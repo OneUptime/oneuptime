@@ -245,6 +245,17 @@ async fn the_stores_are_found_among_all_of_them_and_the_riskiest_come_first() ->
         .told(tool, json!({ "dataType": "Card number" }))
         .await?;
     assert_eq!(fields(&cards, "name"), ["card-exports"], "{cards}");
+    // And however many data types a name may mean, as it does those that differ in white space.
+    platform
+        .run(&[
+            r#"INSERT INTO "DataSecurityCustomDataType" ("_id", "version", "projectId", "name", "category", "sensitivity")
+               SELECT gen_random_uuid(), 1, '{project}'::uuid, repeat(' ', n) || 'Employee ID', 'Employment', 'Confidential'
+                 FROM generate_series(1, 40) AS n"#,
+        ])
+        .await?;
+    let call = json!({ "dataType": "Employee ID", "sensitivity": "Internal" });
+    let people = viewer.told(tool, call).await?;
+    assert_eq!(fields(&people, "name"), ["hr-exports"], "{people}");
     let all = viewer.told(tool, json!({ "limit": 50 })).await?;
     assert!(
         all.starts_with("Data stores - 514 found\nShowing rows 1\u{2013}50 of 514 total."),

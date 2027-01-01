@@ -1259,6 +1259,11 @@ pub(super) fn eval_scalar_cond(cell: Option<&Value>, cond: &Value) -> bool {
                             .as_array()
                             .is_some_and(|arr| arr.iter().any(|v| scalar_eq(cell, v)));
                     }
+                    ObjectType::IncludesAll => {
+                        return rhs.as_array().is_some_and(|arr| {
+                            arr.is_empty() || (!is_null && arr.iter().all(|v| scalar_eq(cell, v)))
+                        });
+                    }
                     ObjectType::IncludesNone => {
                         return !is_null
                             && rhs

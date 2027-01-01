@@ -859,7 +859,7 @@ pub fn compile_branches_where(
         let mut compiled = Vec::with_capacity(branches.len());
         for branch in branches {
             let opts = opts(branch);
-            binder.start_project_part();
+            binder.start_project_part(branches.len());
             let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
             compiled.push(format!("({frag})"));
         }
@@ -890,6 +890,9 @@ fn compile_single_branch_where(
     for (key, val) in &retired.query {
         let frag = compile_field_predicate(table, alias, key, val, props, opts, binder)?;
         clauses.push(frag);
+    }
+    if !opts.in_nested_relation && !opts.scalar_only {
+        binder.reserve_conditions(clauses.iter().map(String::len).sum())?;
     }
 
     for pred in &branch.scope_predicates {
@@ -1282,7 +1285,7 @@ fn compile_held_relation_filter(
                                 "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = {p})"
                             ));
                         }
-                        return Ok(format!("({})", parts.join(" AND ")));
+                        return Ok(all_linked(parts));
                     }
                     Some(ObjectType::IncludesAnyOfGroups) => {
                         // A related record of each group (`QueryUtil`, one
@@ -1306,7 +1309,7 @@ fn compile_held_relation_filter(
                                 "EXISTS (SELECT 1 FROM {q_jt} {sub} WHERE {sub}.{q_src} = {alias}.\"_id\" AND {sub}.{q_dst} = ANY({p}::uuid[]))"
                             ));
                         }
-                        return Ok(format!("({})", group_sql.join(" AND ")));
+                        return Ok(all_linked(group_sql));
                     }
                     _ => {
                         return Err(DbError::BadData(format!(
@@ -1353,6 +1356,19 @@ fn compile_held_relation_filter(
             rel.property_name
         ))),
     }
+}
+
+/// How many conditions on a list of linked records PostgreSQL may make joins of. What it takes to
+/// plan those grows with the square of their number: 64 took a quarter of a gigabyte.
+const MAX_JOINED_CONDITIONS: usize = 8;
+
+/// The records that each of `links` is true of. What is under an OR is never a join: PostgreSQL
+/// looks up the later ones for each record that is left.
+fn all_linked(mut links: Vec<String>) -> String {
+    for link in links.iter_mut().skip(MAX_JOINED_CONDITIONS) {
+        *link = format!("({link} OR FALSE)");
+    }
+    format!("({})", links.join(" AND "))
 }
 
 /// The related records a filter through `rel` matches: `filter`, held to those the caller sees
@@ -1803,15 +1819,19 @@ fn compile_scalar_expr_filter(
                         let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
                             DbError::BadData("IncludesAll requires an array value.".to_string())
                         })?;
-                        if arr.is_empty() {
-                            return Ok("TRUE".to_string());
-                        }
-                        let mut parts = Vec::with_capacity(arr.len());
-                        for item in arr {
-                            let p = bind_compared_value(col, item, binder)?;
-                            parts.push(format!("{col_ref} = {p}"));
-                        }
-                        return Ok(format!("({})", parts.join(" AND ")));
+                        // The column holds one value: that one, or each of a list as one
+                        // parameter, which an index is no help with.
+                        return match arr.as_slice() {
+                            [] => Ok("TRUE".to_string()),
+                            [only] => {
+                                let p = bind_compared_value(col, only, binder)?;
+                                Ok(format!("{col_ref} = {p}"))
+                            }
+                            several => {
+                                let array_expr = bind_column_array(col, several, binder)?;
+                                Ok(format!("{col_ref} = ALL({array_expr})"))
+                            }
+                        };
                     }
                     ObjectType::IncludesAnyOfGroups => {
                         // Node reads the groups first, then refuses them on anything but a
