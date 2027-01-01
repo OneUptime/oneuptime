@@ -1203,6 +1203,58 @@ fn the_rows_of_a_history_are_taken_out_of_a_segment_and_put_together_by_the_day(
     assert_eq!(small.iter().map(|batch| batch.rows).sum::<usize>(), 253);
 }
 
+/// What is asked without a word of how long it may take ends on the server when this client stops
+/// waiting, and is read row by row where the answer may be large.
+#[tokio::test]
+async fn a_read_ends_on_the_server_when_this_client_stops_waiting(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (asked, paths) = mpsc::channel();
+    let (url, server) = spawn_custom_ch_server(move |path, sql| {
+        let _ = asked.send(path.to_string());
+        let rows = "{\"n\":1}\n{\"n\":2}\n";
+        let broke_off = "Code: 159. DB::Exception: Timeout exceeded: elapsed 2000.1 ms, maximum: \
+                         2000 ms. (TIMEOUT_EXCEEDED) (version 26.8.80.15)";
+        let answer = match sql.contains("breaks_off") {
+            true => format!(
+                "{rows}\r\n__exception__\r\nabc\r\n{broke_off}\n120 abc\r\n__exception__\r\n"
+            ),
+            false => rows.to_string(),
+        };
+        ("200 OK", answer.into_bytes())
+    })
+    .await?;
+    let mut config = ClickHouseConfig::new(url);
+    config.request_timeout = Duration::from_millis(1_500);
+    let client = ClickHouseClient::new(config)?;
+
+    let whole: Vec<Value> = client.query_json_rows("SELECT n").await?;
+    let mut by_row = client.stream_json_rows("SELECT n").await?;
+    let mut read = Vec::new();
+    while let Some(row) = by_row.next_row().await? {
+        read.push(row);
+    }
+    assert_eq!(read, whole);
+    assert_eq!(read.len(), 2);
+    for path in paths.try_iter() {
+        assert!(path.contains("max_execution_time=2"), "{path}");
+        assert!(path.contains("timeout_overflow_mode=throw"), "{path}");
+    }
+
+    // An answer that the limit cut off is none, also when its first rows were sent.
+    let cut = client.query_json_rows::<Value>("SELECT breaks_off").await;
+    assert!(matches!(cut, Err(ClickHouseError::Timeout(_))), "{cut:?}");
+    let mut by_row = client.stream_json_rows("SELECT breaks_off").await?;
+    let cut = loop {
+        match by_row.next_row().await {
+            Ok(Some(_)) => {}
+            end => break end,
+        }
+    };
+    assert!(matches!(cut, Err(ClickHouseError::Timeout(_))), "{cut:?}");
+    server.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn wide_span_backfill_is_isolated_and_sliced_across_direct_and_wal_inserts(
 ) -> Result<(), Box<dyn std::error::Error>> {

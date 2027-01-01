@@ -193,7 +193,9 @@ pub(crate) fn error_at_the_end(answer: &str) -> Option<String> {
     if !last.starts_with("{\"exception\":") {
         return None;
     }
-    exception_of(&serde_json::from_str(last).ok()?)
+    // A read may have a column of this name, such as the fingerprints of exceptions. An error
+    // says its code.
+    exception_of(&serde_json::from_str(last).ok()?).filter(|said| said.contains("Code: "))
 }
 
 /// The error ClickHouse wrote in the place of a row, if `row` is one.
@@ -454,9 +456,10 @@ mod tests {
             Some("Code: 396. DB::Exception: Limit for result. (TOO_MANY_ROWS_OR_BYTES)")
         );
 
-        // Logs that quote one are no errors.
+        // Logs that quote one are no errors, nor is what a read calls an exception itself.
         for whole in [
             "",
+            "{\"exception\":\"13cf3f28f89d5a6064d0b697\"}\n",
             "{\"a\":1}\n",
             "{\"body\":\"__exception__\"}\n{\"body\":\"Code: 159. DB::Exception: x (TIMEOUT_EXCEEDED)\"}\n",
             "{\"exception\":\"a\",\"body\":\"b\"}\n",

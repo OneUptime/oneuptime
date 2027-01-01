@@ -11,7 +11,7 @@ use ou_db_ch::{
 };
 use ou_testkit::ClickHouseServer;
 use serde_json::json;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -280,6 +280,41 @@ async fn a_query_with_settings_answers_its_own_format() -> TestResult {
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     Ok(())
+}
+
+/// A server that gives an answer up does not stop working on the query by that: each one left
+/// behind takes from all that are asked after it.
+#[tokio::test]
+async fn a_query_ends_once_nobody_waits_for_its_answer() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(1))?);
+    let watching = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    let marker = ou_testkit::unique_name("ends_by_itself");
+    // Most of a minute for one thread.
+    let slow = format!(
+        "SELECT count() AS {marker} FROM numbers(6000000000)
+         WHERE sipHash64(number) = 1 SETTINGS max_threads = 1"
+    );
+    let still_runs = format!(
+        "SELECT query FROM system.processes
+         WHERE query LIKE '%{marker}%' AND query NOT LIKE '%system.processes%'"
+    );
+    let whole = client.query_json_rows::<serde_json::Value>(&slow).await;
+    assert!(whole.is_err(), "{whole:?}");
+    let by_row = async { client.stream_json_rows(&slow).await?.next_row().await };
+    assert!(by_row.await.is_err());
+
+    let gave_up = Instant::now();
+    loop {
+        let left = watching
+            .query_json_rows::<serde_json::Value>(&still_runs)
+            .await?;
+        if left.is_empty() {
+            return Ok(());
+        }
+        let waited = gave_up.elapsed();
+        assert!(waited < Duration::from_secs(10), "{waited:?}: {left:?}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// What the rows of a stream end in.

@@ -1451,16 +1451,23 @@ impl ClickHouseClient {
         statement: &Statement,
         settings: &QuerySettings,
     ) -> Result<JsonRowStream, ClickHouseError> {
-        let op = db_metrics::summarize_sql_operation(&statement.sql);
+        let request = self.statement_request(statement, settings, Some("JSONEachRow"), &[]);
+        let bounds = self.read_bounds(statement, settings);
+        self.rows_as_sent(&statement.sql, request, bounds).await
+    }
+
+    /// The rows that `request`, which asks `sql` within `bounds`, is answered with.
+    async fn rows_as_sent(
+        &self,
+        sql: &str,
+        request: reqwest::RequestBuilder,
+        bounds: ReadBounds,
+    ) -> Result<JsonRowStream, ClickHouseError> {
+        let op = db_metrics::summarize_sql_operation(sql);
         let started = Instant::now();
         let result = async {
-            let turn = self.request_turn(&statement.sql).await?;
-            let response = self
-                .statement_request(statement, settings, Some("JSONEachRow"), &[])
-                .send()
-                .outside()
-                .await
-                .map_err(no_answer)?;
+            let turn = self.request_turn(sql).await?;
+            let response = request.send().outside().await.map_err(no_answer)?;
             if !response.status().is_success() {
                 return Err(refusal_in(response).outside().await);
             }
@@ -1470,13 +1477,13 @@ impl ClickHouseClient {
                 unread: 0,
                 searched: 0,
                 is_done: false,
-                bounds: self.read_bounds(statement, settings),
+                bounds,
                 _turn: turn,
             })
         }
         .await;
-        self.measured(op, &statement.sql, started, &result);
-        result.map_err(|error| self.read_bounds(statement, settings).told(error))
+        self.measured(op, sql, started, &result);
+        result.map_err(|error| bounds.told(error))
     }
 
     /// The limits `statement` runs under.
@@ -1573,13 +1580,43 @@ impl ClickHouseClient {
         result.map_err(|error| self.read_bounds(statement, settings).told(error))
     }
 
+    /// How long ClickHouse works on a read that says nothing of it: as long as this client waits
+    /// for the answer. Nobody needs it after that.
+    fn time_limit(&self) -> [(&'static str, String); 2] {
+        let waits_for = self.config.request_timeout.as_millis().div_ceil(1_000);
+        [
+            ("max_execution_time", waits_for.max(1).to_string()),
+            ("timeout_overflow_mode", "throw".to_string()),
+        ]
+    }
+
+    /// [`Self::query_json_rows`] with its rows as ClickHouse sends them, for an answer that may be
+    /// too large to hold.
+    pub async fn stream_json_rows(&self, sql: &str) -> Result<JsonRowStream, ClickHouseError> {
+        let query = format!("{sql} FORMAT JSONEachRow");
+        let request = self
+            .statement_post(&format!("/?database={}", self.config.database), &query)
+            .query(&self.config.statement_settings)
+            .query(&self.time_limit())
+            .body(query);
+        self.rows_as_sent(sql, request, ReadBounds::of(sql, &[]))
+            .await
+    }
+
     /// Executes a query with `FORMAT JSONEachRow` and deserializes each returned row.
     pub async fn query_json_rows<T: for<'de> Deserialize<'de>>(
         &self,
         sql: &str,
     ) -> Result<Vec<T>, ClickHouseError> {
         let query = format!("{sql} FORMAT JSONEachRow");
-        let text = self.execute(&query).await?;
+        let limit = self.time_limit();
+        let limit = limit
+            .each_ref()
+            .map(|(name, value)| (*name, value.as_str()));
+        let text = self.execute_with_settings(&query, &limit).await?;
+        if let Some(said) = error_at_the_end(&text) {
+            return Err(broke_off(&said));
+        }
         let mut rows = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let item: T = deserialize_clickhouse_json_row(line)?;
