@@ -1,6 +1,8 @@
 //! What a monitor of chosen components reports of a page (#17127), read over HTTP.
 
-use super::super::{check_external_status_page, ExternalStatusPageConfig};
+use super::super::{
+    check_external_status_page, parse_status_page_payload_classified, ExternalStatusPageConfig,
+};
 use super::*;
 use crate::outbound_proxy::ProbeProxy;
 use crate::test_support::{loopback_ssrf_policy, serve, BoxError};
@@ -530,6 +532,196 @@ async fn a_page_whose_components_do_not_arrive_in_time_fails_the_check() -> Test
         bare.unmatched_component_names,
         Some(vec!["API".to_string()])
     );
+    Ok(())
+}
+
+/// What a monitor of a whole page reads in `page`.
+fn answer_of_text(page: &str) -> Result<ExternalStatusPageMonitorResponse, BoxError> {
+    let (auto, all) = (ExternalStatusPageProviderType::Auto, PageScope::default());
+    let answer = parse_status_page_payload_classified(page, auto, &all, 1.0, Utc::now());
+    Ok(answer.map_err(|refused| format!("{refused:?}"))?)
+}
+
+/// Reads `page` with no more than 40 MB. With a copy for each time that they refer to a name the
+/// pages below took up to 210 MB, and one of 2 MB took all the memory of the probe.
+#[cfg(target_os = "linux")]
+fn read_in_little_memory(page: &str) -> Result<ExternalStatusPageMonitorResponse, BoxError> {
+    ou_testkit::forget_most_memory()?;
+    let before = ou_testkit::most_memory_kb()?;
+    let answer = answer_of_text(page);
+    let took = ou_testkit::most_memory_kb()? - before;
+    assert!(took < 40_000, "{took} KB for {} bytes", page.len());
+    answer
+}
+
+/// How often the pages below refer to one name, and that name.
+#[cfg(target_os = "linux")]
+const TIMES: usize = 5_001;
+
+#[cfg(target_os = "linux")]
+fn long_name() -> String {
+    "n".repeat(40_000)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_atlassian_group_is_not_copied_for_each_of_its_components() -> TestResult {
+    let mut components = vec![json!({ "name": "c", "status": "s", "group_id": "g" }); TIMES];
+    components.push(json!({ "id": "g", "group": true, "name": long_name() }));
+    let page = json!({ "components": components }).to_string();
+    let answer = read_in_little_memory(&page)?;
+    assert_eq!(answer.component_statuses.len(), 5_000);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_incident_io_group_is_not_copied_for_each_of_its_components() -> TestResult {
+    let components: Vec<Value> = (0..TIMES)
+        .map(|index| json!({ "component_id": format!("c{index}") }))
+        .collect();
+    let group = json!({ "group": { "name": long_name(), "components": components } });
+    let page = json!({ "ongoing_incidents": [], "structure": { "items": [group] } }).to_string();
+    let answer = read_in_little_memory(&page)?;
+    assert_eq!(answer.component_statuses.len(), 5_000);
+    Ok(())
+}
+
+/// An incident that names one component again and again, in the words of each provider.
+#[cfg(target_os = "linux")]
+fn an_incident_on_one_component(page: &Value) -> TestResult {
+    let answer = read_in_little_memory(&page.to_string())?;
+    assert_eq!(answer.component_statuses.len(), 1);
+    assert_eq!(answer.active_incident_count, 1);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_component_is_not_copied_for_each_time_an_atlassian_incident_refers_to_it() -> TestResult {
+    an_incident_on_one_component(&json!({
+        "components": [{ "id": "c", "name": long_name(), "status": "operational" }],
+        "incidents": [{ "name": "Slow", "components": vec![json!({ "id": "c" }); TIMES] }],
+    }))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_component_is_not_copied_for_each_time_an_incident_io_incident_refers_to_it() -> TestResult {
+    let affected = vec![json!({ "id": "c" }); TIMES];
+    an_incident_on_one_component(&json!({
+        "components": [{ "id": "c", "name": long_name() }],
+        "ongoing_incidents": [{ "name": "Slow", "affected_components": affected }],
+    }))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_resource_is_not_copied_for_each_time_a_oneuptime_incident_refers_to_it() -> TestResult {
+    an_incident_on_one_component(&json!({
+        "resources": [{ "id": "c", "name": long_name() }],
+        "activeIncidents": [{ "title": "Slow", "affectedResourceIds": vec!["c"; TIMES] }],
+    }))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_thousand_maintenances_are_not_told_in_full_of_each_resource_they_affect() -> TestResult {
+    let events = (0..1_000).map(|index| {
+        let title = format!("Work on the {index}th of our many disks");
+        json!({ "title": title, "affectedResourceIds": ["c"] })
+    });
+    let page = json!({
+        "resources": vec![json!({ "id": "c", "isUnderMaintenance": true }); TIMES],
+        "ongoingScheduledMaintenance": events.collect::<Vec<_>>(),
+    });
+    let answer = read_in_little_memory(&page.to_string())?;
+    assert_eq!(answer.component_statuses.len(), 5_000);
+    Ok(())
+}
+
+/// One of the values of this page takes a hundred times the memory of its text.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_page_of_hundreds_of_thousands_of_tiny_values_is_not_read() -> TestResult {
+    let tiny = r#"{"":0},"#.repeat(84_000);
+    let page = format!(r#"{{"components":[{tiny}0]}}"#);
+    assert!(read_in_little_memory(&page).is_err());
+    Ok(())
+}
+
+/// Nearly twice the components that a check reports, with all that Atlassian says of each.
+#[test]
+fn a_page_of_more_components_than_a_check_reports_is_read() -> TestResult {
+    let component = json!({
+        "id": "8l4ygp009s5s", "page_id": "kctbh9vrtdwd", "name": "Git Operations",
+        "status": "operational", "description": null, "position": 1, "showcase": false,
+        "created_at": "2017-01-31T20:05:05.370Z", "updated_at": "2026-12-04T17:38:22.904Z",
+        "start_date": null, "group": false, "group_id": null, "only_show_if_degraded": false,
+    });
+    let page = json!({ "components": vec![component; 9_000] }).to_string();
+    assert_eq!(answer_of_text(&page)?.component_statuses.len(), 5_000);
+    Ok(())
+}
+
+/// What is said of many components at once is reported of each, up to a length no page needs.
+#[test]
+fn a_group_and_its_maintenance_are_reported_up_to_a_thousand_characters() -> TestResult {
+    let read =
+        |page: Value| Ok::<_, BoxError>(answer_of_text(&page.to_string())?.component_statuses);
+    for (length, reported) in [
+        (1_000, "ä".repeat(1_000)),
+        (1_001, format!("{}…", "ä".repeat(999))),
+    ] {
+        let name = "ä".repeat(length);
+        let read = read(json!({ "components": [
+            { "id": "g", "group": true, "name": name },
+            { "name": name, "description": name, "status": "operational", "group_id": "g" },
+        ] }))?;
+        assert_eq!(read[0].group_name, Some(reported));
+        // What a page says of one component alone stays as it is.
+        assert_eq!(read[0].name, name);
+        assert_eq!(read[0].description, Some(name));
+    }
+
+    let event = |title: &str| json!({ "title": title, "affectedResourceIds": ["r"] });
+    let maintenance_of = |titles: &[String]| {
+        let events: Vec<Value> = titles.iter().map(|title| event(title)).collect();
+        read(json!({
+            "resources": [{ "id": "r", "name": "r", "isUnderMaintenance": true }],
+            "ongoingScheduledMaintenance": events,
+        }))
+    };
+    let few = ["Disks".to_string(), "Power".to_string()];
+    let said = maintenance_of(&few)?.remove(0).description;
+    assert_eq!(said.as_deref(), Some("Under maintenance: Disks, Power"));
+    let many: Vec<String> = (0..50)
+        .map(|n| format!("{n} {}", "d".repeat(100)))
+        .collect();
+    let said = maintenance_of(&many)?.remove(0).description;
+    let said = said.ok_or("nothing is said")?;
+    assert!(said.starts_with("Under maintenance: 0 ddd") && said.ends_with('…'));
+    assert_eq!(said.chars().count(), 1_000);
+    Ok(())
+}
+
+/// A feed may hold an item inside of another. The outer one was read as the inner one again.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_item_of_a_feed_around_another_has_nothing_of_it() -> TestResult {
+    const AROUND: usize = 60;
+    let now = Utc::now().to_rfc2822();
+    let long = "d".repeat(1_000_000);
+    let item =
+        format!("<title>Slow</title><pubDate>{now}</pubDate><description>{long}</description>");
+    let feed = format!(
+        "<rss version=\"2.0\"><channel>{}{item}{}</channel></rss>",
+        "<item>".repeat(AROUND),
+        "</item>".repeat(AROUND)
+    );
+    let answer = read_in_little_memory(&feed)?;
+    assert_eq!(names(&answer.component_statuses), ["Slow"]);
+    assert_eq!(answer.component_statuses[0].description, Some(long));
     Ok(())
 }
 

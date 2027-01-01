@@ -16,11 +16,12 @@ const MAX_NAME_LENGTH: usize = 255;
 /// How much of a name or a title is read to compare it.
 const MAX_COMPARED_LENGTH: usize = 1000;
 /// The most components and incidents that are read from a page.
-const MAX_COMPONENTS: usize = 5000;
+pub(super) const MAX_COMPONENTS: usize = 5000;
 const MAX_INCIDENTS: usize = 1000;
-/// The most incidents a check names, and the longest of their names.
-const MAX_REPORTED_INCIDENTS: usize = 20;
-const MAX_REPORTED_INCIDENT_LENGTH: usize = 200;
+/// The most incidents a check names, and the longest of their names. The maintenance that a
+/// component is in is named by as many titles.
+pub(super) const MAX_REPORTED_INCIDENTS: usize = 20;
+pub(super) const MAX_REPORTED_INCIDENT_LENGTH: usize = 200;
 
 /// What a monitor watches of a status page: by default all of it.
 #[derive(Debug, Clone, Default)]
@@ -336,16 +337,24 @@ fn reported_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<Vec<String
         .take(MAX_REPORTED_INCIDENTS)
         .map(js::trim)
         .filter(|name| !name.is_empty())
-        .map(|name| {
-            if js::utf16_len(name) > MAX_REPORTED_INCIDENT_LENGTH {
-                let start = js::utf16_prefix(name, MAX_REPORTED_INCIDENT_LENGTH - 1);
-                format!("{start}…")
-            } else {
-                name.to_string()
-            }
-        })
+        .map(|name| cut_short(name, MAX_REPORTED_INCIDENT_LENGTH))
         .collect();
     (!names.is_empty()).then_some(names)
+}
+
+/// What a page says once and a check reports of each of many components: the name of their
+/// group, or the maintenance they are in. No more of it is reported than is compared.
+pub(super) fn said_of_many(text: &str) -> String {
+    cut_short(text, MAX_COMPARED_LENGTH)
+}
+
+/// The first `most` characters of `text`.
+fn cut_short(text: &str, most: usize) -> String {
+    if js::utf16_len(text) > most {
+        format!("{}…", js::utf16_prefix(text, most - 1))
+    } else {
+        text.to_string()
+    }
 }
 
 #[cfg(test)]
