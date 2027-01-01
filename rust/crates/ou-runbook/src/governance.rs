@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::kubectl_policy::{self, js_trim, KubectlCommandTier, KubectlPolicyResult};
 use crate::kubectl_write_scope::{self, KubectlWriteScopeInput, KubectlWriteScopeRefusalCode};
+use crate::runner_runtime::TRUNCATED_OUTPUT_MARKER;
 // The argv guard lives with the kubectl policy in `ou-kubectl-policy`, which
 // the host agent builds without the Runner: re-exported here, where the
 // Runner's callers have always found it.
@@ -1010,16 +1011,56 @@ fn add_secret_pieces(value: &str, pieces: &mut Vec<String>) {
 
 /// Node's `redactSecretValues`: `text` with every piece of every secret in
 /// `secret_values` replaced by `[REDACTED]`, longest first, so one secret
-/// holding another is never left half shown.
+/// holding another is never left half shown. Where `text` says that it was
+/// cut, the beginning of a piece that the cut went through goes too, which
+/// Node left there.
 pub fn redact_secret_values(text: &str, secret_values: &[String]) -> String {
     let mut pieces = Vec::new();
     for value in secret_values {
         add_secret_pieces(value, &mut pieces);
     }
     pieces.sort_by_key(|piece| std::cmp::Reverse(utf16_len(piece)));
-    pieces.iter().fold(text.to_string(), |out, piece| {
-        out.replace(piece.as_str(), REDACTED_SECRET_TEXT)
-    })
+    // As far as the note is the same for every step: a kubectl step's goes on.
+    let cut_here = TRUNCATED_OUTPUT_MARKER.trim_end_matches(']');
+    let mut parts: Vec<String> = text.split(cut_here).map(str::to_string).collect();
+    let cuts = parts.len() - 1;
+    for (at, part) in parts.iter_mut().enumerate() {
+        for piece in &pieces {
+            *part = part.replace(piece.as_str(), REDACTED_SECRET_TEXT);
+            if at < cuts {
+                // A character that the cut went through is read as U+FFFD.
+                let kept = part.strip_suffix('\u{FFFD}').unwrap_or(part);
+                let begun = begun_at_the_end(kept.as_bytes(), piece.as_bytes());
+                if begun > 0 {
+                    part.truncate(kept.len() - begun);
+                }
+            }
+        }
+    }
+    parts.join(cut_here)
+}
+
+/// How many bytes of `piece`, which is not whole there, stand at the end of `text`: the longest
+/// beginning of it that `text` ends with. Each byte is looked at once (Knuth, Morris and Pratt),
+/// so that no secret makes a long output take long.
+fn begun_at_the_end(text: &[u8], piece: &[u8]) -> usize {
+    let most = piece.len().saturating_sub(1).min(text.len());
+    // `borders[i]`: the longest beginning of `piece` that `piece[1..=i]` ends with.
+    let mut borders = vec![0; most];
+    let with_next = |borders: &[usize], mut begun: usize, byte: u8| {
+        while begun > 0 && piece[begun] != byte {
+            begun = borders[begun - 1];
+        }
+        begun + usize::from(piece[begun] == byte)
+    };
+    let mut begun = 0;
+    for (at, &byte) in piece.iter().enumerate().take(most).skip(1) {
+        begun = with_next(&borders, begun, byte);
+        borders[at] = begun;
+    }
+    text[text.len() - most..]
+        .iter()
+        .fold(0, |begun, &byte| with_next(&borders, begun, byte))
 }
 
 /// Node's `redactRunnerOwnCredentials`: `text` with each of the Runner's own

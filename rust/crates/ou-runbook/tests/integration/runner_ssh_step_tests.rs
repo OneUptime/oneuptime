@@ -417,8 +417,8 @@ fn host_keys_are_asked_for_and_described_as_node_does() {
 
 /// A stand-in `ssh`: it writes down its argv, its environment, the key and
 /// what the askpass helper answers into `record`, then acts as `scenario`
-/// there says (`run`, `refused`, `silent` or `slow`). A connection that
-/// signs in with nothing (the probe) learns the key and is refused.
+/// there says (`run`, `long`, `refused`, `silent` or `slow`). A connection
+/// that signs in with nothing (the probe) learns the key and is refused.
 fn stand_in_ssh(dir: &Path, record: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let path = dir.join("ssh");
     let script = format!(
@@ -453,6 +453,7 @@ if [ "$pubkey" = no ] && [ -z "$SSH_ASKPASS" ]; then
 fi
 case "$scenario" in
   run) presented; printf 'Authenticated to db-1 ([10.0.0.1]:2222) using "publickey".\r\nTransferred: sent 1, received 2 bytes\r\n' >> "$log"; echo out; echo err >&2; exit 7 ;;
+  long) printf 'Authenticated to db-1 ([10.0.0.1]:2222) using "publickey".\r\n' >> "$log"; head -c 1000100 /dev/zero | tr '\0' a ;;
   refused) presented; printf 'ops@db-1: Permission denied (publickey,password).\r\n' >> "$log"; echo 'a banner' >&2; exit 255 ;;
   silent) exit 255 ;;
   slow) echo started; sleep 60 ;;
@@ -619,6 +620,33 @@ async fn openssh_is_run_with_the_credential_alone_and_nothing_of_the_runners_hos
         })
     );
     assert_eq!(read(record.join("count"))?.trim(), "4");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ssh_step_whose_output_was_cut_says_so() -> TestResult {
+    let tmp = TempDir::new()?;
+    let record = tmp.path().join("record");
+    std::fs::create_dir(&record)?;
+    std::fs::write(record.join("scenario"), "long")?;
+    let mut executor = RunnerStepExecutor::new(
+        RunnerConfig::from_env(&EnvSource::new())?,
+        "runner-key-for-ssh-tests",
+    );
+    executor.ssh_transport = Arc::new(SystemSshTransport {
+        binary: stand_in_ssh(tmp.path(), &record)?.display().to_string(),
+        work_dir: Some(tmp.path().to_path_buf()),
+    });
+    let credential = json!({"hostname": "db-1", "username": "ops", "privateKey": key_text()});
+    let job = ssh_job(json!({"command": "cat big.log"}), Some(credential));
+    let result = executor.execute(&job).await;
+    assert_eq!(result.error_message, None);
+    let kept = "a".repeat(MAX_BASH_OUTPUT_BYTES);
+    assert!(
+        result.output == format!("{kept}\n... [output truncated]"),
+        "{} bytes",
+        result.output.len()
+    );
     Ok(())
 }
 

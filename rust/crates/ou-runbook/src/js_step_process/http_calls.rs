@@ -8,6 +8,7 @@
 //!
 //! The calls belong to [`HttpCalls`]: when the step ends, however it ends, they end with it.
 
+use crate::runner_runtime::TRUNCATED_OUTPUT_MARKER;
 use async_trait::async_trait;
 use ou_sandbox::{
     AgentTlsOptions, BodyFailure, DnsLookup, HttpBridge, HttpBridgeAnswer, HttpBridgeRequest,
@@ -202,9 +203,12 @@ impl HttpCalls {
     }
 }
 
-/// `message` cut to what an error may tell the step, or tell of it.
+/// `message` cut to what an error may tell the step, or tell of it, with the note that says so.
 pub(super) fn cut_message(message: &str) -> String {
-    message.chars().take(MAX_ERROR_MESSAGE_CHARS).collect()
+    match message.char_indices().nth(MAX_ERROR_MESSAGE_CHARS) {
+        Some((end, _)) => format!("{}{TRUNCATED_OUTPUT_MARKER}", &message[..end]),
+        None => message.to_string(),
+    }
 }
 
 /// What `request` measures: its URL, its body, and its headers and TLS settings together.
