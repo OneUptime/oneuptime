@@ -544,6 +544,12 @@ async fn a_packet_engine_io_or_socket_io_refuses_closes_the_connection(
         heard,
         vec!["44/admin,{\"message\":\"Invalid namespace\"}".to_string()]
     );
+    // One longer than any name is not repeated to whoever sent it: the connection is closed.
+    for (length, closes) in [(128, false), (129, true), (1_000_000, true)] {
+        let namespace = format!("/{}", "a".repeat(length - 1));
+        let (closed, heard) = ws_after(port, true, vec![text(&format!("40{namespace},"))]).await?;
+        assert_eq!((closed, heard.is_empty()), (closes, closes), "{length}");
+    }
     // An event before the namespace is joined.
     let (closed, _) = ws_after(port, false, Vec::new()).await?;
     assert!(closed);

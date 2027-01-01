@@ -31,6 +31,10 @@ pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
 /// dozen, a document's edit being one string.
 pub const MAX_PACKET_JSON_VALUES: usize = 10_000;
 
+/// The longest namespace read, in bytes. OneUptime has no other than `/`, and whoever asks for
+/// another is answered with its name.
+pub const MAX_NAMESPACE_BYTES: usize = 128;
+
 /// Errors returned while decoding Engine.IO v4 or Socket.IO v4 wire frames.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -301,6 +305,11 @@ impl SocketPacket {
         } else {
             "/".to_string()
         };
+        if namespace.len() > MAX_NAMESPACE_BYTES {
+            return Err(ProtocolError::MalformedSocketPacket(
+                "namespace longer than any there is",
+            ));
+        }
 
         // Optional numeric ack ID (digits before JSON body). One past u64 is refused, where
         // socket.io would take it as a float: socket.io-client numbers acks from 0 up by one.

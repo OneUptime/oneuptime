@@ -67,6 +67,7 @@ pub(super) use tokio::sync::{mpsc, oneshot, Notify};
 pub(super) use uuid::Uuid;
 
 mod delivery;
+mod outbound;
 mod transport;
 
 pub use delivery::DEFAULT_DELIVERY_DECISION_TIMEOUT;
@@ -77,6 +78,8 @@ use delivery::{
 };
 use ou_runtime::faults::{caught, essential};
 use ou_runtime::requests::end_with_client;
+use ou_runtime::shared_memory::SharedMemory;
+use outbound::{Outbound, OutboundPacket, OF_ALL_SOCKETS};
 use transport::*;
 
 /// Default Socket.IO / Engine.IO mount path matching OneUptime Nginx & client config.
@@ -85,6 +88,11 @@ pub const REALTIME_SOCKET_PATH: &str = "/realtime/socket";
 /// Default maximum outbound Engine.IO packets buffered per socket before the
 /// stalled connection is disconnected.
 pub const DEFAULT_MAX_OUTBOUND_QUEUE_LEN: usize = 1_024;
+
+/// Default of [`SocketLimits::max_outbound_bytes`] (`32 MiB`). The longest packet there is answers
+/// a page that opens a postmortem: `22 MiB`, for a document of
+/// [`MAX_POSTMORTEM_DOCUMENT_BYTES`](crate::postmortem::MAX_POSTMORTEM_DOCUMENT_BYTES) in base64.
+const DEFAULT_MAX_OUTBOUND_BYTES: usize = 32 * 1024 * 1024;
 
 /// Default maximum distinct rooms a single socket may join simultaneously.
 pub const DEFAULT_MAX_ROOMS_PER_SOCKET: usize = 1_000;
@@ -103,12 +111,16 @@ const MAX_READERS_BEFORE_ENTRIES: usize = 10_000;
 
 /// Per-socket payload, outbound queue, and room membership caps enforced by
 /// [`RealtimeServer`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct SocketLimits {
     /// Maximum inbound HTTP long-polling body or WebSocket frame/message size in bytes.
     pub max_payload_bytes: usize,
     /// Maximum outbound Engine.IO packets buffered per socket before disconnecting it.
     pub max_outbound_queue_len: usize,
+    /// How many bytes those packets may have before the socket is closed.
+    pub max_outbound_bytes: usize,
+    /// What the packets that wait on all sockets share. A socket that finds none left is closed.
+    pub outbound_memory: &'static SharedMemory,
     /// Maximum distinct rooms a single socket may subscribe to simultaneously.
     pub max_rooms_per_socket: usize,
     /// How many of the newest sessions are kept that are in no room. An older one is closed, and
@@ -121,6 +133,8 @@ impl Default for SocketLimits {
         Self {
             max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
             max_outbound_queue_len: DEFAULT_MAX_OUTBOUND_QUEUE_LEN,
+            max_outbound_bytes: DEFAULT_MAX_OUTBOUND_BYTES,
+            outbound_memory: &OF_ALL_SOCKETS,
             max_rooms_per_socket: DEFAULT_MAX_ROOMS_PER_SOCKET,
             max_sessions_without_room: DEFAULT_MAX_SESSIONS_WITHOUT_ROOM,
         }
@@ -198,14 +212,14 @@ struct ScheduledSessionClose {
 /// Where a connected client's packets go: its WebSocket, or the queue its next poll takes.
 #[derive(Debug)]
 enum SocketSink {
-    WebSocket(mpsc::Sender<EnginePacket>),
-    Polling(VecDeque<EnginePacket>),
+    WebSocket(mpsc::Sender<OutboundPacket>),
+    Polling(VecDeque<OutboundPacket>),
 }
 
 impl SocketSink {
     /// The packets waiting for a poll, taken: none to take once the socket moved to a
     /// WebSocket.
-    fn take_queued(&mut self) -> Option<Vec<EnginePacket>> {
+    fn take_queued(&mut self) -> Option<Vec<OutboundPacket>> {
         match self {
             SocketSink::Polling(queue) => Some(queue.drain(..).collect()),
             SocketSink::WebSocket(_) => None,
@@ -228,6 +242,7 @@ struct ConnectedSocket {
     socket_id: String,
     creds: HandshakeCredentials,
     sink: Mutex<SocketSink>,
+    outbound: Outbound,
     max_outbound_queue_len: usize,
     connected_namespace: Mutex<bool>,
     /// Wakes a waiting poll: packets came, the socket moved to a WebSocket, or it closed.
@@ -253,13 +268,14 @@ impl ConnectedSocket {
         socket_id: String,
         creds: HandshakeCredentials,
         sink: SocketSink,
-        max_outbound_queue_len: usize,
+        limits: &SocketLimits,
     ) -> Self {
         Self {
             socket_id,
             creds,
             sink: Mutex::new(sink),
-            max_outbound_queue_len: max_outbound_queue_len.max(1),
+            outbound: Outbound::new(limits.max_outbound_bytes, limits.outbound_memory),
+            max_outbound_queue_len: limits.max_outbound_queue_len.max(1),
             connected_namespace: Mutex::new(false),
             wakeup: Notify::new(),
             pong: Notify::new(),
@@ -289,19 +305,21 @@ impl ConnectedSocket {
         }
         let overflowed = {
             let mut sink = self.sink.lock();
-            match &mut *sink {
-                SocketSink::WebSocket(tx) => {
+            match (&mut *sink, self.outbound.count(packet)) {
+                (SocketSink::WebSocket(tx), Some(packet)) => {
                     matches!(tx.try_send(packet), Err(mpsc::error::TrySendError::Full(_)))
                 }
-                SocketSink::Polling(queue) => {
-                    if queue.len() >= self.max_outbound_queue_len {
-                        queue.clear();
-                        true
-                    } else {
-                        queue.push_back(packet);
-                        false
-                    }
+                (SocketSink::Polling(queue), Some(packet))
+                    if queue.len() < self.max_outbound_queue_len =>
+                {
+                    queue.push_back(packet);
+                    false
                 }
+                (SocketSink::Polling(queue), _) => {
+                    queue.clear();
+                    true
+                }
+                (SocketSink::WebSocket(_), None) => true,
             }
         };
         if overflowed {
@@ -317,7 +335,9 @@ impl ConnectedSocket {
             return Waiting::Closed;
         }
         let queued = self.sink.lock().take_queued();
-        queued.map_or(Waiting::Moved, Waiting::Packets)
+        queued.map_or(Waiting::Moved, |queued| {
+            Waiting::Packets(queued.into_iter().map(|queued| queued.packet).collect())
+        })
     }
 
     fn is_polling(&self) -> bool {
@@ -332,13 +352,16 @@ impl ConnectedSocket {
 
     /// Moves a long-polling socket to the WebSocket `out`, which sends what waited first; a
     /// poll waiting is let go.
-    fn move_to_websocket(&self, out: mpsc::Sender<EnginePacket>) {
+    fn move_to_websocket(&self, out: mpsc::Sender<OutboundPacket>) {
         let overflowed = {
             let mut sink = self.sink.lock();
             let waiting = sink.take_queued().unwrap_or_default();
             let mut overflow = false;
             // A noop was for a poll only, to let it go.
-            for packet in waiting.into_iter().filter(|p| *p != EnginePacket::Noop) {
+            for packet in waiting
+                .into_iter()
+                .filter(|waiting| waiting.packet != EnginePacket::Noop)
+            {
                 if matches!(
                     out.try_send(packet),
                     Err(mpsc::error::TrySendError::Full(_))

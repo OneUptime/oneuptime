@@ -30,6 +30,9 @@ pub const PROJECT_USAGE_ROOM_SUFFIX: &str = "ProjectUsage";
 /// Exact middle segment for postmortem collaboration rooms.
 pub const POSTMORTEM_DOCUMENT_ROOM_TABLE: &str = "IncidentPostmortemDocument";
 
+/// The longest name of a model in a request to listen, in bytes. The longest there is has 50.
+pub const MAX_MODEL_NAME_BYTES: usize = 128;
+
 /// Maximum decoded Yjs state vector bytes on `JoinPostmortemDocument` (`64 KiB`).
 pub const MAX_POSTMORTEM_STATE_VECTOR_BYTES: usize = 64 * 1024;
 
@@ -287,10 +290,11 @@ pub struct ListenToModelEventPayload {
 
 impl ListenToModelEventPayload {
     /// The room the request names (`getRoomIdOfRequest`), if its ids are ids
-    /// (`parseListenToModelEventRequest`). The model's name is taken as sent: whether there is
-    /// such a model to hear is the provider's to judge, as `hasPermissionsByModelName` judges.
+    /// (`parseListenToModelEventRequest`). The model's name is taken as sent, unless it is longer
+    /// than any: whether there is such a model to hear is the provider's to judge, as
+    /// `hasPermissionsByModelName` judges.
     pub fn target_room_id(&self) -> Option<String> {
-        if !is_object_id(&self.tenant_id) {
+        if !is_object_id(&self.tenant_id) || self.model_name.len() > MAX_MODEL_NAME_BYTES {
             return None;
         }
         match &self.model_id {

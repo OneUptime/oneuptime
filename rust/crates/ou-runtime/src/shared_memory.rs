@@ -25,6 +25,7 @@ const STEP_BYTES: usize = 4 * MIB;
 #[derive(Debug)]
 pub struct SharedMemory {
     own_bytes: usize,
+    step_bytes: usize,
     shared_steps: usize,
     steps: Semaphore,
     /// One at a time may hold more than is shared, up to its own limit, so that there is always
@@ -39,9 +40,16 @@ pub struct SharedMemory {
 impl SharedMemory {
     /// `own_mb` for each at once, and `shared_mb` for all together beyond that.
     pub const fn of_megabytes(own_mb: usize, shared_mb: usize) -> Self {
-        let shared_steps = shared_mb * MIB / STEP_BYTES;
+        Self::in_steps_of(STEP_BYTES, own_mb * MIB, shared_mb)
+    }
+
+    /// For a kind of which there are very many, each with little: `own_bytes` for each at once, and
+    /// `shared_mb` for all together beyond that, of which they take `step_bytes` at a time.
+    pub const fn in_steps_of(step_bytes: usize, own_bytes: usize, shared_mb: usize) -> Self {
+        let shared_steps = shared_mb * MIB / step_bytes;
         Self {
-            own_bytes: own_mb * MIB,
+            own_bytes,
+            step_bytes,
             shared_steps,
             steps: Semaphore::const_new(shared_steps),
             beyond: Semaphore::const_new(1),
@@ -74,7 +82,9 @@ impl SharedMemory {
 
     /// What to take of it to hold `bytes`.
     const fn steps_for(&self, bytes: usize) -> usize {
-        bytes.saturating_sub(self.own_bytes).div_ceil(STEP_BYTES)
+        bytes
+            .saturating_sub(self.own_bytes)
+            .div_ceil(self.step_bytes)
     }
 
     /// Waits until `missing` are free of the `needed` steps, or the place of the one that may hold
@@ -297,6 +307,37 @@ mod tests {
         drop(one);
         assert_eq!(free(all), (16, 1));
         Ok(())
+    }
+
+    #[test]
+    fn many_that_hold_little_take_small_steps() {
+        const KIB: usize = 1024;
+        let all: &SharedMemory =
+            Box::leak(Box::new(SharedMemory::in_steps_of(4 * KIB, 16 * KIB, 1)));
+        let free = || {
+            (
+                all.steps.available_permits(),
+                all.beyond.available_permits(),
+            )
+        };
+        let mut one = all.share();
+        for (holds, left) in [(16 * KIB, 256), (16 * KIB + 1, 255), (30 * KIB, 252)] {
+            assert_eq!(one.hold_at_least(holds), Ok(()));
+            assert_eq!(free(), (left, 1), "{holds}");
+        }
+        one.give_back_to(17 * KIB);
+        assert_eq!(free(), (255, 1));
+        // What is left would do for 255 more like it.
+        let others: Vec<MemoryShare> = (0..255)
+            .map(|_| {
+                let mut other = all.share();
+                assert_eq!(other.hold_at_least(20 * KIB), Ok(()));
+                other
+            })
+            .collect();
+        assert_eq!(free(), (0, 1));
+        drop(others);
+        assert_eq!(free(), (255, 1));
     }
 
     #[test]
