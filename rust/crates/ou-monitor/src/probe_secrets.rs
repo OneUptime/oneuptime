@@ -831,9 +831,10 @@ fn collect_step_totp_names(
     data: &Map<String, Value>,
     monitor_type: Option<&str>,
     totp_params: &BTreeMap<String, TotpParameters>,
-) -> Vec<String> {
+) -> BTreeSet<String> {
+    let mut needed = BTreeSet::new();
     if totp_params.is_empty() {
-        return Vec::new();
+        return needed;
     }
     let mut texts: Vec<String> = Vec::new();
     let mut script: Option<&str> = None;
@@ -861,23 +862,22 @@ fn collect_step_totp_names(
         _ => {}
     }
 
-    let mut needed = Vec::new();
     for text in &texts {
-        for name in referenced_secret_names(text) {
-            if totp_params.contains_key(&name) && !needed.contains(&name) {
-                needed.push(name);
-            }
-        }
+        let names = referenced_secret_names(text).into_iter();
+        needed.extend(names.filter(|name| totp_params.contains_key(name)));
     }
-    if let Some(code) = script {
-        for name in totp_params.keys() {
-            let quoted = code.contains(&format!("\"{name}\""))
-                || code.contains(&format!("'{name}'"))
-                || code.contains(&format!("`{name}`"));
-            if quoted && !needed.contains(name) {
-                needed.push(name.clone());
-            }
-        }
+    // A name in quotes is what stands between two of them that follow each other. So the script is
+    // gone over once for each kind, whatever number of secrets there is.
+    for quote in ['"', '\'', '`'] {
+        let quoted = script
+            .and_then(|code| code.split_once(quote)?.1.rsplit_once(quote))
+            .map(|(quoted, _)| quoted.split(quote));
+        let names = quoted.into_iter().flatten();
+        needed.extend(
+            names
+                .filter(|name| totp_params.contains_key(*name))
+                .map(str::to_string),
+        );
     }
     needed
 }
@@ -1081,6 +1081,7 @@ pub fn request_body_needs_any_body_capability(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_runtime::turns::SharedTime;
     use serde_json::json;
 
     fn sample_api_steps(dest: &str, headers: Value, body: &str, format: Option<&str>) -> Value {
@@ -1286,6 +1287,24 @@ mod tests {
         let names = (0..MANY).map(|n| format!("{{{{monitorSecrets.v{n}}}}}"));
         let named = names.collect::<String>();
         assert_eq!(referenced_secret_names(&named).len(), MANY);
+    }
+
+    /// A script is gone over once, and not once for each of a project's one-time codes.
+    #[test]
+    fn a_script_is_searched_for_many_one_time_codes_at_once() {
+        let codes: BTreeMap<String, TotpParameters> = (0..1_000)
+            .map(|n| format!("Bob's code {n}"))
+            .filter_map(|name| Some((name, read_totp_secret("JBSWY3DPEHPK3PXP")?)))
+            .collect();
+        assert_eq!(codes.len(), 1_000);
+        let script = "const a = getTotpCode(\"Bob's code 1\"), b = `Bob's code 2`; 'Bob'; \"Bob\";";
+        let script = script.to_string() + &" ".repeat(1024 * 1024);
+        let step = Map::from_iter([("customCode".to_string(), Value::String(script))]);
+        let time = SharedTime::of(Duration::from_secs(1));
+        let needed =
+            time.work(|_| collect_step_totp_names(&step, Some("Custom JavaScript Code"), &codes));
+        assert!(needed.iter().eq(["Bob's code 1", "Bob's code 2"]));
+        assert!(time.left() > Duration::ZERO);
     }
 
     /// A secret of letters of more than one byte is no setup key and no link: it is none.

@@ -35,7 +35,7 @@ use ou_crypto::timing_safe_equal;
 use ou_db_pg::{find_table, one_of_many, DbError, InteractionProps, PgService, StoredJson};
 use ou_http_kit::is_shipped_secret_value;
 use ou_model_hooks::monitoring_interval::{interval_in_ms, number_of_sql};
-use ou_runtime::turns::{out_of_the_way, Turns};
+use ou_runtime::turns::{out_of_the_way, SharedTime, Turns};
 use ou_wire::{ErrorField, WireErrorResponse, SERDE_JSON_KEY};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -81,6 +81,11 @@ pub const MAX_PROBE_PENDING_WORK_DUE_IN_MS: i64 = 24 * 60 * 60 * 1000;
 pub const PROBE_STEPS_KEPT_AT_ONCE: f64 = 1000.0;
 /// Probe steps made and kept a second, once the first are spent (`PROBE_STEPS_KEPT_PER_SECOND`).
 pub const PROBE_STEPS_KEPT_PER_SECOND: f64 = 100.0;
+/// How long one claim reads the criteria of its monitors for what their probe is to do, all of them
+/// together: a thread's own time. A hundred steps are read in a few milliseconds, and the probe
+/// waits three quarters of a minute for its answer. A monitor that there is no time left for is
+/// handed out all the same, with hints that hold for any criteria, and a later claim reads it.
+const CRITERIA_READ_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 /// Rows one read of a probe table takes at most (`LIMIT_MAX`).
 pub const LIMIT_MAX: i64 = 10_000;
 /// `MonitorType.SyntheticMonitor`.
@@ -857,6 +862,8 @@ pub struct PgProbeStore {
     secrets: KeySecrets,
     schedules: Arc<MonitorProbeSchedules>,
     steps_pace: Arc<ProbeMonitorStepsPace>,
+    /// [`CRITERIA_READ_FOR`].
+    criteria_read_for: std::time::Duration,
     secret_cache: Arc<MonitorSecretCache>,
     auth_cache: Option<ProbeAuthCache>,
     pending_work_hints: Option<ProbePendingWorkHints>,
@@ -887,6 +894,7 @@ impl PgProbeStore {
             secrets: KeySecrets::new(encryption_secret, previous_encryption_secret),
             schedules: Arc::new(MonitorProbeSchedules::new()),
             steps_pace: Arc::new(ProbeMonitorStepsPace::new()),
+            criteria_read_for: CRITERIA_READ_FOR,
             secret_cache: Arc::new(MonitorSecretCache::new()),
             auth_cache: None,
             pending_work_hints: None,
@@ -908,6 +916,13 @@ impl PgProbeStore {
         self.auth_cache = Some(ProbeAuthCache::new(Arc::clone(&cache)));
         self.cache = Some(Arc::clone(&cache));
         self.pending_work_hints = Some(ProbePendingWorkHints::new(Some(cache)));
+        self
+    }
+
+    /// Has a claim read the criteria of its monitors for so long.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_criteria_read_for(mut self, longest: std::time::Duration) -> Self {
+        self.criteria_read_for = longest;
         self
     }
 
@@ -1463,6 +1478,7 @@ impl PgProbeStore {
         let mut claim = MonitorClaim::default();
         let mut steps_made = Vec::new();
         let mut filled_in = Vec::new();
+        let time = SharedTime::of(self.criteria_read_for);
         let mut turns = Turns::start();
         for row in claimed {
             let mut steps = read.steps.get_mut(&row.monitor_id);
@@ -1470,7 +1486,7 @@ impl PgProbeStore {
             let secrets = read.secrets.get(&row.monitor_id);
             let (monitor, values) = out_of_the_way(bytes, || {
                 if let Some(steps) = &mut steps {
-                    let kept_on = steps.make_probe_steps();
+                    let kept_on = steps.make_probe_steps(&time);
                     let kept_on = kept_on.filter(|_| self.steps_pace.take(1) == 1);
                     steps_made.extend(
                         kept_on.map(|version| (row.monitor_id, version, steps.steps.clone())),

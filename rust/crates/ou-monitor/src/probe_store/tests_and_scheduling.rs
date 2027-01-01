@@ -2,7 +2,7 @@
 //! monitor test claims for [`PgProbeStore`].
 
 use super::*;
-use crate::claimed_monitor::{derive_probe_monitor_steps, PROBE_MONITOR_STEPS_VERSION};
+use crate::claimed_monitor::{make_probe_monitor_steps, HintsFrom, PROBE_MONITOR_STEPS_VERSION};
 use crate::json::items;
 use crate::network_device_hydration::{devices_of_steps, hydrate_network_device_monitors};
 use crate::probe_extras::pending_work_feature;
@@ -71,11 +71,20 @@ impl ClaimedSteps {
     }
 
     /// Makes the probe steps of stored steps, in their place, and answers the version of the row
-    /// that is to keep them.
-    pub(super) fn make_probe_steps(&mut self) -> Option<String> {
+    /// that is to keep them. When no `time` is left to read the criteria they are made without,
+    /// for this once.
+    pub(super) fn make_probe_steps(&mut self, time: &SharedTime) -> Option<String> {
         let stored = self.stored.take()?;
-        self.steps = derive_probe_monitor_steps(&self.steps, stored.monitor_type.as_deref())?;
-        stored.row_version
+        let hints = if time.left().is_zero() {
+            HintsFrom::Nowhere
+        } else {
+            HintsFrom::Criteria
+        };
+        let monitor_type = stored.monitor_type.as_deref();
+        let are_made =
+            time.work(|_| make_probe_monitor_steps(&mut self.steps, monitor_type, hints));
+        let are_kept = are_made && hints == HintsFrom::Criteria;
+        stored.row_version.filter(|_| are_kept)
     }
 }
 

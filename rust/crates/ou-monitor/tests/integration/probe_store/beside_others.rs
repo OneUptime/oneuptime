@@ -7,6 +7,7 @@ use super::{
 };
 use chrono::{Duration, Utc};
 use ou_monitor::claimed_monitor::{monitor_for_probe, read_test_steps, ClaimedMonitorRow};
+use ou_runtime::testing::OtherWork;
 use ou_testkit::or_skip;
 use ou_wire::SERDE_JSON_KEY;
 use serde_json::{json, Value};
@@ -306,5 +307,140 @@ async fn a_test_that_cannot_be_read_keeps_no_other_from_being_run() -> TestResul
         let handed_out = &handed_out.ok_or(*name)?["monitorSteps"];
         assert_handed_out(handed_out, (name, steps, *expected));
     }
+    Ok(())
+}
+
+/// Steps of a website that is healthy on one status code only, which its criteria name as `code`.
+fn healthy_on(code: &str, online: Uuid) -> Value {
+    let criteria = |filter_type: &str, status: Uuid| {
+        json!({ "_type": "MonitorCriteriaInstance", "value": {
+            "filterCondition": "Any",
+            "filters": [{
+                "checkOn": "Response Status Code", "filterType": filter_type, "value": code,
+            }],
+            "changeMonitorStatus": true, "monitorStatusId": status,
+        } })
+    };
+    let all = json!([
+        criteria("Equal To", online),
+        criteria("Not Equal To", Uuid::new_v4())
+    ]);
+    json!({ "_type": "MonitorSteps", "value": {
+        "defaultMonitorStatusId": online,
+        "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": {
+            "id": "a", "requestType": "GET",
+            "monitorDestination": { "_type": "URL", "value": "https://example.com" },
+            "monitorCriteria": {
+                "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": all },
+            },
+        } }],
+    } })
+}
+
+/// A claim reads criteria for a limited time. A monitor that it has none left for is handed out
+/// with hints that hold for any criteria, until a later claim makes its own.
+#[tokio::test]
+async fn hints_there_was_no_time_for_are_made_by_a_later_claim() -> TestResult {
+    let fx = or_skip!(fixture().await?);
+    let pool = &fx.pool;
+    let probe_id = probe(pool, "k", "P", true).await?;
+    let project_id = project(pool, Uuid::new_v4()).await?;
+    let status_id = monitor_status(pool, project_id).await?;
+    let seed = MonitorSeed {
+        id: Uuid::new_v4(),
+        project_id,
+        status_id,
+        monitor_type: "Website",
+        interval: None,
+        steps: healthy_on("404", status_id),
+    };
+    let id = monitor(pool, seed).await?;
+    monitor_probe(pool, project_id, probe_id, id, None).await?;
+    let without_time = fx.store.clone();
+    let without_time = without_time.with_criteria_read_for(std::time::Duration::ZERO);
+    for (store, healthy_codes, retries_slow_ones, are_kept) in [
+        (&without_time, json!([]), true, false),
+        (&fx.store, json!([[404, 404]]), false, true),
+        (&without_time, json!([[404, 404]]), false, true),
+    ] {
+        let due = r#"UPDATE "MonitorProbe" SET "nextPingAt" = now() - interval '1 minute'"#;
+        sqlx::query(due).execute(pool).await?;
+        let claim = store
+            .claim_monitors(&probe_id.to_string(), 100, None)
+            .await?;
+        let steps = &claim.monitors.first().ok_or("no monitor")?["monitorSteps"]["value"];
+        let step = &steps["monitorStepsInstanceArray"][0]["value"];
+        assert_eq!(step["useHeadRequest"], false);
+        assert_eq!(step["healthyErrorStatusCodes"], healthy_codes);
+        assert_eq!(step["retrySlowResponses"], retries_slow_ones);
+        let criteria = &step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"];
+        assert_eq!(criteria, &json!([]));
+        let kept: bool = sqlx::query_scalar(
+            r#"SELECT "probeMonitorSteps" IS NOT NULL FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(kept, are_kept);
+    }
+    Ok(())
+}
+
+/// The hints for a probe were made by reading every criteria again for each of four hundred status
+/// codes, in one go, while the monitors of everybody else waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn long_criteria_of_one_project_hold_up_no_other() -> TestResult {
+    let fx = or_skip!(fixture().await?);
+    let pool = &fx.pool;
+    let probe_id = probe(pool, "k", "P", true).await?;
+    let code = format!("{:0>20000}", 404);
+    let (long, other) = (Uuid::new_v4(), Uuid::new_v4());
+    for (project_id, code, monitors) in [(long, code.as_str(), 10), (other, "404", 1)] {
+        project(pool, project_id).await?;
+        let status_id = monitor_status(pool, project_id).await?;
+        for _ in 0..monitors {
+            let seed = MonitorSeed {
+                id: Uuid::new_v4(),
+                project_id,
+                status_id,
+                monitor_type: "Website",
+                interval: None,
+                steps: healthy_on(code, status_id),
+            };
+            let id = monitor(pool, seed).await?;
+            let due = Utc::now() - Duration::minutes(monitors);
+            monitor_probe(pool, project_id, probe_id, id, Some(due)).await?;
+        }
+    }
+
+    let store = fx.store.clone();
+    let (claim, longest_wait) = tokio::spawn(async move {
+        let others = OtherWork::begin();
+        tokio::task::yield_now().await;
+        others.longest_wait();
+        let claim = store.claim_monitors(&probe_id.to_string(), 100, None).await;
+        (claim, others.longest_wait())
+    })
+    .await?;
+    let claim = claim?;
+    assert_eq!(claim.monitors.len(), 11);
+    for monitor in &claim.monitors {
+        let step = &monitor["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"];
+        let hints = [
+            "useHeadRequest",
+            "healthyErrorStatusCodes",
+            "retrySlowResponses",
+        ];
+        assert_eq!(
+            hints.map(|hint| step[hint].clone()),
+            [json!(false), json!([[404, 404]]), json!(false)],
+            "{}",
+            monitor["projectId"]
+        );
+    }
+    assert!(
+        longest_wait < std::time::Duration::from_millis(500),
+        "others waited for {longest_wait:?}"
+    );
     Ok(())
 }

@@ -6,7 +6,7 @@
 //! DNS step checks DNSSEC.
 
 use crate::criteria_filter_values::read_criteria_values;
-use crate::json::{items, object_id};
+use crate::json::{id_of, items, object_id};
 use crate::retry_hints::{check_on, read_ranges, retry_hints_of};
 use ou_wire::{has_serde_json_key, nests_deeper_than};
 use serde_json::{json, Map, Value};
@@ -158,23 +158,36 @@ fn read_monitor_steps(stored: &Value) -> Value {
     steps
 }
 
+/// Where the hints of a step come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintsFrom {
+    /// Its criteria.
+    Criteria,
+    /// Nowhere, where there is no time to read its criteria. They hold whatever those say: the
+    /// probe does more than it might have to.
+    Nowhere,
+}
+
 /// Takes each step's criteria out and puts in what the probe needs instead
 /// (`ClaimedMonitor.stripCriteriaForProbe`). A hint a step already carries is kept.
 pub fn strip_criteria_for_probe(monitor_steps: &mut Value, monitor_type: Option<&str>) {
-    let default_status_id = monitor_steps
-        .get("value")
-        .and_then(|value| value.get("defaultMonitorStatusId"))
-        .cloned();
-    let Some(steps) = monitor_steps
-        .get_mut("value")
-        .and_then(|value| value.get_mut("monitorStepsInstanceArray"))
+    strip_criteria(monitor_steps, monitor_type, HintsFrom::Criteria);
+}
+
+fn strip_criteria(monitor_steps: &mut Value, monitor_type: Option<&str>, hints: HintsFrom) {
+    let Some(value) = monitor_steps.get_mut("value") else {
+        return;
+    };
+    let default_status_id = id_of(value.get("defaultMonitorStatusId"));
+    let Some(steps) = value
+        .get_mut("monitorStepsInstanceArray")
         .and_then(Value::as_array_mut)
     else {
         return;
     };
     for step in steps {
         if let Some(data) = step.get_mut("value").and_then(Value::as_object_mut) {
-            put_probe_hints(data, monitor_type, default_status_id.as_ref());
+            put_probe_hints(data, monitor_type, default_status_id.as_deref(), hints);
             data.insert("monitorCriteria".to_string(), empty_criteria());
         }
     }
@@ -183,7 +196,8 @@ pub fn strip_criteria_for_probe(monitor_steps: &mut Value, monitor_type: Option<
 fn put_probe_hints(
     data: &mut Map<String, Value>,
     monitor_type: Option<&str>,
-    default_status_id: Option<&Value>,
+    default_status_id: Option<&str>,
+    hints: HintsFrom,
 ) {
     // What a step carries only for its probe is read back as `MonitorStep.fromJSON`
     // reads it: a flag only when it is one, codes only as ranges.
@@ -201,24 +215,37 @@ fn put_probe_hints(
         }
     }
 
-    if monitor_type == Some(WEBSITE) && !data.contains_key("useHeadRequest") {
-        let use_head_request = compute_use_head_request(data, default_status_id);
+    // What the stored step already says is kept; only what it lacks is filled in.
+    let lacks = |hint: &str| !data.contains_key(hint);
+    let lacks_head = monitor_type == Some(WEBSITE) && lacks("useHeadRequest");
+    let lacks_retries = matches!(monitor_type, Some(WEBSITE | API))
+        && (lacks("healthyErrorStatusCodes") || lacks("retrySlowResponses"));
+    let lacks_dnssec = monitor_type == Some(DNS) && lacks("checkDnssec");
+
+    let has_criteria = hints == HintsFrom::Criteria;
+    let may_use_head = lacks_head && has_criteria && reads_no_body(data);
+    let of_criteria = (has_criteria && (may_use_head || lacks_retries))
+        .then(|| retry_hints_of(data, default_status_id));
+
+    if lacks_head {
+        let use_head_request = may_use_head
+            && of_criteria
+                .as_ref()
+                .is_some_and(|hints| !hints.expects_error_status());
         data.insert("useHeadRequest".to_string(), Value::Bool(use_head_request));
     }
-
-    let has_healthy_codes = data.contains_key("healthyErrorStatusCodes");
-    let has_retry_slow = data.contains_key("retrySlowResponses");
-    if matches!(monitor_type, Some(WEBSITE | API)) && (!has_healthy_codes || !has_retry_slow) {
-        let hints = retry_hints_of(data, default_status_id);
-        // What the stored step already says is kept; only what it lacks is filled in.
+    if lacks_retries {
+        let (healthy_codes, reads_response_time) = of_criteria
+            .map_or((Vec::new(), true), |hints| {
+                (hints.healthy_error_status_codes, hints.reads_response_time)
+            });
         data.entry("healthyErrorStatusCodes")
-            .or_insert_with(|| json!(hints.healthy_error_status_codes));
+            .or_insert_with(|| json!(healthy_codes));
         data.entry("retrySlowResponses")
-            .or_insert(Value::Bool(hints.reads_response_time));
+            .or_insert(Value::Bool(reads_response_time));
     }
-
-    if monitor_type == Some(DNS) && !data.contains_key("checkDnssec") {
-        let check_dnssec = any_filter_checks(data, &[check_on::DNSSEC_IS_VALID]);
+    if lacks_dnssec {
+        let check_dnssec = !has_criteria || any_filter_checks(data, &[check_on::DNSSEC_IS_VALID]);
         data.insert("checkDnssec".to_string(), Value::Bool(check_dnssec));
     }
 }
@@ -243,68 +270,33 @@ fn any_filter_checks(data: &Map<String, Value>, checks: &[&str]) -> bool {
     })
 }
 
-/// Whether a website step may be checked with `HEAD` (`computeUseHeadRequest`):
-/// a `GET` whose criteria read no body, run no expression and do not expect an
-/// error status.
-pub fn compute_use_head_request(
-    data: &Map<String, Value>,
-    default_status_id: Option<&Value>,
-) -> bool {
-    if data.get("requestType").and_then(Value::as_str) != Some("GET") {
-        return false;
-    }
-    if any_filter_checks(
-        data,
-        &[check_on::RESPONSE_BODY, check_on::JAVASCRIPT_EXPRESSION],
-    ) {
-        return false;
-    }
-    !retry_hints_of(data, default_status_id).expects_error_status()
+/// Whether `HEAD` tells as much of a website step as its request does, but for an error status
+/// (`computeUseHeadRequest`): a `GET` whose criteria read no body and run no expression.
+fn reads_no_body(data: &Map<String, Value>) -> bool {
+    data.get("requestType").and_then(Value::as_str) == Some("GET")
+        && !any_filter_checks(
+            data,
+            &[check_on::RESPONSE_BODY, check_on::JAVASCRIPT_EXPRESSION],
+        )
 }
 
-/// The steps a monitor row keeps for its probes (`probeMonitorSteps`): its
-/// stored steps with the criteria taken out and the hints put in, or `None`
-/// when they cannot be read as steps (`ClaimedMonitor.deriveProbeMonitorSteps`).
-pub fn derive_probe_monitor_steps(stored: &Value, monitor_type: Option<&str>) -> Option<Value> {
-    if !is_readable_steps(stored) {
-        return None;
+/// Makes of `steps`, a monitor's as they are stored, those that its row keeps for its probes
+/// (`probeMonitorSteps`), in their place: with the criteria taken out and the hints put in. What a
+/// probe gets of them is what it gets of the stored ones. Says whether they can be read as steps;
+/// those that cannot stay as they are (`ClaimedMonitor.deriveProbeMonitorSteps`).
+pub fn make_probe_monitor_steps(
+    steps: &mut Value,
+    monitor_type: Option<&str>,
+    hints: HintsFrom,
+) -> bool {
+    let is_readable = is_readable_steps(steps);
+    if is_readable {
+        if hints == HintsFrom::Criteria {
+            read_criteria_values(steps);
+        }
+        strip_criteria(steps, monitor_type, hints);
     }
-    let mut read = stored.clone();
-    read_criteria_values(&mut read);
-    let value = read.get("value")?.as_object()?;
-    let steps = value.get("monitorStepsInstanceArray")?.as_array()?;
-    let default_status_id = value.get("defaultMonitorStatusId");
-
-    let mut derived_steps: Vec<Value> = steps
-        .iter()
-        .map(|step| {
-            let mut derived = step.clone();
-            // A readable step always holds a `value` object.
-            let data = derived.get_mut("value").and_then(Value::as_object_mut);
-            for data in data.into_iter() {
-                put_probe_hints(data, monitor_type, default_status_id);
-                data.insert("monitorCriteria".to_string(), empty_criteria());
-            }
-            derived
-        })
-        .collect();
-
-    let mut derived = stored.clone();
-    let values = derived.get_mut("value").and_then(Value::as_object_mut);
-    for value in values.into_iter() {
-        value.insert(
-            "monitorStepsInstanceArray".to_string(),
-            Value::Array(std::mem::take(&mut derived_steps)),
-        );
-    }
-
-    // What the probe gets from the kept steps must be what it gets from the stored ones.
-    let answer_of = |steps: &Value| {
-        let mut read = read_monitor_steps(steps);
-        strip_criteria_for_probe(&mut read, monitor_type);
-        read
-    };
-    (answer_of(&derived) == answer_of(stored)).then_some(derived)
+    is_readable
 }
 
 /// A monitor test's stored steps as its probe gets them: read as Node reads
