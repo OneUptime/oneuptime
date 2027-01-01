@@ -4,12 +4,13 @@
 use super::key_resources::{as_protobuf, text};
 use super::otlp_http_grpc::send_h2_grpc;
 use super::service_resolution::{
-    add_service, filed, harness, logs, post_logs, services, Harness, SERVER_TOKEN,
+    add_service, filed, harness, logs, post_logs, services, Harness, LogsRequest, BROWSER_TOKEN,
+    PAGE_ORIGIN, SERVER_TOKEN,
 };
 use crate::logged::Logged;
 use chrono::Utc;
 use futures::future::try_join_all;
-use http::StatusCode;
+use http::{HeaderValue, StatusCode};
 use ou_cache::LocalCacheBackend;
 use ou_telemetry::auth::HEADER_ONEUPTIME_TOKEN;
 use ou_telemetry::otlp_grpc::{encode_grpc_frame, spawn_otlp_grpc_server, GRPC_PATH_LOGS};
@@ -279,16 +280,73 @@ async fn a_service_that_cannot_be_created_takes_nothing_else_of_its_request_with
     Ok(())
 }
 
-/// It may answer the next time: whoever sent the telemetry keeps it until then.
+/// The resource of the host `name`, with no service named.
+fn host(name: &str) -> Vec<Value> {
+    vec![text("host.name", name), text("os.type", "linux")]
+}
+
+/// It may answer the next time: whoever sent the telemetry keeps it until then. Filed under the
+/// project, it would stay there, where the labels and the owners of what it names do not count.
 #[tokio::test]
 async fn a_database_that_does_not_answer_has_the_request_sent_again() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     h.pool.close().await;
-    let body = logs(&[resource("cart")]);
-    let (status, retry_after, answer) = post_logs(&h.app, SERVER_TOKEN, &[], body).await?;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(retry_after.as_deref(), Some("5"));
-    assert_eq!(answer["error"], "service-unresolved");
+    let page = [("origin", HeaderValue::from_static(PAGE_ORIGIN))];
+    let cases: [LogsRequest<'_>; 4] = [
+        (SERVER_TOKEN, &[], resource("cart")),
+        (SERVER_TOKEN, &[], host("web-1")),
+        (SERVER_TOKEN, &[], vec![text("k8s.cluster.name", "prod")]),
+        (BROWSER_TOKEN, &page, resource("shop")),
+    ];
+    for (token, headers, attributes) in cases {
+        let sent = format!("{attributes:?}");
+        let (status, retry_after, answer) =
+            post_logs(&h.app, token, headers, logs(&[attributes])).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{sent}");
+        assert_eq!(retry_after.as_deref(), Some("5"), "{sent}");
+        assert_eq!(answer["error"], "service-unresolved", "{sent}");
+    }
     assert!(filed(&h.wal).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_be_read_holds_back_its_own_telemetry_and_no_services() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(r#"ALTER TABLE "Host" RENAME TO "HostAway""#)
+        .execute(&h.pool)
+        .await?;
+    let mut on_a_host = resource("cart");
+    on_a_host.extend(host("web-1"));
+    let post = |attributes: Vec<Value>| {
+        let body = logs(&[attributes]);
+        async { post_logs(&h.app, SERVER_TOKEN, &[], body).await }
+    };
+    assert_eq!(post(on_a_host).await?.0, StatusCode::OK);
+    let (status, _, _) = post(host("web-1")).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let stored = filed(&h.wal).await?;
+    let kinds: Vec<&str> = stored.iter().map(|(_, kind)| kind.as_str()).collect();
+    assert_eq!(kinds, [SERVICE_ENTITY_TYPE]);
+
+    // Sent again when it can be read, it is the host's. A host that PostgreSQL refuses is refused
+    // the next time too: what it sends is the project's, and is not asked for again and again.
+    sqlx::query(r#"ALTER TABLE "HostAway" RENAME TO "Host""#)
+        .execute(&h.pool)
+        .await?;
+    sqlx::query(
+        r#"ALTER TABLE "Host" ADD CONSTRAINT "noWeb2" CHECK ("hostIdentifier" <> 'web-2')"#,
+    )
+    .execute(&h.pool)
+    .await?;
+    for name in ["web-1", "web-2"] {
+        assert_eq!(post(host(name)).await?.0, StatusCode::OK, "{name}");
+    }
+    let stored = filed(&h.wal).await?;
+    let kinds: Vec<&str> = stored.iter().map(|(_, kind)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [SERVICE_ENTITY_TYPE, HOST_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE]
+    );
     Ok(())
 }

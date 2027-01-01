@@ -790,7 +790,7 @@ pub struct ServiceResolution {
     pub telemetry_retention_config: Option<Value>,
 }
 
-/// Why a resource could not be filed under its service.
+/// Why a resource could not be filed under its service, or under its own row.
 #[derive(Debug, Error)]
 pub enum ServiceResolutionError {
     /// The store did not answer. It may the next time, so the telemetry is to be sent again.

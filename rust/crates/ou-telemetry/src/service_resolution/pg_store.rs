@@ -275,7 +275,7 @@ impl PgTelemetryServiceStore {
             return Ok(None);
         };
         let project_id = project.to_string();
-        if !self.allows_database_server(&project_id, &formatted).await {
+        if !self.allows_database_server(&project_id, &formatted).await? {
             self.remember_unresolved(&memo);
             return Ok(None);
         }
@@ -531,29 +531,19 @@ impl PgTelemetryServiceStore {
     }
 
     /// Whether a database may be created for `project_id`'s collector
-    /// endpoint `endpoint`: not past the project's budget, saying so when it is,
-    /// and not when its count cannot be read.
-    pub(super) async fn allows_database_server(&self, project_id: &str, endpoint: &str) -> bool {
-        match self
-            .database_server_budget
-            .allows(&self.pool, project_id)
-            .await
-        {
-            Ok(true) => true,
-            Ok(false) => {
-                self.database_server_budget
-                    .say_reached(project_id, endpoint);
-                false
-            }
-            Err(err) => {
-                tracing::error!(
-                    project_id,
-                    error = %err,
-                    "The auto-create budget of project {project_id} could not be read; not creating a database for collector endpoint {endpoint}."
-                );
-                false
-            }
+    /// endpoint `endpoint`: not past the project's budget, saying so when it is.
+    pub(super) async fn allows_database_server(
+        &self,
+        project_id: &str,
+        endpoint: &str,
+    ) -> Result<bool, ServiceResolutionError> {
+        let budget = &self.database_server_budget;
+        let allows = budget.allows(&self.pool, project_id).await;
+        let allows = allows.map_err(store_error)?;
+        if !allows {
+            budget.say_reached(project_id, endpoint);
         }
+        Ok(allows)
     }
 
     /// Marks a service as seen now, with what its resource says of it. Whether it is still there.
@@ -741,21 +731,27 @@ pub(super) fn resolution_of((service_id, retain, config): ServiceRow) -> Service
     }
 }
 
+/// Why a row was not read or written. PostgreSQL refuses a value it cannot hold (SQLSTATE class
+/// 22) and a row that breaks a rule of its table (23) the next time too.
 pub(super) fn store_error(err: sqlx::Error) -> ServiceResolutionError {
-    ServiceResolutionError::Store(err.to_string())
-}
-
-/// Why the service `service_name` was not read or written. PostgreSQL refuses a value it cannot
-/// hold (SQLSTATE class 22) and a row that breaks a rule of its table (23) the next time too.
-fn service_error(service_name: &str, err: sqlx::Error) -> ServiceResolutionError {
     let is_refused = err
         .as_database_error()
         .and_then(|err| err.code())
         .is_some_and(|code| code.starts_with("22") || code.starts_with("23"));
     if is_refused {
-        ServiceResolutionError::NotFound(format!("{service_name}: {err}"))
+        ServiceResolutionError::NotFound(err.to_string())
     } else {
-        store_error(err)
+        ServiceResolutionError::Store(err.to_string())
+    }
+}
+
+/// [`store_error`] of the service `service_name`.
+fn service_error(service_name: &str, err: sqlx::Error) -> ServiceResolutionError {
+    match store_error(err) {
+        ServiceResolutionError::NotFound(err) => {
+            ServiceResolutionError::NotFound(format!("{service_name}: {err}"))
+        }
+        failed => failed,
     }
 }
 
@@ -927,11 +923,14 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
                     .await;
                 Ok(Some(resolution_of(row)))
             }
-            // Another replica created it first.
-            Err(_) => Ok(self
+            // Another replica created it first, or it cannot be created now.
+            Err(err) => match self
                 .find_resource(project_id, kind, &identifier, as_sent)
                 .await?
-                .map(resolution_of)),
+            {
+                Some(row) => Ok(Some(resolution_of(row))),
+                None => Err(store_error(err)),
+            },
         }
     }
 

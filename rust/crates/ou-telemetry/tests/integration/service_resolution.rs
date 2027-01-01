@@ -46,13 +46,13 @@ use tower::ServiceExt;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A request: the key it is made with, its headers and its one resource's attributes.
-type LogsRequest<'a> = (&'a str, &'a [(&'a str, HeaderValue)], Vec<Value>);
+pub(super) type LogsRequest<'a> = (&'a str, &'a [(&'a str, HeaderValue)], Vec<Value>);
 
 pub(super) const SERVER_TOKEN: &str = "server-token";
 const PINNED_TOKEN: &str = "pinned-token";
-const BROWSER_TOKEN: &str = "browser-token";
+pub(super) const BROWSER_TOKEN: &str = "browser-token";
 const MOBILE_TOKEN: &str = "mobile-token";
-const PAGE_ORIGIN: &str = "https://app.example.com";
+pub(super) const PAGE_ORIGIN: &str = "https://app.example.com";
 
 /// A database of the test's own holding OneUptime's schema, a project in it,
 /// and an OTLP ingest over it.

@@ -171,7 +171,8 @@ impl TelemetryServiceResolver {
         self.store.pg_pool()
     }
 
-    /// Finds or auto-creates a non-service infrastructure resource via L1/L2 cache + store.
+    /// Finds or auto-creates a non-service infrastructure resource via L1/L2 cache + store; none
+    /// when that failed, for who can do without it until the next batch.
     pub async fn resolve_or_discover_resource(
         &self,
         project_id: &str,
@@ -179,6 +180,8 @@ impl TelemetryServiceResolver {
     ) -> Option<ServiceResolution> {
         self.resolve_non_service_resource(project_id, resource)
             .await
+            .ok()
+            .flatten()
     }
 
     /// Promotes `oneuptime.label.*` labels onto an already-discovered resource row.
@@ -254,14 +257,17 @@ impl TelemetryServiceResolver {
 
     /// Finds or creates each of `resources` and keeps it, at most once a fence window: that
     /// it was seen, what the batch says of it, and its labels. Those found, in the order
-    /// given.
+    /// given, and among them those of which the store did not answer whether they are there.
     pub(super) async fn keep_resources(
         &self,
         project_id: &str,
         resources: Vec<DiscoveredResource>,
         labels: &[String],
         signal: TelemetryPillar,
-    ) -> Vec<(DiscoveredResource, ServiceResolution)> {
+    ) -> Vec<(
+        DiscoveredResource,
+        Result<ServiceResolution, ServiceResolutionError>,
+    )> {
         let mut kept = Vec::with_capacity(resources.len());
         // Whether the batch is a database's own telemetry, found in its row: the machine its
         // collector runs on is not what it describes (`getDiscoverableHostName`).
@@ -270,11 +276,20 @@ impl TelemetryServiceResolver {
             if resource.kind == NonServiceResourceKind::Host && is_a_database_s {
                 continue;
             }
-            let Some(mut resolution) = self
+            let describes_a_database =
+                resource.kind == NonServiceResourceKind::DatabaseServer && resource.owns_batch;
+            let mut resolution = match self
                 .resolve_non_service_resource(project_id, &resource)
                 .await
-            else {
-                continue;
+            {
+                Ok(Some(resolution)) => resolution,
+                Ok(None) => continue,
+                Err(err) => {
+                    // Whether the database has a row is not known, so the host is not added.
+                    is_a_database_s |= describes_a_database;
+                    kept.push((resource, Err(err)));
+                    continue;
+                }
             };
             let mut row = self
                 .keep_resource(
@@ -289,13 +304,18 @@ impl TelemetryServiceResolver {
                 // Deleted while its id was remembered: looked for as on first contact. A database
                 // is the row that owns its endpoint now, or a new one where one may be made.
                 self.forget_resource(project_id, &resource).await;
-                let Some(again) = self
+                resolution = match self
                     .resolve_non_service_resource(project_id, &resource)
                     .await
-                else {
-                    continue;
+                {
+                    Ok(Some(again)) => again,
+                    Ok(None) => continue,
+                    Err(err) => {
+                        is_a_database_s |= describes_a_database;
+                        kept.push((resource, Err(err)));
+                        continue;
+                    }
                 };
-                resolution = again;
                 row = self
                     .keep_resource(
                         project_id,
@@ -326,10 +346,8 @@ impl TelemetryServiceResolver {
                 )
                 .await;
             }
-            if resource.kind == NonServiceResourceKind::DatabaseServer && resource.owns_batch {
-                is_a_database_s = true;
-            }
-            kept.push((resource, resolution));
+            is_a_database_s |= describes_a_database;
+            kept.push((resource, Ok(resolution)));
         }
         kept
     }
@@ -497,23 +515,25 @@ impl TelemetryServiceResolver {
                 return Ok(unknown);
             };
             let application = discovery::rum_application(app_identifier, client, attributes);
-            return Ok(self
+            let kept = self
                 .keep_resources(project_id, vec![application], &labels, batch.signal)
                 .await
                 .into_iter()
-                .next()
-                .map_or(unknown, |(_, resolution)| ResolvedPrimaryEntity {
-                    entity: PrimaryEntity {
-                        id: resolution.service_id,
-                        entity_type: RUM_APPLICATION_ENTITY_TYPE,
-                    },
-                    entity_name: Some(app_identifier.to_string()),
-                    retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
-                    telemetry_retention_config: resolution.telemetry_retention_config,
-                    infra_ids: BTreeMap::new(),
-                    database: None,
-                    service_name_from_fallback: false,
-                }));
+                .next();
+            let Some((_, resolution)) = kept else {
+                return Ok(unknown);
+            };
+            let resolution = resolution?;
+            return Ok(ResolvedPrimaryEntity {
+                entity: PrimaryEntity {
+                    id: resolution.service_id,
+                    entity_type: RUM_APPLICATION_ENTITY_TYPE,
+                },
+                entity_name: Some(app_identifier.to_string()),
+                retain_telemetry_data_for_days: resolution.retain_telemetry_data_for_days,
+                telemetry_retention_config: resolution.telemetry_retention_config,
+                ..unknown
+            });
         }
 
         // 2. Every resource the attributes name is kept, whoever owns the batch: the service
@@ -527,7 +547,10 @@ impl TelemetryServiceResolver {
             .await;
         let infra_ids: BTreeMap<NonServiceResourceKind, String> = kept
             .iter()
-            .map(|(resource, resolution)| (resource.kind, resolution.service_id.clone()))
+            .filter_map(|(resource, resolution)| {
+                let resolution = resolution.as_ref().ok()?;
+                Some((resource.kind, resolution.service_id.clone()))
+            })
             .collect();
 
         // 3. A named service (`pinned_service_name` -> `service.name` -> header -> container)
@@ -562,7 +585,13 @@ impl TelemetryServiceResolver {
                 service_name_from_fallback,
             });
         }
-        let owner = kept.into_iter().find(|(resource, _)| resource.owns_batch);
+        // One that could not be read now may be there the next time: filed under the project, its
+        // telemetry would stay there, out of reach of the owners and the labels of the resource.
+        let owner = kept
+            .into_iter()
+            .find(|(resource, _)| resource.owns_batch)
+            .map(|(resource, resolution)| Ok((resource, resolution?)))
+            .transpose()?;
         Ok(match owner {
             Some((resource, resolution)) => ResolvedPrimaryEntity {
                 entity: PrimaryEntity {
@@ -793,14 +822,16 @@ impl TelemetryServiceResolver {
         let _ = self.shared.delete(&shared_key).await;
     }
 
+    /// The row of a resource; none when it is not there and cannot be made, now or the next time.
+    /// An error when the store did not answer.
     pub(super) async fn resolve_non_service_resource(
         &self,
         project_id: &str,
         resource: &DiscoveredResource,
-    ) -> Option<ServiceResolution> {
+    ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
         let (key, shared_key) = self.resource_cache_keys(project_id, resource).await;
         if let Some(memoed) = read_resolution(&self.resource_resolutions, &key).await {
-            return Some(memoed);
+            return Ok(Some(memoed));
         }
         if let Some(cached) = read_resolution(self.shared.as_ref(), &shared_key).await {
             let _ = self
@@ -811,7 +842,7 @@ impl TelemetryServiceResolver {
                     RESOLUTION_MEMO_TTL,
                 )
                 .await;
-            return Some(cached);
+            return Ok(Some(cached));
         }
         let found = match resource.database.as_deref() {
             Some(report) => self
@@ -838,18 +869,21 @@ impl TelemetryServiceResolver {
                         .set(&shared_key, json, SERVICE_RESOLUTION_CACHE_TTL)
                         .await;
                 }
-                Some(resolved)
+                Ok(Some(resolved))
             }
-            Ok(None) => None,
+            Ok(None) => Ok(None),
             Err(err) => {
                 tracing::debug!(
                     project_id,
                     kind = resource.kind.entity_type(),
                     identifier = resource.identifier.as_str(),
                     error = %err,
-                    "Non-service resource resolution failed; falling back to Unknown"
+                    "A resource was neither found nor created."
                 );
-                None
+                match err {
+                    ServiceResolutionError::NotFound(_) => Ok(None),
+                    ServiceResolutionError::Store(_) => Err(err),
+                }
             }
         }
     }
