@@ -2242,7 +2242,8 @@ mod tests {
     }
 
     /// What a sender wrote is claimed as it was queued, whatever its keys: serde_json keeps one
-    /// for itself, under which it reads a text as a document of its own and refuses all else.
+    /// for itself, under which it reads a text as a document of its own and refuses all else. That
+    /// one only loses its `$`.
     #[tokio::test]
     async fn a_job_is_claimed_as_it_was_queued_whatever_its_keys(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2258,7 +2259,8 @@ mod tests {
                 .enqueue(&EnqueueJob::new("Workflow", sent.clone()))
                 .await?;
             let claimed = queue.claim_next("Workflow", "worker-a", lease).await?;
-            assert_eq!(claimed.ok_or("the job")?.payload, sent);
+            let claimed = claimed.ok_or("the job")?.payload;
+            assert_eq!(claimed, *ou_wire::storable_json(&sent));
         }
         Ok(())
     }

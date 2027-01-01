@@ -7,7 +7,7 @@ use ou_db_pg::{
     whole_json, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, StoredJson,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
-use ou_wire::SERDE_JSON_KEY;
+use ou_wire::{storable_json, SERDE_JSON_KEY};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -64,8 +64,9 @@ async fn a_row_nested_deeper_than_serde_json_reads_is_listed_with_the_others() -
     Ok(())
 }
 
-/// A query of its own reads what somebody saved as it was saved, and where nobody can read it, it
-/// names the column and not what is in it.
+/// A query of its own reads what somebody saved as it was saved, though the key that serde_json
+/// keeps for itself without its `$`, and where nobody can read it, it names the column and not what
+/// is in it.
 #[tokio::test]
 async fn a_column_of_a_query_is_read_whatever_was_saved_in_it() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -83,7 +84,7 @@ async fn a_column_of_a_query_is_read_whatever_was_saved_in_it() -> TestResult {
             let as_text = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str()));
             for row in [as_binary, as_text.fetch_one(&pool).await?] {
                 let read: StoredJson = row.try_get("saved")?;
-                assert_eq!(read.0, saved, "{kind}");
+                assert_eq!(read.0, *storable_json(&saved), "{kind}");
                 assert_eq!(row.try_get::<Option<StoredJson>, _>("nothing")?, None);
             }
         }

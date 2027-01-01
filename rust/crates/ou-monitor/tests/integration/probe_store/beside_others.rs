@@ -9,7 +9,7 @@ use chrono::{Duration, Utc};
 use ou_monitor::claimed_monitor::{monitor_for_probe, read_test_steps, ClaimedMonitorRow};
 use ou_runtime::testing::OtherWork;
 use ou_testkit::or_skip;
-use ou_wire::SERDE_JSON_KEY;
+use ou_wire::{storable_json, SERDE_JSON_KEY};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;
@@ -18,7 +18,7 @@ use uuid::Uuid;
 /// What a probe is handed of steps that somebody saved.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum HandedOut {
-    /// All of them.
+    /// All of them, the key that serde_json keeps for itself without its `$`.
     AsSaved,
     /// A step that measures nothing: with what was saved in it, no probe could read the answer.
     AnEmptyStep,
@@ -42,18 +42,18 @@ fn saved_steps() -> Result<Vec<Saved>, Box<dyn Error>> {
         (
             "the key",
             with(json!({ SERDE_JSON_KEY: 5 })),
-            HandedOut::AnEmptyStep,
+            HandedOut::AsSaved,
         ),
         (
             "the key with a text",
             with(json!({ SERDE_JSON_KEY: "[1]" })),
-            HandedOut::AnEmptyStep,
+            HandedOut::AsSaved,
         ),
         // PostgreSQL has the shorter name first, which the probe is sent last.
         (
             "the key after another",
             with(json!({ "id": 1, SERDE_JSON_KEY: 5 })),
-            HandedOut::AnEmptyStep,
+            HandedOut::AsSaved,
         ),
         ("125 levels", down_to(125), HandedOut::AnEmptyStep),
         ("124 levels", down_to(124), HandedOut::AsSaved),
@@ -79,7 +79,7 @@ async fn write_the_number(pool: &PgPool, table: &str) -> Result<(), sqlx::Error>
 /// `saved` what it is to be.
 fn assert_handed_out(handed_out: &Value, (name, saved, expected): (&str, &Value, HandedOut)) {
     match expected {
-        HandedOut::AsSaved => assert_eq!(handed_out, saved, "{name}"),
+        HandedOut::AsSaved => assert_eq!(handed_out, &*storable_json(saved), "{name}"),
         HandedOut::None => assert_eq!(handed_out, &Value::Null, "{name}"),
         HandedOut::AnEmptyStep => {
             let mut step = handed_out["value"]["monitorStepsInstanceArray"][0]["value"].clone();
