@@ -5688,6 +5688,7 @@ dependencies = [
  "ou-realtime",
  "ou-runtime",
  "ou-schema-ir",
+ "ou-security",
  "ou-sqlx",
  "ou-testkit",
  "parking_lot 0.12.5",

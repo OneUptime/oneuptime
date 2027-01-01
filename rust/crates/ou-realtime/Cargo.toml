@@ -30,6 +30,8 @@ ou-markdown.workspace = true
 # The live updates metrics (the Monitor OneUptime page's).
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
+# How many values a packet's JSON holds, counted before it is read.
+ou-security.workspace = true
 parking_lot.workspace = true
 pulldown-cmark.workspace = true
 serde.workspace = true

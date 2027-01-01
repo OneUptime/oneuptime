@@ -5281,6 +5281,7 @@ dependencies = [
  "ou-markdown",
  "ou-runtime",
  "ou-schema-ir",
+ "ou-security",
  "ou-sqlx",
  "parking_lot 0.12.5",
  "pulldown-cmark",
