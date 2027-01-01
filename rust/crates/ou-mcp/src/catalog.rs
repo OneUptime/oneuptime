@@ -518,6 +518,9 @@ pub fn tool_name_form(name: &str) -> String {
 #[derive(Debug)]
 pub struct McpCatalog {
     tools: Vec<McpToolDescriptor>,
+    /// Each of the tools as `tools/list` lists it. A request may ask for the list a hundred times,
+    /// so it is written once and not for each of them.
+    listed: Vec<String>,
     by_name: HashMap<String, usize>,
     /// The tools OneUptime's MCP server offers that this one does not offer yet, each with why:
     /// never listed, and refused when called.
@@ -585,6 +588,10 @@ impl McpCatalog {
         not_offered.retain(|name, _| !by_name.contains_key(name));
 
         Self {
+            listed: tools
+                .iter()
+                .map(|tool| tool.to_mcp_wire_json().to_string())
+                .collect(),
             tools,
             by_name,
             not_offered,
@@ -642,11 +649,33 @@ impl McpCatalog {
         explicit_toolsets: Option<&[&str]>,
         policy: WritePolicy,
     ) -> Vec<&McpToolDescriptor> {
+        let listed = self.listed(explicit_toolsets, policy).into_iter();
+        listed.map(|(tool, _)| tool).collect()
+    }
+
+    /// What `tools/list` answers a request with, as JSON.
+    pub(crate) fn tool_list_json(
+        &self,
+        explicit_toolsets: Option<&[&str]>,
+        policy: WritePolicy,
+    ) -> String {
+        let listed = self.listed(explicit_toolsets, policy).into_iter();
+        let listed: Vec<&str> = listed.map(|(_, entry)| entry).collect();
+        format!(r#"{{"tools":[{}]}}"#, listed.join(","))
+    }
+
+    /// The tools of [`Self::list_tools`], each with its entry in the list.
+    fn listed(
+        &self,
+        explicit_toolsets: Option<&[&str]>,
+        policy: WritePolicy,
+    ) -> Vec<(&McpToolDescriptor, &str)> {
         let asked_for = explicit_toolsets.unwrap_or(&["core"]);
         self.tools
             .iter()
-            .filter(|t| policy.allows_tool(t))
-            .filter(|t| asked_for.iter().any(|set| toolsets::holds(set, t)))
+            .zip(self.listed.iter().map(String::as_str))
+            .filter(|(tool, _)| policy.allows_tool(tool))
+            .filter(|(tool, _)| asked_for.iter().any(|set| toolsets::holds(set, tool)))
             .collect()
     }
 
