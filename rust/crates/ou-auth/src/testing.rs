@@ -884,6 +884,11 @@ impl IdentityStore for TwinStore {
         store.save_totp_authenticator(authenticator).await
     }
 
+    async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError> {
+        let store = self.ready().await?;
+        store.confirm_totp_authenticator(user_id, id).await
+    }
+
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
         let store = self.ready().await?;
         store.delete_unverified_totp_authenticators(user_id).await

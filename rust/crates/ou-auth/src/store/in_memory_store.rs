@@ -674,6 +674,17 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(())
     }
 
+    async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        let mut apps = inner.totp_authenticators.iter_mut();
+        let Some(app) = apps.find(|app| app.id == id && app.user_id == user_id) else {
+            return Ok(false);
+        };
+        app.is_verified = true;
+        app.otp_url.clear();
+        Ok(true)
+    }
+
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
         self.inner
             .write()

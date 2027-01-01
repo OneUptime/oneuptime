@@ -1146,6 +1146,20 @@ impl IdentityStore for PgIdentityStore {
         Ok(())
     }
 
+    async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError> {
+        let confirmed = sqlx::query(
+            r#"UPDATE "UserTotpAuth" SET "isVerified" = true, "twoFactorOtpUrl" = '',
+                 "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id_of(id))
+        .bind(id_of(user_id))
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(confirmed.rows_affected() == 1)
+    }
+
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
         let Some(user) = id_of(user_id) else {
             return Ok(());

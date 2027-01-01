@@ -8,6 +8,7 @@
 use crate::client_bodies::SecurityKey;
 use crate::common::{user, App, Idp, TestResult, HOST, PROJECT, SECRET, TEAM};
 use crate::sign_in_permissions::attached_global_provider;
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -15,12 +16,17 @@ use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, totp_otp_url};
-use ou_auth::passkeys::{is_valid_b64url_32, StoredWebAuthnCredential};
-use ou_auth::router::{
-    GlobalAuthSettings, IdentityStore, InvitationRecord, TotpAuthenticatorRecord, UserRecord,
+use ou_auth::passkeys::{
+    is_valid_b64url_32, ChallengeStore, InMemoryChallengeStore, StoredWebAuthnCredential,
 };
-use ou_auth::{AuthConfig, HttpProtocol};
+use ou_auth::router::{
+    build_identity_router, GlobalAuthSettings, IdentityStore, InvitationRecord,
+    TotpAuthenticatorRecord, UserRecord,
+};
+use ou_auth::testing::TwinStore;
+use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 const ADA: &str = "ada@example.com";
@@ -29,6 +35,9 @@ const OTHER_PROJECT: &str = "8a1b2c3d-4e5f-4061-8273-94a5b6c7d8e9";
 const NOT_REQUIRED: &str = "Two factor authentication is not required for this account.";
 const ALREADY_SET_UP: &str = "Two factor authentication is already set up for this account.";
 const SSO_MANAGED: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
+
+const APP_GONE: &str =
+    "This authenticator is no longer set up for your account. Go back and sign in again.";
 
 const KEY_OPTIONS: &str = "/api/identity/security-key-enrolment-options";
 const KEY_ANSWER: &str = "/api/identity/verify-security-key-enrolment";
@@ -226,6 +235,101 @@ async fn a_master_admin_the_server_requires_it_of_may_set_one_up_once() -> TestR
     let refused = json!({ "message": ALREADY_SET_UP });
     let (status, _, answer) = app.post(KEY_OPTIONS, ask()).await?;
     assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+    Ok(())
+}
+
+/// A challenge store in whose server an admin resets the two-factor authentication of `person`
+/// at the moment a code is used up: after the app it is of was read, and before it is saved.
+#[derive(Debug)]
+struct ResetMeanwhile {
+    kept: InMemoryChallengeStore,
+    store: Arc<TwinStore>,
+    person: String,
+}
+
+#[async_trait]
+impl ChallengeStore for ResetMeanwhile {
+    async fn set(
+        &self,
+        key: &str,
+        value: String,
+        ttl: std::time::Duration,
+    ) -> Result<(), AuthError> {
+        self.kept.set(key, value, ttl).await
+    }
+
+    async fn set_nx(
+        &self,
+        key: &str,
+        value: String,
+        ttl: std::time::Duration,
+    ) -> Result<bool, AuthError> {
+        self.store
+            .delete_unverified_totp_authenticators(&self.person)
+            .await?;
+        self.kept.set_nx(key, value, ttl).await
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<String>, AuthError> {
+        self.kept.get(key).await
+    }
+
+    async fn take(&self, key: &str) -> Result<Option<String>, AuthError> {
+        self.kept.take(key).await
+    }
+
+    async fn take_if_json_matches(
+        &self,
+        key: &str,
+        expected: &[(&str, &str)],
+    ) -> Result<Option<String>, AuthError> {
+        self.kept.take_if_json_matches(key, expected).await
+    }
+
+    async fn take_if_equals(&self, key: &str, expected: &str) -> Result<bool, AuthError> {
+        self.kept.take_if_equals(key, expected).await
+    }
+}
+
+/// An app that is removed while its first code is checked stays removed: the code finishes
+/// nothing, and the account has no app that its owner knows nothing of.
+async fn an_app_removed_while_it_is_set_up_does_not_come_back() -> TestResult {
+    let app = App::new()?;
+    for proof in [Proof::Password, Proof::Link] {
+        let email = format!("gone-{proof:?}@example.com").to_ascii_lowercase();
+        let link = Uuid::new_v4().to_string();
+        let ada = seed_account(&app, &email, true, &link).await?;
+        let id = Uuid::new_v4().to_string();
+        let secret = seed_app(&app, &ada, &id, false).await?;
+        let mut state = (*app.state).clone();
+        state.challenges = Arc::new(ResetMeanwhile {
+            kept: InMemoryChallengeStore::new(),
+            store: app.store.clone(),
+            person: ada.id.clone(),
+        });
+        let state = Arc::new(state);
+        let meanwhile = App {
+            router: build_identity_router(state.clone()),
+            state,
+            store: app.store.clone(),
+            mailer: app.mailer.clone(),
+            refreshed: app.refreshed.clone(),
+        };
+
+        let mut data = credentials(proof, &email, &link);
+        data["twoFactorAuthId"] = json!(id);
+        let now = u64::try_from(Utc::now().timestamp())?;
+        data["code"] = json!(generate_totp_code(&secret, now)?);
+        let (status, headers, answer) = meanwhile.post(APP_CODE, json!({ "data": data })).await?;
+        assert!(!is_signed_in(&headers, &answer), "{answer}");
+        let gone = (StatusCode::BAD_REQUEST, json!({ "message": APP_GONE }));
+        assert_eq!((status, answer), gone, "{proof:?}");
+
+        let apps = app.store.list_totp_authenticators(&ada.id).await?;
+        assert_eq!(apps, [], "{proof:?}");
+        assert_eq!(app.store.count_unused_backup_codes(&ada.id).await?, 0);
+        assert!(app.store.list_user_sessions(&ada.id).await?.is_empty());
+    }
     Ok(())
 }
 
@@ -462,6 +566,7 @@ ou_auth::twin_tests!(
     an_account_with_a_second_step_takes_no_other_while_signing_in,
     an_account_that_needs_no_second_step_is_given_none_while_signing_in,
     a_master_admin_the_server_requires_it_of_may_set_one_up_once,
+    an_app_removed_while_it_is_set_up_does_not_come_back,
     a_sign_in_link_asks_a_master_admin_single_sign_on_made_for_a_second_step,
     single_sign_on_that_manages_a_sign_in_sets_up_no_second_step,
     a_phones_passkey_needs_https,

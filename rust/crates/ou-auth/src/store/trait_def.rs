@@ -264,6 +264,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         authenticator: TotpAuthenticatorRecord,
     ) -> Result<(), AuthError>;
+    /// Marks the authenticator app `id` of the account as verified, when it is still there: one
+    /// that was removed since it was read stays removed. Says whether it was there.
+    async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError>;
     /// Removes the account's unverified authenticator apps, as a finished
     /// enrolment does (`UserTotpAuthService.deleteBy` where `isVerified: false`).
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError>;

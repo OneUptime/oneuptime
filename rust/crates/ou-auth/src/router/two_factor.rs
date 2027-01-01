@@ -114,13 +114,14 @@ pub(super) async fn handle_verify_totp_enrolment(
     let code = CredentialGuard::assert_present(field_str(data, "code"), "Code", None)?;
     let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     assert_may_enrol_second_step(&state, &user, data, &meta.origin).await?;
-    let mut pending = state
+    let gone = || AuthError::BadData(TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE.to_string());
+    let pending = state
         .store
         .list_totp_authenticators(&user.id)
         .await?
         .into_iter()
         .find(|a| !a.is_verified && a.id.eq_ignore_ascii_case(named))
-        .ok_or_else(|| AuthError::BadData(TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE.to_string()))?;
+        .ok_or_else(gone)?;
     if let Err(refusal) = take_authenticator_code(&state, &pending, code).await {
         if matches!(refusal, AuthError::BadData(_)) {
             record_wrong_authenticator_code(&state, &user, data, &meta.origin);
@@ -129,9 +130,14 @@ pub(super) async fn handle_verify_totp_enrolment(
     }
     // Spend any carried sign-in link BEFORE mutating TOTP enrolment or backup codes (#14490).
     spend_link_carried(&state, &mut user, data).await?;
-    pending.is_verified = true;
-    pending.otp_url.clear();
-    state.store.save_totp_authenticator(pending).await?;
+    // An admin may have removed the app while its code was checked: then it stays removed, and the
+    // code finishes nothing.
+    let confirmed = state
+        .store
+        .confirm_totp_authenticator(&user.id, &pending.id);
+    if !confirmed.await? {
+        return Err(gone());
+    }
     state
         .store
         .delete_unverified_totp_authenticators(&user.id)
