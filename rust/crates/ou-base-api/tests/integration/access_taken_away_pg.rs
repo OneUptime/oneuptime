@@ -1153,6 +1153,57 @@ async fn the_oldest_of_very_many_teams_and_permissions_count() -> TestResult {
     Ok(())
 }
 
+/// A person and a project are the same ones in capitals. What somebody may do is kept once for all
+/// spellings of the two IDs, and in none of them after it was taken away.
+#[tokio::test]
+async fn what_somebody_may_do_is_kept_once_for_every_spelling_of_the_ids() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let cache = Arc::new(LocalCacheBackend::new(10_000));
+    let new_server = || {
+        PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+            .with_clock(FixedClock::at(NOW_MS))
+            .with_shared_cache(cache.clone())
+    };
+    let server = new_server();
+    let allowed = server.get_user_tenant_permissions(ALICE, ACME).await?;
+    let teams = server.get_user_team_ids(ALICE, ACME).await?;
+    assert!(allowed.is_some() && teams.len() == 3, "{teams:?}");
+    let all_kept = || async {
+        let mut keys = cache.keys_starting_with("").await?;
+        keys.sort_unstable();
+        Ok::<_, CacheError>(keys)
+    };
+    let kept = all_kept().await?;
+    let spellings = [
+        (ALICE.to_string(), ACME.to_uppercase()),
+        (ALICE.to_uppercase(), ACME.to_string()),
+        (ALICE.to_uppercase(), ACME.to_uppercase()),
+    ];
+    for (user, project) in &spellings {
+        for asked in [&server, &new_server()] {
+            let set = asked.get_user_tenant_permissions(user, project).await?;
+            assert_eq!(rows_of(set), rows_of(allowed.clone()), "{user} {project}");
+            assert_eq!(asked.get_user_team_ids(user, project).await?, teams);
+        }
+        assert_eq!(all_kept().await?, kept, "{user} {project}");
+    }
+
+    let left = format!(
+        r#"UPDATE "TeamMember" SET "deletedAt" = now() WHERE "userId" = '{ALICE}' AND "projectId" = '{ACME}'"#
+    );
+    run(&pool, &left).await?;
+    server.refresh_permissions_in_project(ALICE, ACME).await?;
+    for (user, project) in &spellings {
+        for asked in [&server, &new_server()] {
+            let set = asked.get_user_tenant_permissions(user, project).await?;
+            assert_eq!(rows_of(set), [], "{user} {project}");
+            let teams = asked.get_user_team_ids(user, project).await?;
+            assert!(teams.is_empty(), "{user} {project} {teams:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A permission that was limited to labels is limited to them when they are gone: it reaches
 /// nothing, and takes nothing away. One that keeps a label keeps to it, and one that never had any
 /// is for the whole project. Labels never limited one for what its holder owns.
