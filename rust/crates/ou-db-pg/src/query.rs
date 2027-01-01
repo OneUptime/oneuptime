@@ -64,6 +64,43 @@ pub const MAX_JSON_QUERY_KEYS: usize = 50;
 pub const MAX_JSON_QUERY_VALUES_PER_KEY: usize = 200;
 /// Maximum length of a JSONB query key, in the UTF-16 units Node counts.
 pub const MAX_JSON_QUERY_KEY_LENGTH: usize = 500;
+/// How many characters of text one query looks for in all, in the columns it searches for a part
+/// of what they hold. One comparison takes PostgreSQL as long as the stored text times the text
+/// looked for, and no time limit ends it half-way: this much takes about five seconds for each
+/// megabyte of a stored text made to match almost everywhere.
+pub const MAX_SEARCHED_CHARACTERS: usize = 8_192;
+/// What a shorter text counts as, so that a great many short ones come to an end too.
+const MIN_SEARCHED_CHARACTERS: usize = 16;
+
+/// What `pattern` counts of [`MAX_SEARCHED_CHARACTERS`] in each column it is looked for in.
+fn searched_characters(pattern: &str) -> usize {
+    pattern.chars().count().max(MIN_SEARCHED_CHARACTERS)
+}
+
+/// `globs` in the lists that one `Wildcard` filter takes each, for what OneUptime itself looks up
+/// by many names: so many patterns, and so much text that a quarter of what a query may look for
+/// is left to its other conditions.
+pub fn wildcard_batches(globs: impl IntoIterator<Item = String>) -> Vec<Vec<String>> {
+    let mut batches: Vec<Vec<String>> = Vec::new();
+    let mut searched = 0;
+    for glob in globs {
+        let length = searched_characters(&glob_to_like_pattern(&glob));
+        searched += length;
+        match batches.last_mut() {
+            Some(batch)
+                if batch.len() < MAX_WILDCARD_PATTERNS
+                    && searched <= MAX_SEARCHED_CHARACTERS * 3 / 4 =>
+            {
+                batch.push(glob);
+            }
+            _ => {
+                batches.push(vec![glob]);
+                searched = length;
+            }
+        }
+    }
+    batches
+}
 /// Maximum columns in a single `count-by-group` request.
 pub const COUNT_BY_GROUP_MAX_COLUMNS: usize = 3;
 /// Maximum groups returned by `count-by-group` (`hasMore: true` if exceeded).
@@ -126,6 +163,7 @@ pub struct ParamBinder {
     params: Vec<SqlParam>,
     alias_counter: usize,
     relation_subqueries: usize,
+    searched_characters: usize,
 }
 
 impl ParamBinder {
@@ -138,6 +176,22 @@ impl ParamBinder {
     pub fn push(&mut self, param: SqlParam) -> String {
         self.params.push(param);
         format!("${}", self.params.len())
+    }
+
+    /// Binds `pattern`, which so many columns are searched for, and returns its placeholder. What
+    /// a query looks for in all is at most [`MAX_SEARCHED_CHARACTERS`] long.
+    pub(crate) fn push_pattern(
+        &mut self,
+        pattern: String,
+        columns: usize,
+    ) -> Result<String, DbError> {
+        self.searched_characters += searched_characters(&pattern) * columns;
+        if self.searched_characters > MAX_SEARCHED_CHARACTERS {
+            return Err(DbError::BadData(format!(
+                "A query can look for at most {MAX_SEARCHED_CHARACTERS} characters in all, counted for each column it looks in. Search for a shorter text, or for fewer at once."
+            )));
+        }
+        Ok(self.push(SqlParam::Text(pattern)))
     }
 
     /// Generates a unique table/subquery alias (`r1`, `r2`, ...).
@@ -158,9 +212,11 @@ impl ParamBinder {
         Ok(())
     }
 
-    /// Counts the relation subqueries anew: the next project's part of the query starts.
-    pub(crate) fn start_relation_count(&mut self) {
+    /// Counts the relation subqueries and the text looked for anew: the next project's part of the
+    /// query starts, which asks the same of rows of its own.
+    pub(crate) fn start_project_part(&mut self) {
         self.relation_subqueries = 0;
+        self.searched_characters = 0;
     }
 
     /// Borrows all parameters bound so far.
@@ -3059,6 +3115,12 @@ mod tests {
             where_sql(incident, search, &props),
             bad("MultiSearch requires a 'fields' array.")
         );
+        let search =
+            json!({"s": {"_type": "MultiSearch", "value": "x", "fields": vec!["title"; 33]}});
+        assert_eq!(
+            where_sql(incident, search, &props),
+            bad("MultiSearch cannot specify more than 32 fields.")
+        );
 
         // One record is linked through the column of its id, and is not asked for by the name of
         // its relation, whose read is not the column's.
@@ -4449,6 +4511,163 @@ mod tests {
             ),
             Err(DbError::BadData(_))
         ));
+        Ok(())
+    }
+
+    /// One comparison of a long stored text with a long pattern keeps a core of PostgreSQL busy
+    /// for minutes, and no time limit ends it: what one query looks for is counted, however it is
+    /// written and however many texts it is spread over.
+    #[test]
+    fn a_query_looks_for_so_much_text_and_no_more() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let too_much = || {
+            bad("A query can look for at most 8192 characters in all, counted for each column it looks in. Search for a shorter text, or for fewer at once.")
+        };
+        let text = |characters: usize| "a".repeat(characters);
+
+        // Each operator, with what it adds to the text, on a column and on a custom field, which
+        // is compared as it is and as a list.
+        for (operator, added) in [
+            ("Search", 2),
+            ("NotContains", 2),
+            ("StartsWith", 1),
+            ("EndsWith", 1),
+            ("Wildcard", 0),
+            ("NotWildcard", 0),
+        ] {
+            let looked_for =
+                |characters: usize| typed(operator, json!({ "value": text(characters) }));
+            let in_column = |characters| json!({ "title": looked_for(characters) });
+            let in_field =
+                |characters| json!({ "customFields": { "Team": looked_for(characters) } });
+            let through_a_relation =
+                |characters| json!({ "currentIncidentState": { "name": looked_for(characters) } });
+            where_sql(incident, in_column(8192 - added), &props)?;
+            where_sql(incident, in_field(4096 - added), &props)?;
+            where_sql(incident, through_a_relation(8192 - added), &props)?;
+            for refused in [
+                in_column(8193 - added),
+                in_field(4097 - added),
+                through_a_relation(8193 - added),
+            ] {
+                assert_eq!(
+                    where_sql(incident, refused, &props),
+                    too_much(),
+                    "{operator}"
+                );
+            }
+        }
+
+        // Once for every column, each of which it is compared with.
+        let in_columns = |fields: &[&str], characters: usize| {
+            typed(
+                "MultiSearch",
+                json!({ "fields": fields, "value": text(characters) }),
+            )
+        };
+        let two = ["title", "description"];
+        where_sql(incident, json!({ "_s": in_columns(&two, 4094) }), &props)?;
+        // A column named again is one, and the white space around a text is none of it.
+        let named_again = in_columns(&["title", "title"], 8190);
+        where_sql(incident, json!({ "_s": named_again }), &props)?;
+        let pasted = typed(
+            "Search",
+            json!({ "value": format!("{}x{}", " ".repeat(9000), " ".repeat(9000)) }),
+        );
+        where_sql(incident, json!({ "title": pasted }), &props)?;
+        // In characters, not in bytes.
+        let in_japanese = typed("Search", json!({ "value": "\u{652f}".repeat(8190) }));
+        where_sql(incident, json!({ "title": in_japanese }), &props)?;
+
+        // And those of one query together, whichever way it holds them.
+        let half = typed("Search", json!({ "value": text(4094) }));
+        let more_than_half = typed("Search", json!({ "value": text(4095) }));
+        let both = |one: &Value, other: &Value| {
+            [
+                json!({ "title": one, "description": other }),
+                json!({ "title": one, "currentIncidentState": { "name": other } }),
+                json!({ "filterGroups": typed("FilterGroups", json!({ "groups": [{ "title": one }, { "title": other }] })) }),
+            ]
+        };
+        for fits in both(&half, &half) {
+            where_sql(incident, fits, &props)?;
+        }
+        let in_many_keys: Map<String, Value> = (0..600)
+            .map(|at| (format!("_search{at}"), in_columns(&["title"], 1)))
+            .collect();
+        for refused in both(&half, &more_than_half).into_iter().chain([
+            json!({ "_s": in_columns(&two, 4095) }),
+            json!({ "_a": in_columns(&two, 2047), "_b": in_columns(&two, 2048) }),
+            // However short each is.
+            Value::Object(in_many_keys),
+            json!({ "title": typed("Wildcard", json!({ "value": vec![text(200); 50] })) }),
+        ]) {
+            let keys: Vec<String> = refused
+                .as_object()
+                .map(|query| query.keys().cloned().collect())
+                .unwrap_or_default();
+            assert_eq!(
+                where_sql(incident, refused, &props),
+                too_much(),
+                "{:?}",
+                keys.first()
+            );
+        }
+
+        // A filter that compares whole values looks for no text.
+        let whole = text(100_000);
+        for compares in [
+            json!({ "title": whole }),
+            json!({ "title": typed("Includes", json!({ "value": [whole] })) }),
+            json!({ "customFields": { "Team": whole } }),
+        ] {
+            where_sql(incident, compares, &props)?;
+        }
+
+        // In a read across projects each project's part looks for the same text in rows of its
+        // own.
+        let of_project = |project: &str| {
+            let looked_for = typed("Search", json!({ "value": text(8190) }));
+            branch(json!({ "projectId": project, "title": looked_for }))
+        };
+        let of_projects = [of_project(U1), of_project(U2), of_project(U3)];
+        let mut binder = ParamBinder::new();
+        compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder)?;
+        Ok(())
+    }
+
+    #[test]
+    fn many_names_are_looked_up_in_lists_that_a_query_takes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resource = find_pg_table("CloudResource").ok_or("CloudResource")?;
+        let props = InteractionProps::root();
+        // Of an Azure subnet, of 200 characters or so, and short ones with more escapes than text.
+        let long = |at: usize| format!("*/subscriptions/{}/subnets/snet-{at:03}", "a".repeat(160));
+        let short = |at: usize| format!("*{}{at}", "_".repeat(20));
+        for (names, of_each) in [
+            ((0..200).map(long).collect::<Vec<_>>(), 31),
+            ((0..200).map(short).collect(), 50),
+        ] {
+            let batches = wildcard_batches(names.clone());
+            assert_eq!(batches.concat(), names);
+            assert_eq!(batches.first().map(Vec::len), Some(of_each));
+            for batch in batches {
+                // Beside another condition.
+                let query = json!({
+                    "cloudAccountId": typed("Wildcard", json!({ "value": "1".repeat(100) })),
+                    "providerResourceId": typed("Wildcard", json!({ "value": batch })),
+                });
+                where_sql(resource, query, &props)?;
+            }
+        }
+        assert!(wildcard_batches(Vec::new()).is_empty());
+        // One that no query looks for stands alone, and keeps none of the others out.
+        let too_long = "a".repeat(9000);
+        assert_eq!(
+            wildcard_batches(["a".to_string(), too_long.clone(), "b".to_string()]),
+            [vec!["a".to_string()], vec![too_long], vec!["b".to_string()]]
+        );
         Ok(())
     }
 }

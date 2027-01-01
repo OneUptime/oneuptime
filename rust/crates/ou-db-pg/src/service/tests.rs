@@ -4338,6 +4338,78 @@ fn a_write_holds_its_pipeline_boxed_so_the_writes_its_hooks_make_stay_small(
 /// Multi-tenant `count_by_group` evaluates `kept_columns` per tenant branch (#16131):
 /// owner-kept columns refuse projects where the caller holds only owned access, and
 /// label-kept columns narrow each project's branch to that project's own labels.
+/// More text than one query may look for is refused before the store is asked, whoever asks and
+/// whichever way.
+#[tokio::test]
+async fn a_request_that_looks_for_too_much_text_does_not_reach_the_store(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    exec.seed_row(
+        "Incident",
+        row_of(json!({ "_id": T1, "projectId": P1, "title": "a".repeat(9000) })),
+    );
+    let service = PgService::new(exec.clone(), PgServiceConfig::default());
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let group = find_table("MonitorGroup").ok_or("MonitorGroup")?;
+    let searched = |column: &str, characters: usize| {
+        row_of(json!({ column: { "_type": "Search", "value": "a".repeat(characters) } }))
+    };
+    let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let counted = service
+        .count_by(incident, searched("title", 8190), None, &owner, false)
+        .await?;
+    assert_eq!(counted.count, 1);
+
+    let asked = exec.recorded_sql().len();
+    for props in [owner, InteractionProps::root()] {
+        let title = || searched("title", 8191);
+        let name = || searched("name", 8191);
+        let said = [
+            service
+                .find_by(incident, title(), None, None, 0, 10, &props, false)
+                .await
+                .err(),
+            service
+                .count_by(incident, title(), None, &props, false)
+                .await
+                .err(),
+            service
+                .count_by_group(
+                    incident,
+                    title(),
+                    &["currentIncidentStateId".to_string()],
+                    &props,
+                    false,
+                )
+                .await
+                .err(),
+            service
+                .update_by(
+                    group,
+                    UpdateBy::new(
+                        name(),
+                        row_of(json!({ "description": "Web" })),
+                        props.clone(),
+                    ),
+                )
+                .await
+                .err(),
+            service
+                .delete_by(group, DeleteBy::new(name(), props.clone()))
+                .await
+                .err(),
+        ];
+        for refusal in said {
+            assert!(
+                matches!(&refusal, Some(DbError::BadData(why)) if why.starts_with("A query can look for at most 8192 characters in all")),
+                "{refusal:?}"
+            );
+        }
+    }
+    assert_eq!(exec.recorded_sql().len(), asked);
+    Ok(())
+}
+
 #[tokio::test]
 async fn multi_tenant_count_by_group_enforces_kept_columns_per_tenant(
 ) -> Result<(), Box<dyn std::error::Error>> {

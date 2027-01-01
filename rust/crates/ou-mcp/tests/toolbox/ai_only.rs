@@ -1150,6 +1150,44 @@ async fn what_stands_around_a_cloud_resource_is_named_both_ways() -> TestResult 
     Ok(())
 }
 
+/// However many stand behind a load balancer, those the answer tells of are told by name.
+#[tokio::test]
+async fn each_of_many_around_a_cloud_resource_is_told_by_its_name() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::new().await?);
+    let pool = &server.pool;
+    // A name its cloud lets a person give, as long as some do, with what a pattern would read.
+    let own_name = |at: usize| format!("web_*_{}-{at:02}", "shop_front".repeat(18));
+    let behind: Vec<Value> = (0..60)
+        .map(|at| json!({ "kind": "routes-to", "target": own_name(at) }))
+        .collect();
+    let front = cloud_resource("Shop front", ("LoadBalancer", "lb-1"), json!(behind));
+    let front = make(pool, "CloudResource", PROJECT_A, front).await?;
+    for at in 0..60 {
+        let name = format!("Server {at:02}");
+        let listed = and(
+            cloud_resource(&name, ("Instance", &own_name(at)), json!([])),
+            json!({ "resourceIdentifier": name }),
+        );
+        make(pool, "CloudResource", PROJECT_A, listed).await?;
+    }
+    for props in askers()? {
+        let one = server
+            .told(
+                &props,
+                "query_cloud_resource",
+                json!({ "cloudResourceId": front }),
+            )
+            .await?;
+        let named: Vec<String> = (0..40).map(|at| format!("Server {at:02}")).collect();
+        assert_eq!(fields(&one, "other"), named, "{one}");
+        assert!(
+            one.contains("20 more relationships are not listed."),
+            "{one}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_cloud_account_is_looked_for_among_all_of_them() -> TestResult {
     let server = ou_testkit::or_skip!(Server::new().await?);

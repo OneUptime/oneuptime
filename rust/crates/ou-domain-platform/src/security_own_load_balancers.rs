@@ -18,7 +18,7 @@
 //! trusted even when listed or private.
 
 use async_trait::async_trait;
-use ou_db_pg::{InteractionProps, PgRow, PgService};
+use ou_db_pg::{wildcard_batches, InteractionProps, PgRow, PgService};
 use ou_security::log_parsers::client_address_trust::{
     canonical_address, get_security_address_scope, read_address_text, NetworkAddressBlock,
     SecurityAddressScope,
@@ -76,7 +76,6 @@ const OWN_LOAD_BALANCER_DNS_FAILURE_RETRY: Duration = Duration::from_secs(30);
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CACHED_PROJECTS: usize = 10_000;
 const MAX_DNS_CACHE_ENTRIES: usize = 10_000;
-const WILDCARD_BATCH_SIZE: usize = 50;
 
 const PROXY_ONLY_SUBNET_SEARCHES: [&str; 2] = ["MANAGED_PROXY", "INTERNAL_HTTPS_LOAD_BALANCER"];
 const GCP_REGIONAL_PROXY_ONLY_PURPOSES: [&str; 2] =
@@ -1491,11 +1490,7 @@ async fn read_gateway_subnets(
     });
     let mut rows = Vec::new();
     let mut seen_ids = HashSet::new();
-    for chunk in wanted.chunks(WILDCARD_BATCH_SIZE) {
-        let patterns: Vec<Value> = chunk
-            .iter()
-            .map(|id| Value::String(escape_wildcard_literal(id)))
-            .collect();
+    for patterns in wildcard_batches(wanted.iter().map(|id| escape_wildcard_literal(id))) {
         let query = json!({
             "projectId": project_id.to_string(),
             "isArchived": false,

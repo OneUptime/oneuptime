@@ -209,12 +209,12 @@ pub use query::{
     glob_to_like_pattern, holds_for_empty_column, is_selected, is_virtual_column, quote_ident,
     quote_table_ident, sanitize_retired_query, sanitize_retired_select, sanitize_retired_sort,
     sanitize_select, select_column_sql, single_pk_lookup_id, unwrap_typed_wire_scalar,
-    validate_uuid, virtual_column_sql, CompiledSql, FindStrategy, OwnerTables, PagedFindPlan,
-    ParamBinder, RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch, SelectPlan,
-    SelectedRelation, SortDirection, SortItem, SortNulls, SqlParam, WhereOptions,
+    validate_uuid, virtual_column_sql, wildcard_batches, CompiledSql, FindStrategy, OwnerTables,
+    PagedFindPlan, ParamBinder, RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch,
+    SelectPlan, SelectedRelation, SortDirection, SortItem, SortNulls, SqlParam, WhereOptions,
     COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID, MAX_JSON_QUERY_KEYS,
-    MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SELECT_DEPTH,
-    MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
+    MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SEARCHED_CHARACTERS,
+    MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
     columns_masked_when_read, effective_column_permissions, effective_relation_permissions,

@@ -859,7 +859,7 @@ pub fn compile_branches_where(
         let mut compiled = Vec::with_capacity(branches.len());
         for branch in branches {
             let opts = opts(branch);
-            binder.start_relation_count();
+            binder.start_project_part();
             let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
             compiled.push(format!("({frag})"));
         }
@@ -1039,21 +1039,23 @@ fn compile_multi_search(
             "MultiSearch cannot specify more than {MAX_MULTI_SEARCH_FIELDS} fields."
         )));
     }
-    let like_val = format!("%{}%", escape_like_literal(&term));
-    let p = binder.push(SqlParam::Text(like_val));
     let mut seen: HashSet<&str> = HashSet::with_capacity(fields.len());
-    let mut parts = Vec::with_capacity(fields.len());
+    let mut searched = Vec::with_capacity(fields.len());
     for f in fields {
         let name = f.as_str().ok_or_else(|| {
             DbError::BadData("MultiSearch field name must be string.".to_string())
         })?;
         let col = find_column(table, name).ok_or_else(|| filter_refusal(table, name, false))?;
-        if !seen.insert(col.name) {
-            continue;
+        if seen.insert(col.name) {
+            searched.push(column_expr_sql(table.table_name, col.name, alias)?);
         }
-        let col_expr = column_expr_sql(table.table_name, col.name, alias)?;
-        parts.push(format!("CAST({col_expr} AS TEXT) ILIKE {p} ESCAPE '\\'"));
     }
+    let like_val = format!("%{}%", escape_like_literal(&term));
+    let p = binder.push_pattern(like_val, searched.len())?;
+    let parts: Vec<String> = searched
+        .iter()
+        .map(|col_expr| format!("CAST({col_expr} AS TEXT) ILIKE {p} ESCAPE '\\'"))
+        .collect();
     Ok(format!("({})", parts.join(" OR ")))
 }
 
@@ -1735,11 +1737,12 @@ fn compile_scalar_expr_filter(
                     | ObjectType::EndsWith
                     | ObjectType::NotContains => {
                         let text = escape_like_literal(&searched_text(map)?);
-                        let p = binder.push(SqlParam::Text(match op {
+                        let pattern = match op {
                             ObjectType::StartsWith => format!("{text}%"),
                             ObjectType::EndsWith => format!("%{text}"),
                             _ => format!("%{text}%"),
-                        }));
+                        };
+                        let p = binder.push_pattern(pattern, 1)?;
                         let text_ref = format!("CAST({col_ref} AS TEXT)");
                         return Ok(if op == ObjectType::NotContains {
                             format!("({col_ref} IS NULL OR {text_ref} NOT ILIKE {p} ESCAPE '\\')")
@@ -1754,7 +1757,7 @@ fn compile_scalar_expr_filter(
                         }
                         let mut parts = Vec::with_capacity(globs.len());
                         for g in globs {
-                            let p = binder.push(SqlParam::Text(glob_to_like_pattern(&g)));
+                            let p = binder.push_pattern(glob_to_like_pattern(&g), 1)?;
                             parts.push(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
                         }
                         return Ok(format!("({})", parts.join(" OR ")));
@@ -1766,7 +1769,7 @@ fn compile_scalar_expr_filter(
                         }
                         let mut parts = Vec::with_capacity(globs.len());
                         for g in globs {
-                            let p = binder.push(SqlParam::Text(glob_to_like_pattern(&g)));
+                            let p = binder.push_pattern(glob_to_like_pattern(&g), 1)?;
                             parts
                                 .push(format!("CAST({col_ref} AS TEXT) NOT ILIKE {p} ESCAPE '\\'"));
                         }
