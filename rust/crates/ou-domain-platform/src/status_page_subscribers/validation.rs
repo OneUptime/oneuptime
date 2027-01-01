@@ -596,6 +596,26 @@ fn subscription_told(sub: &StatusPageSubscriberFull) -> PgRow {
     )
 }
 
+/// Keeps of `fields`, which a subscriber saves, those that are not as they were `before`: what is
+/// left as it was is no news to a workflow or an open page. A list in another order says the same,
+/// and a record of one is known by its ID.
+pub(super) fn keep_changed_fields(
+    fields: &mut Map<String, Value>,
+    before: &StatusPageSubscriberFull,
+) {
+    let chosen = |value: &Value| -> BTreeSet<String> {
+        match value {
+            Value::Array(items) => {
+                let named = items.iter().map(|item| item.get("_id").unwrap_or(item));
+                named.map(Value::to_string).collect()
+            }
+            one => BTreeSet::from([one.to_string()]),
+        }
+    };
+    let was = subscription_told(before);
+    fields.retain(|field, value| was.get(field).map(chosen) != Some(chosen(value)));
+}
+
 /// Tells the project's audit log what a subscriber changed of their subscription. No person of the
 /// project made the change: it is an event of the system.
 async fn tell_subscription_changed(

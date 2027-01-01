@@ -45,7 +45,7 @@ use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::INDIGO_500;
 use prompt::{PERSONA, QUESTION, REPORT_HEADING};
 use scan::SteeringTextScan;
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -76,8 +76,13 @@ struct Triaged {
 /// What became of writing it.
 #[derive(Debug, PartialEq, Eq)]
 enum Written {
-    /// It stands on the case, its entry on the timeline being this one.
-    Kept(Uuid),
+    /// It stands on the case.
+    Kept {
+        /// Its entry on the case's timeline.
+        timeline_entry: Uuid,
+        /// The columns of the case it changed.
+        changed: Vec<&'static str>,
+    },
     /// The run is another attempt's by now.
     Superseded,
     /// The case is gone.
@@ -158,8 +163,11 @@ impl Triaged {
         let deps = &services.deps;
         let ai = ai_name(deps).await;
         let at = Utc::now();
-        let timeline_entry = match self.write(&deps.pool, run, &ai, at).await {
-            Ok(Written::Kept(timeline_entry)) => timeline_entry,
+        let (timeline_entry, changed) = match self.write(&deps.pool, run, &ai, at).await {
+            Ok(Written::Kept {
+                timeline_entry,
+                changed,
+            }) => (timeline_entry, changed),
             Ok(Written::Superseded) => return Err(SecurityCaseAttempt::superseded()),
             Ok(Written::CaseGone) => {
                 let gone = "Security case not found - it was deleted while it was triaged.";
@@ -172,7 +180,7 @@ impl Triaged {
         };
         let case_id = run.security_case_id;
         (deps.service)
-            .announce_update("SecurityCase", &[case_id], &TRIAGE_COLUMNS)
+            .announce_update("SecurityCase", &[case_id], &changed)
             .await;
         (deps.service)
             .announce_insert("SecurityCaseFeed", &[timeline_entry])
@@ -214,9 +222,12 @@ impl Triaged {
         if !is_ours {
             return Ok(Written::Superseded);
         }
+        let has_changed = TRIAGE_COLUMNS
+            .map(|column| format!(r#"c."{column}" IS DISTINCT FROM old."{column}""#))
+            .join(", ");
         // A playbook or a priority deleted since it was read is suggested no more.
-        let kept = sqlx::query(
-            r#"UPDATE "SecurityCase"
+        let kept: Option<Vec<bool>> = sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"UPDATE "SecurityCase" c
                   SET "aiVerdict" = $3,
                       "aiSuggestedSecurityCasePriorityId" =
                           (SELECT p."_id" FROM "SecurityCasePriority" p
@@ -228,9 +239,11 @@ impl Triaged {
                       "aiTriagedAt" = $7,
                       "aiTriagePromptInjectionSuspected" = $8,
                       "updatedAt" = $7,
-                      "version" = "version" + 1
-                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
+                      "version" = c."version" + 1
+                 FROM (SELECT * FROM "SecurityCase" WHERE "_id" = $1) old
+                WHERE c."_id" = $1 AND c."projectId" = $2 AND c."deletedAt" IS NULL
+               RETURNING ARRAY[{has_changed}]"#
+        )))
         .bind(run.security_case_id)
         .bind(run.project_id)
         .bind(self.decision.verdict.as_str())
@@ -239,12 +252,15 @@ impl Triaged {
         .bind(&report)
         .bind(at)
         .bind(self.is_steering_text_found)
-        .execute(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(failed)?;
-        if kept.rows_affected() == 0 {
+        let Some(has_changed) = kept else {
             return Ok(Written::CaseGone);
-        }
+        };
+        let changed = (TRIAGE_COLUMNS.into_iter().zip(has_changed))
+            .filter_map(|(column, has_changed)| has_changed.then_some(column))
+            .collect();
         let entry_id = Uuid::now_v7();
         sqlx::query(
             r#"INSERT INTO "SecurityCaseFeed" (
@@ -275,7 +291,10 @@ impl Triaged {
         let queued = queue_on(&mut transaction, &[to_follow.job()]).await;
         queued.map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        Ok(Written::Kept(entry_id))
+        Ok(Written::Kept {
+            timeline_entry: entry_id,
+            changed,
+        })
     }
 }
 
