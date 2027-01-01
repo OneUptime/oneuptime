@@ -2179,6 +2179,60 @@ async fn pg_a_client_connected_again_replaces_its_access_and_leaving_ends_it() -
     Ok(())
 }
 
+/// The webhook key of a workflow runs it. A client its user connected with read and write access is
+/// told the key when it names it; one that may only read is refused it, and told why, and reads
+/// the rest.
+#[tokio::test]
+async fn pg_a_client_that_may_only_read_is_not_given_the_key_of_a_workflow() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let scene = SsoProject::seed(pool.clone()).await?;
+    let workflow = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Workflow" (_id, version, "projectId", name, slug, "webhookSecretKey")
+           VALUES ($1, 1, $2, 'Tell the shop', $1::text, 'key-of-the-shop')"#,
+    )
+    .bind(workflow)
+    .bind(scene.project)
+    .execute(&pool)
+    .await?;
+    let signed_on = scene.sso_cookie()?;
+    let (_, app) = scene.server();
+    let mut answers = Vec::new();
+    for access in [McpOAuthScope::Write, McpOAuthScope::Read] {
+        let client = scene.client().await?;
+        let token = scene.connect_to(&client, &signed_on, access).await?;
+        let bearer = format!("Bearer {}", token.map_err(|body| body.to_string())?);
+        let credential = (header::AUTHORIZATION.as_str(), bearer.as_str());
+        let named = json!({ "id": workflow, "select": ["name", "webhookSecretKey"] });
+        let unnamed = json!({ "id": workflow });
+        for (tool, arguments) in [
+            ("get_workflow", named.clone()),
+            ("list_workflows", named),
+            ("get_workflow", unnamed.clone()),
+            ("list_workflows", unnamed),
+        ] {
+            let answer = call_tool_as(&app, credential, tool, arguments).await?;
+            let text = answer.to_string();
+            answers.push((
+                text.contains("Tell the shop"),
+                text.contains("key-of-the-shop"),
+                text.contains("A credential that may only read does not get"),
+            ));
+        }
+    }
+    let (told, without, refused) = (
+        (true, true, false),
+        (true, false, false),
+        (false, false, true),
+    );
+    let writing = [told, told, without, without];
+    let reading = [refused, refused, without, without];
+    assert_eq!(answers, [writing, reading].concat());
+    Ok(())
+}
+
 /// A block on connecting MCP clients refuses its team's members whatever labels it carries: a
 /// grant has none for them to select.
 #[tokio::test]

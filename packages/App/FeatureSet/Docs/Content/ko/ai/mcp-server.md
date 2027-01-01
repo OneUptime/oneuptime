@@ -503,7 +503,7 @@ AI에게 질문 은 이 중 일부에 대해 모든 모드에서, 무엇이 바�
 
 `get_` 및 `list_` 도구는 필드 이름 배열인 `select` 를 선택적으로 받습니다. 기본적으로 무거운 필드(JSON, 매우 긴 텍스트, HTML 열)를 제외한 모든 읽을 수 있는 필드가 반환되며, 무거운 필드는 `select` 에서 요청해야 합니다. 상태와 심각도는 ID와 함께 이름도 반환됩니다. 인시던트의 `currentIncidentState` 는 `{"_id": ..., "name": "Resolved", "isResolvedState": true}` 처럼 반환되고, `incidentSeverity` 는 `name` 과 함께 반환되며, 경고의 상태와 심각도도 같은 방식으로 반환됩니다. 모니터의 `currentMonitorStatus` 에는 정상 작동 중인지 오프라인인지가 담깁니다. 그래서 에이전트는 `list_incidents` 만으로 어떤 인시던트가 아직 열려 있는지, 각각 얼마나 심각한지 말할 수 있습니다.
 
-워크플로의 `webhookSecretKey`나 모니터의 `incomingRequestSecretKey` 같은 비밀 필드도 제외됩니다. 도구는 `select`에 그 이름이 있을 때만, 그리고 그 필드를 읽을 수 있는 호출자에게만 이를 반환합니다. `oneuptime_describe_resource`는 이런 필드에 `secret` 표시를 합니다.
+워크플로의 `webhookSecretKey`나 모니터의 `incomingRequestSecretKey` 같은 비밀 필드도 제외됩니다. 도구는 `select`에 그 이름이 있을 때만, 그리고 그 필드를 읽을 수 있는 호출자에게만 이를 반환합니다. `oneuptime_describe_resource`는 이런 필드에 `secret` 표시를 합니다. **읽기 전용** 으로 연결한 클라이언트는 이 두 키처럼 레코드를 변경할 수 있는 사람만 읽을 수 있는 비밀 키를 절대 받지 못합니다. 그런 키가 있으면 누구나 워크플로를 실행하거나 모니터를 대신해 데이터를 보낼 수 있기 때문입니다. 클라이언트가 읽게 하려면 다시 연결하고 **읽기 및 쓰기** 를 선택하세요.
 
 목록 도구는 `limit`(기본 10, 최대 100)와 `skip` 으로 페이지를 나누며, 각 목록 응답은 무엇을 반환했는지 정확히 알려 줍니다:
 

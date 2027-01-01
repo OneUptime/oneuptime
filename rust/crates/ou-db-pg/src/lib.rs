@@ -216,10 +216,10 @@ pub use query::{
     MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
-    effective_column_permissions, effective_relation_permissions, plan_required_message,
-    ColumnWithholdingPlan, EditionWriteGate, HeldPermissions, RbacCreateResult, RbacEngine,
-    RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
-    SUBSCRIPTION_UNPAID_MESSAGE,
+    effective_column_permissions, effective_relation_permissions, kept_from_read_only_refusal,
+    plan_required_message, ColumnWithholdingPlan, EditionWriteGate, HeldPermissions,
+    RbacCreateResult, RbacEngine, RbacQueryResult, RbacUpdateResult,
+    MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 pub use read_audience::{AudienceCondition, NarrowedThrough, ReadAudience};
 pub use read_audience_reader::{

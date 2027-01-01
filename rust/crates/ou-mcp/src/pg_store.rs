@@ -783,7 +783,7 @@ impl PgMcpBackend {
         }
         assert_key_is_accepted(ctx)?;
         let headers = credential_headers(ctx)?;
-        let request = RecordRequest::of(tool, table, arguments)?;
+        let request = RecordRequest::of(tool, table, arguments, ctx.can_write)?;
         self.refuse_write_that_asks_a_person(tool, table.table_name, arguments, ctx)
             .await?;
         let api = self.api_client.as_deref().ok_or_else(|| {

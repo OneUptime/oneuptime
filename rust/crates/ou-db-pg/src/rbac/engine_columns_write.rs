@@ -53,6 +53,38 @@ fn is_unfilterable_secret_column(table: &PgTableDescriptor, col: &PgColumnDescri
         || (table.table_name == "UserTotpAuth" && col.name == "twoFactorOtpUrl")
 }
 
+/// Why a credential that may only read does not get `column` of `table`, if it does not: the column
+/// is kept secret, and only those who may change the record read it, as they do a workflow's
+/// webhook key. Whoever has such a key can do more than read. A secret that plain readers read is
+/// theirs with any credential.
+pub fn kept_from_read_only_refusal(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+) -> Option<String> {
+    let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+    let changers = RbacEngine::table_permissions(table, DatabaseRequestType::Update);
+    let is_kept = column.is_kept_secret()
+        && !readers.is_empty()
+        && readers.iter().all(|reader| changers.contains(reader));
+    is_kept.then(|| {
+        format!(
+            "A credential that may only read does not get \"{}\" of {}, because whoever has it can do more than read. Connect the AI client again and allow read and write access, or use an API key that may make changes.",
+            column.name, table.plural_name
+        )
+    })
+}
+
+/// [`kept_from_read_only_refusal`], for the credential `props` are of.
+fn kept_from_credential(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    props: &InteractionProps,
+) -> Option<String> {
+    (props.is_read_only_credential && !props.is_root)
+        .then(|| kept_from_read_only_refusal(table, column))
+        .flatten()
+}
+
 /// Removes columns that no API caller may ever select (`is_never_selectable_by_api`) from a
 /// privileged (`is_master_admin`, non-root) `readableColumnsOnly` select map, including inside
 /// nested relation selects.
@@ -802,6 +834,9 @@ impl RbacEngine {
             if !held.reads_column(table, &perms) {
                 return Err(self.deny(props, column_select_refusal(col.name, &perms)));
             }
+            if let Some(refusal) = kept_from_credential(table, col, props) {
+                return Err(self.deny(props, refusal));
+            }
             plan.hold_to_readers(table, col, props, held);
         }
 
@@ -884,6 +919,9 @@ impl RbacEngine {
                 ));
             }
             pending_invitee_profiles::assert_may_read_through_relation(target, col.name, props)?;
+            if let Some(refusal) = kept_from_credential(target, col, props) {
+                return Err(self.deny(props, refusal));
+            }
             let is_readable = if is_held_to_its_own_read(col) {
                 self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
             } else if col.can_read_on_relation_query {
@@ -944,6 +982,9 @@ impl RbacEngine {
             let readers = match (relation, find_column(table, key)) {
                 (Some(rel), _) => effective_relation_permissions(table, rel, read),
                 (None, Some(col)) if !is_excluded_for_read_with_props(key, props) => {
+                    if kept_from_credential(table, col, props).is_some() {
+                        continue;
+                    }
                     effective_column_permissions(table, col, read)
                 }
                 _ => {
@@ -986,6 +1027,9 @@ impl RbacEngine {
             let Some(col) = find_column(target, key) else {
                 return find_relation(target, key).is_none();
             };
+            if kept_from_credential(target, col, props).is_some() {
+                return false;
+            }
             if is_held_to_its_own_read(col) {
                 return self.can_read_related_column(target, col, held, props, false);
             }

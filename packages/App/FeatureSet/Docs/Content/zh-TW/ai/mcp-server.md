@@ -503,7 +503,7 @@ curl https://oneuptime.com/mcp/tools
 
 `get_` 和 `list_` 工具接受一個選用的欄位名稱陣列 `select`。根據預設，除了較重的欄位（JSON、很長的文字和 HTML 欄）之外，所有可讀取的欄位都會傳回，較重的欄位必須在 `select` 中要求。狀態和嚴重性會在 ID 旁附帶名稱一起傳回：事件的 `currentIncidentState` 傳回為 `{"_id": ..., "name": "Resolved", "isResolvedState": true}`，其 `incidentSeverity` 附帶 `name`，警示的狀態和嚴重性也是如此，監測器的 `currentMonitorStatus` 則說明它是正常運作還是離線。因此，代理程式僅憑 `list_incidents` 就能說出哪些事件仍未解決，以及每個事件有多嚴重。
 
-機密欄位，例如工作流程的 `webhookSecretKey` 或監測器的 `incomingRequestSecretKey`，也會被略去。只有在 `select` 指名某個機密欄位時，工具才會傳回它，而且只傳回給有權讀取它的呼叫者。`oneuptime_describe_resource` 會把它們標記為 `secret`。
+機密欄位，例如工作流程的 `webhookSecretKey` 或監測器的 `incomingRequestSecretKey`，也會被略去。只有在 `select` 指名某個機密欄位時，工具才會傳回它，而且只傳回給有權讀取它的呼叫者。`oneuptime_describe_resource` 會把它們標記為 `secret`。以 **唯讀** 方式連接的用戶端永遠不會取得只有能變更該記錄的人才能讀取的金鑰，例如上面這兩個：任何擁有它的人都可以執行工作流程，或代替監測器傳送資料。若要讓用戶端讀取這類金鑰，請重新連接並選擇 **讀取和寫入**。
 
 清單工具使用 `limit`（預設 10，最多 100）和 `skip` 分頁，每個清單回應都會準確說明它傳回了什麼：
 

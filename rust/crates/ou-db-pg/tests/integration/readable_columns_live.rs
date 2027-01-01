@@ -282,8 +282,27 @@ async fn a_block_of_editing_on_a_label_leaves_the_keys_to_be_read() -> TestResul
         select.values_mut().for_each(|key| *key = json!(true));
         let mut expected = object(keys);
         expected.insert("_id".to_string(), json!(id));
+        let names: Vec<String> = select.keys().cloned().collect();
         let read = rows(&service, kind, (json!({}), Value::Object(select)), &blocked).await?;
         assert_eq!(read, json!([expected]), "{kind}");
+
+        // A credential that may only read is not given one, though its person may set them all:
+        // each starts something.
+        let mut reading = caller(vec![UserPermission::allow("ProjectOwner")]);
+        reading.is_read_only_credential = true;
+        for name in names {
+            let select = json!({ name.as_str(): true });
+            let read = rows(&service, kind, (json!({}), select), &reading).await;
+            if name.ends_with("SecretKey") {
+                let why = format!("A credential that may only read does not get \"{name}\" of");
+                assert!(
+                    matches!(&read, Err(DbError::NotAuthorized(said)) if said.starts_with(&why)),
+                    "{kind}.{name}: {read:?}"
+                );
+            } else {
+                assert_eq!(read?[0][&name], expected[&name]);
+            }
+        }
     }
     Ok(())
 }

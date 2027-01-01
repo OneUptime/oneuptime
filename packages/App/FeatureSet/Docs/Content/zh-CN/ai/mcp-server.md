@@ -503,7 +503,7 @@ curl https://oneuptime.com/mcp/tools
 
 `get_` 和 `list_` 工具接受一个可选的字段名数组 `select`。默认情况下，除较重的字段（JSON、很长的文本和 HTML 列）外，所有可读字段都会返回，较重的字段必须在 `select` 中请求。状态和严重性会在 ID 旁附带名称一起返回：事件的 `currentIncidentState` 返回为 `{"_id": ..., "name": "Resolved", "isResolvedState": true}`，其 `incidentSeverity` 附带 `name`，警报的状态和严重性也是如此，监视器的 `currentMonitorStatus` 则说明它是正常运行还是离线。因此，代理仅凭 `list_incidents` 就能说出哪些事件仍未解决，以及每个事件有多严重。
 
-机密字段（例如工作流的 `webhookSecretKey` 或监视器的 `incomingRequestSecretKey`）也不会返回。只有当 `select` 指明这类字段时，工具才会返回它，而且只返回给有权读取它的调用方。`oneuptime_describe_resource` 会把它们标记为 `secret`。
+机密字段（例如工作流的 `webhookSecretKey` 或监视器的 `incomingRequestSecretKey`）也不会返回。只有当 `select` 指明这类字段时，工具才会返回它，而且只返回给有权读取它的调用方。`oneuptime_describe_resource` 会把它们标记为 `secret`。以 **只读** 方式连接的客户端永远不会得到只有能更改该记录的人才能读取的密钥，例如上面这两个：任何拥有它的人都可以运行工作流，或代替监视器发送数据。要让客户端读取这类密钥，请重新连接并选择 **读取和写入**。
 
 列表工具使用 `limit`（默认 10，最多 100）和 `skip` 分页，每个列表回答都会准确说明它返回了什么：
 

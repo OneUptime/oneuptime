@@ -1238,6 +1238,78 @@ fn a_column_is_written_only_where_its_own_grants_reach() -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// A key that only those who may change its record read lets whoever has it do something: run a
+/// workflow, report a monitor's checks, answer as a probe. A credential that may only read is not
+/// given one, whoever it acts for. A secret that a permission to read answers, it is answered too.
+#[test]
+fn a_credential_that_may_only_read_gets_no_key_that_only_editors_read(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let mut kept_from_it = std::collections::BTreeSet::new();
+    for table in ou_schema_ir::pg_tables() {
+        for column in table.columns().iter().filter(|each| each.is_kept_secret()) {
+            let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+            let grants = readers.iter().copied().map(UserPermission::allow);
+            let mut props = user_with_perms(P1, grants.collect());
+            let select = object(json!({ column.name: true }));
+            // Of the caller's own records too, where a person's own secrets are read.
+            let read = |props: &InteractionProps| {
+                let held = RbacEngine::held_permissions_for(props, Some(P1));
+                rbac.check_select_permission_inner(table, &select, props, &held, true)
+            };
+            if readers.is_empty() || read(&props).is_err() {
+                continue;
+            }
+            props.is_read_only_credential = true;
+            let what = format!("{}.{}", table.table_name, column.name);
+            let left = rbac.without_unreadable_columns(table, &select, &props);
+            let Err(refused) = read(&props) else {
+                assert_eq!(left, select, "{what}");
+                continue;
+            };
+            assert_eq!(left, Map::new(), "{what}");
+            let why = format!(
+                "A credential that may only read does not get \"{}\" of {}, because whoever has it can do more than read. Connect the AI client again and allow read and write access, or use an API key that may make changes.",
+                column.name, table.plural_name
+            );
+            assert_eq!(refused, DbError::NotAuthorized(why));
+            kept_from_it.insert(what);
+        }
+    }
+    let keys = [
+        "AIAgent.key",
+        "LlmProvider.apiKey",
+        "Monitor.incomingEmailSecretKey",
+        "Monitor.incomingRequestSecretKey",
+        "Monitor.serverMonitorSecretKey",
+        "Probe.key",
+        "Runner.key",
+        "UserPush.deviceToken",
+        "UserTotpAuth.twoFactorOtpUrl",
+        "UserWebhook.secret",
+        "UserWebhook.webhookUrl",
+        "Workflow.incomingEmailSecretKey",
+        "Workflow.webhookSecretKey",
+    ];
+    assert_eq!(kept_from_it, keys.map(str::to_string).into());
+
+    // Nor through a relation, as the device that a person's notification rule names.
+    let rule = ou_schema_ir::find_pg_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+    let device = object(json!({ "userPush": { "deviceName": true, "deviceToken": true } }));
+    for (is_read_only_credential, is_given) in [(false, true), (true, false)] {
+        let mut props = user_with_perms(P1, Vec::new());
+        props.is_read_only_credential = is_read_only_credential;
+        let held = RbacEngine::held_permissions_for(&props, Some(P1));
+        let read = rbac.check_select_permission_inner(rule, &device, &props, &held, true);
+        assert_eq!(read.is_ok(), is_given, "{read:?}");
+        let left = rbac.without_unreadable_columns(rule, &device, &props);
+        let token = &left["userPush"].get("deviceToken");
+        assert_eq!(token.is_some(), is_given, "{left:?}");
+        assert!(left["userPush"].get("deviceName").is_some(), "{left:?}");
+    }
+    Ok(())
+}
+
 /// A model without labels read through a parent that carries them: a grant on it limited
 /// to labels reaches the rows whose parent carries one of them (Node's `ReadPermission
 /// .getGrantedLabelsCondition`, by the key naming the parent), within the caller's read of
