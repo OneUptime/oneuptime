@@ -6,6 +6,7 @@ import {
   LlmLogEventNameAttributeKey,
   LlmPromptEventNames,
 } from "../../Types/Telemetry/LlmConventions";
+import { readOwnValue, writeOwnValue } from "../LookupTable";
 import LlmMessageParser, {
   LLM_MESSAGE_MAX_JSON_LENGTH,
   LlmCallContent,
@@ -402,7 +403,8 @@ export default class LlmLogEventsUtil {
         );
 
         if (read !== undefined) {
-          result[key] = read;
+          // The key is the sender's: kept as the object's own, whatever it is.
+          writeOwnValue<unknown>(result, key, read);
         }
       }
 
@@ -618,8 +620,8 @@ export default class LlmLogEventsUtil {
 
         for (const source of [attributes, bodyObject || {}]) {
           for (const key of Object.keys(source)) {
-            if (isBlank(details[key]) && !isBlank(source[key])) {
-              details[key] = source[key];
+            if (isBlank(readOwnValue(details, key)) && !isBlank(source[key])) {
+              writeOwnValue(details, key, source[key]);
             }
           }
         }

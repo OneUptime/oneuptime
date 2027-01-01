@@ -650,6 +650,25 @@ describe("writing the chosen fields", () => {
     ).toEqual({ currentIncidentStateId: true, labels: true });
   });
 
+  test("a stored name that every object answers to is written as a name like any other", () => {
+    const everyObject: Record<string, unknown> =
+      Object.prototype as unknown as Record<string, unknown>;
+
+    try {
+      expect(
+        writeChosenFields({
+          paths: ["__proto__.polluted", "constructor.name", "title"],
+          mode: FieldPickerMode.PassOn,
+        }),
+      ).toBe(
+        '{"__proto__":{"polluted":true},"constructor":{"name":true},"title":true}',
+      );
+      expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    } finally {
+      delete everyObject["polluted"];
+    }
+  });
+
   test("nothing chosen is empty, which the form reads as not filled in", () => {
     expect(writeChosenFields({ paths: [], mode: FieldPickerMode.PassOn })).toBe(
       "",

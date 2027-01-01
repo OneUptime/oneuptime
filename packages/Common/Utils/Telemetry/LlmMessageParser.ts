@@ -28,6 +28,7 @@ import {
   LlmEvaluationResult,
 } from "../../Types/Telemetry/LlmAnswerIssue";
 import ModelReasoning, { ModelReasoningReading } from "../LLM/ModelReasoning";
+import { readOwnValue, writeOwnValue } from "../LookupTable";
 import { readCutOffJson } from "./CutOffJson";
 
 /*
@@ -217,23 +218,11 @@ class AttributeReader {
 
       for (const subKey of this.keysWithPrefix(`${key}.`)) {
         found = true;
-        const path: Array<string> = subKey.slice(key.length + 1).split(".");
-        let cursor: Dictionary = rebuilt;
-
-        for (let index: number = 0; index < path.length - 1; index++) {
-          const segment: string = path[index] as string;
-          const existing: Dictionary | null = asDictionary(cursor[segment]);
-
-          if (existing) {
-            cursor = existing;
-          } else {
-            const created: Dictionary = {};
-            cursor[segment] = created;
-            cursor = created;
-          }
-        }
-
-        cursor[path[path.length - 1] as string] = this.flat.get(subKey);
+        writeAtPath(
+          rebuilt,
+          subKey.slice(key.length + 1).split("."),
+          this.flat.get(subKey),
+        );
       }
 
       if (found) {
@@ -359,6 +348,37 @@ function asDictionary(value: unknown): Dictionary | null {
   return null;
 }
 
+/*
+ * Writes a value below an object, at the path its dotted key names, making
+ * the objects on the way. A key is whatever its sender wrote, so each step
+ * goes only into what the object holds itself: "__proto__" is a name like
+ * any other here, and not the object that all others inherit from.
+ */
+function writeAtPath(
+  root: Dictionary,
+  path: ReadonlyArray<string>,
+  value: unknown,
+): void {
+  let cursor: Dictionary = root;
+
+  for (const segment of path.slice(0, -1)) {
+    const existing: Dictionary | null = asDictionary(
+      readOwnValue(cursor, segment),
+    );
+
+    if (existing) {
+      cursor = existing;
+      continue;
+    }
+
+    const created: Dictionary = {};
+    writeOwnValue<unknown>(cursor, segment, created);
+    cursor = created;
+  }
+
+  writeOwnValue(cursor, path[path.length - 1] as string, value);
+}
+
 function readString(object: Dictionary, ...fields: Array<string>): string {
   for (const field of fields) {
     const value: unknown = object[field];
@@ -426,23 +446,7 @@ function unprefix(value: unknown, prefix: string, depth: number = 0): unknown {
      * ("arguments.location" -> {arguments: {location: ...}}). A key that
      * arrived as written - plain JSON - keeps any dot it has.
      */
-    const path: Array<string> = wasPrefixed ? field.split(".") : [field];
-    let cursor: Dictionary = rebuilt;
-
-    for (let index: number = 0; index < path.length - 1; index++) {
-      const segment: string = path[index] as string;
-      const existing: Dictionary | null = asDictionary(cursor[segment]);
-
-      if (existing) {
-        cursor = existing;
-      } else {
-        const created: Dictionary = {};
-        cursor[segment] = created;
-        cursor = created;
-      }
-    }
-
-    cursor[path[path.length - 1] as string] = child;
+    writeAtPath(rebuilt, wasPrefixed ? field.split(".") : [field], child);
   }
 
   return rebuilt;
@@ -2032,7 +2036,7 @@ export default class LlmMessageParser {
     const nested: Dictionary = {};
 
     for (const key of attributes.keysWithPrefix("message.")) {
-      nested[key.slice("message.".length)] = attributes.get(key);
+      writeOwnValue(nested, key.slice("message.".length), attributes.get(key));
     }
 
     const source: Dictionary =
@@ -2088,8 +2092,8 @@ export default class LlmMessageParser {
       }
 
       for (const field of Object.keys(base)) {
-        if (source[field] === undefined) {
-          source[field] = base[field];
+        if (readOwnValue(source, field) === undefined) {
+          writeOwnValue(source, field, base[field]);
         }
       }
     }

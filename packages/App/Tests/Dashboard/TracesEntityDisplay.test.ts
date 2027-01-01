@@ -231,6 +231,23 @@ describe("buildFacetDisplayNames", () => {
     expect(buildFacetDisplayNames(undefined)).toEqual({});
     expect(buildFacetDisplayNames({})).toEqual({});
   });
+
+  test("a facet named like what every object inherits is a facet like any other", () => {
+    const everyObject: Record<string, unknown> =
+      Object.prototype as unknown as Record<string, unknown>;
+    const facetData: FacetData = JSON.parse(
+      '{"__proto__": [{"value": "polluted", "count": 1, "displayName": "yes"}]}',
+    ) as FacetData;
+
+    try {
+      expect(JSON.stringify(buildFacetDisplayNames(facetData))).toBe(
+        '{"__proto__":{"polluted":"yes"}}',
+      );
+      expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    } finally {
+      delete everyObject["polluted"];
+    }
+  });
 });
 
 describe("buildTraceEntityTypeHints", () => {

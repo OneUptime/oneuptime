@@ -505,6 +505,23 @@ describe("buildExceptionFacetDisplayNames", () => {
       }),
     ).toEqual({});
   });
+
+  test("a facet named like what every object inherits is a facet like any other", () => {
+    const everyObject: Record<string, unknown> =
+      Object.prototype as unknown as Record<string, unknown>;
+    const facetData: FacetData = JSON.parse(
+      '{"__proto__": [{"value": "polluted", "count": 1, "displayName": "yes"}]}',
+    ) as FacetData;
+
+    try {
+      expect(JSON.stringify(buildExceptionFacetDisplayNames(facetData))).toBe(
+        '{"__proto__":{"polluted":"yes"}}',
+      );
+      expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    } finally {
+      delete everyObject["polluted"];
+    }
+  });
 });
 
 describe("resolveExceptionChipDisplay — the locked page scope chip", () => {

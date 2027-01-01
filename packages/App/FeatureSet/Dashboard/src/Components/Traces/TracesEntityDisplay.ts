@@ -42,6 +42,7 @@ import {
 } from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import TelemetryServiceUtil from "Common/UI/Utils/TelemetryService";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
 import {
   ATTRIBUTE_CHIP_PREFIX,
   ATTRIBUTE_SEARCH_CHIP_PREFIX,
@@ -133,11 +134,11 @@ export const buildFacetDisplayNames: BuildFacetDisplayNamesFunction = (
         continue;
       }
 
-      if (!result[facetKey]) {
-        result[facetKey] = {};
-      }
+      const names: Record<string, string> =
+        readOwnValue(result, facetKey) || {};
 
-      result[facetKey]![facetValue.value] = facetValue.displayName;
+      writeOwnValue(names, facetValue.value, facetValue.displayName);
+      writeOwnValue(result, facetKey, names);
     }
   }
 

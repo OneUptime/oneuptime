@@ -18,6 +18,7 @@ import {
   getTelemetryEntityTypeLabel,
   withTelemetryEntityChipMarks,
 } from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
 import { getAttributeDisplayName } from "../Components/Logs/LogsAttributeFilterChips";
 import {
   LockedEntityKeyDisplayMap,
@@ -284,10 +285,12 @@ export const buildExceptionFacetDisplayNames: (
       if (!displayName || facetValue.value === undefined) {
         continue;
       }
-      if (!result[facetKey]) {
-        result[facetKey] = {};
-      }
-      result[facetKey]![String(facetValue.value)] = displayName;
+
+      const names: Record<string, string> =
+        readOwnValue(result, facetKey) || {};
+
+      writeOwnValue(names, String(facetValue.value), displayName);
+      writeOwnValue(result, facetKey, names);
     }
   }
 
