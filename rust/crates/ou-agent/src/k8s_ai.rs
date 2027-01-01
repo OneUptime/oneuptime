@@ -1174,6 +1174,83 @@ mod tests {
         Ok(())
     }
 
+    /// The agent changes nothing in the namespace it runs in, and kubectl takes that one when a
+    /// namespace is named but left blank. So however the blank is written, and wherever it
+    /// stands, kubectl is not started for the change, also where no list says which namespaces
+    /// the agent may change.
+    #[tokio::test]
+    async fn a_change_whose_namespace_is_left_blank_never_reaches_kubectl() -> TestResult {
+        let dir = tempdir()?;
+        let kubectl = dir.path().join("kubectl.sh");
+        let ran = dir.path().join("ran");
+        write_script(
+            &kubectl,
+            &format!("#!/bin/sh\necho \"$*\" >> {}\n", ran.display()),
+        )?;
+        let exec = KubectlExecutor {
+            writes_off: None,
+            pod_namespace: Some("oneuptime-agent".to_string()),
+            ..executor_in(dir.path(), &kubectl)?
+        };
+        let run = async |args: &[&str]| -> Result<JobReport, Box<dyn std::error::Error>> {
+            let job = json!({
+                "jobId": "j-blank",
+                "origin": "AiRemediation",
+                "stepType": "Kubectl",
+                "payload": { "clusterIdentifier": "prod-k8s", "args": args },
+            });
+            Ok(exec
+                .execute(&parse_claimed_k8s_job(&job).ok_or("job")?)
+                .await)
+        };
+
+        let changes: [&[&str]; 4] = [
+            &["set", "image", "deployment/ai-agent", "agent=other/agent:1"],
+            &["scale", "deployment/ai-agent", "--replicas=0"],
+            &["rollout", "restart", "deployment/ai-agent"],
+            &["delete", "pod", "ai-agent-0"],
+        ];
+        let blanks: [&[&str]; 9] = [
+            &["--namespace="],
+            &["--namespace", ""],
+            &["--namespace", " "],
+            &["--namespace=\t"],
+            &["-n", ""],
+            &["-n", "  "],
+            &["-n="],
+            // kubectl goes by the last of them.
+            &["-n", "shop", "--namespace="],
+            &["--namespace=shop", "-n", ""],
+        ];
+        for change in changes {
+            for blank in blanks {
+                for args in [[change, blank].concat(), [blank, change].concat()] {
+                    let report = run(&args).await?;
+                    let said = report.error_message.unwrap_or_default();
+                    assert!(!report.success, "{args:?}: {}", report.output);
+                    assert!(said.starts_with(REFUSED_PREFIX), "{args:?}: {said}");
+                }
+            }
+            // Nor for one that names its own, or none.
+            for own in [&["-n", "oneuptime-agent"][..], &[]] {
+                let report = run(&[change, own].concat()).await?;
+                assert!(!report.success, "{change:?} {own:?}: {}", report.output);
+            }
+        }
+        assert!(!ran.exists(), "{}", fs::read_to_string(&ran)?);
+
+        // It reads there, and changes what is elsewhere.
+        for args in [
+            &["get", "pods", "--namespace="][..],
+            &["scale", "deployment/web", "--replicas=2", "-n", "shop"],
+        ] {
+            let report = run(args).await?;
+            assert!(report.success, "{args:?}: {report:?}");
+        }
+        assert_eq!(fs::read_to_string(&ran)?.lines().count(), 2);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_redirect_is_not_followed_and_names_the_setting_of_the_chart() -> TestResult {
         let app = Router::new()
