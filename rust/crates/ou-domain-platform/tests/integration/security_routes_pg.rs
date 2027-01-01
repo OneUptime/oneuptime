@@ -12,6 +12,7 @@ use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_event_rows::telemetry_service_from_name;
 use ou_domain_platform::state::*;
+use ou_jobs::PgJobQueue;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -954,6 +955,135 @@ async fn events_are_kept_on_a_case_as_oneuptime_reads_them_for_the_person_keepin
         pats,
         json!({ "added": ["evt-4"], "alreadyOnCase": [], "notFound": ["evt-5", "evt-gone-billing"] })
     );
+    Ok(())
+}
+
+/// A change of a case writes what it changes alone: the evidence others keep on the case while the
+/// change waits stays as they left it, and a case deleted meanwhile stays deleted.
+#[tokio::test]
+async fn a_change_of_a_case_leaves_the_evidence_kept_meanwhile_as_it_was_kept() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let state = state_over(
+        PgPlatformStore::new(pool.clone(), &PlatformConfig::default()).with_clickhouse(ch.clone()),
+    );
+    let router = common::router(Arc::clone(&state));
+    let at = DateTime::from_timestamp_millis((Utc::now() - Duration::hours(1)).timestamp_millis())
+        .ok_or("a time")?;
+    for (change, role, is_deleted_meanwhile) in [
+        ("ai-response/take-over", "SecurityMember", false),
+        ("ai-response/page-now", "SecurityMember", false),
+        ("declare-incident", "SecurityMember,IncidentMember", false),
+        ("ai-response/take-over", "SecurityMember", true),
+        ("ai-response/page-now", "SecurityMember", true),
+        ("declare-incident", "SecurityMember,IncidentMember", true),
+    ] {
+        let project = seed_project(&pool, "", false).await?;
+        let project_id = Uuid::parse_str(&project)?;
+        let case = seed_case(&pool, project_id).await?;
+        let [member, owner, severity, file] = [(); 4].map(|()| Uuid::new_v4());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ('{member}', 1, '{member}@example.com', 'Member', 'user-{member}'),
+                      ('{owner}', 1, '{owner}@example.com', 'Owner', 'user-{owner}');
+               INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color",
+                   "order", "isCreatedState")
+               VALUES (gen_random_uuid(), 1, '{project}', 'Created', 'created-{severity}',
+                   '#ef4444', 1, true);
+               INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ('{severity}', 1, '{project}', 'High', 'high-{severity}', '#ef4444', 1);
+               INSERT INTO "File" ("_id", "version", "projectId", "file", "name", "fileType", "slug")
+               VALUES ('{file}', 1, '{project}', 'what was in memory', 'memory.dmp',
+                   'application/octet-stream', 'file-{file}');
+               UPDATE "SecurityCase" SET "aiResponseState" = 'Working', "aiHoldOutcome" = 'Holding'
+               WHERE "_id" = '{case}';"#
+        )))
+        .execute(&pool)
+        .await?;
+        let (member, owner) = (member.to_string(), owner.to_string());
+        let member = member_headers(&member, &project, role);
+        let owner_headers = member_headers(&owner, &project, "ProjectOwner");
+
+        // The owner keeps an event and a file on the case, as the Dashboard sends them.
+        let events = ["evt-1", "evt-2"]
+            .map(|uid| security_event(&project, project_id, uid, at, "Encoded PowerShell"));
+        store_events(&ch, &events).await?;
+        let keep = async |uid: &str| -> TestResult {
+            let event = json!({ "eventUid": uid, "time": at.to_rfc3339() });
+            let body = json!({ "securityCaseId": case, "events": [event] });
+            let kept = keep_events(&state, &owner_headers, body).await?;
+            assert_eq!(kept["added"], json!([uid]));
+            sqlx::query(
+                r#"INSERT INTO "SecurityCaseEvidence" ("_id", "version", "projectId",
+                       "securityCaseId", "kind", "name", "description", "fileId", "fileName",
+                       "createdByUserId", "createdByActorType")
+                   VALUES (gen_random_uuid(), 1, $1, $2, 'File', $3, 'Taken before the reboot', $4,
+                       'memory.dmp', $5::uuid, 'User')"#,
+            )
+            .bind(project_id)
+            .bind(case)
+            .bind(format!("The memory of web-3, with {uid}"))
+            .bind(file)
+            .bind(&owner)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        };
+        let evidence = async || -> TestResult<Vec<Value>> {
+            let every_row = sqlx::query_scalar(
+                r#"SELECT to_jsonb(kept) FROM "SecurityCaseEvidence" kept
+                   WHERE "securityCaseId" = $1 ORDER BY "createdAt", "_id""#,
+            );
+            Ok(every_row.bind(case).fetch_all(&pool).await?)
+        };
+        keep("evt-1").await?;
+        let kept_first = evidence().await?;
+
+        // The member asks for the change, which has read the case when it waits to write it.
+        let mut held = pool.begin().await?;
+        sqlx::query(r#"SELECT 1 FROM "SecurityCase" WHERE "_id" = $1 FOR NO KEY UPDATE"#)
+            .bind(case)
+            .execute(&mut *held)
+            .await?;
+        let path = format!("/api/security-case/{case}/{change}");
+        let body = json!({ "incidentSeverityId": severity });
+        let changed = send_json(&router, Method::POST, &path, &member, &body);
+        let meanwhile = async {
+            ou_testkit::until_a_statement_waits(&pool).await?;
+            keep("evt-2").await?;
+            let kept = evidence().await?;
+            if is_deleted_meanwhile {
+                sqlx::query(r#"UPDATE "SecurityCase" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+                    .bind(case)
+                    .execute(&mut *held)
+                    .await?;
+            }
+            held.commit().await?;
+            TestResult::Ok(kept)
+        };
+        let (changed, kept) = tokio::join!(changed, meanwhile);
+        let (changed, kept) = (changed?, kept?);
+
+        let expected = if is_deleted_meanwhile {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(changed.status, expected, "{change}: {}", changed.text()?);
+        // Two events and two files, each once.
+        assert_eq!(kept.len(), 4, "{change}");
+        assert_eq!(kept.get(..2), Some(&kept_first[..]), "{change}");
+        assert_eq!(evidence().await?, kept, "{change}");
+        let is_deleted: bool = sqlx::query_scalar(
+            r#"SELECT "deletedAt" IS NOT NULL FROM "SecurityCase" WHERE "_id" = $1"#,
+        )
+        .bind(case)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(is_deleted, is_deleted_meanwhile, "{change}");
+    }
     Ok(())
 }
 

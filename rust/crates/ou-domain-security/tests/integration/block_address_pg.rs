@@ -23,7 +23,8 @@ use ou_db_pg::workspace_messaging::{
     WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
 };
 use ou_db_pg::{
-    find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    SqlxPgExecutor,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_blocklist_reconciler::{PolicyTransport, RewriteHostTransport};
@@ -1519,6 +1520,95 @@ async fn one_step_block_address_refuses_every_invalid_and_forbidden_case_without
             .fetch_one(&pool)
             .await?;
     assert_eq!(deleted_cases, 0, "no soft-deleted holder cases may exist");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The case of another project takes no run
+// ---------------------------------------------------------------------------------------
+
+/// A run shows the case it is on to who reads it, so the case of another project takes none: no
+/// block of its address or of the address's campaign, though the caller's own project knows the
+/// requests too, and no run that is made or moved as any other record is.
+#[tokio::test]
+async fn the_case_of_another_project_takes_no_run_however_it_is_asked_for() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&CH_TABLES).await?);
+    let w = setup_world(&pool, Some(ch.clone())).await?;
+    let addresses = ["35.205.11.131", "198.51.100.11"];
+    for ip in addresses {
+        insert_http_event(&ch, w.project, ip, "scanner/9.1", "/wp-login.php", 2).await?;
+    }
+    let case_of = async |project: Uuid| -> TestResult<Uuid> {
+        let [address, _] = addresses;
+        let entities = json!([ip_entity(address)]);
+        let case = w.create_case(project, "Export by jane.doe", entities.clone());
+        let case = case.await?;
+        let events = json!({ "events": [peer_event(address)] });
+        w.insert_detection(case, address, entities, Some(events))
+            .await?;
+        Ok(case)
+    };
+    let (own, foreign) = (case_of(w.project).await?, case_of(w.other_project).await?);
+    let cases_of_runs = async || -> TestResult<Vec<Uuid>> {
+        let cases = sqlx::query_scalar(r#"SELECT "securityCaseId" FROM "SecurityPlaybookRun""#);
+        Ok(cases.fetch_all(&pool).await?)
+    };
+
+    let block = async |route: &str, by: (Uuid, &str), case: &str| {
+        let path = format!("/api/security-playbook-run/{route}");
+        let body = json!({ "securityCaseId": case, "value": addresses[0], "values": addresses });
+        w.post_as_user(&path, by.0, by.1, "A member", &body).await
+    };
+    let admin = (w.ana, "ana@acme.example.com");
+    let owner = (w.dan, "dan@acme.example.com");
+    let id = foreign.to_string();
+    for route in ["block-address", "block-campaign"] {
+        for (by, case) in [(admin, &id), (owner, &id), (owner, &id.to_uppercase())] {
+            let (status, body) = block(route, by, case).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{route} on {case}: {body}");
+            assert_eq!(body["message"], "Security case not found.", "{route}");
+        }
+    }
+
+    let runs = find_table("SecurityPlaybookRun").ok_or("SecurityPlaybookRun")?;
+    let steps = json!([{ "id": "block", "action": "Block Address", "requiresApproval": true,
+                         "config": { "blockAction": "Block", "duration": "OneDay" } }]);
+    let playbook = w.insert_playbook("Contain", steps).await?;
+    let project = w.project.to_string();
+    let props = props_of_person_in_project(&pool, &w.dan.to_string(), &project).await?;
+    for named in [
+        vec![("securityCaseId", json!(foreign))],
+        vec![("securityCase", json!({ "_id": foreign }))],
+        vec![
+            ("securityCaseId", json!(own)),
+            ("securityCase", json!({ "_id": foreign })),
+        ],
+    ] {
+        let mut run = PgRow::from_iter([
+            ("projectId".to_string(), json!(project)),
+            ("securityPlaybookId".to_string(), json!(playbook)),
+        ]);
+        let case = named.iter().cloned();
+        run.extend(case.map(|(column, id)| (column.to_string(), id)));
+        let refused = w.service.create(runs, run, &props, Vec::new()).await.err();
+        assert!(
+            matches!(refused, Some(DbError::BadData(_))),
+            "{named:?}: {refused:?}"
+        );
+    }
+    let made = cases_of_runs().await?;
+    assert!(made.is_empty(), "{made:?}");
+
+    // The project's own case takes one, which stays on it.
+    let (status, body) = block("block-campaign", owner, &own.to_string()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = Uuid::parse_str(body["runId"].as_str().ok_or("runId")?)?;
+    let moved = PgRow::from_iter([("securityCaseId".to_string(), json!(foreign))]);
+    let moving = w.service.update_one_by_id(runs, run, moved, None, &props);
+    let refused = moving.await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(cases_of_runs().await?, [own]);
     Ok(())
 }
 
