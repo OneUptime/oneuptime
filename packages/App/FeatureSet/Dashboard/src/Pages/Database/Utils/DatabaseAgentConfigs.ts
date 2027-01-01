@@ -183,7 +183,7 @@ export const DATABASE_AGENT_DOCKER_COMPOSE: string = `services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # The same way to the database as the collector's (uncomment
     # network_mode: host here too if you did it there).
     extra_hosts:

@@ -25,7 +25,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       # Which shipped config runs, chosen by STORAGE_ARRAY_COLLECTOR_CONFIG
       # in .env (install.sh sets it, together with COMPOSE_PROFILES):
@@ -97,7 +97,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     restart: unless-stopped
     logging:
       driver: json-file
@@ -119,7 +119,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     restart: unless-stopped
     logging:
       driver: json-file
@@ -230,7 +230,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     restart: unless-stopped
     logging:
       driver: json-file
@@ -273,7 +273,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # A quarter above the memory limiter's limit_mib (256) in
     # powerstore-syslog.yaml, as the Kubernetes agent's chart sizes its
     # collectors: the limiter sheds load first, and this stops a collector
@@ -322,7 +322,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     restart: unless-stopped
     logging:
       driver: json-file

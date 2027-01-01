@@ -98,7 +98,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     env_file:
       - ./.env
     logging:

@@ -214,7 +214,7 @@ describe("docker-compose.yml: Dell's PowerStore exporter", () => {
     // Its config and the bulk archive live in memory only.
     expect(service.tmpfs).toEqual(["/tmp:size=256m,mode=1777"]);
     expect(service.cap_drop).toEqual(["ALL"]);
-    expect(service.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(service.security_opt).toEqual(["no-new-privileges=true"]);
     expect(service.restart).toBe("unless-stopped");
     expect(service.logging).toEqual({
       driver: "json-file",
@@ -598,7 +598,7 @@ describe("docker-compose.yml: PowerStore's syslog collector", () => {
   test("is hardened like the agent's other containers", () => {
     expect(service.read_only).toBe(true);
     expect(service.cap_drop).toEqual(["ALL"]);
-    expect(service.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(service.security_opt).toEqual(["no-new-privileges=true"]);
     expect(service.restart).toBe("unless-stopped");
   });
 });
