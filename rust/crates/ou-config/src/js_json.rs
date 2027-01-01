@@ -970,12 +970,20 @@ impl<'a, N: FnMut(&'a str) -> Option<JsValue>> Parser<'a, N> {
 
 /// `JSON.stringify(value)`.
 pub fn stringify(value: &JsValue) -> String {
-    write_value(value, false, json_number_text)
+    write_value(value, false, usize::MAX, json_number_text)
 }
 
 /// `JSON.stringify(value, null, 2)`.
 pub fn stringify_indented(value: &JsValue) -> String {
-    write_value(value, true, json_number_text)
+    write_value(value, true, usize::MAX, json_number_text)
+}
+
+/// The beginning of [`stringify_indented`]: all of it where that is no more than `most_bytes`,
+/// and longer than `most_bytes`, by less than a line, where it was not written to its end. For
+/// who keeps only the first bytes: the indents of a value inside many others take thousands of
+/// times the memory that the value takes.
+pub fn stringify_indented_head(value: &JsValue, most_bytes: usize) -> String {
+    write_value(value, true, most_bytes, json_number_text)
 }
 
 /// `JSON.stringify(JSON.parse(text))`, `None` where it throws, with every number the one that
@@ -987,7 +995,7 @@ pub fn compact(text: &str) -> Option<String> {
         numbers.push(number);
         Some(JsValue::Number((numbers.len() - 1) as f64))
     })?;
-    Some(write_value(&value, false, |place| {
+    Some(write_value(&value, false, usize::MAX, |place| {
         same_number_text(numbers.get(place as usize).copied().unwrap_or_default())
     }))
 }
@@ -1044,8 +1052,14 @@ enum Unwritten<'v> {
 }
 
 /// `value` as JSON, a number in it as `number_text` writes it; when it `is_indented`, each item on
-/// a line of its own. In a loop of its own, for the reason that [`crate::js_remade`] names.
-fn write_value(value: &JsValue, is_indented: bool, number_text: impl Fn(f64) -> String) -> String {
+/// a line of its own. It stops once it has written more than `most_bytes`. In a loop of its own,
+/// for the reason that [`crate::js_remade`] names.
+fn write_value(
+    value: &JsValue,
+    is_indented: bool,
+    most_bytes: usize,
+    number_text: impl Fn(f64) -> String,
+) -> String {
     let new_line = |out: &mut String, level: usize| {
         if is_indented {
             out.push('\n');
@@ -1063,7 +1077,7 @@ fn write_value(value: &JsValue, is_indented: bool, number_text: impl Fn(f64) -> 
             JsValue::Null => out.push_str("null"),
             JsValue::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
             JsValue::Number(number) => out.push_str(&number_text(*number)),
-            JsValue::String(text) => write_string(&mut out, text),
+            JsValue::String(text) => write_string_head(&mut out, text, most_bytes),
             JsValue::Array(items) => {
                 out.push('[');
                 open.push(Unwritten::List(items.iter()));
@@ -1077,6 +1091,9 @@ fn write_value(value: &JsValue, is_indented: bool, number_text: impl Fn(f64) -> 
         }
         // The next value, past the end of each list and object that has none left.
         value = loop {
+            if out.len() > most_bytes {
+                return out;
+            }
             let level = open.len();
             let (next, end) = match open.last_mut() {
                 None => return out,
@@ -1100,7 +1117,10 @@ fn write_value(value: &JsValue, is_indented: bool, number_text: impl Fn(f64) -> 
             }
             new_line(&mut out, level);
             if let Some(key) = key {
-                write_string(&mut out, &key);
+                write_string_head(&mut out, &key, most_bytes);
+                if out.len() > most_bytes {
+                    return out;
+                }
                 out.push_str(after_key);
             }
             break next;
@@ -1110,9 +1130,17 @@ fn write_value(value: &JsValue, is_indented: bool, number_text: impl Fn(f64) -> 
 
 /// A text as `JSON.stringify` writes it.
 pub fn write_string(out: &mut String, text: &str) {
+    write_string_head(out, text, usize::MAX);
+}
+
+/// A text as `JSON.stringify` writes it, until `out` is longer than `most_bytes`.
+fn write_string_head(out: &mut String, text: &str, most_bytes: usize) {
     out.push('"');
 
     for character in text.chars() {
+        if out.len() > most_bytes {
+            return;
+        }
         match character {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -1337,6 +1365,28 @@ mod tests {
             stringify(&value.with_texts(|text| format!("{text}!"))),
             r#"{"2!":true,"a!":[],"b!":{},"c!":[1,{"d!":null,"e!":[[],"x!"]}]}"#
         );
+    }
+
+    /// Whoever keeps the first bytes of a value laid out gets these bytes, and the writer stops
+    /// there: in a list of many, among the ends of many lists, and in a long text or key.
+    #[test]
+    fn the_head_of_a_value_laid_out_is_its_beginning() {
+        let numbers = JsValue::Array(vec![JsValue::Number(7.5); 40]);
+        let deep = (0..40).fold(numbers, |inner, level| match level % 2 {
+            0 => JsValue::Array(vec![inner]),
+            _ => JsObject::from([("in", inner)]).into(),
+        });
+        let (key, text) = ("\n".repeat(600), "é\"".repeat(600));
+        let long = JsObject::from([(key.as_str(), text.into()), ("b", JsValue::Null)]).into();
+        for value in [deep, long] {
+            let whole = stringify_indented(&value);
+            for most in 0..=whole.len() {
+                let head = stringify_indented_head(&value, most);
+                assert!(whole.starts_with(&head), "{most}: {head}");
+                assert_eq!(head.len() > most, whole.len() > most, "{most}");
+                assert!(head.len() < most + 100, "{most}: {}", head.len());
+            }
+        }
     }
 
     /// Every escape, both halves of a character past U+FFFF, and a half without the other, which

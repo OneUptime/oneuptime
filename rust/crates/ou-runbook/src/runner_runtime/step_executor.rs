@@ -146,9 +146,13 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
 pub fn javascript_step_outcome(result: SandboxResult) -> RunnerJobResult {
     let mut lines = result.log_messages;
     if result.has_return_value {
+        // As much of it as the output can keep: the cut below takes off the rest.
+        let most = MAX_BASH_OUTPUT_BYTES;
         lines.push(match &result.return_value {
-            JsValue::String(text) => format!("Return: {text}"),
-            other => format!("Return: {}", js_json::stringify_indented(other)),
+            JsValue::String(text) => {
+                format!("Return: {}", &text[..text.floor_char_boundary(most)])
+            }
+            other => format!("Return: {}", js_json::stringify_indented_head(other, most)),
         });
     }
     let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);

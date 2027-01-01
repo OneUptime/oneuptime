@@ -1,4 +1,5 @@
 use super::*;
+use crate::runner_runtime::TRUNCATED_OUTPUT_MARKER;
 use ou_config::js_json::{self, JsValue};
 use ou_http_kit::{clean_header_name, clean_header_value, url_encoded_form};
 
@@ -293,16 +294,26 @@ fn describe_response_headers(headers: &HeaderMap) -> String {
     format!("{{\n{}\n}}", entries.join(",\n"))
 }
 
+/// How much of a response body is described (1 MiB). It is more than the output keeps, because
+/// the secrets are taken out first and `[REDACTED]` can be far shorter than they are.
+const MAX_DESCRIBED_BODY_BYTES: usize = 1024 * 1024;
+
 /// The response body as axios hands it to Node's step: text that parses as
 /// JSON is parsed - a JSON string is the text it holds, anything else is
 /// laid out with two-space indents as `JSON.stringify(data, null, 2)` does,
-/// keeping the server's key order - and any other text is as it came.
+/// keeping the server's key order - and any other text is as it came. Of a
+/// long one the beginning, and the note that the rest was cut.
 fn describe_response_body(body: &str) -> String {
-    match js_json::parse(body) {
+    let mut text = match js_json::parse(body) {
         Some(JsValue::String(text)) => text,
-        Some(parsed) => js_json::stringify_indented(&parsed),
+        Some(parsed) => js_json::stringify_indented_head(&parsed, MAX_DESCRIBED_BODY_BYTES),
         None => body.to_string(),
+    };
+    if text.len() > MAX_DESCRIBED_BODY_BYTES {
+        text.truncate(text.floor_char_boundary(MAX_DESCRIBED_BODY_BYTES));
+        text.push_str(TRUNCATED_OUTPUT_MARKER);
     }
+    text
 }
 
 /// Default worker-side executor using `ou-http-kit` with strict SSRF & DNS-pinning.
@@ -593,7 +604,8 @@ impl DefaultWorkerStepExecutor {
         };
 
         // Redact secrets BEFORE truncating so a secret straddling the 50 KB
-        // boundary cannot leak its prefix.
+        // boundary cannot leak its prefix. Of one that the body's own cut went
+        // through, the redaction takes out the beginning.
         let raw_output = format!(
             "Status: {} {}\nHeaders: {}\nBody: {}",
             resp.status.as_u16(),

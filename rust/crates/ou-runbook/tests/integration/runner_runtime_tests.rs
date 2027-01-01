@@ -1203,3 +1203,40 @@ fn a_value_nested_as_deep_as_a_step_can_make_one_is_written_into_its_output(
     }
     Ok(())
 }
+
+/// The layout of what a step returns can take a thousand times the memory of the value, which is
+/// all that the step's own limit counts: 40 MB of these 20,000 numbers inside 990 lists, of which
+/// the output keeps 50 KB.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_value_is_laid_out_no_further_than_the_output_keeps(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let evaluator = DefaultJsStepEvaluator::new(TrustRoots::web_pki());
+    let returned = |returns: &'static str| {
+        let evaluator = evaluator.clone();
+        async move {
+            let script = format!(
+                "let value = Array(20000).fill(0); \
+                 for (let level = 0; level < 990; level++) {{ value = [value]; }} \
+                 return {returns};"
+            );
+            evaluator
+                .evaluate(&script, &json!({}), false, Duration::from_secs(30))
+                .await
+        }
+    };
+    // What the engine itself takes, and the same value without its layout.
+    assert_eq!(returned("value.length").await.output, "Return: 1");
+    ou_testkit::forget_most_memory()?;
+    let before = ou_testkit::most_memory_kb()?;
+    let result = returned("value").await;
+    let took = ou_testkit::most_memory_kb()? - before;
+    assert_eq!(result.error_message, None);
+    let laid_out: String = (0..990)
+        .map(|level| format!("{}[\n", "  ".repeat(level)))
+        .collect();
+    let whole = format!("Return: {laid_out}");
+    assert_eq!(result.output, truncate_bytes(&whole, MAX_BASH_OUTPUT_BYTES));
+    assert!(took < 40_000, "the step took {took} kB");
+    Ok(())
+}
