@@ -40,7 +40,10 @@ use serde_json::{json, Map, Value};
 use sqlx::{Postgres, QueryBuilder};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
+
+use crate::unique_names::until_waiting;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1982,5 +1985,66 @@ async fn every_id_a_caller_reads_is_found_however_many_there_are() -> TestResult
     let ids = service.ids_read(table("InventoryItem")?, &props).await?;
     let ids: HashSet<Uuid> = ids.unwrap_or_default().into_iter().collect();
     assert_eq!((written.rows_affected(), ids.len()), (20_001, 20_001));
+    Ok(())
+}
+
+/// A change of labels is held to the ones its record carries once it is its turn, and not to those
+/// that somebody else was replacing meanwhile.
+#[tokio::test]
+async fn a_change_of_labels_waits_for_somebody_elses() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), &audit);
+    seed(&service).await?;
+    seed_parts_of_other_records(&service).await?;
+    let (groups, id) = (table("MonitorGroup")?, uuid(PAYMENTS_GROUP)?);
+    let limited = reader(vec![
+        grant("ReadMonitorGroup"),
+        on_payments("EditMonitorGroup"),
+    ]);
+    let whole = row(json!({ "name": "Theirs", "labels": [PAYMENTS] }));
+    let added = ListChanges::from([(
+        "labels".to_string(),
+        ListChange {
+            add: vec![uuid(OTHER_LABEL)?],
+            remove: Vec::new(),
+        },
+    )]);
+    for (data, changes) in [(whole, None), (Map::new(), Some(added))] {
+        sqlx::query(r#"UPDATE "MonitorGroupLabel" SET "labelId" = $2 WHERE "monitorGroupId" = $1"#)
+            .bind(id)
+            .bind(uuid(PAYMENTS)?)
+            .execute(&pool)
+            .await?;
+        // An administrator takes the group away from whoever may change only what is on Payments.
+        let mut theirs = pool.begin().await?;
+        for taken_away in [
+            r#"UPDATE "MonitorGroup" SET "version" = "version" + 1 WHERE "_id" = $1 AND $2::uuid IS NOT NULL"#,
+            r#"UPDATE "MonitorGroupLabel" SET "labelId" = $2 WHERE "monitorGroupId" = $1"#,
+        ] {
+            sqlx::query(taken_away)
+                .bind(id)
+                .bind(uuid(SEARCH)?)
+                .execute(&mut *theirs)
+                .await?;
+        }
+        let change = service.update_one_by_id(groups, id, data, changes, &limited);
+        let let_go = async {
+            until_waiting(&pool, 1).await?;
+            theirs.commit().await
+        };
+        let both = async { tokio::join!(change, let_go) };
+        let (written, let_go) = tokio::time::timeout(Duration::from_secs(30), both).await?;
+        let_go?;
+        assert_eq!(written?, 0);
+        let now: Vec<(String, Uuid)> = sqlx::query_as(
+            r#"SELECT g."name"::text, l."labelId" FROM "MonitorGroup" g
+                 JOIN "MonitorGroupLabel" l ON l."monitorGroupId" = g."_id" WHERE g."_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(now, [("Card".to_string(), uuid(SEARCH)?)]);
+    }
     Ok(())
 }

@@ -10,9 +10,9 @@ use crate::metadata::{find_column, find_relation, join_table_columns};
 use crate::props::{DbError, InteractionProps};
 use crate::query::{
     compile_m2m_batch_read, decode_bytea_value, decode_pg_bytea_hex, extract_uuid,
-    is_virtual_column, quote_ident, quote_table_ident, select_column_sql, unwrap_typed_wire_scalar,
-    validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch, SelectPlan, SortItem, SqlParam,
-    COUNT_BY_GROUP_MAX_GROUPS,
+    is_virtual_column, quote_ident, quote_table_ident, select_column_sql, single_pk_lookup_id,
+    unwrap_typed_wire_scalar, validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch,
+    SelectPlan, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::read_replica::ReplicaReads;
@@ -203,6 +203,12 @@ pub struct UpdateExecRequest {
     pub entries: Vec<JobWithRecord>,
     /// Caller props.
     pub props: InteractionProps,
+}
+
+impl UpdateExecRequest {
+    fn changes_a_list(&self) -> bool {
+        !self.m2m_replacements.is_empty() || self.list_changes.iter().flatten().next().is_some()
+    }
 }
 
 /// Metadata attached to `Delete` execution.
@@ -1239,6 +1245,14 @@ async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result
         }
         None => None,
     };
+    // Who may change a row can depend on one of its lists, its labels. PostgreSQL reads them as
+    // they were when the `UPDATE` began, also where it then waited for somebody who changed them:
+    // a list written after that would undo their change. So it begins once the row is held.
+    let is_held = !req.writes.is_empty() || req.awaited.is_some();
+    let held = single_pk_lookup_id(&req.branches).filter(|_| req.changes_a_list() && !is_held);
+    if let Some(id) = held {
+        stored_columns(tx, req.table, id, &["_id"], true).await?;
+    }
     let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
     let params_owned = req.compiled.params.clone();
     let written = tx
@@ -1488,14 +1502,12 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
-        let changes_no_list =
-            req.m2m_replacements.is_empty() && req.list_changes.iter().flatten().next().is_none();
         let goes_alone = req.limits.is_empty()
             && req.writes.is_empty()
             && req.job.is_none()
             && req.awaited.is_none()
             && req.entries.is_empty();
-        if changes_no_list && goes_alone {
+        if !req.changes_a_list() && goes_alone {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let res = self
