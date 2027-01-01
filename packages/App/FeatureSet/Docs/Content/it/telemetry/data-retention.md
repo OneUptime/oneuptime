@@ -40,6 +40,7 @@ Nel dettaglio, OneUptime legge queste impostazioni in quest'ordine, e decide la 
 - **Le eccezioni seguono ciò in cui sono state trovate.** Un'eccezione viene conservata quanto lo span o il log da cui proviene. Le Session Replay hanno una conservazione propria: vedete [Altri dati con una conservazione propria](#altri-dati-con-una-conservazione-propria).
 - **Gli eventi di sicurezza vengono conservati allo stesso modo.** Le regole di rilevamento, Esegui su eventi passati e le cacce leggono solo fin dove gli eventi di sicurezza vengono conservati, e lo dicono dove servirebbe di più: vedi [Eventi di sicurezza](/docs/telemetry/security-events).
 - **Conservazione massima a livello di server.** Su un'installazione self-hosted, l'amministratore dell'istanza può impostare **Conservazione massima telemetria (giorni)** e **Conservazione predefinita telemetria (giorni)** nell'Admin Dashboard (con eccezioni facoltative per progetto). I nuovi record non superano mai il massimo effettivo, mentre le impostazioni salvate restano invariate.
+- **Dieci anni al massimo.** Nessuna impostazione conserva la telemetria per più di 3.650 giorni: OneUptime rifiuta un numero maggiore e conta come 3.650 uno salvato in precedenza.
 
 ## Prima di iniziare
 

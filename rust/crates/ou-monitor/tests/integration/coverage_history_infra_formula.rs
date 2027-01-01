@@ -17,6 +17,7 @@ use ou_monitor::infra_scoping::{
     aggregation_bucket_seconds, build_scalar_metric_sql, convert_value_for_legend,
     default_metric_lookback_seconds, extract_group_by_keys, extract_lookback_seconds_with_default,
     metric_config_for_step, parse_rolling_time_seconds, resolve_infra_scope, string_list,
+    MAX_MONITOR_WINDOW_MINUTES,
 };
 use ou_monitor::metric_eval::{
     convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, ForecastOutcome,
@@ -413,6 +414,21 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         ),
         900
     );
+    // A look-back is typed: one that is longer than any date reaches is ten years.
+    for typed in [
+        json!({ "lastXSecondsOfLogs": 9_000_000_000_000_i64 }),
+        json!({ "lastXSeconds": i64::MAX }),
+        json!({ "rollingTime": "P99999999999D" }),
+        json!({ "rollingTime": "99999999999 days" }),
+    ] {
+        let seconds = extract_lookback_seconds_with_default(
+            Some(&as_obj(typed.clone())),
+            "lastXSecondsOfLogs",
+            None,
+            42,
+        );
+        assert_eq!(seconds, MAX_MONITOR_WINDOW_MINUTES * 60, "{typed}");
+    }
     // As wide as the steps of the chart of the same window, up to its last second.
     let (minute, hour, day) = (60, 3_600, 86_400);
     for (longest_window, step, next_step) in [

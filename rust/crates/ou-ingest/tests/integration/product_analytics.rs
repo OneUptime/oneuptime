@@ -491,6 +491,40 @@ async fn a_batch_is_filed_under_its_application_and_counted_a_minute_at_a_time()
     shop.forget(&[shop.claim_of('a')]).await
 }
 
+/// The minutes of every application are written at once: a number of days that no date reaches, saved
+/// before such numbers were refused, takes none of them along.
+#[tokio::test]
+async fn an_application_kept_longer_than_any_date_reaches_has_its_minutes_written() -> TestResult {
+    let shop = ou_testkit::or_skip!(
+        Shop::open(json!({
+            "telemetryRetentionConfig": { "metrics": { "default": 1_000_000_000 } },
+        }))
+        .await?
+    );
+    let at = Utc::now().timestamp_millis();
+    let mut sent = batch('d');
+    sent["events"] = json!([{ "kind": "page", "name": "https://shop.example.com/cart", "at": at }]);
+    sent["metrics"] = json!([{ "name": "cart.value", "value": 12.5, "at": at }]);
+    assert_eq!(
+        shop.send(&[], &sent).await?,
+        (StatusCode::ACCEPTED, "accepted".to_string())
+    );
+    let written: Vec<(Value, Value)> = shop
+        .points()
+        .await?
+        .into_iter()
+        .map(|point| (point["name"].clone(), point["days"].clone()))
+        .collect();
+    assert_eq!(
+        written,
+        [
+            (json!("cart.value"), json!(3650)),
+            (json!("oneuptime.rum.product.page.views"), json!(3650)),
+        ]
+    );
+    shop.forget(&[shop.claim_of('d')]).await
+}
+
 #[tokio::test]
 async fn a_batch_counts_as_taken_once_it_is_stored() -> TestResult {
     let shop = ou_testkit::or_skip!(Shop::open(json!({})).await?);

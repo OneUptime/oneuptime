@@ -43,6 +43,7 @@ use crate::otlp_codec::{AnyValue, KeyValue};
 use crate::retention_edition::RetentionOverrides;
 use crate::telemetry_config::TelemetryConfigVersions;
 use crate::ttl_cache::TtlCache;
+use crate::validation::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
@@ -298,7 +299,9 @@ fn retention_pillar_default_days(config: Option<&Value>, pillar: TelemetryPillar
 /// 6. `project.defaultTelemetryRetentionInDays`
 /// 7. `HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS` (15)
 ///
-/// Finally clamped to `max_retention_days` when positive.
+/// Finally clamped to `max_retention_days` when positive, and to
+/// [`TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS`]: a longer number saved before it was refused would
+/// add up to a day that no date reaches.
 ///
 /// The resource's and the project's overrides (1 to 5) count only while the Enterprise feature
 /// `telemetry-retention` is active ([`crate::retention_edition`], Node's
@@ -335,10 +338,10 @@ pub fn resolve_telemetry_retention_days(
         .flatten()
         .next()
         .unwrap_or(HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS);
-    match max_retention_days.filter(|&m| m > 0) {
-        Some(max) => resolved.min(max),
-        None => resolved,
-    }
+    max_retention_days
+        .filter(|&most| most > 0)
+        .map_or(resolved, |most| resolved.min(most))
+        .min(TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS)
 }
 
 /// Maps a log severity text/number to Node's `LogSeverity` bucket key for `bySeverity`.

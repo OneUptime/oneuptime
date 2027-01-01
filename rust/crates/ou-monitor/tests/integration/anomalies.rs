@@ -622,6 +622,12 @@ async fn a_burst_of_exceptions_is_judged_by_the_quiet_weeks_before() -> TestResu
     let Some(project) = Project::open().await? else {
         return Ok(());
     };
+    // Saved before more than ten years were refused: kept for all the time that is asked about.
+    sqlx::query(
+        r#"UPDATE "Project" SET "telemetryRetentionConfig" = '{"traces": {"default": 1000000000}}'"#,
+    )
+    .execute(&project.pool)
+    .await?;
     let (quiet, busy, new) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     for (service, days) in [(quiet, 60), (busy, 60), (new, 3)] {
         sqlx::query(

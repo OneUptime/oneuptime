@@ -163,6 +163,28 @@ mod tests {
     }
 
     #[test]
+    fn more_days_than_telemetry_can_be_kept_are_read_as_the_most_it_can() {
+        let pillar = TelemetryPillar::Metrics;
+        let config = |days: i64| Some(json!({ "metrics": { "default": days } }));
+        for days in [3_651, 1_000_000_000, i64::MAX] {
+            let own = config(days);
+            for max_days in [None, Some(days)] {
+                let project = retention(config(days), max_days);
+                let kept_for = [
+                    project.days_of(pillar, None, None),
+                    project.days_of(pillar, own.as_ref(), None),
+                    project.days_of(pillar, None, Some(days)),
+                ];
+                assert_eq!(kept_for, [3_650; 3], "{days} days, at most {max_days:?}");
+            }
+        }
+        assert_eq!(
+            retention(config(3_650), None).days_of(pillar, None, None),
+            3_650
+        );
+    }
+
+    #[test]
     fn the_longest_days_are_the_most_that_any_row_of_the_type_is_kept() {
         let service = json!({ "logs": { "bySeverity": { "Fatal": 120 } } });
         let config = Some(json!({

@@ -40,6 +40,7 @@ Vollständig liest OneUptime diese Einstellungen in dieser Reihenfolge, und die 
 - **Ausnahmen folgen dem, worin sie gefunden wurden.** Eine Ausnahme wird so lange aufbewahrt wie der Span oder das Protokoll, aus dem sie stammt. Session Replays haben eine eigene Aufbewahrung: siehe [Andere Daten mit eigener Aufbewahrung](#andere-daten-mit-eigener-aufbewahrung).
 - **Sicherheitsereignisse werden genauso aufbewahrt.** Erkennungsregeln, Auf vergangene Ereignisse anwenden und Bedrohungssuchen lesen nur so weit zurück, wie Sicherheitsereignisse aufbewahrt werden, und sagen es, wo sie mehr bräuchten: siehe [Sicherheitsereignisse](/docs/telemetry/security-events).
 - **Serverweite maximale Aufbewahrung.** Bei einer selbst gehosteten Installation kann der Instanzadministrator im Admin Dashboard **Maximale Telemetrie-Aufbewahrung (Tage)** und **Standard-Telemetrie-Aufbewahrung (Tage)** festlegen (mit optionalen Ausnahmen pro Projekt). Neue Einträge überschreiten das wirksame Maximum nicht, während gespeicherte Einstellungen unverändert bleiben.
+- **Höchstens zehn Jahre.** Keine Einstellung bewahrt Telemetrie länger als 3.650 Tage auf: OneUptime lehnt eine größere Zahl ab und wertet eine früher gespeicherte als 3.650.
 
 ## Bevor Sie beginnen
 

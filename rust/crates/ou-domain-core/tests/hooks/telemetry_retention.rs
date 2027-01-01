@@ -136,6 +136,36 @@ async fn a_default_of_no_days_is_refused() -> TestResult {
 }
 
 #[tokio::test]
+async fn without_a_maximum_telemetry_is_kept_for_ten_years_at_most() -> TestResult {
+    let api = or_skip!(started().await?);
+    given(&api, json!(0)).await?;
+    let ten_years = json!({ "metrics": { "default": 3650 } });
+    assert_eq!(refusal(&api, &json!({ BY_TYPE: ten_years })).await?, "");
+    for (config, what) in [
+        (
+            json!({ "metrics": { "default": 1_000_000_000 } }),
+            "Metrics retention",
+        ),
+        (
+            json!({ "traces": { "default": 7, "byStatus": { "2": 3651 } } }),
+            "Traces (Error) retention",
+        ),
+    ] {
+        let why = format!("{what} can be at most 3,650 days.");
+        assert_eq!(refusal(&api, &json!({ BY_TYPE: config })).await?, why);
+        // Nor does an instance admin save it, whom no project's maximum holds.
+        let id = api.project.to_string();
+        let (status, body) = api
+            .update_as_master_admin("project", &id, json!({ BY_TYPE: config }))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(message_of(&body).replace('\u{a0}', " "), why);
+    }
+    assert_eq!(saved(&api, BY_TYPE).await?, ten_years);
+    Ok(())
+}
+
+#[tokio::test]
 async fn nothing_is_saved_while_the_servers_maximum_cannot_be_read() -> TestResult {
     let api = or_skip!(started().await?);
     let (id, before) = (api.project.to_string(), saved(&api, DEFAULT).await?);
