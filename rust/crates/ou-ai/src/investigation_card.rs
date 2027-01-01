@@ -24,7 +24,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, UpdateBy};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -329,6 +329,14 @@ impl SubjectKind {
         }
     }
 
+    /// Why the viewer may not say whether its investigation was right, said in a 422.
+    const fn verdict_not_allowed(self) -> &'static str {
+        match self {
+            Self::Incident => "This incident is private and you do not have permission to change it, so you cannot say whether its analysis was correct.",
+            Self::Alert => "This alert is private and you do not have permission to change it, so you cannot say whether its analysis was correct.",
+        }
+    }
+
     /// Why the viewer may not start its investigation (`getNotAllowedRefusal`), said in a 422.
     const fn not_allowed(self, action: StartAction) -> &'static str {
         match (self, action) {
@@ -520,8 +528,9 @@ pub(crate) async fn assert_subject_readable(
     Ok(())
 }
 
-/// Whether the viewer may change the incident or alert, held to this record as an update of
-/// it is held (`canViewerStartInvestigation`, `findOneUpdatableById`). False, never an error.
+/// Whether the viewer may change the incident or alert, held to this record as an update of it is
+/// held (`canViewerStartInvestigation`, `findOneUpdatableById`): a private one is changed only with
+/// the permissions of its owners. False, never an error.
 async fn may_change_subject(
     service: &PgService,
     kind: SubjectKind,
@@ -531,15 +540,11 @@ async fn may_change_subject(
     let Some(table) = find_table(kind.table()) else {
         return false;
     };
-    let mut query = Map::new();
-    query.insert("_id".to_string(), Value::String(subject_id.to_string()));
-    let mut update_by = UpdateBy::new(query, PgRow::new(), viewer.props.clone());
-    update_by.limit = 1;
     matches!(
         service
-            .find_one_row_and_hold_update_to_it(table, &mut update_by, &Map::new())
+            .find_one_updatable_by_id(table, subject_id, &Map::new(), &viewer.props)
             .await,
-        Ok(reached) if reached.row.is_some()
+        Ok(Some(_))
     )
 }
 
@@ -1316,7 +1321,9 @@ fn starter<'s>(state: &'s AiState, pool: &'s PgPool) -> InvestigationStarter<'s>
 }
 
 /// `POST /ai-investigation/verdict`: a responder's Confirmed or Rejected on the completed
-/// investigation the card shows, stored on the run (`applyHumanVerdictToInvestigation`).
+/// investigation the card shows, stored on the run (`applyHumanVerdictToInvestigation`). On a
+/// public record everybody who reads it gives one. On a private one it takes what every change of
+/// it takes: one verdict replaces another's.
 pub async fn investigation_verdict(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -1359,14 +1366,24 @@ pub async fn investigation_verdict(
     let mut select = Map::new();
     select.insert("_id".to_string(), Value::Bool(true));
     select.insert("projectId".to_string(), Value::Bool(true));
+    select.insert("isPrivate".to_string(), Value::Bool(true));
     let found = service
         .find_by(table, query, Some(&select), None, 0, 1, &props, false)
         .await?;
-    let project_id = found
-        .rows
-        .first()
-        .and_then(|row| row_uuid(row.get("projectId")))
-        .ok_or_else(not_found)?;
+    let record = found.rows.first().ok_or_else(not_found)?;
+    let project_id = row_uuid(record.get("projectId")).ok_or_else(not_found)?;
+    if record.get("isPrivate") != Some(&Value::Bool(false)) {
+        let viewer = Viewer {
+            props: props.pinned_to_tenant(&project_id.to_string()),
+            tenant: project_id,
+            user_id,
+        };
+        if !may_change_subject(&service, kind, subject_id, &viewer).await {
+            return Err(CardError::NotAuthorized(
+                kind.verdict_not_allowed().to_string(),
+            ));
+        }
+    }
 
     let now = Utc::now();
     let sql = format!(

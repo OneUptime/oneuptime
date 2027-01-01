@@ -169,9 +169,15 @@ import AIRunCodeFixRecommendation from "../../../Types/AI/AIRunCodeFixRecommenda
 import AIRunEventType from "../../../Types/AI/AIRunEventType";
 import AIRunHumanVerdict from "../../../Types/AI/AIRunHumanVerdict";
 import AIRunStatus from "../../../Types/AI/AIRunStatus";
+import { HeldPermissions } from "../../../Types/HeldPermissions";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import OneUptimeDate from "../../../Types/Date";
+import Permission, { UserPermission } from "../../../Types/Permission";
+import PermissionGate from "../../../UI/Utils/PermissionGate";
+import { PrivateRecordScopeContext } from "../../../UI/Utils/PrivateRecordScope";
+import { keepProjectPermissionsInTab } from "../../Helpers/TabProjectPermissions";
+import { goTo, PROJECT_ID } from "./SideMenuHarness";
 import type { ActivityFeedRun } from "../../../../App/FeatureSet/Dashboard/src/Components/AIChat/ActivityFeedRun";
 import type { MarkdownInlineReferenceRenderers } from "../../../UI/Components/Markdown.tsx/InlineReferences";
 
@@ -2146,6 +2152,113 @@ describe("InvestigationPanel rating availability", () => {
 
     expect(disabledVerdictAnswers()).toEqual([]);
     expectRatingOffered();
+  });
+});
+
+/*
+ * On a private incident's page a verdict takes what editing the incident
+ * takes, as the server holds it: one verdict replaces another's. The
+ * reader's REAL permission snapshot, under the scope the page's layout
+ * provides (PrivateRecordScope).
+ */
+describe("InvestigationPanel verdict on a private record", () => {
+  const MEMBER_TEAM_ID: string = "66666666-6666-4666-8666-666666666666";
+  const OWNING_TEAM_ID: string = "77777777-7777-4777-8777-777777777777";
+  const REASON: string =
+    "This incident is private, so it is changed only with the permissions of the teams that own it, and Restricted, your team that owns it, may not do this.";
+
+  function row(permission: Permission, teamId: string): UserPermission {
+    return {
+      _type: "UserPermission",
+      permission: permission,
+      labelIds: [],
+      isBlockPermission: false,
+      teamId: new ObjectID(teamId),
+    };
+  }
+
+  // Another team of theirs changes every public incident of the project.
+  function keepPermissions(ofTheTeamThatOwnsIt: Permission): void {
+    keepProjectPermissionsInTab({
+      _type: "UserTenantAccessPermission",
+      projectId: new ObjectID(PROJECT_ID),
+      permissions: [
+        row(Permission.ProjectMember, MEMBER_TEAM_ID),
+        row(ofTheTeamThatOwnsIt, OWNING_TEAM_ID),
+      ],
+    });
+  }
+
+  function renderOnPrivateIncident(): void {
+    const held: HeldPermissions | null = PermissionGate.getHeldOnPrivateRecord({
+      isPrivate: true,
+      isOwnedByReader: false,
+      owningTeamIds: [OWNING_TEAM_ID],
+    });
+    expect(held).not.toBeNull();
+
+    render(
+      <PrivateRecordScopeContext.Provider
+        value={{ tableName: "Incident", held: held!, reason: REASON }}
+      >
+        <InvestigationPanel subjectType="incident" subjectId={INCIDENT_ID} />
+      </PrivateRecordScopeContext.Provider>,
+    );
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    PermissionGate.clearPermissionPropsCache();
+    goTo(`/dashboard/${PROJECT_ID}/incidents/${INCIDENT_ID.toString()}`);
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    PermissionGate.clearPermissionPropsCache();
+  });
+
+  test("a reader whose team that owns it may only view it gives none, and is told why", async () => {
+    keepPermissions(Permission.Viewer);
+    postMock.mockResolvedValue(completedResponse() as never);
+
+    renderOnPrivateIncident();
+    await flush();
+
+    expect(screen.queryByRole("button", { name: "Confirmed" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rejected" })).toBeNull();
+    expect(
+      screen.getByTestId("investigation-verdict-locked"),
+    ).toHaveTextContent(
+      `You do not have permission to update this Incident. ${REASON}`,
+    );
+  });
+
+  test("such a reader sees a responder's verdict, with no way to change it", async () => {
+    keepPermissions(Permission.Viewer);
+    postMock.mockResolvedValue(
+      completedResponse({
+        humanVerdict: AIRunHumanVerdict.Confirmed,
+      }) as never,
+    );
+
+    renderOnPrivateIncident();
+    await flush();
+
+    expect(screen.getByText(/You confirmed this analysis/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
+  });
+
+  test("a reader whose team that owns it may change it gives one", async () => {
+    keepPermissions(Permission.IncidentMember);
+    postMock.mockResolvedValue(completedResponse() as never);
+
+    renderOnPrivateIncident();
+    await flush();
+
+    expect(screen.getByRole("button", { name: "Confirmed" })).toBeEnabled();
+    expect(screen.queryByTestId("investigation-verdict-locked")).toBeNull();
   });
 });
 

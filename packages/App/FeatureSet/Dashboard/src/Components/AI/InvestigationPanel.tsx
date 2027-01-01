@@ -12,6 +12,7 @@ import AiRunFailureNotice from "./AiRunFailureNotice";
 import { describeAiRunRefusal, formatAiRunTime } from "./AiRunFailureWords";
 import { readAiRunRefusalCode } from "Common/Types/AI/AiRunRefusal";
 import OneUptimeDate from "Common/Types/Date";
+import RemediationFixLock from "../AutoRemediation/RemediationFixLock";
 import RemediationStep from "../AutoRemediation/RemediationStep";
 import AiCardStep from "./AiCardStep";
 import useAiCardFold, { AiCardFoldWiring } from "./useAiCardFold";
@@ -65,6 +66,8 @@ import {
   parseInvestigationReferences,
 } from "./InvestigationReport/InvestigationReportData";
 import AIRunEvent from "Common/Models/DatabaseModels/AIRunEvent";
+import Alert from "Common/Models/DatabaseModels/Alert";
+import Incident from "Common/Models/DatabaseModels/Incident";
 import AIRunCodeFixRecommendation from "Common/Types/AI/AIRunCodeFixRecommendation";
 import AIRunHumanVerdict from "Common/Types/AI/AIRunHumanVerdict";
 import AIRunStatus from "Common/Types/AI/AIRunStatus";
@@ -98,6 +101,12 @@ import {
   useReadWhenShown,
 } from "./InvestigationPolling";
 import { LANDS_UNDER_SLIM_BAR_CLASS_NAME } from "Common/UI/Utils/PageTop";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateOptions,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
+import { usePrivateRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useAiOffered from "../../Utils/UseAiOffered";
@@ -125,6 +134,13 @@ import {
 } from "./AIInvestigationStatus";
 
 export type InvestigationSubjectType = "incident" | "alert";
+
+const SUBJECT_MODELS: Readonly<
+  Record<InvestigationSubjectType, Incident | Alert>
+> = {
+  incident: new Incident(),
+  alert: new Alert(),
+};
 
 export type InvestigationVerdict = "Confirmed" | "Rejected";
 
@@ -334,6 +350,24 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
   const subjectType: InvestigationSubjectType = props.subjectType;
   const subjectIdString: string = props.subjectId.toString();
   const subjectKey: string = `${subjectType}:${subjectIdString}`;
+  /*
+   * Everybody who reads a public record may say whether its analysis was
+   * correct. On a private record's page that takes what editing the record
+   * takes, as the server holds it: why it is locked for this reader, or
+   * undefined while they may.
+   */
+  const subjectGateOptions: PermissionGateOptions | undefined =
+    usePrivateRecordGateOptions(SUBJECT_MODELS[subjectType]);
+  const verdictGate: PermissionGateResult = subjectGateOptions?.held
+    ? PermissionGate.check(
+        SUBJECT_MODELS[subjectType],
+        ModelAction.Update,
+        subjectGateOptions,
+      )
+    : { isAllowed: true };
+  const verdictLockReason: string | undefined = verdictGate.isAllowed
+    ? undefined
+    : verdictGate.disabledReason;
   const [runStatus, setRunStatus] = useState<AIRunStatus | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1712,16 +1746,25 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
                 tone={isConfirmed ? PillTone.Success : PillTone.Danger}
                 icon={isConfirmed ? IconProp.Check : IconProp.Close}
               />
-              <button
-                type="button"
-                className="rounded-md px-2 py-1 text-xs font-medium text-gray-500 underline-offset-2 hover:bg-gray-100 hover:text-gray-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                onClick={() => {
-                  setIsChangingVerdict(true);
-                }}
-              >
-                {translator.translateText("Change")}
-              </button>
+              {verdictLockReason ? (
+                <></>
+              ) : (
+                <button
+                  type="button"
+                  className="rounded-md px-2 py-1 text-xs font-medium text-gray-500 underline-offset-2 hover:bg-gray-100 hover:text-gray-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  onClick={() => {
+                    setIsChangingVerdict(true);
+                  }}
+                >
+                  {translator.translateText("Change")}
+                </button>
+              )}
             </div>
+          ) : verdictLockReason ? (
+            <RemediationFixLock
+              reason={verdictLockReason}
+              testId="investigation-verdict-locked"
+            />
           ) : (
             <div
               role="group"

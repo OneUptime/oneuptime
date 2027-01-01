@@ -268,6 +268,18 @@ async fn caller(
     name: &str,
     permission: &str,
 ) -> AnyResult<Caller> {
+    let permissions = vec![UserPermission::allow(permission)];
+    caller_with(pool, resolver, project, name, permissions).await
+}
+
+/// A signed-in person who holds these permissions in the project.
+async fn caller_with(
+    pool: &PgPool,
+    resolver: &InMemoryAuthResolver,
+    project: Uuid,
+    name: &str,
+    permissions: Vec<UserPermission>,
+) -> AnyResult<Caller> {
     let user_id = Uuid::new_v4();
     let email = format!("user-{user_id}@example.test");
     sqlx::query(
@@ -283,7 +295,7 @@ async fn caller(
         project.to_string(),
         UserTenantAccessPermission {
             is_sso_sign_in_awaited: false,
-            permissions: vec![UserPermission::allow(permission)],
+            permissions,
         },
         vec![],
     );
@@ -1230,6 +1242,148 @@ async fn who_may_read_the_card_and_press_its_buttons() -> TestResult {
             .is_some_and(|message| message.starts_with("Ask AI is switched off on this server.")),
         "{answer}"
     );
+    Ok(())
+}
+
+/// Whoever reads a public incident or alert says whether its analysis was right. On a private one
+/// it takes what every change of it takes, so that somebody who may only read it does not put
+/// their verdict in the place of a responder's, and so does trying the investigation again.
+#[tokio::test]
+async fn a_private_records_verdict_takes_the_permission_to_change_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool.clone()).await?;
+    let app = f.app(Some(with_a_provider()), "");
+
+    // Two teams of one person: the one that owns the private records lets its people read them,
+    // the other lets its people change the project's incidents and alerts.
+    let mut teams = Vec::new();
+    for name in ["Readers", "Engineers"] {
+        let team: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Team" (version, "projectId", name, slug) VALUES (1, $1, $2, $3)
+               RETURNING "_id""#,
+        )
+        .bind(f.project)
+        .bind(name)
+        .bind(format!("team-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await?;
+        teams.push(team);
+    }
+    let in_teams = |as_reader: &str| {
+        vec![
+            UserPermission::allow(as_reader).with_team(teams[0].to_string(), Some("Readers")),
+            UserPermission::allow("ProjectMember")
+                .with_team(teams[1].to_string(), Some("Engineers")),
+        ]
+    };
+    let mut people = Vec::new();
+    for (name, as_reader) in [("Rita Reader", "Viewer"), ("Cho Changer", "ProjectMember")] {
+        let held = in_teams(as_reader);
+        let person = caller_with(&pool, &f.resolver, f.project, name, held).await?;
+        for team in &teams {
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+                   VALUES (1, $1, $2, $3, TRUE)"#,
+            )
+            .bind(f.project)
+            .bind(team)
+            .bind(person.user_id)
+            .execute(&pool)
+            .await?;
+        }
+        people.push(person);
+    }
+    let (reader, changer) = (&people[0], &people[1]);
+
+    let give = |caller: &Caller, kind: &str, subject: Uuid, run: Uuid, verdict: &str| {
+        let (app, caller) = (app.clone(), caller.clone());
+        let body = json!({
+            "subjectType": kind,
+            "subjectId": subject.to_string(),
+            "investigationRunId": run.to_string(),
+            "verdict": verdict,
+        });
+        async move { post(&app, "/api/ai-investigation/verdict", Some(&caller), body).await }
+    };
+    let stored = |run: Uuid| {
+        sqlx::query_as::<_, (Option<String>, Option<Uuid>)>(
+            r#"SELECT "humanVerdict", "humanVerdictByUserId" FROM "AIRun" WHERE "_id" = $1"#,
+        )
+        .bind(run)
+        .fetch_one(&pool)
+    };
+    let by = |verdict: &str, caller: &Caller| (Some(verdict.to_string()), Some(caller.user_id));
+
+    for (kind, title) in [("incident", "Incident"), ("alert", "Alert")] {
+        let subject = match kind {
+            "incident" => seed_incident(&pool, f.project, "Checkout errors", false).await?,
+            _ => seed_alert(&pool, f.project, "Checkout errors").await?,
+        };
+        let about = |its: &str| (kind == its).then_some(subject);
+        let (incident, alert) = (about("incident"), about("alert"));
+        let run = seed_run(&pool, f.project, incident, alert, "Completed", Utc::now()).await?;
+
+        // While it is public, everybody who reads it gives one.
+        for caller in [&f.viewer, reader] {
+            let (status, answer) = give(caller, kind, subject, run, "Rejected").await?;
+            assert_eq!(status, StatusCode::OK, "{kind}: {answer}");
+            assert_eq!(stored(run).await?, by("Rejected", caller));
+        }
+
+        // It is private now, and their first team owns it: they read it, and change nothing of it.
+        for sql in [
+            format!(r#"UPDATE "{title}" SET "isPrivate" = TRUE WHERE "_id" = '{subject}'"#),
+            format!(
+                r#"INSERT INTO "{title}OwnerTeam" (version, "projectId", "{kind}Id", "teamId")
+                   VALUES (1, '{}', '{subject}', '{}')"#,
+                f.project, teams[0]
+            ),
+        ] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&pool)
+                .await?;
+        }
+        let card_of = json!({ format!("{kind}Id"): subject.to_string() });
+        let path = format!("/api/ai-investigation/{kind}");
+        let (status, card) = post(&app, &path, Some(reader), card_of.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{kind}: {card}");
+
+        let (status, answer) = give(&f.owner, kind, subject, run, "Confirmed").await?;
+        assert_eq!(status, StatusCode::OK, "{kind}: {answer}");
+        let (status, answer) = give(reader, kind, subject, run, "Rejected").await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{kind}: {answer}");
+        assert_eq!(
+            answer["message"],
+            json!(format!(
+                "This {kind} is private and you do not have permission to change it, so you cannot say whether its analysis was correct."
+            ))
+        );
+        assert_eq!(stored(run).await?, by("Confirmed", &f.owner), "{kind}");
+
+        // To somebody who may not read it, it is not there.
+        let (status, answer) = give(&f.viewer, kind, subject, run, "Rejected").await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}: {answer}");
+
+        // The team that owns it lets its people change it: they say whether it was right.
+        let (status, answer) = give(changer, kind, subject, run, "Rejected").await?;
+        assert_eq!(status, StatusCode::OK, "{kind}: {answer}");
+        assert_eq!(stored(run).await?, by("Rejected", changer), "{kind}");
+
+        // Nor does the first start the next investigation, when one did not finish.
+        seed_run(&pool, f.project, incident, alert, "Error", Utc::now()).await?;
+        let again = json!({ "subjectType": kind, "subjectId": subject.to_string() });
+        for (caller, may_try_again) in [(reader, false), (changer, true)] {
+            let (_, card) = post(&app, &path, Some(caller), card_of.clone()).await?;
+            assert_eq!(card["mayTryAgain"], json!(may_try_again), "{kind}: {card}");
+            let route = "/api/ai-investigation/try-again";
+            let (status, answer) = post(&app, route, Some(caller), again.clone()).await?;
+            let expected = match may_try_again {
+                true => StatusCode::OK,
+                false => StatusCode::UNPROCESSABLE_ENTITY,
+            };
+            assert_eq!(status, expected, "{kind}: {answer}");
+        }
+    }
     Ok(())
 }
 

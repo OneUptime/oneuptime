@@ -3,8 +3,8 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
- * A press the reader may not make on the Remediation step, in its place: a
- * lock, and why - quiet, as the line where a fix's Approve & Run would be
+ * A press the reader may not make on the AI card, in its place: a lock, and
+ * why - quiet, as the line where a fix's Approve & Run would be
  * (RemediationStep). `reason` is already in the reader's language
  * (PermissionGate words it, the private record's reason with it).
  */
