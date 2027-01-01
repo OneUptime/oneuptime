@@ -79,7 +79,7 @@ use ou_monitor::probe_behind::{register_probe_behind_executor, ProbeBehindExecut
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::telemetry_monitor::{
     register_probe_status_monitor_executor, register_server_monitor_executor,
-    register_telemetry_monitor_evaluation, register_telemetry_monitor_executor,
+    register_telemetry_monitor_evaluation, register_telemetry_monitor_executor, CheckMemory,
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
@@ -240,6 +240,7 @@ struct MonitorStackInputs<'a> {
     cache: Arc<dyn CacheBackend>,
     lock: Arc<dyn DistributedLock>,
     max_requests_per_job: usize,
+    check_memory: CheckMemory,
     sweep_inline_only: bool,
 }
 
@@ -253,6 +254,7 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         cache,
         lock,
         max_requests_per_job,
+        check_memory,
         sweep_inline_only,
     } = inputs;
     let core_state = core_domain::state(
@@ -291,11 +293,12 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
     if let Some(valkey) = &composition.datastores.cache {
         evaluator = evaluator.with_valkey(valkey.as_ref().clone());
     }
-    let telemetry_evaluator = Arc::new(TelemetryMonitorEvaluator::new(
+    let telemetry_evaluator = TelemetryMonitorEvaluator::new(
         pool.clone(),
         composition.datastores.clickhouse.clone(),
         evaluator.clone(),
-    ));
+    );
+    let telemetry_evaluator = Arc::new(telemetry_evaluator.with_memory(check_memory));
     let probe_status_evaluator = Arc::new(ProbeStatusMonitorEvaluator::new(
         pool.clone(),
         evaluator.clone(),
@@ -679,6 +682,7 @@ pub(crate) async fn start_with(
     let server_products =
         ServerProducts::from_env(composition.database.service(), env, &mut warnings);
     let max_requests_per_job = max_requests_per_job_from_env(env, &mut warnings);
+    let check_memory = CheckMemory::from_env(env, &mut warnings);
     let sweep_inline_only = monitor_sweep_inline_only(env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
@@ -714,6 +718,7 @@ pub(crate) async fn start_with(
         cache: Arc::clone(&cache),
         lock: Arc::clone(&lock),
         max_requests_per_job,
+        check_memory,
         sweep_inline_only,
     })
     .await;

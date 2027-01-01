@@ -6,8 +6,8 @@
 
 use crate::metric_zero_fill::{name_of, ZeroFill};
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Errors raised when parsing or evaluating a metric formula.
@@ -19,14 +19,16 @@ pub enum FormulaError {
     UnknownVariable(String),
 }
 
+/// The attributes that tell a series apart from the others of its query, each with its value.
+pub type SeriesAttributes = BTreeMap<String, String>;
+
 /// One time-series point produced by a metric query or formula evaluation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MetricPoint {
     pub timestamp: String,
     pub value: f64,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub attributes: BTreeMap<String, String>,
+    /// Those of its series: there once for all of its points.
+    pub attributes: Arc<SeriesAttributes>,
 }
 
 /// One named metric series (`alias` + ordered points).
@@ -270,7 +272,7 @@ fn to_rpn(formula: &str) -> Result<Vec<Token>, FormulaError> {
     Ok(output)
 }
 
-fn eval_rpn(rpn: &[Token], values: &HashMap<String, f64>) -> Option<f64> {
+fn eval_rpn(rpn: &[Token], values: &HashMap<&str, f64>) -> Option<f64> {
     let mut stack: Vec<f64> = Vec::with_capacity(rpn.len());
     for tok in rpn {
         match tok {
@@ -279,7 +281,7 @@ fn eval_rpn(rpn: &[Token], values: &HashMap<String, f64>) -> Option<f64> {
                 stack.push(n);
             }
             Token::Variable(name) => {
-                let &v = values.get(name)?;
+                let &v = values.get(name.as_str())?;
                 stack.push(v);
             }
             Token::Operator(op) => {
@@ -325,7 +327,7 @@ fn eval_rpn(rpn: &[Token], values: &HashMap<String, f64>) -> Option<f64> {
     stack.pop().filter(|v| v.is_finite())
 }
 
-fn group_key_of(attrs: &BTreeMap<String, String>) -> String {
+fn group_key_of(attrs: &SeriesAttributes) -> String {
     if attrs.is_empty() {
         return String::new();
     }
@@ -354,7 +356,7 @@ pub(crate) fn formula_variables(formula: &str) -> Vec<String> {
 }
 
 /// A series group of one variable: its labels and its points.
-type SeriesGroup<'a> = (&'a BTreeMap<String, String>, Vec<&'a MetricPoint>);
+type SeriesGroup<'a> = (&'a Arc<SeriesAttributes>, Vec<&'a MetricPoint>);
 
 /// The series groups of each variable of a formula, by the group's key.
 type GroupsByVariable<'a> = HashMap<&'a str, BTreeMap<String, SeriesGroup<'a>>>;
@@ -402,7 +404,7 @@ pub fn evaluate_metric_formula(
             Some(v) => Ok(vec![MetricPoint {
                 timestamp: Utc::now().to_rfc3339(),
                 value: v,
-                attributes: BTreeMap::new(),
+                attributes: Arc::default(),
             }]),
             None => Ok(Vec::new()),
         };
@@ -482,7 +484,7 @@ pub fn evaluate_metric_formula(
             .iter()
             .chain(&filled)
             .find_map(|name| group_of(name))
-            .map(|(labels, _)| (*labels).clone())
+            .map(|(labels, _)| Arc::clone(labels))
             .unwrap_or_default();
         let variables = referenced
             .iter()
@@ -538,14 +540,14 @@ fn filled_across_groups<'a>(
 fn evaluate_pointwise(
     rpn: &[Token],
     variables: &[(&str, Vec<&MetricPoint>, bool)],
-    labels: &BTreeMap<String, String>,
+    labels: &Arc<SeriesAttributes>,
     zero_fill: &ZeroFill,
 ) -> Vec<MetricPoint> {
-    let mut steps: BTreeMap<&str, HashMap<String, f64>> = BTreeMap::new();
+    let mut steps: BTreeMap<&str, HashMap<&str, f64>> = BTreeMap::new();
     for (name, points, _) in variables {
         for point in points {
             let values = steps.entry(&point.timestamp).or_default();
-            values.insert((*name).to_string(), point.value);
+            values.insert(name, point.value);
         }
     }
     let mut out = Vec::new();
@@ -561,13 +563,13 @@ fn evaluate_pointwise(
             continue;
         }
         for (name, ..) in missing {
-            values.insert((*name).to_string(), 0.0);
+            values.insert(name, 0.0);
         }
         if let Some(value) = eval_rpn(rpn, &values) {
             out.push(MetricPoint {
                 timestamp: timestamp.to_string(),
                 value,
-                attributes: labels.clone(),
+                attributes: Arc::clone(labels),
             });
         }
     }
@@ -582,7 +584,7 @@ mod tests {
         MetricPoint {
             timestamp: ts.to_string(),
             value: v,
-            attributes: BTreeMap::new(),
+            attributes: Arc::default(),
         }
     }
 
@@ -592,7 +594,7 @@ mod tests {
         MetricPoint {
             timestamp: ts.to_string(),
             value: v,
-            attributes: attrs,
+            attributes: Arc::new(attrs),
         }
     }
 

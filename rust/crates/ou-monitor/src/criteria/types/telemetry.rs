@@ -1,5 +1,6 @@
 use super::*;
 use crate::history::OverTimeType;
+use crate::packed_series::unpacked;
 use ou_model_hooks::monitor_steps::metric_names::{unknown_query, UnknownQuery};
 use serde_json::json;
 
@@ -493,24 +494,24 @@ pub(crate) fn every_series_times(response: &Value) -> Vec<EverySeriesTimes> {
     if let Some(known) = response.get(EVERY_SERIES_TIMES) {
         return serde_json::from_value(known.clone()).unwrap_or_default();
     }
-    let series = array_at(response, "seriesBreakdown");
-    let results_of_every_series: Vec<&[Value]> = if series.is_empty() {
-        vec![array_at(response, "metricResult")]
-    } else {
-        series
-            .iter()
-            .map(|series| match array_at(series, "aggregatedResults") {
-                [] => array_at(series, "metricResult"),
-                results => results,
-            })
-            .collect()
-    };
-    let slots = results_of_every_series.iter().map(|results| results.len());
-    let mut times = vec![EverySeriesTimes::default(); slots.max().unwrap_or(0)];
-    for results in results_of_every_series {
+    let mut times: Vec<EverySeriesTimes> = Vec::new();
+    let mut add = |results: &[Value]| {
+        let slots = times.len().max(results.len());
+        times.resize_with(slots, EverySeriesTimes::default);
         for (slot, result) in times.iter_mut().zip(results) {
             let points = array_at(result, "data").iter();
             slot.add_series(&points.filter_map(data_point_ms).collect::<Vec<_>>());
+        }
+    };
+    let series = array_at(response, "seriesBreakdown");
+    if series.is_empty() {
+        add(array_at(response, "metricResult"));
+    }
+    for one in series {
+        let one = unpacked(one);
+        match array_at(&one, "aggregatedResults") {
+            [] => add(array_at(&one, "metricResult")),
+            results => add(results),
         }
     }
     times
@@ -606,10 +607,10 @@ struct MonitorFreshness {
 fn monitor_freshness(
     monitor_type: &str,
     response: &Value,
+    every_series: &[EverySeriesTimes],
     filter: &Map<String, Value>,
     slot: usize,
 ) -> MonitorFreshness {
-    let every_series = every_series_times(response);
     let compared = every_series.get(slot).cloned().unwrap_or_default();
     let cadence_alias = option_text(filter.get("metricMonitorOptions"), "cadenceMetricAlias");
     let cadence = cadence_alias.and_then(|alias| {
@@ -889,7 +890,9 @@ fn judge_metric_points(
     let window = read_window(response);
     let freshness = match window {
         Some(_) if judges_freshness(filter) => {
-            monitor_freshness(monitor_type, response, filter, meta.index.unwrap_or(0))
+            let every_series = every_series_times(response);
+            let slot = meta.index.unwrap_or(0);
+            monitor_freshness(monitor_type, response, &every_series, filter, slot)
         }
         _ => MonitorFreshness::default(),
     };

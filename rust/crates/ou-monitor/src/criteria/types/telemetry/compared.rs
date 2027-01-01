@@ -9,6 +9,10 @@ use crate::json::items;
 use crate::metric_eval::MetricForecast;
 use crate::metric_formula::formula_variables;
 use std::collections::HashMap;
+use std::sync::OnceLock;
+
+/// When the data points of every series of a check are, once a condition asked for it.
+pub(crate) type TimesOfCheck = OnceLock<Vec<EverySeriesTimes>>;
 
 /// The metrics a check read, or one series of them.
 #[derive(Debug, Clone, Copy)]
@@ -17,6 +21,8 @@ pub(crate) struct ReadMetrics<'a> {
     pub(crate) check: &'a Value,
     /// Its entry in the `seriesBreakdown` of the check.
     pub(crate) series: Option<&'a Value>,
+    /// Those of the check, read once for all its series and conditions.
+    pub(crate) times: &'a TimesOfCheck,
 }
 
 impl<'a> ReadMetrics<'a> {
@@ -470,7 +476,9 @@ fn forecast_of(
     let slot = meta.index.unwrap_or(0);
     let window = read_window(read.check);
     let newest_of_monitor = window.and_then(|_| {
-        monitor_freshness(read.monitor_type, read.check, condition, slot).newest_data_point_ms
+        let times = read.times.get_or_init(|| every_series_times(read.check));
+        monitor_freshness(read.monitor_type, read.check, times, condition, slot)
+            .newest_data_point_ms
     });
     let timed: Vec<(i64, f64)> = points
         .iter()

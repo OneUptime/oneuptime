@@ -3,11 +3,18 @@
 //! Each of them has a limit of its own, and a server has many at once. Each holds a little, which
 //! is all that most ever need. What one holds beyond that it takes from what all of its kind
 //! share. When nothing is left there it waits until others give back what they have.
+//!
+//! Where they are of several owners, as the checks of all projects are, one owner could have all
+//! of it for as long as it likes. So those of an owner have no more together than they leave free
+//! for the others.
 
 use crate::job_places::WaitsOutside as _;
+use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::fmt;
+use std::pin::pin;
 use std::time::Duration;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::time::{timeout, Instant};
 
 const MIB: usize = 1024 * 1024;
@@ -23,6 +30,10 @@ pub struct SharedMemory {
     /// One at a time may hold more than is shared, up to its own limit, so that there is always
     /// one that goes on to its end and gives back what it has.
     beyond: Semaphore,
+    /// How many of the steps those of each owner have together.
+    of_owners: Mutex<BTreeMap<u128, usize>>,
+    /// Told when something is given back.
+    given_back: Notify,
 }
 
 impl SharedMemory {
@@ -34,12 +45,28 @@ impl SharedMemory {
             shared_steps,
             steps: Semaphore::const_new(shared_steps),
             beyond: Semaphore::const_new(1),
+            of_owners: Mutex::new(BTreeMap::new()),
+            given_back: Notify::const_new(),
         }
     }
 
     pub const fn share(&'static self) -> MemoryShare {
         MemoryShare {
             of: self,
+            owner: None,
+            steps: 0,
+            is_beyond: false,
+        }
+    }
+
+    /// The share of one of several that `owner` has. Together they take no more of what is shared
+    /// than they leave free: half of it while nobody else has any, and less the more others have.
+    /// One that needs more takes the place of the one that may hold more than there is, and leaves
+    /// its part of what is shared to the others then.
+    pub const fn share_of(&'static self, owner: u128) -> MemoryShare {
+        MemoryShare {
+            of: self,
+            owner: Some(owner),
             steps: 0,
             is_beyond: false,
         }
@@ -64,6 +91,62 @@ impl SharedMemory {
         permit.map_err(|_| AllHeld)?.forget();
         Ok(given)
     }
+
+    /// Waits for the same where those of one owner leave something to the others.
+    async fn next_of(&self, owner: u128, missing: usize) -> Given {
+        loop {
+            let mut given_back = pin!(self.given_back.notified());
+            // From here on it hears of what is given back while it looks.
+            given_back.as_mut().enable();
+            if let Some(given) = self.take(Some(owner), missing) {
+                return given;
+            }
+            given_back.await;
+        }
+    }
+
+    /// What there is now of `missing` steps, or of the place beyond.
+    fn take(&self, owner: Option<u128>, missing: usize) -> Option<Given> {
+        if self.take_steps(owner, missing) {
+            return Some(Given::Steps);
+        }
+        // `MemoryShare` gives it back.
+        self.beyond.try_acquire().ok()?.forget();
+        Some(Given::PlaceBeyond)
+    }
+
+    fn take_steps(&self, owner: Option<u128>, missing: usize) -> bool {
+        let mut of_owners = self.of_owners.lock();
+        let held = owner.and_then(|owner| of_owners.get(&owner));
+        let held = held.copied().unwrap_or_default() + missing;
+        let left = self.steps.available_permits().checked_sub(missing);
+        if left.is_none_or(|left| owner.is_some() && held > left) {
+            return false;
+        }
+        let steps = u32::try_from(missing).unwrap_or(u32::MAX);
+        let Ok(free) = self.steps.try_acquire_many(steps) else {
+            return false;
+        };
+        // `MemoryShare` gives them back.
+        free.forget();
+        if let Some(owner) = owner {
+            of_owners.insert(owner, held);
+        }
+        true
+    }
+
+    fn give_back_steps(&self, owner: Option<u128>, steps: usize) {
+        if let Some(owner) = owner {
+            let mut of_owners = self.of_owners.lock();
+            let held = of_owners.remove(&owner).unwrap_or_default();
+            let held = held.saturating_sub(steps);
+            if held > 0 {
+                of_owners.insert(owner, held);
+            }
+        }
+        self.steps.add_permits(steps);
+        self.given_back.notify_waiters();
+    }
 }
 
 /// Others held all of it for as long as it was waited for.
@@ -82,6 +165,7 @@ impl std::error::Error for AllHeld {}
 #[derive(Debug)]
 pub struct MemoryShare {
     of: &'static SharedMemory,
+    owner: Option<u128>,
     steps: usize,
     is_beyond: bool,
 }
@@ -107,12 +191,31 @@ impl MemoryShare {
         }
         let (of, missing) = (self.of, needed - self.steps);
         let asked_at = Instant::now();
-        let given = timeout(longest, of.next(needed, missing)).outside().await;
-        match given.map_err(|_| AllHeld)?? {
-            Given::Steps => self.steps += missing,
-            Given::PlaceBeyond => self.is_beyond = true,
-        }
+        let waits = async {
+            let given = match self.owner {
+                Some(owner) => of.next_of(owner, missing).await,
+                None => of.next(needed, missing).await?,
+            };
+            // At once: a job waits for its place again after this, and may end there.
+            self.keep(given, missing);
+            Ok(())
+        };
+        let waited = timeout(longest, waits).outside().await;
+        waited.map_err(|_| AllHeld)??;
         Ok(asked_at.elapsed())
+    }
+
+    fn keep(&mut self, given: Given, missing: usize) {
+        match given {
+            Given::Steps => self.steps += missing,
+            Given::PlaceBeyond => {
+                self.is_beyond = true;
+                if self.owner.is_some() {
+                    self.of
+                        .give_back_steps(self.owner, std::mem::take(&mut self.steps));
+                }
+            }
+        }
     }
 
     /// Sees to it that there is memory for `bytes` in all, if it is there now, and gives nothing
@@ -125,15 +228,8 @@ impl MemoryShare {
         if missing == 0 || self.is_beyond {
             return Ok(());
         }
-        let steps = u32::try_from(missing).unwrap_or(u32::MAX);
-        if let Ok(free) = self.of.steps.try_acquire_many(steps) {
-            free.forget();
-            self.steps += missing;
-            return Ok(());
-        }
-        let place = self.of.beyond.try_acquire().map_err(|_| AllHeld)?;
-        place.forget();
-        self.is_beyond = true;
+        let given = self.of.take(self.owner, missing).ok_or(AllHeld)?;
+        self.keep(given, missing);
         Ok(())
     }
 
@@ -148,11 +244,11 @@ impl MemoryShare {
         if needed > self.steps {
             return;
         }
-        self.of.steps.add_permits(self.steps - needed);
-        self.steps = needed;
         if std::mem::take(&mut self.is_beyond) {
             self.of.beyond.add_permits(1);
         }
+        self.of.give_back_steps(self.owner, self.steps - needed);
+        self.steps = needed;
     }
 }
 
@@ -165,6 +261,7 @@ impl Drop for MemoryShare {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::job_places::JobPlaces;
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
@@ -278,6 +375,104 @@ mod tests {
         // It may ask again.
         drop(is_beyond);
         assert_eq!(one.hold(9 * MIB, LONGEST).await, Ok(Duration::ZERO));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn those_of_one_owner_leave_memory_to_the_others() -> TestResult {
+        let all = memory(32);
+        let [mut first, mut second, mut third] = [(); 3].map(|()| all.share_of(1));
+        first.hold(20 * MIB, LONGEST).await?;
+        assert_eq!(free(all), (20, 1));
+        // They would have 20 MB together, and the others 12: one goes beyond, and the next waits.
+        second.hold(16 * MIB, LONGEST).await?;
+        assert_eq!(free(all), (20, 0));
+        assert_eq!(third.hold(16 * MIB, LONGEST).await, Err(AllHeld));
+        assert_eq!(third.hold_at_least(16 * MIB), Err(AllHeld));
+        // What the owner has left of its part, and what is its own, it gets.
+        assert_eq!(third.hold(12 * MIB, LONGEST).await?, Duration::ZERO);
+
+        let (mut of_another, mut of_a_third) = (all.share_of(2), all.share_of(3));
+        assert_eq!(of_another.hold(16 * MIB, LONGEST).await?, Duration::ZERO);
+        assert_eq!(of_a_third.hold(12 * MIB, LONGEST).await?, Duration::ZERO);
+        assert_eq!(free(all), (4, 0));
+        drop((first, second, third, of_another, of_a_third));
+        assert_eq!(free(all), (32, 1));
+        assert!(all.of_owners.lock().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_of_an_owner_that_goes_beyond_gives_back_what_it_had() -> TestResult {
+        let all = memory(32);
+        let mut one = all.share_of(1);
+        one.hold(20 * MIB, LONGEST).await?;
+        one.hold(1_000 * MIB, LONGEST).await?;
+        assert_eq!(free(all), (32, 0));
+        // So another of the same owner has as much as if it were alone.
+        let mut other = all.share_of(1);
+        other.hold(24 * MIB, LONGEST).await?;
+        assert_eq!(free(all), (16, 0));
+        drop(one);
+        assert_eq!(free(all), (16, 1));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_of_an_owner_waits_until_another_gives_something_back() -> TestResult {
+        let all = memory(32);
+        let [mut first, mut beyond, mut waits] = [(); 3].map(|()| all.share_of(1));
+        first.hold(24 * MIB, LONGEST).await?;
+        beyond.hold(24 * MIB, LONGEST).await?;
+        let gives_back = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Not enough yet.
+            first.give_back_to(20 * MIB);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            first.give_back_to(8 * MIB);
+        };
+        let (waited, ()) = tokio::join!(waits.hold(24 * MIB, LONGEST), gives_back);
+        assert_eq!(waited, Ok(Duration::from_secs(2)));
+        assert_eq!(free(all), (16, 0));
+        Ok(())
+    }
+
+    /// A job that was given its memory waits for its place as a job after that, and its time may
+    /// be over by then.
+    #[tokio::test(start_paused = true)]
+    async fn one_that_ends_before_it_goes_on_gives_back_what_it_was_given() -> TestResult {
+        let second = Duration::from_secs(1);
+        let all = memory(32);
+        for (owner, gets_place_beyond) in [
+            (None, false),
+            (None, true),
+            (Some(1), false),
+            (Some(1), true),
+        ] {
+            let (mut steps, mut beyond) = (all.share(), all.share());
+            steps.hold(40 * MIB, LONGEST).await?;
+            beyond.hold(1_000 * MIB, LONGEST).await?;
+            assert_eq!(free(all), (0, 0));
+
+            let places = Arc::new(JobPlaces::new(1, &[]));
+            let job = async {
+                let mut waits = owner.map_or_else(|| all.share(), |owner| all.share_of(owner));
+                waits.hold(12 * MIB, LONGEST).await
+            };
+            let mut job = Box::pin(places.take("Monitors").await.hold_while(job));
+            assert!(timeout(second, &mut job).await.is_err());
+            let _another_job = places.take("Monitors").await;
+            let (given_back, still_held) = if gets_place_beyond {
+                (beyond, steps)
+            } else {
+                (steps, beyond)
+            };
+            drop(given_back);
+            assert!(timeout(second, &mut job).await.is_err());
+            drop((job, still_held));
+            assert_eq!(free(all), (32, 1), "{owner:?}, {gets_place_beyond}");
+            assert!(all.of_owners.lock().is_empty());
+        }
         Ok(())
     }
 }

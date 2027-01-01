@@ -1,6 +1,7 @@
 //! What the checks of the Logs and Traces monitors with "Group By" have in common: what a group
 //! is, how many of them one check reads, and which ones when there are more.
 
+use super::step_memory::StepMemory;
 use super::{json_u64, TelemetryMonitorEvaluator};
 use crate::criteria::LeftOut;
 use crate::evaluator::EvaluationError;
@@ -73,6 +74,17 @@ impl GroupedMonitor<'_> {
                     .to_string()
             })
             .collect()
+    }
+
+    /// The labels of the group that a row is about, as they are in it.
+    fn labels_in<'a>(&'a self, row: &'a Value) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.group_by
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, key)| {
+                let value = row.get(format!("__group_{index}"))?.as_str()?;
+                Some((key.as_str(), value))
+            })
     }
 
     /// The labels of the group with these values.
@@ -151,8 +163,11 @@ impl TelemetryMonitorEvaluator {
         &self,
         of: &GroupedMonitor<'_>,
         statement: impl Fn(&str) -> String,
+        memory: &mut StepMemory,
     ) -> Result<FoundGroups, EvaluationError> {
         let rows = self.query_rows(&statement("")).await?;
+        let labels = rows.iter().flat_map(|row| of.labels_in(row));
+        memory.hold_answer((rows.len(), 0), labels).await?;
         let most = u64::try_from(MAX_GROUPS).unwrap_or(u64::MAX);
         let is_of_more = |row: &Value| of_all(Some(row), "totalGroupCount") > most;
         if !rows.iter().any(is_of_more) {

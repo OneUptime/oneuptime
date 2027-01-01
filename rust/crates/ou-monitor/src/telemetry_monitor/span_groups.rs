@@ -4,6 +4,7 @@
 //! (`TraceGroupAbsence.ts`).
 
 use super::groups::{left_out, of_all, GroupedMonitor, MAX_GROUPS, MAX_NAMED};
+use super::step_memory::StepMemory;
 use super::*;
 use crate::anomaly::kept_reads::KeptReads;
 use crate::criteria_types::is_met_without_spans;
@@ -186,6 +187,7 @@ impl TelemetryMonitorEvaluator {
     pub(super) async fn count_span_groups(
         &self,
         asked: &GroupedSpans<'_>,
+        memory: &mut StepMemory,
     ) -> Result<Value, EvaluationError> {
         let of = asked.of;
         let busiest = |first: &str| {
@@ -200,7 +202,7 @@ impl TelemetryMonitorEvaluator {
                 of.aliases(),
             )
         };
-        let found = self.read_groups(&of, busiest).await?;
+        let found = self.read_groups(&of, busiest, memory).await?;
         let total = of_all(found.rows.first(), "totalCount");
         let sent_something = of_all(found.rows.first(), "totalGroupCount");
         let in_window: Vec<(SpanGroup, u64)> = found
@@ -236,6 +238,11 @@ impl TelemetryMonitorEvaluator {
         if is_quiet_window {
             return Ok(Value::Object(check));
         }
+        let labels = silent
+            .iter()
+            .flat_map(|group| of.group_by.iter().zip(&group.values));
+        let labels = labels.map(|(label, value)| (label.as_str(), value.as_str()));
+        memory.hold_answer((silent.len(), 0), labels).await?;
         let groups = asked.listed_groups(&in_window, &silent);
         let count = sent_something + silent.len() as u64 + expected.not_read;
         let open = if expected.not_read == 0 {

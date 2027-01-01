@@ -14,7 +14,7 @@
 //! beside others is, and one record tells of all (`OwnRecords::AllAreSilent`). Node finds no
 //! series to alert on then, and tells nobody.
 
-use super::grouped::{judge_each_series, GroupedCheck};
+use super::grouped::{judge_each_series, name_rows, GroupedCheck};
 use super::silent::hold_silent_series;
 use super::*;
 use crate::criteria::types::is_infrastructure_monitor_type;
@@ -120,5 +120,6 @@ pub(super) async fn judge_step_without_series(
         &judged_on,
         LeftOut::default(),
     );
+    name_rows(out.summary, silent);
     Ok(())
 }

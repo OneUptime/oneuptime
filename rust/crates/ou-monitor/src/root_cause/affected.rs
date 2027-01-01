@@ -12,6 +12,7 @@ use crate::criteria_types::compared::{
 use crate::json::{items, truthy};
 use crate::metric_eval::convert_metric_unit;
 use crate::metric_value::metric_value_text;
+use crate::packed_series::{unpacked, METRIC_SERIES};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
@@ -290,11 +291,26 @@ pub(super) fn list(listing: &Listing<'_>, affected_ones: &[Affected]) -> Option<
     is_told.then(|| affected(noun, resources.collect(), affected_ones.len()))
 }
 
+fn count_of_points(result: &Value) -> usize {
+    items(result.get("data")).len()
+}
+
 /// How much was read, where no resource can be named.
 pub(super) fn summary(check: &Value) -> Option<MarkdownText> {
-    let results = items(check.get("metricResult")).iter();
-    let counts: Vec<MarkdownText> = results
-        .map(|result| items(result.get("data")).len())
+    let results = items(check.get("metricResult"));
+    let mut counts: Vec<usize> = results.iter().map(count_of_points).collect();
+    if counts.iter().all(|count| *count == 0) {
+        // The check of many series has the data points only in these.
+        for series in items(check.get(METRIC_SERIES)) {
+            let series = unpacked(series);
+            let results = items(series.get("aggregatedResults")).iter();
+            for (count, result) in counts.iter_mut().zip(results) {
+                *count += count_of_points(result);
+            }
+        }
+    }
+    let counts: Vec<MarkdownText> = counts
+        .into_iter()
         .filter(|count| *count > 0)
         .map(|count| {
             let count = count.to_string();

@@ -5,6 +5,7 @@ use super::count_baselines::CountedWindow;
 use super::groups::GroupedMonitor;
 use super::log_groups::GroupedLogs;
 use super::span_groups::GroupedSpans;
+use super::step_memory::StepMemory;
 use super::*;
 use crate::anomaly::count_history::CountedTelemetry;
 use crate::anomaly::payload::{add_baselines, COUNT_BASELINES};
@@ -16,6 +17,7 @@ use crate::infra_scoping::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_analytics_api::hashed_address::HashedAddressSignal;
+use ou_model_hooks::monitor_steps::telemetry_limits::search_problem;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -36,10 +38,20 @@ impl TelemetryMonitorEvaluator {
         steps: &Value,
         step: &Map<String, Value>,
         now: DateTime<Utc>,
+        memory: &mut StepMemory,
     ) -> Result<Value, EvaluationError> {
+        if let Some(why) = search_problem(Some(mtype), step) {
+            return Err(EvaluationError::OverLimit(NotJudged(why)));
+        }
         match mtype {
-            monitor_type::LOGS => self.query_logs((project_id, monitor_id), step, now).await,
-            monitor_type::TRACES => self.query_traces((project_id, monitor_id), step, now).await,
+            monitor_type::LOGS => {
+                self.query_logs((project_id, monitor_id), step, now, memory)
+                    .await
+            }
+            monitor_type::TRACES => {
+                self.query_traces((project_id, monitor_id), step, now, memory)
+                    .await
+            }
             monitor_type::EXCEPTIONS => self.query_exceptions(project_id, step, now).await,
             monitor_type::PROFILES => self.query_profiles(project_id, step, now).await,
             monitor_type::SECURITY_EVENTS => {
@@ -47,7 +59,7 @@ impl TelemetryMonitorEvaluator {
             }
             monitor_type::LLM => self.query_llm(project_id, step, now).await,
             mt if is_metric_backed_monitor_type(mt) => {
-                self.query_metrics((project_id, monitor_id), mt, steps, step, now)
+                self.query_metrics((project_id, monitor_id), mt, steps, step, now, memory)
                     .await
             }
             _ => Ok(json!({ "evaluatedAt": now.to_rfc3339() })),
@@ -59,6 +71,7 @@ impl TelemetryMonitorEvaluator {
         (project_id, monitor_id): (Uuid, Uuid),
         step: &Map<String, Value>,
         now: DateTime<Utc>,
+        memory: &mut StepMemory,
     ) -> Result<Value, EvaluationError> {
         let saved = step.get("logMonitor");
         let signal = HashedAddressSignal::Logs;
@@ -137,7 +150,7 @@ impl TelemetryMonitorEvaluator {
                 resolving,
                 at: now,
             };
-            self.count_log_groups(&grouped).await?
+            self.count_log_groups(&grouped, memory).await?
         } else {
             let sql = format!(
                 "SELECT count() AS cnt FROM LogItemV3 WHERE {}",
@@ -179,6 +192,7 @@ impl TelemetryMonitorEvaluator {
         (project_id, monitor_id): (Uuid, Uuid),
         step: &Map<String, Value>,
         now: DateTime<Utc>,
+        memory: &mut StepMemory,
     ) -> Result<Value, EvaluationError> {
         let saved = step.get("traceMonitor");
         let signal = HashedAddressSignal::Traces;
@@ -258,7 +272,7 @@ impl TelemetryMonitorEvaluator {
                 start,
                 end: now,
             };
-            self.count_span_groups(&grouped).await?
+            self.count_span_groups(&grouped, memory).await?
         } else {
             let sql = format!(
                 "SELECT count() AS cnt FROM SpanItemV3 \

@@ -75,6 +75,7 @@ mod network_device_ports;
 mod network_device_setup;
 pub mod network_device_stale;
 pub mod network_device_walk;
+mod packed_series;
 mod platform_filter_labels;
 mod platform_metric_units;
 pub mod probe_agreement;

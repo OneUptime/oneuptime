@@ -7,6 +7,8 @@ use super::silent::{hold_silent_series, not_all_expected};
 use super::*;
 use crate::anomaly::payload::METRIC_BASELINES;
 use crate::criteria_types::{compared_result, ComparedResult};
+use crate::packed_series::{fingerprint_of, has_data, size_unpacked, unpacked, who_it_is};
+use ou_runtime::turns::out_of_the_way;
 
 /// How many series are judged before other work of the server gets its turn.
 const SERIES_BETWEEN_TURNS: usize = 64;
@@ -88,24 +90,12 @@ impl GroupedCheck {
             })
     }
 
-    /// Whether the check read anything of a series. One that is only known to be missing says
-    /// nothing of itself.
-    fn has_data(self, item: &Value) -> bool {
-        let results = item.get("aggregatedResults").and_then(Value::as_array);
-        self != Self::Metric
-            || results.is_some_and(|results| {
-                results.iter().any(|result| {
-                    let points = result.get("data").and_then(Value::as_array);
-                    points.is_some_and(|points| !points.is_empty())
-                })
-            })
-    }
-
     /// Those of `items` that the check read anything of.
     pub(super) fn series_read(self, items: &[Value]) -> Vec<SeriesOfCheck> {
-        let read = items.iter().filter(|item| self.has_data(item));
+        let is_read = |item: &&Value| self != Self::Metric || has_data(item);
+        let read = items.iter().filter(is_read).map(who_it_is);
         read.map(|item| {
-            let (fingerprint, labels) = identity_of(item);
+            let (fingerprint, labels) = identity_of(&item);
             SeriesOfCheck {
                 fingerprint,
                 labels,
@@ -146,16 +136,20 @@ struct CheckedSeries<'a> {
     value: Option<f64>,
 }
 
+/// The fingerprint that the query gave a series.
+fn given_fingerprint(item: &Value) -> Option<&str> {
+    let given = fingerprint_of(item).map(str::trim);
+    given.filter(|given| !given.is_empty())
+}
+
 /// The labels of a series, and the fingerprint its records carry: the one the query gave it, else
 /// the one of its labels.
 pub(super) fn identity_of(item: &Value) -> (String, Map<String, Value>) {
-    let labels = item.get("labels").and_then(Value::as_object).cloned();
+    let who = who_it_is(item);
+    let labels = who.get("labels").and_then(Value::as_object).cloned();
     let labels = labels.unwrap_or_default();
-    let given = item.get("fingerprint").and_then(Value::as_str);
-    let fingerprint = given
-        .map(str::trim)
-        .filter(|given| !given.is_empty())
-        .map_or_else(|| compute_series_fingerprint(&labels), str::to_string);
+    let fingerprint =
+        given_fingerprint(item).map_or_else(|| compute_series_fingerprint(&labels), str::to_string);
     (fingerprint, labels)
 }
 
@@ -299,7 +293,29 @@ pub(super) async fn judge_step_grouped_check(
     let said = left_out.event(check, monitor.now);
     out.summary.events.extend(said);
     write_down_series(input, out, criteria, Some(rows), &judged_on, left_out);
+    name_rows(out.summary, items);
     Ok(true)
+}
+
+/// Gives the rows of the Series card the labels of their series. A check has up to 100,000 series
+/// and shows few of them, so [`judge_each_series`] leaves them out.
+pub(super) fn name_rows(summary: &mut MonitorEvaluationSummary, items: &[Value]) {
+    let rows = summary
+        .series
+        .iter_mut()
+        .flat_map(|series| &mut series.rows);
+    let rows: Vec<&mut MonitorEvaluationSeriesRow> = rows.collect();
+    let shown: HashSet<String> = rows.iter().map(|row| row.fingerprint.clone()).collect();
+    let may_be_shown = |item: &&Value| {
+        let given = given_fingerprint(item);
+        given.is_none_or(|given| shown.contains(given))
+    };
+    let named = items.iter().filter(may_be_shown).map(identity_of);
+    let named: HashMap<String, Map<String, Value>> = named.collect();
+    for row in rows {
+        let labels = named.get(&row.fingerprint);
+        row.labels = labels.map(labels_to_btree).unwrap_or_default();
+    }
 }
 
 /// What the monitor's log says of a criteria of a grouped search that found no group.
@@ -343,7 +359,8 @@ fn result_on_the_card(input: &PerSeriesStepInput<'_>, check: GroupedCheck) -> Co
     compared.next().unwrap_or_default()
 }
 
-/// Judges the criteria on each of the series: their rows of the Series card.
+/// Judges the criteria on each of the series: their rows of the Series card, still without the
+/// labels ([`name_rows`]).
 pub(super) async fn judge_each_series(
     input: &PerSeriesStepInput<'_>,
     check: GroupedCheck,
@@ -351,12 +368,16 @@ pub(super) async fn judge_each_series(
     mut criteria: Vec<&mut CriteriaOverSeries<'_>>,
 ) -> Result<Vec<MonitorEvaluationSeriesRow>, NotJudged> {
     let compared = result_on_the_card(input, check);
-    let mut view = SeriesView::new(shared_view(check, input.response), check.own_keys());
+    let bytes = items.iter().filter_map(size_unpacked).sum();
+    let shared = out_of_the_way(bytes, || shared_view(check, input.response)).await;
+    let mut view = SeriesView::new(shared, check.own_keys());
     let mut rows: Vec<MonitorEvaluationSeriesRow> = Vec::new();
     for (index, item) in items.iter().enumerate() {
         if index > 0 && index % SERIES_BETWEEN_TURNS == 0 {
             tokio::task::yield_now().await;
         }
+        let item = unpacked(item);
+        let item = item.as_ref();
         let (fingerprint, labels) = identity_of(item);
         let series = CheckedSeries {
             item,
@@ -368,7 +389,7 @@ pub(super) async fn judge_each_series(
         judge_series(input, check, &series, &mut view, &mut criteria).await?;
         rows.push(MonitorEvaluationSeriesRow {
             fingerprint: series.fingerprint,
-            labels: labels_to_btree(&series.labels),
+            labels: BTreeMap::new(),
             value_kind: check.value_kind().to_string(),
             value: series.value,
             unit: compared.unit.clone(),

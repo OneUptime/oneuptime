@@ -392,3 +392,106 @@ fn request_type_is_uppercased_and_dnssec_requires_a_domain_name() -> TestResult 
     assert_eq!(refusal_of("DNSSEC", &mut valid_dnssec)?, None);
     Ok(())
 }
+
+/// ClickHouse and the memory of this server are everybody's.
+#[test]
+fn a_step_that_asks_for_too_much_telemetry_is_refused() -> TestResult {
+    let fixture = fixture()?;
+    let search = |length: usize| json!({ "_type": "Search", "value": "x".repeat(length) });
+    let filters = |count: usize, filter: &Value| -> Map<String, Value> {
+        (0..count)
+            .map(|place| (format!("attribute.{place}"), filter.clone()))
+            .collect()
+    };
+    let patterns = |count: usize| json!({ "_type": "Wildcard", "value": vec!["*x*"; count] });
+    let view = |queries: Vec<Value>, formulas: Vec<Value>| json!({ "queryConfigs": queries, "formulaConfigs": formulas });
+    let query = |attributes: &Value| json!({ "metricQueryData": { "filterData": { "attributes": attributes } } });
+    let formula =
+        |length: usize| json!({ "metricFormulaData": { "metricFormula": "1".repeat(length) } });
+    let plain = query(&json!({}));
+
+    // Each at its limit, and one over it.
+    for (monitor_type, key, fits, is_over, refusal) in [
+        (
+            "Logs",
+            "logMonitor",
+            json!({ "body": "é".repeat(2_000) }),
+            json!({ "body": "é".repeat(2_001) }),
+            "A monitor can look for a text of at most 2000 characters, and this one looks for one of 2001. Look for a shorter part of it.",
+        ),
+        (
+            "Logs",
+            "logMonitor",
+            json!({
+                "attributes": filters(50, &json!("x")),
+                "groupByAttributes": ["host.name"],
+                "resolvedByAttributes": filters(50, &json!("x")),
+            }),
+            json!({ "groupByAttributes": ["host.name"], "resolvedByAttributes": filters(51, &json!("x")) }),
+            "A query of a monitor can have at most 50 filters on attributes, and this one has 51. Use fewer, or split the checks across more monitors.",
+        ),
+        (
+            "Traces",
+            "traceMonitor",
+            json!({ "spanName": "x".repeat(2_000), "attributes": filters(50, &json!("x".repeat(3_000))) }),
+            json!({ "spanName": "x", "attributes": filters(51, &json!("x")) }),
+            "A query of a monitor can have at most 50 filters on attributes, and this one has 51. Use fewer, or split the checks across more monitors.",
+        ),
+        (
+            "Exceptions",
+            "exceptionMonitor",
+            json!({ "message": "x".repeat(1_000), "attributes": filters(2, &search(2_000)) }),
+            json!({ "message": "x".repeat(1_001), "attributes": filters(2, &search(2_000)) }),
+            "The texts that a query of a monitor looks for can have at most 5000 characters together, and those of this one have 5001. Look for shorter parts of them.",
+        ),
+        (
+            "Profiles",
+            "profileMonitor",
+            json!({ "profileType": "cpu", "functionName": "x".repeat(2_000) }),
+            json!({ "profileType": "cpu", "functionName": "x".repeat(2_001) }),
+            "A monitor can look for a text of at most 2000 characters, and this one looks for one of 2001. Look for a shorter part of it.",
+        ),
+        (
+            "Security Events",
+            "securityEventsMonitor",
+            json!({ "attributes": { "user": [patterns(50), search(2_000)] } }),
+            json!({ "attributes": { "user": [search(1), patterns(51)] } }),
+            "A wildcard filter can hold at most 50 patterns, and one of this monitor holds 51. Filter by fewer at once.",
+        ),
+        (
+            "Metrics",
+            "metricMonitor",
+            json!({ "metricViewConfig": view(vec![plain.clone(); 50], vec![formula(100); 50]) }),
+            json!({ "metricViewConfig": view(vec![plain.clone(); 51], vec![]) }),
+            "A step of a monitor can have at most 50 queries, and this one has 51. Split the checks across more monitors.",
+        ),
+        (
+            "Kubernetes",
+            "kubernetesMonitor",
+            json!({ "metricViewConfig": view(vec![], vec![formula(1); 50]) }),
+            json!({ "metricViewConfig": view(vec![], vec![formula(1); 51]) }),
+            "A step of a monitor can have at most 50 formulas, and this one has 51. Split the checks across more monitors.",
+        ),
+        (
+            "Host",
+            "hostMonitor",
+            json!({ "metricViewConfig": view(vec![], vec![formula(4_999), formula(1)]) }),
+            json!({ "metricViewConfig": view(vec![], vec![formula(4_999), formula(2)]) }),
+            "The formulas of a monitor's step can have at most 5000 characters together, and these have 5001. Write shorter ones, or split the checks across more monitors.",
+        ),
+        (
+            "Docker",
+            "dockerMonitor",
+            json!({ "metricViewConfig": view(vec![query(&json!(filters(50, &json!("x"))))], vec![]) }),
+            json!({ "metricViewConfig": view(vec![plain, query(&json!(filters(51, &json!("x"))))], vec![]) }),
+            "A query of a monitor can have at most 50 filters on attributes, and this one has 51. Use fewer, or split the checks across more monitors.",
+        ),
+    ] {
+        for (settings, expected) in [(fits, None), (is_over, Some(refusal))] {
+            let mut steps = steps_with(&fixture, &json!({ key: settings }), &json!({}));
+            let refusal = refusal_of(monitor_type, &mut steps)?;
+            assert_eq!(refusal.as_deref(), expected, "{monitor_type}");
+        }
+    }
+    Ok(())
+}

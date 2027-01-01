@@ -1,10 +1,10 @@
 //! `Monitor:SayWhichCriteriaAreNotJudged` run as the worker runs it: the owners of the monitor
-//! hear which of its criteria nobody can judge (#17765).
+//! hear which of its criteria nobody can judge (#17765), or why none of them is.
 
 use super::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
 use super::no_probe_can_check::{monitor, person, run};
 use chrono::Utc;
-use ou_workers::executors::monitors::criteria_not_judged_job;
+use ou_workers::executors::monitors::{criteria_not_judged_job, monitor_over_limit_job};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -57,5 +57,23 @@ async fn owners_are_told_which_criteria_of_a_monitor_are_not_judged() -> TestRes
     let gone = criteria_not_judged_job(Uuid::new_v4(), &criteria);
     run(&deps, gone).await?;
     assert_eq!(mailbox.sent.lock().len(), 1);
+
+    let why = "The queries of this monitor took longer than 270 seconds together. Add <filters>.";
+    let job = monitor_over_limit_job(checkout, why);
+    assert_eq!(run(&deps, job).await?, 1);
+    let sent = mailbox.sent.lock().clone();
+    let [_, email] = sent.as_slice() else {
+        return Err(format!("one more email: {sent:?}").into());
+    };
+    assert_eq!(email.to, "ben@example.com");
+    assert_eq!(email.subject, "[Monitor Not Judged] Checkout");
+    for part in [
+        "For more than an hour OneUptime could not judge the monitor Checkout. The queries of \
+         this monitor took longer than 270 seconds together. Add &lt;filters&gt;. Until that is \
+         changed, the monitor opens no incidents or alerts, and resolves none.",
+        &link,
+    ] {
+        assert!(email.html.contains(part), "{part}: {email:?}");
+    }
     Ok(())
 }

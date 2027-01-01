@@ -137,7 +137,10 @@ pub fn unknown_query(view: &Value, condition: &Map<String, Value>) -> Option<Unk
 
 /// The queries and formulas of a step. None for one that is written in PromQL: each of its
 /// conditions compares its one expression.
-fn view_of<'a>(monitor_type: Option<&str>, step: &'a Map<String, Value>) -> Option<&'a Value> {
+pub(super) fn view_of<'a>(
+    monitor_type: Option<&str>,
+    step: &'a Map<String, Value>,
+) -> Option<&'a Value> {
     let (_, key) = SETTINGS_BY_TYPE
         .iter()
         .find(|(name, _)| Some(*name) == monitor_type)?;

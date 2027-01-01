@@ -11,6 +11,7 @@ pub mod metric_names;
 mod references;
 mod request_body;
 mod rolling_time;
+pub mod telemetry_limits;
 mod values;
 mod windows;
 
@@ -236,11 +237,12 @@ fn check_runs_somewhere(monitor_type: Option<&str>, steps: &Value) -> Result<(),
 }
 
 /// The first value, step by step, that no check could read
-/// (`MonitorStepsValuesUtil.getUnreadableValueError`).
+/// (`MonitorStepsValuesUtil.getUnreadableValueError`), or would not.
 fn unreadable_value(monitor_type: Option<&str>, steps: &Value) -> Option<String> {
     objects_in(steps, "monitorStepsInstanceArray").find_map(|step| {
         rolling_time::step_problem(monitor_type, step)
             .or_else(|| request_body::step_problem(monitor_type, step).map(str::to_string))
+            .or_else(|| telemetry_limits::step_problem(monitor_type, step))
             .or_else(|| {
                 objects_in(step.get("monitorCriteria")?, "monitorCriteriaInstanceArray")
                     .find_map(|criteria| criteria_problem(monitor_type, criteria))

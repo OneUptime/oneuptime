@@ -10,7 +10,7 @@
 use crate::anomaly::count_history::KeptCounts;
 use crate::anomaly::exception_reads::KeptExceptions;
 use crate::anomaly::metric_history::KeptBaselines;
-use crate::criteria::stored_id;
+use crate::criteria::{stored_id, NotJudged};
 use crate::criteria_types::{monitor_type, TELEMETRY_MONITOR_TYPES};
 use crate::evaluation_summary::MonitorEvaluationWindow;
 use crate::evaluator::{
@@ -18,7 +18,7 @@ use crate::evaluator::{
 };
 use crate::history::ClickHouseMonitorSeriesReader;
 use crate::infra_scoping::ch_quote;
-use crate::metric_formula::MetricPoint;
+use crate::metric_formula::{MetricPoint, SeriesAttributes};
 use crate::monitor_log::ClickHouseMonitorLogWriter;
 use crate::receiving_coverage::INGEST_BACKLOG_ALLOWANCE_MS;
 use crate::records::steps_of_row;
@@ -60,6 +60,7 @@ mod resource_heartbeat;
 mod security_events;
 mod silent_servers;
 mod span_groups;
+mod step_memory;
 mod telemetry_query;
 mod workflow_email;
 
@@ -70,6 +71,7 @@ pub use silent_servers::{
     CheckServerOnlineStatusExecutor,
 };
 use span_groups::KeptGroups;
+pub use step_memory::CheckMemory;
 pub use telemetry_query::repair_former_telemetry_queries;
 pub(crate) use telemetry_query::telemetry_query;
 pub use workflow_email::build_workflow_trigger_email;
@@ -109,6 +111,13 @@ const SENT_AFTER: ChronoDuration = ChronoDuration::seconds(10);
 /// was sent by [`SENT_AFTER`] is stored by then, or the check looks again [`STORING_WAIT`] later.
 const LATE_DATA_WAIT: ChronoDuration = ChronoDuration::seconds(20);
 const STORING_WAIT: Duration = Duration::from_secs(5);
+/// How long all that a check reads may take together: its job is cut off after five minutes, and
+/// could say nothing of it then.
+const LONGEST_READ: Duration = Duration::from_secs(270);
+/// How soon a check is tried again that found no memory for its data points.
+const BUSY_TRIED_AGAIN_AFTER: Duration = Duration::from_secs(5);
+/// How long after its time such a check says in the log of its monitor that it still waits.
+const BUSY_TOLD_AFTER: ChronoDuration = ChronoDuration::minutes(1);
 /// Maximum `groupByAttributes` keys honored on Logs / Traces monitors.
 pub(super) const MAX_GROUP_BY_ATTRS: usize = 10;
 
@@ -211,6 +220,9 @@ pub struct TelemetryMonitorEvaluator {
     kept_span_groups: Arc<KeptGroups>,
     /// Answers the expressions of the monitors written in PromQL.
     promql: PromqlEvaluator,
+    /// What checks may take of memory, and one of them of time.
+    memory: CheckMemory,
+    longest_read: Duration,
 }
 
 impl fmt::Debug for TelemetryMonitorEvaluator {
@@ -253,7 +265,24 @@ impl TelemetryMonitorEvaluator {
             kept_counts: Arc::default(),
             kept_exceptions: Arc::default(),
             kept_span_groups: Arc::default(),
+            memory: CheckMemory::default(),
+            longest_read: LONGEST_READ,
         }
+    }
+
+    /// It, with checks that may hold only so much memory.
+    #[must_use]
+    pub fn with_memory(mut self, memory: CheckMemory) -> Self {
+        self.memory = memory;
+        self
+    }
+
+    /// It, with checks that may read only so long.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_longest_read(mut self, longest_read: Duration) -> Self {
+        self.longest_read = longest_read;
+        self
     }
 
     /// Returns the PostgreSQL pool backing this evaluator.
@@ -514,9 +543,22 @@ impl TelemetryMonitorEvaluator {
 
         let (evaluator, step_id) = (&self.evaluator, step_id.as_deref());
         let ids = (project_id, monitor_id);
-        let read = self
-            .query_clickhouse_for_step(ids, mtype, &monitor.steps, step, evaluate_until)
-            .await;
+        // What the check reads is there until it is judged.
+        let mut memory = self.memory.of_check(project_id);
+        let steps = &monitor.steps;
+        let read =
+            self.query_clickhouse_for_step(ids, mtype, steps, step, evaluate_until, &mut memory);
+        // A short wait for memory is not taken from its time: its job lasts a little longer.
+        let longest = self.longest_read + self.longest_read / 20;
+        let read = tokio::time::timeout(longest, read).await;
+        let read = read.unwrap_or_else(|_| {
+            if memory.took(self.longest_read) {
+                Err(self.took_too_long())
+            } else {
+                // Its queries may be quick enough without a long one.
+                Err(EvaluationError::Busy)
+            }
+        });
         let judged = match read {
             // Its next reading may still say how the resource is.
             Ok(check) if check.get(BETWEEN_READINGS).is_some() => return Ok(nothing_changed()),
@@ -538,8 +580,25 @@ impl TelemetryMonitorEvaluator {
                 evaluator.record_not_judged(ids, mtype, &reason, now).await;
                 Ok(nothing_changed())
             }
-            judged => judged,
+            Err(EvaluationError::OverLimit(reason)) => {
+                evaluator.record_not_judged(ids, mtype, &reason, now).await;
+                let reason = Some(&reason);
+                evaluator.note_over_limit(monitor_id, reason, now).await;
+                Ok(nothing_changed())
+            }
+            Ok(evaluation) => {
+                evaluator.note_over_limit(monitor_id, None, now).await;
+                Ok(evaluation)
+            }
+            Err(error) => Err(error),
         }
+    }
+
+    fn took_too_long(&self) -> EvaluationError {
+        EvaluationError::OverLimit(NotJudged(format!(
+            "The queries of this monitor took longer than {} seconds together. Shorten the time range, add filters, or split them across more monitors.",
+            self.longest_read.as_secs()
+        )))
     }
 
     /// Selects up to `limit` due active telemetry/infrastructure monitors and evaluates each by
@@ -646,6 +705,17 @@ impl WorkerJobHandler for TelemetryMonitorEvaluationJob {
                     Err(EvaluationError::Refused(reason)) => {
                         tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
                         Ok(())
+                    }
+                    Err(busy @ EvaluationError::Busy) => {
+                        let now = Utc::now();
+                        if let Some(due_at) = due_at.filter(|due| now - *due > BUSY_TOLD_AFTER) {
+                            let evaluator = self.evaluator.evaluator();
+                            evaluator.record_still_waits(mid, due_at, now).await;
+                        }
+                        Err(HandlerError::NotItsTurn {
+                            wait: BUSY_TRIED_AGAIN_AFTER,
+                            reason: busy.to_string(),
+                        })
                     }
                     Err(err) => {
                         let error = err.to_string();
@@ -772,12 +842,12 @@ pub(super) fn is_unknown_column_error(err: &EvaluationError) -> bool {
 }
 
 pub(super) fn retain_latest_per_series(points: Vec<MetricPoint>) -> Vec<MetricPoint> {
-    let mut latest: BTreeMap<BTreeMap<String, String>, MetricPoint> = BTreeMap::new();
+    let mut latest: BTreeMap<Arc<SeriesAttributes>, MetricPoint> = BTreeMap::new();
     for pt in points {
         match latest.get(&pt.attributes) {
             Some(existing) if existing.timestamp > pt.timestamp => {}
             _ => {
-                latest.insert(pt.attributes.clone(), pt);
+                latest.insert(Arc::clone(&pt.attributes), pt);
             }
         }
     }
@@ -843,7 +913,7 @@ pub(super) fn series_to_metric_result_json(alias: &str, points: &[MetricPoint]) 
             obj.insert("timestamp".to_string(), Value::String(p.timestamp.clone()));
             obj.insert("value".to_string(), json!(p.value));
             if !p.attributes.is_empty() {
-                obj.insert("attributes".to_string(), json!(p.attributes));
+                obj.insert("attributes".to_string(), json!(*p.attributes));
             }
             Value::Object(obj)
         })

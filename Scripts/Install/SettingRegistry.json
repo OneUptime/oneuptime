@@ -716,6 +716,8 @@
     {"name":"TELEMETRY_MAX_AGE_DAYS","group":"performance","type":"integer","default":"400","min":1,"max":3650,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT","group":"performance","type":"boolean","default":"false","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"TELEMETRY_MONITOR_EVALUATION_CONCURRENCY","group":"performance","type":"integer","default":"25","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"TELEMETRY_MONITOR_EVALUATION_MAX_MEGABYTES_PER_CHECK","group":"performance","type":"integer","default":"384","min":16,"max":65536,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"TELEMETRY_MONITOR_EVALUATION_SHARED_MEGABYTES","group":"performance","type":"integer","default":"256","min":16,"max":65536,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"TELEMETRY_WRITER_COMPRESS","group":"performance","type":"boolean","default":"true","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"TELEMETRY_WRITER_MAX_INFLIGHT_BYTES","group":"performance","type":"integer","default":"268435456","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"TELEMETRY_WRITER_NDJSON","group":"performance","type":"boolean","default":"true","restart":"process","readBy":["app"],"owner":"oneuptime"},

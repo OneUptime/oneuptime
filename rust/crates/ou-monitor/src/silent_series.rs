@@ -16,6 +16,7 @@
 use crate::criteria_types::{extra_check_on, monitor_type};
 use crate::infra_scoping::AbsenceKind;
 use crate::json::items;
+use crate::metric_formula::SeriesAttributes;
 use crate::retry_hints::judged_criteria;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_telemetry::canonicalize_entity_value;
@@ -190,13 +191,13 @@ impl ExpectedSeries {
     /// Who is missing among `reporting`, the series of a `window`.
     pub(crate) async fn missing_among<'a>(
         &self,
-        reporting: impl Iterator<Item = &'a Map<String, Value>>,
+        reporting: impl Iterator<Item = &'a SeriesAttributes>,
         pool: &PgPool,
         project_id: Uuid,
         window: Window,
     ) -> Result<Missing, sqlx::Error> {
         let mut known: HashSet<String> = reporting
-            .filter_map(|labels| labels.get(&self.key).and_then(Value::as_str))
+            .filter_map(|labels| labels.get(&self.key))
             .map(|name| self.kind.in_telemetry(name))
             .collect();
         let listed = self.listed(pool, project_id, window.1).await?;

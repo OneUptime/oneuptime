@@ -1566,7 +1566,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         points: vec![MetricPoint {
             timestamp: now.to_rfc3339(),
             value: 5.0,
-            attributes: BTreeMap::from([("k".to_string(), "v".to_string())]),
+            attributes: BTreeMap::from([("k".to_string(), "v".to_string())]).into(),
         }],
     }];
     assert!(!evaluate_metric_formula("$a * 2", &g_series, &ZeroFill::default())?.is_empty());

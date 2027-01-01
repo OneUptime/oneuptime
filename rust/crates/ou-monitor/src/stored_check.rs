@@ -16,6 +16,9 @@ use crate::criteria::SILENT_SERIES;
 use crate::evaluation_summary::MonitorEvaluationSummary;
 use crate::evidence_redaction::{redact_json, to_stored_check, without_screenshots};
 use crate::incoming_request::to_storable_json;
+use crate::packed_series::{
+    fingerprint_of, has_data, size_unpacked, unpacked, with_series_unpacked, METRIC_SERIES,
+};
 use json_budget::{fit, size_within, Texts};
 use of_series::check_of_series;
 use serde_json::{json, Map, Value};
@@ -36,9 +39,6 @@ const IS_CUT: &str = "isEvidenceTruncated";
 
 /// How many series a check had when not all of them are kept (`LOGGED_SERIES_FIELD`).
 const COUNT_OF_SERIES: &str = "loggedSeries";
-
-/// The list of a metric check: each entry has the series' own data points.
-const METRIC_SERIES: &str = "seriesBreakdown";
 
 /// The data points of a metric check, query by query.
 const METRIC_RESULTS: &str = "metricResult";
@@ -107,7 +107,29 @@ impl CheckToKeep<'_> {
 /// The check with as many of its series as are kept of one, those in `first` before the others
 /// (`boundSeries`).
 pub(crate) fn with_fewer_series<'a>(check: &'a Value, first: &HashSet<&str>) -> Cow<'a, Value> {
-    series_within(check, first, MOST_KEPT).map_or(Cow::Borrowed(check), Cow::Owned)
+    series_within(check, first, MOST_KEPT).map_or_else(|| with_series_unpacked(check), Cow::Owned)
+}
+
+/// Whether the series of a check alone are more than is kept of one: nobody reads the results of
+/// all of them then.
+pub(crate) fn has_more_than_is_kept(series: &[Value]) -> bool {
+    size_of_list(series, MOST_KEPT).is_none()
+}
+
+/// How many bytes the JSON of a list has, its series unpacked, when those are at most `limit`.
+fn size_of_list(list: &[Value], limit: usize) -> Option<usize> {
+    let mut size = "[]".len() + list.len().saturating_sub(1);
+    for entry in list {
+        size += size_of_entry(entry, limit.checked_sub(size)?)?;
+    }
+    (size <= limit).then_some(size)
+}
+
+fn size_of_entry(entry: &Value, limit: usize) -> Option<usize> {
+    match size_unpacked(entry) {
+        Some(size) => (size <= limit).then_some(size),
+        None => size_within(entry, limit),
+    }
 }
 
 /// The check with the series that fit into `most` bytes, and how many it had. `None` when all of
@@ -121,7 +143,7 @@ fn series_within(check: &Value, first: &HashSet<&str>, most: usize) -> Option<Va
     let mut room = most;
     let mut of_series = lists.iter().filter_map(|(_, list)| *list).chain(results);
     let is_small = of_series.all(|list| {
-        let size = size_within(list, room);
+        let size = size_of_list(list, room);
         room -= size.unwrap_or_default();
         size.is_some()
     });
@@ -146,22 +168,19 @@ fn series_within(check: &Value, first: &HashSet<&str>, most: usize) -> Option<Va
         };
         let (acted_on, others): (Vec<&Value>, Vec<&Value>) = list
             .iter()
-            .filter(|entry| entry.is_object())
-            .partition(|entry| {
-                let series = entry.get("fingerprint").and_then(Value::as_str);
-                series.is_some_and(|series| first.contains(series))
-            });
+            .filter(|entry| entry.is_object() || size_unpacked(entry).is_some())
+            .partition(|entry| fingerprint_of(entry).is_some_and(|one| first.contains(one)));
         // The brackets of the list, less the comma its last entry goes without.
         room = room.saturating_sub(1);
         let mut kept = Vec::new();
         for entry in acted_on.into_iter().chain(others) {
             // The entry and the comma after it.
-            let size = size_within(entry, room).map(|size| size + 1);
+            let size = size_of_entry(entry, room).map(|size| size + 1);
             let Some(left) = size.and_then(|size| room.checked_sub(size)) else {
                 break;
             };
             room = left;
-            kept.push(entry.clone());
+            kept.push(unpacked(entry).into_owned());
         }
         if !bounded.contains_key(COUNT_OF_SERIES) {
             let is_of_metrics = [METRIC_SERIES, SILENT_SERIES].contains(&name);
@@ -183,15 +202,6 @@ fn series_within(check: &Value, first: &HashSet<&str>, most: usize) -> Option<Va
     }
     bounded.insert(IS_CUT.to_string(), json!(true));
     Some(Value::Object(bounded))
-}
-
-/// Whether a series of a metric check has a data point.
-fn has_data(series: &Value) -> bool {
-    let results = series.get("aggregatedResults").and_then(Value::as_array);
-    results.into_iter().flatten().any(|result| {
-        let points = result.get("data").and_then(Value::as_array);
-        points.is_some_and(|points| !points.is_empty())
-    })
 }
 
 /// The result of each query and formula with the data points of these series alone.
@@ -217,6 +227,7 @@ fn results_of(series: &[Value], results: &[Value]) -> Vec<Value> {
 mod tests {
     use super::*;
     use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationEventType};
+    use crate::packed_series::packed;
     use chrono::{DateTime, Utc};
 
     /// The fingerprint of a series, as long as a real one is.
@@ -322,6 +333,46 @@ mod tests {
             assert_eq!(points[1]["value"], query);
             let silent = list.iter().filter(|one| one.ends_with('9')).count();
             assert_eq!(points.len(), list.len() - silent);
+        }
+    }
+
+    /// What is kept does not show how a check carried its series: as text, and without the data
+    /// points of all of them together once nobody is shown them.
+    #[test]
+    fn a_check_with_packed_series_leaves_the_same_copies() {
+        let (own, silent) = (series(3), series(19));
+        for (count, has_more) in [(50, false), (1_000, false), (3_000, true)] {
+            let check = fleet(count);
+            let mut carried = check.clone();
+            let entries = carried["seriesBreakdown"].as_array_mut();
+            for entry in entries.into_iter().flatten() {
+                *entry = packed(entry.take());
+            }
+            let entries = carried["seriesBreakdown"].as_array();
+            let has_more_than_kept = entries.map(|entries| has_more_than_is_kept(entries));
+            assert_eq!(has_more_than_kept, Some(has_more), "{count}");
+            if has_more {
+                for query in [0, 1] {
+                    carried["metricResult"][query]["data"] = json!([]);
+                }
+            }
+            assert_ne!(carried, check);
+
+            let first = HashSet::from([own.as_str(), silent.as_str()]);
+            assert_eq!(
+                with_fewer_series(&carried, &first),
+                with_fewer_series(&check, &first),
+                "{count}"
+            );
+            for about in [
+                None,
+                Some(own.as_str()),
+                Some(silent.as_str()),
+                Some("gone"),
+            ] {
+                let copies = [&carried, &check].map(|check| keep(check).copy_for(about, &first));
+                assert_eq!(copies[0], copies[1], "{count} {about:?}");
+            }
         }
     }
 

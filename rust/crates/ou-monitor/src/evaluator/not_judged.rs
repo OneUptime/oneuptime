@@ -9,22 +9,31 @@
 //! What a poll of a network device did not bring is told of the device itself, and to nobody
 //! here: a site that is cut off would have a message for each of its devices. Nor is what a look
 //! for silence leaves to the next email, report or poll.
+//!
+//! The same is told of a monitor none of whose criteria are judged, because its queries ask for
+//! more than a server can search, hold or wait for.
 
 use super::{Judged, PgMonitorEvaluator};
-use crate::criteria::{may_stay_undecided, stored_id};
+use crate::criteria::{self, may_stay_undecided, stored_id};
 use crate::criteria_types::{is_look_for_email, is_unheard_of};
+use crate::evaluation_summary::MonitorEvaluationSummary;
 use crate::records::step_ids;
 use crate::retry_hints::{conditions_of, judged_conditions};
+use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, CacheError};
-use ou_jobs::PgJobQueue;
-use ou_workers::executors::monitors::criteria_not_judged_job;
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_workers::executors::monitors::{criteria_not_judged_job, monitor_over_limit_job};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
+use uuid::Uuid;
 
-/// The namespace of what is not judged in the cache.
+/// The namespaces in the cache of what is not judged, of the monitors that are over a limit, and
+/// of the checks that wait.
 const NAMESPACE: &str = "monitor-criteria-not-judged";
+const OVER_LIMIT: &str = "monitor-over-limit";
+const STILL_WAITS: &str = "monitor-check-still-waits";
 /// Longer than any monitor waits for its next check.
 const KEPT_FOR: Duration = Duration::from_secs(8 * 24 * 60 * 60);
 /// How long criteria are not judged before the owners are told.
@@ -49,6 +58,16 @@ impl NotJudged {
         let since = *self.since.entry(step_id.to_string()).or_insert(now_ms);
         !self.are_owners_told && now_ms - since >= TOLD_AFTER_MS
     }
+}
+
+/// A check of a step, and what is remembered of the ones before it.
+struct CheckOfStep<'a> {
+    /// Where that is in the cache.
+    key: String,
+    step_id: &'a str,
+    /// The steps that the monitor has by now.
+    steps: HashSet<String>,
+    now: DateTime<Utc>,
 }
 
 impl PgMonitorEvaluator {
@@ -89,32 +108,77 @@ impl PgMonitorEvaluator {
         undecided: &[&Map<String, Value>],
     ) -> Result<(), CacheError> {
         let monitor_id = judged.monitor_id;
-        let key = format!("{NAMESPACE}:{monitor_id}");
+        let step_id = stored_id(judged.step.get("id")).unwrap_or_default();
+        let check = CheckOfStep {
+            key: format!("{NAMESPACE}:{monitor_id}"),
+            step_id: &step_id,
+            steps: step_ids(&judged.monitor.steps),
+            now: judged.now,
+        };
+        let names = undecided.iter().filter_map(|criteria| {
+            let name = criteria.get("name").and_then(Value::as_str);
+            name.map(str::to_string)
+        });
+        let job = (!undecided.is_empty())
+            .then(|| criteria_not_judged_job(monitor_id, &names.collect::<Vec<_>>()));
+        self.take_in_check(cache, check, job).await
+    }
+
+    /// Remembers whether a monitor was not judged because it is over a limit, and `why`, and has
+    /// the owners told once when that has been so for an hour.
+    pub(crate) async fn note_over_limit(
+        &self,
+        monitor_id: Uuid,
+        why: Option<&criteria::NotJudged>,
+        now: DateTime<Utc>,
+    ) {
+        let Some(cache) = self.cache.as_deref() else {
+            return;
+        };
+        // Such a monitor has one step that is judged, whichever that is by now.
+        let step_id = "";
+        let check = CheckOfStep {
+            key: format!("{OVER_LIMIT}:{monitor_id}"),
+            step_id,
+            steps: HashSet::from([step_id.to_string()]),
+            now,
+        };
+        let job = why.map(|why| monitor_over_limit_job(monitor_id, &why.to_string()));
+        if let Err(error) = self.take_in_check(cache, check, job).await {
+            tracing::warn!(%monitor_id, %error, "could not remember whether a monitor is over a limit");
+        }
+    }
+
+    /// Takes in one check. `job` tells the owners what it did not judge, if there is anything.
+    async fn take_in_check(
+        &self,
+        cache: &dyn CacheBackend,
+        check: CheckOfStep<'_>,
+        job: Option<EnqueueJob>,
+    ) -> Result<(), CacheError> {
+        let CheckOfStep {
+            key,
+            step_id,
+            steps,
+            now,
+        } = check;
         let kept = cache.get(&key).await?;
-        if kept.is_none() && undecided.is_empty() {
+        if kept.is_none() && job.is_none() {
             return Ok(());
         }
         let mut not_judged: NotJudged = kept
             .and_then(|kept| serde_json::from_str(&kept).ok())
             .unwrap_or_default();
-        let steps = step_ids(&judged.monitor.steps);
         not_judged
             .since
             .retain(|step_id, _| steps.contains(step_id));
 
-        let step_id = stored_id(judged.step.get("id")).unwrap_or_default();
-        let now_ms = judged.now.timestamp_millis();
-        if not_judged.take_in(&step_id, !undecided.is_empty(), now_ms) {
-            let names: Vec<String> = undecided
-                .iter()
-                .filter_map(|criteria| criteria.get("name").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect();
-            let job = criteria_not_judged_job(monitor_id, &names);
+        let is_time = not_judged.take_in(step_id, job.is_some(), now.timestamp_millis());
+        if let Some(job) = job.filter(|_| is_time) {
             match PgJobQueue::new(self.pool.clone()).enqueue(&job).await {
                 Ok(_) => not_judged.are_owners_told = true,
                 Err(error) => {
-                    tracing::error!(%monitor_id, %error, "could not have the owners of a monitor told that its criteria are not judged");
+                    tracing::error!(key, %error, "could not have the owners of a monitor told what of it is not judged");
                 }
             }
         }
@@ -124,6 +188,39 @@ impl PgMonitorEvaluator {
             cache
                 .set(&key, json!(not_judged).to_string(), KEPT_FOR)
                 .await
+        }
+    }
+
+    /// Says in the log of a monitor, once for each of its checks, that the one due at `due_at`
+    /// still waits for memory. Without a cache nobody knows what was said before, and nothing is.
+    pub(crate) async fn record_still_waits(
+        &self,
+        monitor_id: Uuid,
+        due_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) {
+        let Some(cache) = self.cache.as_deref() else {
+            return;
+        };
+        let key = format!("{STILL_WAITS}:{monitor_id}");
+        let due = due_at.to_rfc3339();
+        let is_new = async {
+            let said = cache.get(&key).await?;
+            if said.as_deref() == Some(due.as_str()) {
+                return Ok(false);
+            }
+            cache.set(&key, due.clone(), KEPT_FOR).await?;
+            Ok::<bool, CacheError>(true)
+        };
+        match is_new.await {
+            Ok(true) => {
+                let summary = MonitorEvaluationSummary::still_waits(now, due_at);
+                self.log_check_without_verdict(monitor_id, summary).await;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%monitor_id, %error, "could not remember that a check still waits");
+            }
         }
     }
 }

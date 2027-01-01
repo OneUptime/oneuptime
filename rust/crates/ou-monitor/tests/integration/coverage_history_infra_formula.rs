@@ -847,7 +847,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
             points: vec![MetricPoint {
                 timestamp: now.to_rfc3339(),
                 value: 16.0,
-                attributes: BTreeMap::new(),
+                attributes: Default::default(),
             }],
         },
         NamedMetricSeries {
@@ -856,7 +856,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
             points: vec![MetricPoint {
                 timestamp: now.to_rfc3339(),
                 value: 4.0,
-                attributes: BTreeMap::new(),
+                attributes: Default::default(),
             }],
         },
     ];

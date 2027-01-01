@@ -834,8 +834,28 @@ const PerformanceSettings: SettingGroupDefinition = {
     {
       name: "TELEMETRY_MONITOR_EVALUATION_CONCURRENCY",
       type: SettingType.Integer,
+      description:
+        "How many checks of monitors over telemetry a server runs at once. A quarter of them is kept for projects that run few at the moment.",
       defaultValue: "25",
       min: 1,
+    },
+    {
+      name: "TELEMETRY_MONITOR_EVALUATION_MAX_MEGABYTES_PER_CHECK",
+      type: SettingType.Integer,
+      description:
+        "How many megabytes of memory one check of a monitor over telemetry may take. A monitor whose queries find more is not judged: its log says so, and its owners are told after an hour.",
+      defaultValue: "384",
+      min: 16,
+      max: 65536,
+    },
+    {
+      name: "TELEMETRY_MONITOR_EVALUATION_SHARED_MEGABYTES",
+      type: SettingType.Integer,
+      description:
+        "How many megabytes of memory the checks of monitors over telemetry share on a server, beside the 4 that each has of its own. Those of one project leave at least half of it to the others. A check that finds too little left is tried again every few seconds.",
+      defaultValue: "256",
+      min: 16,
+      max: 65536,
     },
     {
       name: "TELEMETRY_WRITER_COMPRESS",

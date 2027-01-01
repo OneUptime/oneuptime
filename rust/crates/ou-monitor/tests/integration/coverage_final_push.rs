@@ -429,8 +429,8 @@ fn pure_helpers_subscription_confirmation_process_watch_unmeasured_and_agreement
         .unwrap_or_else(Utc::now);
     let t1 = t0 + ChronoDuration::minutes(1);
     let t2 = t0 + ChronoDuration::minutes(2);
-    let h1 = BTreeMap::from([("host".to_string(), "h1".to_string())]);
-    let h2 = BTreeMap::from([("host".to_string(), "h2".to_string())]);
+    let h1 = Arc::new(BTreeMap::from([("host".to_string(), "h1".to_string())]));
+    let h2 = Arc::new(BTreeMap::from([("host".to_string(), "h2".to_string())]));
     let series_a = NamedMetricSeries {
         alias: "a".to_string(),
         is_grouped: true,
@@ -842,7 +842,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
     assert!(names_multi.iter().any(|n| n == "KEEP"));
 
     // 8. metric_formula.rs: aligned multi-variable output + unary +/-
-    let h1 = BTreeMap::from([("host".to_string(), "h1".to_string())]);
+    let h1 = Arc::new(BTreeMap::from([("host".to_string(), "h1".to_string())]));
     let s1 = NamedMetricSeries {
         alias: "a".to_string(),
         is_grouped: true,
@@ -907,10 +907,10 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
     // 10. Surgical 95%+ tails: formula without a common step + multi-label key, redact_urls_in_text,
     // js_expression inside quotes/template literals, ProbeAuthCache revoked sentinel, monitor_metrics Server/SNMP,
     // Server unrecognized filter & timeValueInMinutes
-    let h_multi = BTreeMap::from([
+    let h_multi = Arc::new(BTreeMap::from([
         ("env".to_string(), "prod".to_string()),
         ("host".to_string(), "h1".to_string()),
-    ]);
+    ]));
     let s_off_a = NamedMetricSeries {
         alias: "a".to_string(),
         is_grouped: true,
