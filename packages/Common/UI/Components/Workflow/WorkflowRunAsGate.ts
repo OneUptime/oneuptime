@@ -31,9 +31,9 @@ import {
  * And the same question decides who may change a workflow that runs as more
  * than Default, or run it by hand. Only the person's own permissions in the
  * project count, as on the server: a master admin's pass gives a workflow
- * nothing. Never looser than the server - what this says yes to, it
- * accepts; a no locks a button with the server's own words, and the server
- * still decides.
+ * nothing. A no locks a button with the server's own words, and the server
+ * still decides: it also refuses a role that a block on another permission
+ * takes a part of (GrantablePermission).
  */
 
 /*

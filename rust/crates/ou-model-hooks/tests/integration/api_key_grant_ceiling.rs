@@ -17,7 +17,7 @@ use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PermissionRefreshRelay, PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
-use ou_testkit::{until_a_statement_waits, TestPgDatabase};
+use ou_testkit::{spellings_of_an_id, until_a_statement_waits, TestPgDatabase};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -31,6 +31,11 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const SECRET: &str = concat!("api-key-", "grant-", "ceiling-", "secret");
 const BEYOND: &str = "You cannot grant an API key permission beyond your own authority";
+
+/// Why a permission that somebody holds and is blocked from is not theirs to give a key.
+fn blocked_from(permission: &str) -> String {
+    format!("{BEYOND}. The \"Support\" team's block on {permission} takes it away from you.")
+}
 
 /// One database for every scene, and the API over it: making a database waits on a checkpoint
 /// of the whole test server, so the scenes share one, each in projects of its own.
@@ -212,8 +217,8 @@ async fn scene(shared: &Shared) -> TestResult<World> {
     })
 }
 
-/// Someone signed in: a member of a team of the project of their own that gives them `rows`.
-/// Their session's token.
+/// Someone signed in: a member of a team of the project of their own, called Support, that gives
+/// them `rows`. Their session's token.
 async fn person(world: &World, rows: &[Row]) -> TestResult<String> {
     Ok(person_in_team(world, rows).await?.0)
 }
@@ -231,7 +236,7 @@ async fn person_in_team(world: &World, rows: &[Row]) -> TestResult<(String, Stri
     .execute(pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, $1, $1)"#,
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, 'Support', $1)"#,
     )
     .bind(&team)
     .bind(&world.project)
@@ -453,7 +458,11 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
         json!({"permission": "ReadAlert", "apiKeyId": key}),
     )
     .await?;
-    assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, BEYOND);
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &blocked_from("Read Alert"),
+    );
 
     // A Project Owner gives anything, Project Owner too.
     let owner = person(world, &[allow("ProjectOwner")]).await?;
@@ -519,7 +528,11 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
             json!({"permission": "ReadProjectIncident", "apiKeyId": key, "labels": blocked}),
         )
         .await?;
-        assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, BEYOND);
+        assert_refused(
+            &refused,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &blocked_from("Read Incident"),
+        );
     }
     let other_label = give(
         world,
@@ -1406,12 +1419,329 @@ async fn a_permission_saved_while_its_label_is_deleted_goes_with_it(world: &Worl
     Ok(())
 }
 
+/// Why a permission that somebody holds is not theirs to give a key: what a block of theirs, on
+/// another one, takes out of it.
+fn beyond_a_block(permission: &str, blocked: &str) -> String {
+    format!("{BEYOND}. The \"Support\" team's block on {blocked} takes part of {permission} away from you.")
+}
+
+/// What a Project Owner is told besides, who can take any block off.
+const OWNER_LIFTS_IT: &str = " You are a Project Owner, so you can take that block off first.";
+
+/// A key is in no team, so no block of its giver's follows it. What a block takes away from
+/// somebody is then not theirs to give a key inside something else either: Project Member, for
+/// somebody who may not read incidents. What no block of theirs touches stays theirs to give.
+async fn what_a_block_takes_from_somebody_goes_to_no_key_inside_a_role(
+    world: &World,
+) -> TestResult {
+    let (key, l1, l2) = (&world.key, &world.l1, &world.l2);
+    let editor = [
+        allow("EditProjectApiKeyPermissions"),
+        allow("ReadProjectApiKey"),
+        allow("ReadProjectTeam"),
+        allow("ProjectMember"),
+        allow("IncidentMember"),
+        allow("MonitorViewer"),
+    ];
+    let refused = |answer: Answer, permission: &str, blocked: &str| {
+        let message = beyond_a_block(permission, blocked);
+        assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, &message);
+    };
+    let of = |permission: &str, on: &[&String]| json!({"permission": permission, "apiKeyId": key, "labels": labels(on)});
+
+    let member = [editor.as_slice(), &[block("ReadProjectIncident")]].concat();
+    let member = person(world, &member).await?;
+    let role = give(world, &member, of("ProjectMember", &[])).await?;
+    refused(role, "Project Member", "Read Incident");
+    let on_a_label = give(world, &member, of("IncidentMember", &[l1])).await?;
+    refused(on_a_label, "Incident Member", "Read Incident");
+    let others = give(world, &member, of("MonitorViewer", &[])).await?;
+    assert_eq!(others.status, StatusCode::OK, "{}", others.body);
+
+    // What no table says counts too: who completes the steps of a runbook, and who has a visitor's
+    // session recorded.
+    for (permission, title, blocked, blocked_title) in [
+        (
+            "ProjectMember",
+            "Project Member",
+            "EditRunbookExecution",
+            "Edit Runbook Execution",
+        ),
+        (
+            "TelemetryAdmin",
+            "Telemetry Admin",
+            "EditRumApplication",
+            "Edit RUM Application",
+        ),
+    ] {
+        let rows = [
+            editor.as_slice(),
+            &[allow("TelemetryAdmin"), block(blocked)],
+        ]
+        .concat();
+        let lead = person(world, &rows).await?;
+        let role = give(world, &lead, of(permission, &[])).await?;
+        refused(role, title, blocked_title);
+    }
+
+    // Nor does an owner or an admin whom something is blocked for give it, whatever they hold. An
+    // owner can take the block off, and is told so.
+    for (holds, permission, title) in [
+        ("ProjectOwner", "ProjectOwner", "Project Owner"),
+        ("ProjectOwner", "ProjectAdmin", "Project Admin"),
+        ("ProjectOwner", "Viewer", "Viewer"),
+        (
+            "ProjectOwner",
+            "ReadAllOperationalResources",
+            "Read All Operational Resources",
+        ),
+        ("ProjectAdmin", "ProjectAdmin", "Project Admin"),
+    ] {
+        let blocked = person(world, &[allow(holds), block("ReadProjectIncident")]).await?;
+        let role = give(world, &blocked, of(permission, &[])).await?;
+        let more = if holds == "ProjectOwner" {
+            OWNER_LIFTS_IT
+        } else {
+            ""
+        };
+        let message = format!("{}{more}", beyond_a_block(title, "Read Incident"));
+        assert_refused(&role, StatusCode::UNPROCESSABLE_ENTITY, &message);
+    }
+    let owner = person(
+        world,
+        &[allow("ProjectOwner"), block("ReadProjectIncident")],
+    )
+    .await?;
+    let others = give(world, &owner, of("ReadProjectMonitor", &[])).await?;
+    assert_eq!(others.status, StatusCode::OK, "{}", others.body);
+
+    // A block of one label leaves what is limited to others.
+    let of_l1 = Row {
+        labels: vec![l1.clone()],
+        ..block("ReadProjectIncident")
+    };
+    let partly = [editor.as_slice(), &[of_l1]].concat();
+    let partly = person(world, &partly).await?;
+    for reached in [[].as_slice(), &[l1], &[l1, l2]] {
+        let role = give(world, &partly, of("IncidentMember", reached)).await?;
+        refused(role, "Incident Member", "Read Incident");
+    }
+    let others = give(world, &partly, of("IncidentMember", &[l2])).await?;
+    assert_eq!(others.status, StatusCode::OK, "{}", others.body);
+
+    // A custom role gives a key no more.
+    let custom = Uuid::new_v4();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "CustomRole" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{custom}', 1, '{project}', 'Everyone', '{custom}');
+           INSERT INTO "CustomRolePermission" ("_id", "version", "projectId", "customRoleId", "permission", "scope")
+           VALUES (gen_random_uuid(), 1, '{project}', '{custom}', 'ProjectMember', 'All');"#,
+        project = world.project,
+    )))
+    .execute(&world.pool)
+    .await?;
+    let (name, value) = signed_in(&member);
+    let given = ask(
+        world,
+        Method::POST,
+        "/api/api-key-custom-role",
+        (name, &value),
+        json!({"data": {"apiKeyId": key, "customRoleId": custom}}),
+    )
+    .await?;
+    assert_refused(
+        &given,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You can't give Everyone: it has Project Member, and your own access doesn't include that permission at the same or a broader scope. The \"Support\" team's block on Read Incident takes part of Project Member away from you.",
+    );
+    Ok(())
+}
+
+/// Nobody with a block builds a workflow that runs with the default permissions, as it acts as
+/// Project Admin. So they give no key what builds one: with the key, they would. What no workflow
+/// does, a block on it keeps nobody from giving.
+async fn what_builds_workflows_goes_to_no_key_from_somebody_with_a_block(
+    world: &World,
+) -> TestResult {
+    let editor = [
+        allow("EditProjectApiKeyPermissions"),
+        allow("ReadProjectApiKey"),
+        allow("ReadWorkflow"),
+        allow("EditWorkflowVariable"),
+        allow("WorkflowAdmin"),
+    ];
+    let of = |permission: &str| json!({"permission": permission, "apiKeyId": world.key});
+    let blocked = [editor.as_slice(), &[block("ReadProjectIncident")]].concat();
+    let blocked = person(world, &blocked).await?;
+    for (permission, title) in [
+        ("WorkflowAdmin", "Workflow Admin"),
+        ("EditWorkflowVariable", "Edit Workflow Variables"),
+    ] {
+        let refused = give(world, &blocked, of(permission)).await?;
+        let message = format!("{BEYOND}. The \"Support\" team's block on Read Incident keeps you from building or changing a workflow that acts as Project Admin, which {title} allows.");
+        assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, &message);
+    }
+    let reads = give(world, &blocked, of("ReadWorkflow")).await?;
+    assert_eq!(reads.status, StatusCode::OK, "{}", reads.body);
+
+    let elsewhere = [editor.as_slice(), &[block("DeleteProject")]].concat();
+    let elsewhere = person(world, &elsewhere).await?;
+    let builds = give(world, &elsewhere, of("WorkflowAdmin")).await?;
+    assert_eq!(builds.status, StatusCode::OK, "{}", builds.body);
+    Ok(())
+}
+
+/// What is put into a custom role goes to every API key that has it. So nobody puts into it what a
+/// block takes from them: a Project Owner neither, who gives a team anything.
+async fn a_role_that_a_key_has_gets_nothing_a_block_takes_from_its_giver(
+    world: &World,
+) -> TestResult {
+    let owner = person(
+        world,
+        &[allow("ProjectOwner"), block("ReadProjectIncident")],
+    )
+    .await?;
+    let (name, bearer) = signed_in(&owner);
+    let credential = (name, bearer.as_str());
+    let mut roles = Vec::new();
+    for role in ["Exports", "Reports"] {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "CustomRole" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, $3, $1)"#,
+        )
+        .bind(&id)
+        .bind(&world.project)
+        .bind(role)
+        .execute(&world.pool)
+        .await?;
+        roles.push(id);
+    }
+    let (of_the_key, of_none) = (&roles[0], &roles[1]);
+    let path = "/api/api-key-custom-role";
+    let gives = json!({"data": {"apiKeyId": world.key, "customRoleId": of_the_key}});
+    let given = ask(world, Method::POST, path, credential, gives).await?;
+    assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+
+    let refusal = format!(
+        "An API key has this role, and would get Incident Member with it. {}{OWNER_LIFTS_IT}",
+        beyond_a_block("Incident Member", "Read Incident")
+    );
+    let put = |role: &String, permission: &str, scope: &str| json!({"data": {"customRoleId": role, "permission": permission, "scope": scope}});
+    let path = "/api/custom-role-permission";
+    let whole = put(of_the_key, "IncidentMember", "All");
+    let refused = ask(world, Method::POST, path, credential, whole).await?;
+    assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, &refusal);
+    // A key owns nothing, so it gets nothing of what is limited to that.
+    let owned = put(of_the_key, "IncidentMember", "Owned");
+    let owned = ask(world, Method::POST, path, credential, owned).await?;
+    assert_eq!(owned.status, StatusCode::OK, "{}", owned.body);
+    let row = owned.body["_id"]["value"]
+        .as_str()
+        .or_else(|| owned.body["_id"].as_str())
+        .ok_or("the role's permission has no id")?;
+    for data in [
+        json!({"scope": "All"}),
+        json!({"scope": "Labels", "labels": labels(&[&world.l1])}),
+    ] {
+        let wider = ask(
+            world,
+            Method::PUT,
+            &format!("{path}/{row}"),
+            credential,
+            json!({ "data": data }),
+        )
+        .await?;
+        assert_refused(&wider, StatusCode::UNPROCESSABLE_ENTITY, &refusal);
+    }
+    // What no block takes a part of, and what goes into a role that no key has, is theirs to give.
+    for (role, permission) in [(of_the_key, "MonitorViewer"), (of_none, "IncidentMember")] {
+        let given = put(role, permission, "All");
+        let given = ask(world, Method::POST, path, credential, given).await?;
+        assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+    }
+    let held: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "permission" FROM "ApiKeyPermission" WHERE "apiKeyId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&world.key)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(held, ["MonitorViewer"]);
+    Ok(())
+}
+
+/// A label that is blocked for somebody is the same one however its ID is written.
+async fn a_blocked_label_is_known_however_its_id_is_written(world: &World) -> TestResult {
+    let (key, l1, l2) = (&world.key, &world.l1, &world.l2);
+    let editor = person(
+        world,
+        &[
+            allow("EditProjectApiKeyPermissions"),
+            allow("ReadProjectApiKey"),
+            allow("ReadProjectIncident"),
+            Row {
+                labels: vec![l2.clone()],
+                ..block("ReadProjectIncident")
+            },
+        ],
+    )
+    .await?;
+    let on = |label: Value| json!({"permission": "ReadProjectIncident", "apiKeyId": key, "labels": [label]});
+    for spelled in spellings_of_an_id(l2) {
+        for label in [json!(spelled), json!({ "_id": spelled })] {
+            let refused = give(world, &editor, on(label)).await?;
+            assert_refused(
+                &refused,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &blocked_from("Read Incident"),
+            );
+        }
+    }
+    let [_, capitals, ..] = spellings_of_an_id(l1);
+    let given = give(world, &editor, on(json!({ "_id": capitals }))).await?;
+    assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_label_takes_the_permissions_saved_at_that_moment_with_it() -> TestResult {
     let Some(shared) = shared().await? else {
         return Ok(());
     };
     a_permission_saved_while_its_label_is_deleted_goes_with_it(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn an_api_key_is_given_nothing_that_a_block_takes_from_its_giver() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    what_a_block_takes_from_somebody_goes_to_no_key_inside_a_role(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn an_api_key_is_given_nothing_that_builds_workflows_by_somebody_with_a_block() -> TestResult
+{
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    what_builds_workflows_goes_to_no_key_from_somebody_with_a_block(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn an_api_key_gets_nothing_by_its_role_that_a_block_takes_from_who_changes_it() -> TestResult
+{
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    a_role_that_a_key_has_gets_nothing_a_block_takes_from_its_giver(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn an_api_key_is_given_no_blocked_label_however_its_id_is_written() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    a_blocked_label_is_known_however_its_id_is_written(&scene(&shared).await?).await
 }
 
 #[tokio::test]

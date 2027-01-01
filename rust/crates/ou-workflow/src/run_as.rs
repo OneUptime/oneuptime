@@ -5,8 +5,10 @@
 //! A workflow runs with the permissions of whoever chose what it runs as: a person, or one of
 //! the project's API keys, its giver. Project Owner is held by a Project Owner; a custom role by
 //! someone who holds every permission the role gives a workflow, at the same or a broader
-//! scope. Changing such a workflow, or one of its variables, takes the same, and whoever does
-//! becomes its giver.
+//! scope, and no block of theirs takes a part of one. Changing such a workflow, or one of its
+//! variables, takes the same, and whoever does becomes its giver. For a run, its giver still has to
+//! hold what it runs as, where a block counts for the permission it names alone: a workflow that
+//! was set before a block counted for more goes on.
 
 use chrono::{DateTime, SubsecRound, Utc};
 use ou_config::each_once;
@@ -451,16 +453,32 @@ pub fn holds_unblocked_project_wide(
     )
 }
 
-/// Whether a caller who may not hand on every permission may hand on `row`
-/// (`assertCanGrantPermission`): it holds the permission at the same or a broader scope, and
-/// no block of it reaches the row.
-fn can_grant(row: &UserPermission, props: &InteractionProps) -> bool {
-    grant_ceiling::may_give_team_permission(props, &row.permission, row.scope, &row.label_ids, None)
+/// What a caller lacks to have a workflow run as `run_as` from now on, if anything: Project Owner,
+/// or the first permission of a custom role that is not theirs to hand on, and which block is in
+/// the way, if one is. `holder` is a caller's own props (`getOwnProps`).
+fn find_not_theirs_to_give(
+    run_as: RunAsKind,
+    role: Option<&RunAsRole>,
+    holder: &InteractionProps,
+) -> Option<(String, String)> {
+    let owner = [UserPermission::allow("ProjectOwner")];
+    let rows: &[UserPermission] = match run_as {
+        RunAsKind::Default => &[],
+        RunAsKind::ProjectOwner => &owner,
+        RunAsKind::CustomRole => role.map(|role| role.rows.as_slice()).unwrap_or_default(),
+    };
+    rows.iter().find_map(|row| {
+        let (permission, labels) = (&row.permission, &row.label_ids);
+        let weighed =
+            grant_ceiling::weigh_team_permission(holder, permission, row.scope, labels, None);
+        weighed.err().map(|block| (permission.clone(), block))
+    })
 }
 
-/// The permission a holder lacks to hand on what a workflow runs as, if one
+/// The permission a holder lacks for what a workflow was given to run as to go on, if one
 /// (`findMissingPermission`): Project Owner for Project Owner; for a custom role, the first of
-/// its rows the holder may not hand on. `holder` is a caller's own props (`getOwnProps`).
+/// its rows the holder does not hold, or that a block of the same permission takes from them.
+/// `holder` is a caller's own props (`getOwnProps`).
 fn find_missing_permission(
     run_as: RunAsKind,
     role: Option<&RunAsRole>,
@@ -474,7 +492,10 @@ fn find_missing_permission(
     }
     role.into_iter()
         .flat_map(|role| role.rows.iter())
-        .find(|row| !can_grant(row, holder))
+        .find(|row| {
+            let (permission, labels) = (&row.permission, &row.label_ids);
+            !grant_ceiling::still_holds_what_they_gave(holder, permission, row.scope, labels)
+        })
         .map(|row| row.permission.clone())
 }
 
@@ -525,15 +546,17 @@ pub async fn assert_may_give(
     if RunAsGiver::of(props).is_none() {
         return Err(DbError::NotAuthorized(GIVER_ONLY_MESSAGE.to_string()));
     }
-    if let Some(missing) =
-        find_missing_permission(run_as, role.as_ref(), &own_props(props, project_id))
+    if let Some((missing, block)) =
+        find_not_theirs_to_give(run_as, role.as_ref(), &own_props(props, project_id))
     {
         let message = if run_as == RunAsKind::ProjectOwner {
             OWNER_REFUSED_MESSAGE.to_string()
         } else {
             role_refused_message(role.as_ref().map_or("", |r| r.name.as_str()), &missing)
         };
-        return Err(DbError::NotAuthorized(message));
+        return Err(DbError::NotAuthorized(grant_ceiling::naming_the_block(
+            &message, &block,
+        )));
     }
     Ok(role)
 }
@@ -586,10 +609,21 @@ pub async fn assert_may_act(
             "{refusal} {GIVER_ONLY_MESSAGE}"
         )));
     }
-    match find_missing_permission(run_as, role.as_ref(), &own_props(props, project_id)) {
-        Some(_) => Err(DbError::NotAuthorized(refusal)),
-        None => Ok(()),
-    }
+    let holder = own_props(props, project_id);
+    let refused = match action {
+        // Whoever changes what it does is its giver from then on.
+        RunAsAction::Change | RunAsAction::ChangeVariable => {
+            find_not_theirs_to_give(run_as, role.as_ref(), &holder).map(|(_, block)| block)
+        }
+        RunAsAction::Run | RunAsAction::Decide => {
+            find_missing_permission(run_as, role.as_ref(), &holder).map(|_| String::new())
+        }
+    };
+    refused.map_or(Ok(()), |block| {
+        Err(DbError::NotAuthorized(grant_ceiling::naming_the_block(
+            &refusal, &block,
+        )))
+    })
 }
 
 /// Refuses a run of a workflow of `project_id` that acts as `caller` starting, with its Run

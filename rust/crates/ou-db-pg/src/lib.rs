@@ -4,6 +4,7 @@
 //! (`ou-db-pg`).
 
 pub mod access_changes;
+mod access_lists;
 pub mod ai_run_privacy;
 pub mod ai_tool_services;
 pub mod archivable_values;

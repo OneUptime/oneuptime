@@ -6,6 +6,10 @@
 //! names a permission of its table, such as `EditAlert`, and beside it every role that table
 //! gives the same. One that lets in fewer, that names roles alone or that stands for no table
 //! says so, with the reason, in [`OF_ITS_OWN`].
+//!
+//! Whoever is blocked from one permission of a list is refused what it lets everybody else do. So
+//! nobody hands on a role that stands in a list with a permission they are blocked from, and a
+//! list the tables do not have is one that `ou_db_pg` has to be told of ([`LISTS_FOR_BLOCKS`]).
 
 use crate::sources::{server_files, without_tests};
 use ou_schema_ir::{ch_tables, find_pg_table, permission_titles, pg_tables};
@@ -209,6 +213,11 @@ const OF_ITS_OWN: &[OwnLists] = &[
             "ou-ai/src/evidence_for_viewer.rs PROJECT_READERS",
             "ou-ai/src/evidence_for_viewer.rs SETUP_HEALTH_READERS",
         ],
+    ),
+    (
+        "Lists that the server asks in another place, repeated for the blocks that count in them.",
+        NoTable,
+        &["ou-db-pg/src/access_lists.rs LISTS_OF_THE_SERVER"],
     ),
     (
         "It takes a permission made for this alone, which no table asks.",
@@ -488,6 +497,128 @@ fn a_list_of_permissions_lets_in_everybody_its_table_lets_in() -> TestResult {
         problems.join("\n")
     );
     Ok(())
+}
+
+/// Where the lists stand that no table has, for the blocks that count in them.
+const LISTS_FOR_BLOCKS: &str = "ou-db-pg/src/access_lists.rs";
+
+/// Lists that are not among them, and why none is needed: the file, from its crate on, and the
+/// constant.
+const WITHOUT_A_BLOCK: &[(&str, &[&str])] = &[
+    (
+        "It tells nobody more of a session than the list of sessions, which has lists of its own.",
+        &[
+            "ou-analytics-api/src/session_replay/access.rs SESSION_REPLAY_RESOLVE_PERMISSIONS",
+            "ou-analytics-api/src/session_replay/access.rs SESSION_REPLAY_SUMMARY_PERMISSIONS",
+        ],
+    ),
+    (
+        "Nobody is asked for one of these: it is what Project Admin leaves out.",
+        &["ou-db-pg/src/grant_ceiling.rs NOT_COVERED_BY_PROJECT_ADMIN"],
+    ),
+];
+
+/// A role, and a right that stands in a list with it.
+type Pair = (String, String);
+
+/// Every role of a list with every right of it.
+fn pairs_of<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeSet<Pair> {
+    let (roles, rights): (Vec<&str>, Vec<&str>) =
+        own_names(names).into_iter().partition(|name| is_role(name));
+    let with_each_right = |role: &str| -> Vec<Pair> {
+        let pair = |right: &&str| (role.to_string(), right.to_string());
+        rights.iter().map(pair).collect()
+    };
+    roles.into_iter().flat_map(with_each_right).collect()
+}
+
+/// The pairs of every list a table asks, for itself, a column or a relation of it.
+fn pairs_of_the_tables() -> BTreeSet<Pair> {
+    let mut lists: Vec<&[&str]> = Vec::new();
+    for table in pg_tables() {
+        lists.extend([table.create_permissions(), table.read_permissions()]);
+        lists.extend([table.update_permissions(), table.delete_permissions()]);
+        for column in table.columns() {
+            lists.extend([column.create_permissions(), column.read_permissions()]);
+            lists.push(column.update_permissions());
+        }
+        for relation in table.relations() {
+            lists.extend([relation.create_permissions(), relation.read_permissions()]);
+            lists.push(relation.update_permissions());
+        }
+    }
+    for table in ch_tables() {
+        lists.extend([table.create_permissions(), table.read_permissions()]);
+        lists.extend([table.update_permissions(), table.delete_permissions()]);
+        for column in table.columns() {
+            lists.extend([column.create_permissions(), column.read_permissions()]);
+            lists.push(column.update_permissions());
+        }
+    }
+    // The same list is one in memory, whatever asks it.
+    lists.sort_unstable_by_key(|list| (list.as_ptr(), list.len()));
+    lists.dedup_by_key(|list| (list.as_ptr(), list.len()));
+    let of_each = |list: &[&'static str]| pairs_of(list.iter().copied());
+    lists.into_iter().flat_map(of_each).collect()
+}
+
+/// The pairs of a list that stand together in no list of `known`.
+fn unknown_pairs(names: &BTreeSet<String>, known: &BTreeSet<Pair>) -> Vec<String> {
+    let pairs = pairs_of(names.iter().map(String::as_str));
+    let unknown = pairs.difference(known);
+    unknown
+        .map(|(role, right)| format!("{role} and {right}"))
+        .collect()
+}
+
+#[test]
+fn a_block_counts_in_every_list_that_the_server_asks() -> TestResult {
+    let permissions: HashSet<&str> = permission_titles().iter().map(|&(name, _)| name).collect();
+    let mut known = pairs_of_the_tables();
+    let mut lists: Vec<(String, BTreeSet<String>)> = Vec::new();
+    for (file, path) in &server_files()? {
+        for (list, names) in lists_in(&std::fs::read_to_string(path)?, &permissions) {
+            if file == LISTS_FOR_BLOCKS {
+                known.extend(pairs_of(names.iter().map(String::as_str)));
+            } else {
+                lists.push((format!("{file} {list}"), names));
+            }
+        }
+    }
+    let mut excused: BTreeSet<&str> = WITHOUT_A_BLOCK
+        .iter()
+        .flat_map(|(_, lists)| lists.iter().copied())
+        .collect();
+    let mut problems = Vec::new();
+    for (list, names) in &lists {
+        let unknown = unknown_pairs(names, &known);
+        if !unknown.is_empty() && !excused.remove(list.as_str()) {
+            problems.push(format!("{list}: {}.", unknown.join(", ")));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "No table has these roles and permissions in one list, so nobody knows that a block on the \
+         permission takes a part of the role, and somebody who has the block hands the role on. Add \
+         the list to {LISTS_FOR_BLOCKS}, or say in WITHOUT_A_BLOCK why none is needed:\n{}",
+        problems.join("\n")
+    );
+    assert!(excused.is_empty(), "No longer needed: {excused:?}");
+    Ok(())
+}
+
+#[test]
+fn a_list_that_a_block_does_not_know_is_named() {
+    let known = pairs_of_the_tables();
+    let list = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+    // Every role of a table's own list stands there with the permission, in this order or another.
+    let of_a_table = list(&["EditProjectMonitorStatus", "MonitorAdmin", "ProjectOwner"]);
+    assert_eq!(unknown_pairs(&of_a_table, &known), Vec::<String>::new());
+    let of_its_own = list(&["DeleteProject", "MonitorViewer", "ProjectOwner"]);
+    assert_eq!(
+        unknown_pairs(&of_its_own, &known),
+        ["MonitorViewer and DeleteProject"]
+    );
 }
 
 #[test]

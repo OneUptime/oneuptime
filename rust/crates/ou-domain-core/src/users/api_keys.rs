@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::shown_image_access::enrich_props_for_project;
+use ou_db_pg::grant_ceiling::assert_can_take_api_key;
 use ou_db_pg::{find_table, DatabaseRequestType, PgHookRegistry, PlanType, RbacEngine};
 use ou_model_hooks::api_key::{ApiKeyHooks, API_KEY_CACHE_GENERATION_NAMESPACE};
 use std::time::Duration;
@@ -115,21 +116,9 @@ pub(super) async fn reset_api_key(
         // give the key each permission it allows, at its labels (Node's
         // `ApiKeyService.onUpdatePermitted`, `ApiKeyPermissionService.assertCallerCanTakeKey`).
         if !caller_props.is_root && !caller_props.is_master_admin {
-            let key_name = row
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let key_name = row.get("name").and_then(Value::as_str).unwrap_or_default();
             let allows = state.store.api_key_allow_rows(&key_id, &project_id).await?;
-            if let Some(permission) = ou_db_pg::grant_ceiling::first_api_key_permission_not_givable(
-                &caller_props,
-                &project_id,
-                &allows,
-            ) {
-                return Err(DomainError::NotAuthorized(
-                    ou_db_pg::grant_ceiling::api_key_take_refused_message(&key_name, permission),
-                ));
-            }
+            assert_can_take_api_key(&caller_props, &project_id, &key_id, key_name, &allows)?;
         }
 
         // Write through PgService with is_root=true (preserving caller actor attribution for
@@ -202,15 +191,7 @@ pub(super) async fn reset_api_key(
             .store
             .api_key_allow_rows(&existing.id, &project_id)
             .await?;
-        if let Some(permission) = ou_db_pg::grant_ceiling::first_api_key_permission_not_givable(
-            &props,
-            &project_id,
-            &allows,
-        ) {
-            return Err(DomainError::NotAuthorized(
-                ou_db_pg::grant_ceiling::api_key_take_refused_message(&existing.name, permission),
-            ));
-        }
+        assert_can_take_api_key(&props, &project_id, &existing.id, &existing.name, &allows)?;
     }
 
     let new_plaintext = generate_random_secret_uuid();

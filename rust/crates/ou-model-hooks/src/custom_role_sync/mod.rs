@@ -846,6 +846,54 @@ async fn role_name_of(
         .to_string())
 }
 
+/// Refuses `props` putting `given` into the role `role_id` of `project_id` when an API key has the
+/// role and they could not give the key the same: it gets what the role has. Whoever may give a
+/// permission to a team may give it to a key as well, except a Project Owner with a block that
+/// takes a part of it: for nobody else, the keys of the role are read.
+async fn assert_can_give_keys_with_role(
+    ctx: &HookContext<'_>,
+    role_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    given: &grant_ceiling::RolePermissionRow,
+) -> Result<(), DbError> {
+    let Some(labels) = grant_ceiling::api_key_copy_labels(given) else {
+        return Ok(());
+    };
+    let Err(refusal) = grant_ceiling::assert_can_grant_api_key_permission(
+        props,
+        project_id,
+        &given.permission,
+        &labels,
+    ) else {
+        return Ok(());
+    };
+    let keys = ou_db_pg::find_table("ApiKeyCustomRole").ok_or_else(|| {
+        DbError::Database("The ApiKeyCustomRole table is not in the schema.".to_string())
+    })?;
+    let mut query = Map::new();
+    for (column, id) in [("customRoleId", role_id), ("projectId", project_id)] {
+        query.insert(column.to_string(), Value::String(id.to_string()));
+    }
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    let root = InteractionProps::root();
+    let found = ctx
+        .service
+        .find_by(keys, query, Some(&select), None, 0, 1, &root, false)
+        .await?;
+    if found.rows.is_empty() {
+        return Ok(());
+    }
+    Err(match refusal {
+        DbError::NotAuthorized(why) => DbError::NotAuthorized(format!(
+            "An API key has this role, and would get {} with it. {why}",
+            grant_ceiling::permission_title_for_sentence(&given.permission)
+        )),
+        other => other,
+    })
+}
+
 /// Refuses a second row of `permission` in a role, `except_id` aside (Node's
 /// `assertNotInRoleAlready`), in Node's words.
 async fn assert_not_in_role_already(

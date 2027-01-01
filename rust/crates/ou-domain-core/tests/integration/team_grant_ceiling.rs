@@ -18,7 +18,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::hooks::register_model_hooks as register_domain_hooks;
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
-use ou_testkit::TestPgDatabase;
+use ou_testkit::{spellings_of_an_id, TestPgDatabase};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
@@ -165,8 +165,8 @@ async fn scene(shared: &Shared) -> TestResult<World> {
     })
 }
 
-/// Someone signed in: a member of a team of the project of their own that gives them `rows`.
-/// Their session's token.
+/// Someone signed in: a member of a team of the project of their own, called Support, that gives
+/// them `rows`. Their session's token.
 async fn person(world: &World, rows: &[Row]) -> TestResult<String> {
     Ok(person_with_id(world, rows).await?.0)
 }
@@ -184,7 +184,7 @@ async fn person_with_id(world: &World, rows: &[Row]) -> TestResult<(String, Stri
     .execute(pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, $1, $1)"#,
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, 'Support', $1)"#,
     )
     .bind(&team)
     .bind(&world.project)
@@ -304,11 +304,22 @@ fn signed_in(token: &str) -> (&'static str, String) {
 /// `POST /api/<path>` of `data`, as `token`'s person.
 async fn create(world: &World, token: &str, path: &str, data: Value) -> TestResult<Answer> {
     let (name, value) = signed_in(token);
+    create_as(world, (name, &value), path, data).await
+}
+
+/// `POST /api/<path>` of `data`, with `credential`.
+async fn create_as(
+    world: &World,
+    credential: (&str, &str),
+    path: &str,
+    data: Value,
+) -> TestResult<Answer> {
+    let path = format!("/api/{path}");
     ask(
         world,
         Method::POST,
-        &format!("/api/{path}"),
-        (name, &value),
+        &path,
+        credential,
         json!({ "data": data }),
     )
     .await
@@ -496,6 +507,47 @@ async fn role(world: &World, name: &str, rows: &[Row]) -> TestResult<String> {
         }
     }
     Ok(id)
+}
+
+/// An API key of the scene's project: its id.
+async fn api_key(world: &World) -> TestResult<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt", "apiKey", "isEnabled")
+        VALUES ($1::uuid, 1, $2::uuid, 'Exports', $1, now() + interval '1 year', $1, true)"#,
+    )
+    .bind(&id)
+    .bind(&world.project)
+    .execute(&world.pool)
+    .await?;
+    Ok(id)
+}
+
+/// [`api_key`], holding `rows`: the value it is used with.
+async fn usable_key(world: &World, rows: &[Row]) -> TestResult<String> {
+    let id = api_key(world).await?;
+    let value = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"UPDATE "ApiKey" SET "apiKey" = encode(sha256(convert_to($2 || $3, 'UTF8')), 'hex') WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .bind(SECRET)
+    .bind(&value)
+    .execute(&world.pool)
+    .await?;
+    for row in rows {
+        sqlx::query(
+            r#"INSERT INTO "ApiKeyPermission" ("_id", "version", "projectId", "apiKeyId", "permission", "isBlockPermission")
+            VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, $3, $4)"#,
+        )
+        .bind(&world.project)
+        .bind(&id)
+        .bind(row.permission)
+        .bind(row.block)
+        .execute(&world.pool)
+        .await?;
+    }
+    Ok(value)
 }
 
 fn grant_refused(title: &str) -> String {
@@ -754,7 +806,10 @@ async fn someone_joins_a_team_only_through_who_could_grant_its_rows(world: &Worl
     assert_refused(
         &refused_blocked,
         StatusCode::UNPROCESSABLE_ENTITY,
-        &grant_refused("Project Member"),
+        &format!(
+            "{} The \"Support\" team's block on Read Incident takes part of Project Member away from you.",
+            grant_refused("Project Member")
+        ),
     );
     let in_owners: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "TeamMember" WHERE "teamId" = $1::uuid AND "userId" = $2::uuid"#,
@@ -804,7 +859,7 @@ async fn taking_someone_out_of_a_team_lifts_its_blocks_only_for_who_could_grant_
     assert_refused(
         &refused,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "You cannot remove this member from the Quiet team: it blocks Read Incident for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+        "You cannot remove this member from the Quiet team: it blocks Read Incident for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block. The \"Support\" team's block on Read Incident takes it away from you.",
     );
     // An unblocked Project Admin covers ReadProjectIncident, so they can lift Quiet's block,
     // but still cannot lift a block on DeleteProject (not covered by Project Admin).
@@ -869,7 +924,7 @@ async fn whoever_can_still_join_is_rid_of_a_block_only_by_who_could_lift_it(
         assert_refused(
             answer,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "You cannot remove this member from the Quiet team: it blocks Read Incident for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+            "You cannot remove this member from the Quiet team: it blocks Read Incident for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block. The \"Support\" team's block on Read Incident takes it away from you.",
         );
     };
 
@@ -1057,15 +1112,7 @@ async fn a_permissions_labels_changed_by_their_entries_are_weighed_like_the_whol
     let unheld = insert_label(&world.pool, &world.project).await?;
     let target = team(world, "Responders", true, &[]).await?;
     let watchers = role(world, "Watchers", &[]).await?;
-    let key = Uuid::new_v4().to_string();
-    sqlx::query(
-        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt", "apiKey", "isEnabled")
-        VALUES ($1::uuid, 1, $2::uuid, 'Exports', $1, now() + interval '1 year', $1, true)"#,
-    )
-    .bind(&key)
-    .bind(&world.project)
-    .execute(&world.pool)
-    .await?;
+    let key = api_key(world).await?;
     let owner = person(world, &[allow("ProjectOwner")]).await?;
     let editor = person(
         world,
@@ -1319,6 +1366,215 @@ async fn a_team_and_its_members_are_handed_only_what_the_giver_holds_as_the_dash
     a_membership_is_left_only_through_its_delete(&scene(&shared).await?).await
 }
 
+/// A block is on the people of a team and follows nobody into another account. So somebody hands a
+/// second account nothing that holds what a block takes from them: not by an invitation, and not by
+/// a permission or a custom role for a team. What no block of theirs touches, they still hand on.
+async fn what_a_block_takes_from_somebody_goes_to_no_second_account(world: &World) -> TestResult {
+    let members = team(world, "Members", false, &[allow("ProjectMember")]).await?;
+    let watchers = team(world, "Watchers", true, &[allow("MonitorViewer")]).await?;
+    let everyone = role(world, "Everyone", &[allow("ProjectMember")]).await?;
+    let (_, second) = person_with_id(world, &[]).await?;
+    let holds = [
+        allow("ProjectMember"),
+        allow("MonitorViewer"),
+        allow("InviteProjectTeamMembers"),
+        allow("EditProjectTeamPermissions"),
+    ];
+    // No table says who completes the steps of a runbook: a list in the code of the server does.
+    for (blocked, title) in [
+        ("DeleteProjectMonitor", "Delete Monitor"),
+        ("EditRunbookExecution", "Edit Runbook Execution"),
+    ] {
+        let giver = person(world, &[holds.as_slice(), &[block(blocked)]].concat()).await?;
+        let by_the_block = format!(
+            "The \"Support\" team's block on {title} takes part of Project Member away from you."
+        );
+        let not_theirs = format!("{} {by_the_block}", grant_refused("Project Member"));
+        let role_not_theirs = format!("You can't give Everyone: it has Project Member, and your own access doesn't include that permission at the same or a broader scope. {by_the_block}");
+        for (path, data, refusal) in [
+            (
+                "team-member",
+                json!({"teamId": members, "userId": second}),
+                &not_theirs,
+            ),
+            (
+                "team-permission",
+                json!({"teamId": watchers, "permission": "ProjectMember"}),
+                &not_theirs,
+            ),
+            (
+                "team-custom-role",
+                json!({"teamId": watchers, "customRoleId": everyone}),
+                &role_not_theirs,
+            ),
+        ] {
+            let refused = create(world, &giver, path, data).await?;
+            assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, refusal);
+        }
+        let (_, another) = person_with_id(world, &[]).await?;
+        let invitation = json!({"teamId": watchers, "userId": another});
+        let invited = create(world, &giver, "team-member", invitation).await?;
+        assert_eq!(invited.status, StatusCode::OK, "{}", invited.body);
+    }
+    let unblocked = person(world, &holds).await?;
+    let invitation = json!({"teamId": members, "userId": second});
+    let invited = create(world, &unblocked, "team-member", invitation).await?;
+    assert_eq!(invited.status, StatusCode::OK, "{}", invited.body);
+    Ok(())
+}
+
+/// A Project Owner takes any block off themselves, so none holds back what they give a team. An
+/// API key takes off none of its own: it gives nobody what one takes from it, not a team and not
+/// somebody it invites.
+async fn an_owners_key_gives_nobody_what_a_block_takes_from_it(world: &World) -> TestResult {
+    let members = team(world, "Members", false, &[allow("ProjectMember")]).await?;
+    let holds = [allow("ProjectOwner"), block("ReadProjectIncident")];
+    let blocked = usable_key(world, &holds).await?;
+    let unblocked = usable_key(world, &holds[..1]).await?;
+    let owner = person(world, &holds).await?;
+    let (name, bearer) = signed_in(&owner);
+    let refusal = format!(
+        "{} A block on Read Incident takes part of Project Member away from you.",
+        grant_refused("Project Member")
+    );
+    for (who, credential, permission, may_give) in [
+        ("blocked key", ("apikey", &blocked), "ProjectMember", false),
+        ("blocked key", ("apikey", &blocked), "MonitorViewer", true),
+        ("key", ("apikey", &unblocked), "ProjectMember", true),
+        ("blocked person", (name, &bearer), "ProjectMember", true),
+    ] {
+        let joined = if permission == "ProjectMember" {
+            members.clone()
+        } else {
+            team(world, "Watchers", false, &[allow(permission)]).await?
+        };
+        let target = team(world, "Responders", true, &[]).await?;
+        let (_, second) = person_with_id(world, &[]).await?;
+        for (path, data) in [
+            (
+                "team-permission",
+                json!({"teamId": target, "permission": permission}),
+            ),
+            ("team-member", json!({"teamId": joined, "userId": second})),
+        ] {
+            let credential = (credential.0, credential.1.as_str());
+            let given = create_as(world, credential, path, data).await?;
+            if may_give {
+                assert_eq!(given.status, StatusCode::OK, "{who}: {}", given.body);
+            } else {
+                assert_refused(&given, StatusCode::UNPROCESSABLE_ENTITY, &refusal);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A Project Admin hands on all that Project Admin includes, and with a block only what they were
+/// given by name. Nothing in their own access says so: the refusal names the block.
+async fn a_project_admin_is_told_which_block_is_in_the_way(world: &World) -> TestResult {
+    let target = team(world, "Responders", true, &[]).await?;
+    for (blocked, permission, title, why) in [
+        (
+            "DeleteProject",
+            "MonitorMember",
+            "Monitor Member",
+            " The \"Support\" team's block on Delete Project keeps you from handing on all that Project Admin includes: with a block, you can only hand on permissions that you were given by name.",
+        ),
+        (
+            "ReadProjectIncident",
+            "ProjectMember",
+            "Project Member",
+            " The \"Support\" team's block on Read Incident takes part of Project Member away from you.",
+        ),
+        // It is no block that keeps an admin from this one.
+        ("ReadProjectIncident", "ProjectOwner", "Project Owner", ""),
+    ] {
+        let admin = person(world, &[allow("ProjectAdmin"), block(blocked)]).await?;
+        let data = json!({"teamId": target, "permission": permission});
+        let refused = create(world, &admin, "team-permission", data).await?;
+        assert_refused(
+            &refused,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("{}{why}", grant_refused(title)),
+        );
+    }
+    let given = [
+        allow("ProjectAdmin"),
+        allow("MonitorMember"),
+        block("DeleteProject"),
+    ];
+    let admin = person(world, &given).await?;
+    let data = json!({"teamId": target, "permission": "MonitorMember"});
+    let by_name = create(world, &admin, "team-permission", data).await?;
+    assert_eq!(by_name.status, StatusCode::OK, "{}", by_name.body);
+    Ok(())
+}
+
+/// A label that is blocked for somebody is the same one however its ID is written.
+async fn a_blocked_label_is_known_however_its_id_is_written(world: &World) -> TestResult {
+    let target = team(world, "Responders", true, &[]).await?;
+    let of_l2 = Row {
+        block: true,
+        ..on_labels("ReadAlert", &[&world.l2])
+    };
+    let editor = person(
+        world,
+        &[
+            allow("EditProjectTeamPermissions"),
+            allow("ReadAlert"),
+            of_l2,
+        ],
+    )
+    .await?;
+    for spelled in spellings_of_an_id(&world.l2) {
+        for label in [json!(spelled), json!({ "_id": spelled })] {
+            let data = json!({"teamId": target, "permission": "ReadAlert", "scope": "Labels", "labels": [label]});
+            let refused = create(world, &editor, "team-permission", data).await?;
+            assert_refused(
+                &refused,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!(
+                    "{} The \"Support\" team's block on Read Alert takes it away from you.",
+                    grant_refused("Read Alert")
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn nobody_hands_a_second_account_what_a_block_takes_from_them() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    what_a_block_takes_from_somebody_goes_to_no_second_account(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn an_api_key_hands_nobody_what_a_block_takes_from_it() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    an_owners_key_gives_nobody_what_a_block_takes_from_it(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn a_project_admin_with_a_block_is_told_of_it() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    a_project_admin_is_told_which_block_is_in_the_way(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn nobody_hands_a_team_a_blocked_label_however_its_id_is_written() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    a_blocked_label_is_known_however_its_id_is_written(&scene(&shared).await?).await
+}
+
 async fn deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them(
     world: &World,
 ) -> TestResult {
@@ -1376,7 +1632,7 @@ async fn deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them(
     assert_refused(
         &refused,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "You cannot delete the Quiet team: it blocks Read Incident for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+        "You cannot delete the Quiet team: it blocks Read Incident for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block. The \"Support\" team's block on Read Incident takes it away from you.",
     );
     assert!(team_exists(&quiet).await?);
     assert_eq!(member_count(&quiet).await?, 1);
@@ -1404,7 +1660,7 @@ async fn deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them(
     assert_refused(
         &self_refused,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "You cannot delete the NoDelete team: it blocks Delete Monitor for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+        "You cannot delete the NoDelete team: it blocks Delete Monitor for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block. The \"NoDelete\" team's block on Delete Monitor takes it away from you.",
     );
     assert!(team_exists(&no_delete).await?);
     assert_eq!(member_count(&no_delete).await?, 1);
@@ -1473,7 +1729,7 @@ async fn deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them(
     assert_refused(
         &blocked_delete_item_refused,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "You cannot delete the Quiet team: it blocks Read Incident for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+        "You cannot delete the Quiet team: it blocks Read Incident for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block. The \"Support\" team's block on Read Incident takes it away from you.",
     );
     let (admin_hdr, admin_val) = signed_in(&admin);
     let delete_item_refused = ask(

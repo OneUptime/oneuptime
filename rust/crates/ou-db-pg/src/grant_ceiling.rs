@@ -5,29 +5,36 @@
 //!   permission pickers offer. The rest are OneUptime's own.
 //! - A caller's own rows in a project ([`caller_rows`], Node's
 //!   `DatabaseCommonInteractionPropsUtil.getUserPermissions`), which every grant ceiling weighs.
-//! - The ceiling of what an API key may be given ([`may_give_api_key_permission`], Node's
+//! - The ceiling of what an API key may be given ([`assert_can_grant_api_key_permission`], Node's
 //!   `ApiKeyPermissionService.assertCallerCanGrantPermission`): only what the giver holds
 //!   themselves, over every label they give it for, and nothing a block of theirs reaches.
 //!   Giving a key a custom role is held to it for each permission the key would hold, and
 //!   so is taking a key - resetting it, which answers its new value - for each permission it
-//!   allows ([`first_api_key_permission_not_givable`], `assertCallerCanTakeKey`).
+//!   allows ([`assert_can_take_api_key`], `assertCallerCanTakeKey`).
 //! - The ceiling of what a team may be given ([`may_give_team_permission`], Node's
 //!   `TeamPermissionService.assertCanGrantPermission`): the giver holds the permission at the
 //!   same or a broader scope, and no block of theirs reaches it - for a team's own rows, the
 //!   rows a custom role gives every team with it, adding someone to a team
 //!   ([`assert_can_grant_team_permissions`]) and taking someone out of one, which lifts its
 //!   blocks from them ([`assert_can_lift_team_blocks`]).
+//! - For both, a block reaches every permission it takes a part of ([`takes_from`]), not only
+//!   the one it names: nobody hands a key or a second account of theirs what they are blocked
+//!   from, by a role that has it too, or by a workflow that the role builds. The refusal names
+//!   the block. Only a person who owns the project gives a team whatever they are blocked from,
+//!   as they may take the block off. An API key takes none off itself, and is held to its own.
 //! - The words each refusal says, as Node's `Types/Team/CustomRole` and
 //!   `ApiKeyPermissionService` say them. `tests/fixtures/node_tenant_permissions.json` holds
 //!   Node's permissions and some of its refusals, which a Jest guard
 //!   (`RustTenantPermissionsGuard`) keeps to what the TypeScript answers.
 
+use crate::access_lists::{takes_from, BUILDS_WORKFLOWS};
 use crate::metadata::find_table;
 use crate::props::{DbError, InteractionProps, PermissionScope, UserPermission};
 use crate::service::PgService;
 use ou_config::each_once;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashSet};
+use uuid::Uuid;
 
 /// Every value of Node's `Permission` enum that no team, API key or custom role may be given
 /// (`PermissionHelper.isAssignableToTenant` is false): OneUptime's own - Logged in User, User
@@ -223,61 +230,129 @@ fn is_unrestricted(row: &UserPermission) -> bool {
     row.scope != Some(PermissionScope::Owned) && !row.is_limited_to_labels()
 }
 
+/// A label's id as it is stored, however it is written.
 fn label_key(label: &str) -> String {
-    label.trim().to_ascii_lowercase()
+    Uuid::parse_str(label.trim()).map_or_else(
+        |_| label.trim().to_ascii_lowercase(),
+        |id| id.hyphenated().to_string(),
+    )
 }
 
-/// Whether a caller with `allows` and `blocks` holds `permission` over the whole scope they
-/// would give an API key, `requested_labels` (none: the whole project) - Node's
+/// Whether a permission is somebody's to hand on. Where it is not, what a refusal says besides
+/// ([`naming_the_block`]): which block of theirs is in the way, or nothing where they do not hold
+/// it.
+pub type Weighed = Result<(), String>;
+
+/// `refusal`, and after it which block is in the way, if one is ([`Weighed`]): somebody who holds
+/// what they hand on finds nothing wrong with it in their own access.
+pub fn naming_the_block(refusal: &str, block: &str) -> String {
+    if block.is_empty() {
+        return refusal.to_string();
+    }
+    format!("{}. {block}", refusal.trim_end_matches('.'))
+}
+
+/// What a Project Owner is told besides, who may take any block off themselves.
+const OWNER_TAKES_IT_OFF: &str = "You are a Project Owner, so you can take that block off first.";
+
+/// What a refusal says of a block: of which team it is, for a person's, and `what` it does.
+fn said_of(block: &UserPermission, what: &str) -> String {
+    let permission = permission_title_for_sentence(&block.permission);
+    match block.team_name.as_deref().filter(|name| !name.is_empty()) {
+        Some(team) => format!("The \"{team}\" team's block on {permission} {what}."),
+        None => format!("A block on {permission} {what}."),
+    }
+}
+
+/// How a block counts against a grant that it reaches: what it takes of it, as a refusal says
+/// that, or `None`.
+type Takes = fn(&UserPermission, &UserPermission) -> Option<String>;
+
+/// What `block` takes of `grant`: all of the permission it names, a part of each that lets its
+/// holder do the same ([`takes_from`]), and what somebody would get around the block with, by a
+/// workflow that acts as Project Admin.
+fn taken_by(block: &UserPermission, grant: &UserPermission) -> Option<String> {
+    let given = permission_title_for_sentence(&grant.permission);
+    let builds_any_workflow =
+        grant.is_project_wide() && BUILDS_WORKFLOWS.contains(&grant.permission.as_str());
+    let what = if block.permission == grant.permission {
+        "takes it away from you".to_string()
+    } else if takes_from(block, &grant.permission) {
+        format!("takes part of {given} away from you")
+    } else if builds_any_workflow && takes_from(block, "ProjectAdmin") {
+        format!("keeps you from building or changing a workflow that acts as Project Admin, which {given} allows")
+    } else {
+        return None;
+    };
+    Some(said_of(block, &what))
+}
+
+/// [`taken_by`], of the permission that `block` names alone.
+fn taken_by_name(block: &UserPermission, grant: &UserPermission) -> Option<String> {
+    let is_the_same = block.permission == grant.permission;
+    is_the_same.then(|| taken_by(block, grant)).flatten()
+}
+
+/// Whether `grant` is somebody's to hand on who has the rows `allows` and `blocks`: one of theirs
+/// covers it (`is_held`), and no block that `reaches` it `takes` anything of it.
+fn weigh(
+    grant: &UserPermission,
+    is_held: bool,
+    (allows, blocks): (&[UserPermission], &[UserPermission]),
+    reaches: impl Fn(&UserPermission) -> bool,
+    takes: Takes,
+) -> Weighed {
+    let in_the_way = blocks
+        .iter()
+        .filter(|block| reaches(block))
+        .find_map(|block| takes(block, grant));
+    if is_held {
+        return in_the_way.map_or(Ok(()), Err);
+    }
+    // Project Admin hands on all that it includes, but for somebody with a block.
+    let is_an_admins = is_covered_by_project_admin(&grant.permission)
+        && holds_project_admin_with_no_blocks(allows, &[]);
+    let any = blocks.first().filter(|_| is_an_admins).map(|block| {
+        in_the_way.unwrap_or_else(|| {
+            said_of(block, "keeps you from handing on all that Project Admin includes: with a block, you can only hand on permissions that you were given by name")
+        })
+    });
+    Err(any.unwrap_or_default())
+}
+
+/// Whether a caller with `allows` holds `permission` over the whole scope they would give an API
+/// key, `requested_labels` (none: the whole project) - Node's
 /// `ApiKeyPermissionService.isPermissionWithinCallerAuthority`. A grant limited to labels may
-/// be handed on for those labels only; one limited to what its holder owns not at all, as a key
-/// owns nothing; and any block of the permission that could reach what the key would hold
-/// refuses it.
-pub fn api_key_grant_within_authority(
+/// be handed on for those labels only, and one limited to what its holder owns not at all, as a
+/// key owns nothing.
+fn holds_what_a_key_would(
     allows: &[UserPermission],
-    blocks: &[UserPermission],
     permission: &str,
     requested_labels: &[String],
 ) -> bool {
-    let matching_allows: Vec<&UserPermission> = allows
+    let held: Vec<&UserPermission> = allows
         .iter()
         .filter(|row| row.permission == permission && row.scope != Some(PermissionScope::Owned))
         .collect();
-    let matching_blocks: Vec<&UserPermission> = blocks
-        .iter()
-        .filter(|row| row.permission == permission)
-        .collect();
-    let requested: Vec<String> = requested_labels.iter().map(|id| label_key(id)).collect();
-
-    let mut is_allowed = matching_allows.iter().any(|row| is_unrestricted(row));
-    if !is_allowed && !requested.is_empty() {
-        let allowed: HashSet<String> = matching_allows
-            .iter()
-            .flat_map(|row| row.label_ids.iter().map(|id| label_key(id)))
-            .collect();
-        is_allowed = requested.iter().all(|id| allowed.contains(id));
-    }
-    if !is_allowed {
-        return false;
-    }
-    if matching_blocks.is_empty() {
-        return true;
-    }
-    if matching_blocks
-        .iter()
-        .any(|row| is_unrestricted(row) || row.scope == Some(PermissionScope::Owned))
-    {
-        return false;
-    }
-    // A grant over the whole project includes every label, any the caller is blocked from too.
-    if requested.is_empty() {
-        return false;
-    }
-    let blocked: HashSet<String> = matching_blocks
+    let allowed: HashSet<String> = held
         .iter()
         .flat_map(|row| row.label_ids.iter().map(|id| label_key(id)))
         .collect();
-    requested.iter().all(|id| !blocked.contains(id))
+    held.iter().any(|row| is_unrestricted(row))
+        || (!requested_labels.is_empty()
+            && requested_labels.iter().all(|label| allowed.contains(label)))
+}
+
+/// Whether `block` reaches what an API key would hold for `requested_labels`: a grant over the
+/// whole project includes every label, those the caller is blocked from too.
+fn reaches_what_a_key_would_hold(block: &UserPermission, requested_labels: &[String]) -> bool {
+    requested_labels.is_empty()
+        || is_unrestricted(block)
+        || block.scope == Some(PermissionScope::Owned)
+        || block
+            .label_ids
+            .iter()
+            .any(|label| requested_labels.contains(&label_key(label)))
 }
 
 /// The refusal of an API key permission its giver does not hold
@@ -285,61 +360,110 @@ pub fn api_key_grant_within_authority(
 pub const API_KEY_GRANT_REFUSED_MESSAGE: &str =
     "You cannot grant an API key permission beyond your own authority";
 
-/// Whether `props` may give an API key of `project_id` `permission` for `labels` (none: the
-/// whole project) - Node's `ApiKeyPermissionService.assertCallerCanGrantPermission`, which
-/// refuses with [`API_KEY_GRANT_REFUSED_MESSAGE`]. OneUptime's own writes and a master admin
-/// may give anything, and so may whoever holds Project Owner over the whole project, unblocked.
-/// Whoever holds Project Admin over the whole project with no block row at all may give any
-/// permission covered by [`is_covered_by_project_admin`]. Anyone else holds the exact permission
-/// over every label they give it for.
-pub fn may_give_api_key_permission(
+/// Whether `props` may give an API key of `project_id` `permission` for `labels`, as
+/// [`assert_can_grant_api_key_permission`] says, and the block that is in the way.
+fn weigh_api_key_permission(
     props: &InteractionProps,
     project_id: &str,
     permission: &str,
     labels: &[String],
-) -> bool {
+) -> Weighed {
     if props.is_root || props.is_master_admin {
-        return true;
+        return Ok(());
     }
     let allows = caller_rows(props, project_id, false);
     let blocks = caller_rows(props, project_id, true);
-    api_key_grant_within_authority(&allows, &blocks, "ProjectOwner", &[])
-        || (is_covered_by_project_admin(permission)
-            && holds_project_admin_with_no_blocks(&allows, &blocks))
-        || api_key_grant_within_authority(&allows, &blocks, permission, labels)
+    if is_covered_by_project_admin(permission)
+        && holds_project_admin_with_no_blocks(&allows, &blocks)
+    {
+        return Ok(());
+    }
+    // A row of an API key has no scope.
+    let grant = row_of(permission, None, labels);
+    let is_held = holds_unblocked_project_owner(props, project_id)
+        || holds_what_a_key_would(&allows, permission, &grant.label_ids);
+    let reaches = |block: &UserPermission| reaches_what_a_key_would_hold(block, &grant.label_ids);
+    weigh(&grant, is_held, (&allows, &blocks), reaches, taken_by).map_err(|block| {
+        if owns_in_person(props, project_id) {
+            format!("{block} {OWNER_TAKES_IT_OFF}")
+        } else {
+            block
+        }
+    })
 }
 
-/// The first permission an API key allows that `props` could not give it at its labels, if
-/// one (Node's `ApiKeyPermissionService.assertCallerCanTakeKey`): taking a key - resetting it,
-/// which answers its new value - hands the taker everything the key may do, its own
-/// permissions and its custom roles' copies alike. `allows` are the key's allow rows of
-/// `project_id`, each a permission and its labels; a block only takes away, and asks nothing.
-/// None for OneUptime's own writes and a master admin, and for a key resetting itself, which
-/// holds all of its own.
-pub fn first_api_key_permission_not_givable<'a>(
+/// Refuses `props` giving an API key of `project_id` `permission` for `labels` (none: the whole
+/// project) where it is not theirs to give - Node's
+/// `ApiKeyPermissionService.assertCallerCanGrantPermission`. OneUptime's own writes and a master
+/// admin may give anything. Whoever holds Project Owner over the whole project, unblocked, may give
+/// anything that no block of theirs takes a part of. Whoever holds Project Admin over the whole
+/// project with no block row at all may give any permission covered by
+/// [`is_covered_by_project_admin`]. Anyone else holds the exact permission over every label they
+/// give it for, and no block that takes a part of it reaches one.
+pub fn assert_can_grant_api_key_permission(
     props: &InteractionProps,
     project_id: &str,
-    allows: &'a [(String, Vec<String>)],
-) -> Option<&'a str> {
-    allows
+    permission: &str,
+    labels: &[String],
+) -> Result<(), DbError> {
+    weigh_api_key_permission(props, project_id, permission, labels).map_err(|block| {
+        DbError::NotAuthorized(naming_the_block(API_KEY_GRANT_REFUSED_MESSAGE, &block))
+    })
+}
+
+/// Refuses `props` taking the API key `key_id` of `project_id`, called `key_name`, unless they
+/// could give it every permission it allows at its labels (Node's
+/// `ApiKeyPermissionService.assertCallerCanTakeKey`): taking a key - resetting it, which answers
+/// its new value - hands the taker everything the key may do, its own permissions and its custom
+/// roles' copies alike. `allows` are the key's allow rows of `project_id`, each a permission and
+/// its labels; a block of the key only takes away, and asks nothing. OneUptime's own writes, a
+/// master admin and the key itself, which does all of it already, are not held to it.
+pub fn assert_can_take_api_key(
+    props: &InteractionProps,
+    project_id: &str,
+    key_id: &str,
+    key_name: &str,
+    allows: &[(String, Vec<String>)],
+) -> Result<(), DbError> {
+    let own = props.api_key_id.as_deref();
+    if own.is_some_and(|own| own.eq_ignore_ascii_case(key_id)) {
+        return Ok(());
+    }
+    let named = allows
         .iter()
-        .filter(|(permission, _)| !permission.is_empty())
-        .find(|(permission, labels)| {
-            !may_give_api_key_permission(props, project_id, permission, labels)
-        })
-        .map(|(permission, _)| permission.as_str())
+        .filter(|(permission, _)| !permission.is_empty());
+    for (permission, labels) in named {
+        weigh_api_key_permission(props, project_id, permission, labels).map_err(|block| {
+            // An owner is not sent to ask one: only a block is in their way, which they take off.
+            let refusal = if owns_in_person(props, project_id) {
+                what_a_reset_would_give(key_name, permission)
+            } else {
+                api_key_take_refused_message(key_name, permission)
+            };
+            DbError::NotAuthorized(naming_the_block(&refusal, &block))
+        })?;
+    }
+    Ok(())
 }
 
 /// Why someone may not reset an API key (Node's `getApiKeyTakeRefusedMessage`): the key's new
 /// value would give them `permission`, which they could not give it themselves.
 pub fn api_key_take_refused_message(api_key_name: &str, permission: &str) -> String {
+    format!(
+        "{}, so ask someone who has all of its permissions, such as a Project Owner, to reset it.",
+        what_a_reset_would_give(api_key_name, permission)
+    )
+}
+
+/// [`api_key_take_refused_message`], without whom to ask.
+fn what_a_reset_would_give(api_key_name: &str, permission: &str) -> String {
     let key = if api_key_name.is_empty() {
         "this API key".to_string()
     } else {
         format!("the API key \"{api_key_name}\"")
     };
     format!(
-        "You can't reset {key}: it has {}, and your own access doesn't include that permission at the same or a broader scope. Resetting a key hands you everything it can do, so ask someone who has all of its permissions, such as a Project Owner, to reset it.",
+        "You can't reset {key}: it has {}, and your own access doesn't include that permission at the same or a broader scope. Resetting a key hands you everything it can do",
         permission_title_for_sentence(permission)
     )
 }
@@ -461,9 +585,16 @@ pub fn holds_unblocked_project_owner(props: &InteractionProps, project_id: &str)
         .any(|row| row.permission == "ProjectOwner")
 }
 
+/// Whether `props` is a person who holds Project Owner ([`holds_unblocked_project_owner`]), and
+/// so may take any other block off themselves. An API key can't: it changes nothing of its own.
+fn owns_in_person(props: &InteractionProps, project_id: &str) -> bool {
+    props.api_key_id.is_none() && holds_unblocked_project_owner(props, project_id)
+}
+
 /// Whether `props` may hand on any permission at all in the project it acts in, so no grant
 /// of theirs needs weighing row by row (Node's `canGrantEveryPermission`): OneUptime, a master
-/// admin, or someone holding Project Owner over the whole project, unblocked.
+/// admin, a person holding Project Owner over the whole project, unblocked, or an API key that
+/// holds it so and has no block at all.
 pub fn can_grant_every_permission(props: &InteractionProps) -> bool {
     if props.is_root || props.is_master_admin {
         return true;
@@ -477,16 +608,22 @@ pub fn can_grant_every_permission(props: &InteractionProps) -> bool {
 /// `props` acts in: for a reader that weighs one project's teams (the tool import's invite
 /// teams).
 pub fn can_grant_every_permission_in(props: &InteractionProps, project_id: &str) -> bool {
-    props.is_root || props.is_master_admin || holds_unblocked_project_owner(props, project_id)
+    props.is_root
+        || props.is_master_admin
+        || owns_in_person(props, project_id)
+        || (holds_unblocked_project_owner(props, project_id)
+            && caller_rows(props, project_id, true).is_empty())
 }
 
 /// Whether `props` may give a team of the project it acts in `permission` at `scope` with
 /// `labels` (Node's `TeamPermissionService.assertCanGrantPermission`): they hold it at the same
-/// or a broader scope, and no block of it reaches the row. Project Owner, held unblocked, hands
-/// on anything; Project Admin, held for the whole project with no block row at all, hands on any
-/// permission covered by [`is_covered_by_project_admin`]. `joined_team` is the team whose row it
-/// is when it is handed on by adding someone to that team: the caller's own copy of the row, held
-/// through the same team, covers it.
+/// or a broader scope, and no block that takes a part of it reaches the row. A person who holds
+/// Project Owner, unblocked, hands on anything, as they may take any block off themselves, and an
+/// API key that does so anything no block of its own takes a part of; Project Admin, held for the
+/// whole project with no block row at all, hands on any permission covered by
+/// [`is_covered_by_project_admin`]. `joined_team` is the team whose row it is when it is handed
+/// on by adding someone to that team: the caller's own copy of the row, held through the same
+/// team, covers it.
 pub fn may_give_team_permission(
     props: &InteractionProps,
     permission: &str,
@@ -494,13 +631,39 @@ pub fn may_give_team_permission(
     labels: &[String],
     joined_team: Option<&str>,
 ) -> bool {
+    weigh_team_permission(props, permission, scope, labels, joined_team).is_ok()
+}
+
+/// [`may_give_team_permission`], and the block that is in the way.
+pub fn weigh_team_permission(
+    props: &InteractionProps,
+    permission: &str,
+    scope: Option<PermissionScope>,
+    labels: &[String],
+    joined_team: Option<&str>,
+) -> Weighed {
     if props.is_root || props.is_master_admin {
-        return true;
+        return Ok(());
     }
-    let Some(project) = props.normalized_tenant_id() else {
-        return false;
-    };
-    may_give_team_permission_in(props, &project, permission, scope, labels, joined_team)
+    let project = props.normalized_tenant_id().ok_or_else(String::new)?;
+    let grant = row_of(permission, scope, labels);
+    weigh_team_row(props, &project, &grant, joined_team, taken_by)
+}
+
+/// Whether `props` holds `permission` at `scope` with `labels` as whoever gave it to something
+/// that goes on acting with it, such as a workflow, has to hold it for that to go on:
+/// [`may_give_team_permission`], but that a block counts for the permission it names alone. What
+/// was given before a block counted for all that it takes does not stop for that.
+pub fn still_holds_what_they_gave(
+    props: &InteractionProps,
+    permission: &str,
+    scope: Option<PermissionScope>,
+    labels: &[String],
+) -> bool {
+    let grant = row_of(permission, scope, labels);
+    props
+        .normalized_tenant_id()
+        .is_some_and(|project| weigh_team_row(props, &project, &grant, None, taken_by_name).is_ok())
 }
 
 /// [`may_give_team_permission`] for a team of `project_id`, named rather than read from the
@@ -514,49 +677,65 @@ pub fn may_give_team_permission_in(
     labels: &[String],
     joined_team: Option<&str>,
 ) -> bool {
+    let grant = row_of(permission, scope, labels);
+    weigh_team_row(props, project_id, &grant, joined_team, taken_by).is_ok()
+}
+
+/// A row that gives `permission` at `scope` with `labels`.
+fn row_of(permission: &str, scope: Option<PermissionScope>, labels: &[String]) -> UserPermission {
+    UserPermission {
+        label_ids: labels.iter().map(|id| label_key(id)).collect(),
+        scope,
+        ..UserPermission::allow(permission)
+    }
+}
+
+/// Whether `props` may give a team of `project_id` the row `grant`
+/// ([`may_give_team_permission`]), where a block counts as `takes` says.
+fn weigh_team_row(
+    props: &InteractionProps,
+    project_id: &str,
+    grant: &UserPermission,
+    joined_team: Option<&str>,
+    takes: Takes,
+) -> Weighed {
     if can_grant_every_permission_in(props, project_id) {
-        return true;
+        return Ok(());
     }
     let project = project_id.trim().to_ascii_lowercase();
     let allows = caller_rows(props, &project, false);
     let blocks = caller_rows(props, &project, true);
-    if is_covered_by_project_admin(permission)
+    if is_covered_by_project_admin(&grant.permission)
         && holds_project_admin_with_no_blocks(&allows, &blocks)
     {
-        return true;
+        return Ok(());
     }
-    let can_delegate = allows
-        .iter()
-        .filter(|held| held.permission == permission)
-        .any(|held| {
-            covers_grant(held, scope, labels)
-                || is_row_of_joined_team(held, joined_team, scope, labels)
-        });
-    let target = UserPermission {
-        label_ids: labels.iter().map(|id| label_key(id)).collect(),
-        scope,
-        ..UserPermission::allow(permission)
-    };
+    let (scope, labels) = (grant.scope, grant.label_ids.as_slice());
+    let is_held = holds_unblocked_project_owner(props, &project)
+        || allows
+            .iter()
+            .filter(|held| held.permission == grant.permission)
+            .any(|held| {
+                covers_grant(held, scope, labels)
+                    || is_row_of_joined_team(held, joined_team, scope, labels)
+            });
     // The row reaches only the records its labels name, as the server reads it.
-    let target_has_label_scope = target.is_limited_to_labels();
-    let is_blocked = blocks
-        .iter()
-        .filter(|held| held.permission == permission)
-        .any(|held| {
-            // A grant over everything, or over what is owned, may reach what the caller is
-            // blocked from; ownership is not handed on between holders either.
-            !target_has_label_scope
-                || matches!(
-                    held.scope,
-                    Some(PermissionScope::All | PermissionScope::Owned)
-                )
-                || held.label_ids.is_empty()
-                || held
-                    .label_ids
-                    .iter()
-                    .any(|label| target.label_ids.contains(&label_key(label)))
-        });
-    can_delegate && !is_blocked
+    let has_label_scope = grant.is_limited_to_labels();
+    let reaches = |block: &UserPermission| {
+        // A grant over everything, or over what is owned, may reach what the caller is
+        // blocked from; ownership is not handed on between holders either.
+        !has_label_scope
+            || matches!(
+                block.scope,
+                Some(PermissionScope::All | PermissionScope::Owned)
+            )
+            || block.label_ids.is_empty()
+            || block
+                .label_ids
+                .iter()
+                .any(|label| labels.contains(&label_key(label)))
+    };
+    weigh(grant, is_held, (&allows, &blocks), reaches, takes)
 }
 
 /// Why a permission is not handed on (Node's `getPermissionGrantRefusedMessage`): said of a
@@ -643,16 +822,16 @@ pub fn assert_can_grant_team_permission(
     labels: &[String],
     joined_team: Option<&str>,
 ) -> Result<(), DbError> {
-    if may_give_team_permission(props, permission, scope, labels, joined_team) {
+    let Err(block) = weigh_team_permission(props, permission, scope, labels, joined_team) else {
         return Ok(());
-    }
+    };
     let is_workflow = props.user_type == crate::props::UserType::Workflow;
     let message = if is_workflow && scope == Some(PermissionScope::Owned) {
         permission_owned_grant_refused_message_for_workflow(permission)
     } else {
         permission_grant_refused_message(permission, is_workflow)
     };
-    Err(DbError::NotAuthorized(message))
+    Err(DbError::NotAuthorized(naming_the_block(&message, &block)))
 }
 
 /// A scope as a row stores it: `All`, `Owned`, `Labels`, or none.
@@ -812,7 +991,7 @@ pub async fn role_permissions(
 /// Refuses `props` giving an API key of `project_id` the custom role `role_id` (Node's
 /// `ApiKeyCustomRoleService.assertCanGiveRole`): the role is read as the giver may read it
 /// ([`read_role_as_giver`]), and the giver could give the key each permission of the role it
-/// would hold, at its labels ([`may_give_api_key_permission`]) - one limited to what its holder
+/// would hold, at its labels ([`assert_can_grant_api_key_permission`]) - one limited to what its holder
 /// owns gives a key nothing, and is not weighed. Nothing is refused to OneUptime or a master
 /// admin, as on a key's own permissions.
 pub async fn assert_can_give_role_to_api_key(
@@ -829,17 +1008,15 @@ pub async fn assert_can_give_role_to_api_key(
         let Some(labels) = api_key_copy_labels(&row) else {
             continue;
         };
-        if !may_give_api_key_permission(props, project_id, &row.permission, &labels) {
+        let weighed = weigh_api_key_permission(props, project_id, &row.permission, &labels);
+        if let Err(block) = weighed {
             let name = if role_name.is_empty() {
                 "this role"
             } else {
                 role_name.as_str()
             };
-            return Err(DbError::NotAuthorized(custom_role_grant_refused_message(
-                name,
-                &row.permission,
-                false,
-            )));
+            let refusal = custom_role_grant_refused_message(name, &row.permission, false);
+            return Err(DbError::NotAuthorized(naming_the_block(&refusal, &block)));
         }
     }
     Ok(())
@@ -978,15 +1155,15 @@ pub async fn assert_can_lift_team_blocks(
         return Ok(());
     }
     for block in team_rows(service, team_ids, project_id, true).await? {
-        if may_give_team_permission(
+        let Err(in_the_way) = weigh_team_permission(
             props,
             &block.permission,
             block.scope,
             &block.label_ids,
             None,
-        ) {
+        ) else {
             continue;
-        }
+        };
         let team = block
             .team_name
             .as_deref()
@@ -1001,9 +1178,10 @@ pub async fn assert_can_lift_team_blocks(
                 "You cannot leave {team}: it blocks {permission} for its members, and lifting that block needs {permission} at an equal or broader scope in your own access. Ask a Project Owner to remove you from the team."
             )
         } else {
-            format!(
+            let refusal = format!(
                 "You cannot remove this member from {team}: it blocks {permission} for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block."
-            )
+            );
+            naming_the_block(&refusal, &in_the_way)
         }));
     }
     Ok(())
@@ -1026,16 +1204,10 @@ pub async fn assert_can_delete_teams_with_blocks(
         return Ok(());
     }
     for block in team_rows(service, team_ids, project_id, true).await? {
-        if may_give_team_permission_in(
-            props,
-            project_id,
-            &block.permission,
-            block.scope,
-            &block.label_ids,
-            None,
-        ) {
+        let lifted = row_of(&block.permission, block.scope, &block.label_ids);
+        let Err(in_the_way) = weigh_team_row(props, project_id, &lifted, None, taken_by) else {
             continue;
-        }
+        };
         let team = block
             .team_name
             .as_deref()
@@ -1045,8 +1217,12 @@ pub async fn assert_can_delete_teams_with_blocks(
                 |name| format!("the {name} team"),
             );
         let permission = permission_title_for_sentence(&block.permission);
-        return Err(DbError::NotAuthorized(format!(
+        let refusal = format!(
             "You cannot delete {team}: it blocks {permission} for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block."
+        );
+        return Err(DbError::NotAuthorized(naming_the_block(
+            &refusal,
+            &in_the_way,
         )));
     }
     Ok(())
@@ -1089,14 +1265,15 @@ pub async fn assert_can_give_role_to_team(
         .to_string();
     for row in role_permissions(service, role_id, project_id).await? {
         let scope = scope_named(row.scope.as_deref());
-        if !may_give_team_permission(props, &row.permission, scope, &row.label_ids, None) {
+        let weighed = weigh_team_permission(props, &row.permission, scope, &row.label_ids, None);
+        if let Err(block) = weighed {
             let is_workflow = props.user_type == crate::props::UserType::Workflow;
             let message = if is_workflow && scope == Some(PermissionScope::Owned) {
                 custom_role_owned_grant_refused_message_for_workflow(&role_name, &row.permission)
             } else {
                 custom_role_grant_refused_message(&role_name, &row.permission, is_workflow)
             };
-            return Err(DbError::NotAuthorized(message));
+            return Err(DbError::NotAuthorized(naming_the_block(&message, &block)));
         }
     }
     Ok(())
@@ -1470,6 +1647,7 @@ mod tests {
     const PROJECT: &str = "b1000000-0000-4000-8000-000000000001";
     const L1: &str = "c1000000-0000-4000-8000-000000000001";
     const L2: &str = "c1000000-0000-4000-8000-000000000002";
+    const KEY: &str = "d1000000-0000-4000-8000-000000000001";
 
     fn labels(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|id| (*id).to_string()).collect()
@@ -1856,40 +2034,37 @@ mod tests {
             UserPermission::allow("MonitorViewer"),
             UserPermission::allow("ReadProjectIncident"),
         ]);
-        assert_eq!(
-            first_api_key_permission_not_givable(&holder, PROJECT, &allows),
-            None
-        );
+        let take = |props: &InteractionProps, allows: &[(String, Vec<String>)]| {
+            assert_can_take_api_key(props, PROJECT, KEY, "Deploys", allows)
+        };
+        let refused = |permission: &str| {
+            let refusal = api_key_take_refused_message("Deploys", permission);
+            Err(DbError::NotAuthorized(refusal))
+        };
+        assert_eq!(take(&holder, &allows), Ok(()));
         // Holds the monitors on another label only: the first it lacks is named.
         let narrower = person_holding(vec![
             scoped("MonitorViewer", PermissionScope::Labels, &[L2]),
             UserPermission::allow("ReadProjectIncident"),
         ]);
-        assert_eq!(
-            first_api_key_permission_not_givable(&narrower, PROJECT, &allows),
-            Some("MonitorViewer")
-        );
+        assert_eq!(take(&narrower, &allows), refused("MonitorViewer"));
         // A Project Admin holds no Project Owner: a key that allows it is not theirs to take.
         let admin = person_holding(vec![UserPermission::allow("ProjectAdmin")]);
         let owner_key = vec![("ProjectOwner".to_string(), Vec::new())];
-        assert_eq!(
-            first_api_key_permission_not_givable(&admin, PROJECT, &owner_key),
-            Some("ProjectOwner")
-        );
-        // OneUptime and a master admin take any key; a key of nothing is anyone's.
-        for oneuptime in [
+        assert_eq!(take(&admin, &owner_key), refused("ProjectOwner"));
+        // OneUptime, a master admin and the key itself take any key; a key of nothing is anyone's.
+        let itself = InteractionProps {
+            api_key_id: Some(KEY.to_string()),
+            ..admin.clone()
+        };
+        for exempt in [
             InteractionProps::root(),
             InteractionProps::master_admin(None::<String>),
+            itself,
         ] {
-            assert_eq!(
-                first_api_key_permission_not_givable(&oneuptime, PROJECT, &owner_key),
-                None
-            );
+            assert_eq!(take(&exempt, &owner_key), Ok(()));
         }
-        assert_eq!(
-            first_api_key_permission_not_givable(&admin, PROJECT, &[]),
-            None
-        );
+        assert_eq!(take(&admin, &[]), Ok(()));
         assert_eq!(
             api_key_take_refused_message("Deploys", "ProjectOwner"),
             "You can't reset the API key \"Deploys\": it has Project Owner, and your own access doesn't include that permission at the same or a broader scope. Resetting a key hands you everything it can do, so ask someone who has all of its permissions, such as a Project Owner, to reset it."
@@ -1940,6 +2115,15 @@ mod tests {
                 "{nothing}"
             );
         }
+    }
+
+    fn may_give_api_key_permission(
+        props: &InteractionProps,
+        project_id: &str,
+        permission: &str,
+        labels: &[String],
+    ) -> bool {
+        assert_can_grant_api_key_permission(props, project_id, permission, labels).is_ok()
     }
 
     #[test]
@@ -2011,12 +2195,13 @@ mod tests {
                 "team grant must refuse {excluded}"
             );
         }
-        // Any block row holds a Project Admin back to exact-permission delegation.
+        // Any block row holds a Project Admin back to exact-permission delegation, and nobody
+        // hands on what a block takes a part of from them.
         let blocked_admin = person_holding(vec![
             UserPermission::allow("ProjectAdmin"),
             UserPermission::block("ReadProjectIncident"),
         ]);
-        assert!(may_give_api_key_permission(
+        assert!(!may_give_api_key_permission(
             &blocked_admin,
             PROJECT,
             "ProjectAdmin",
@@ -2273,6 +2458,407 @@ mod tests {
             "MonitorViewer",
             &labels(&[L1])
         ));
+    }
+
+    /// Whether `props` may give `permission` for `label_ids` (none: for the whole project) to a
+    /// key, and to a team.
+    fn may_give_a_key_and_a_team(
+        props: &InteractionProps,
+        permission: &str,
+        label_ids: &[&str],
+    ) -> (bool, bool) {
+        let label_ids = labels(label_ids);
+        let scope = if label_ids.is_empty() {
+            PermissionScope::All
+        } else {
+            PermissionScope::Labels
+        };
+        (
+            may_give_api_key_permission(props, PROJECT, permission, &label_ids),
+            may_give_team_permission(props, permission, Some(scope), &label_ids, None),
+        )
+    }
+
+    /// A block is set on one permission, and keeps its holder from what any other permission of
+    /// theirs would let them do there: a role that reads incidents is not handed on whole by
+    /// somebody who may not read them.
+    #[test]
+    fn a_block_refuses_every_permission_it_takes_a_part_of() {
+        let member = |block: UserPermission| {
+            person_holding(
+                [
+                    "ProjectMember",
+                    "IncidentMember",
+                    "MonitorViewer",
+                    "ReadAllOperationalResources",
+                ]
+                .into_iter()
+                .map(UserPermission::allow)
+                .chain([block])
+                .collect(),
+            )
+        };
+        let block = UserPermission::block;
+        let everywhere: &[&str] = &[];
+        for (held, blocked, permission, label_ids, may_give) in [
+            // Without labels, a block reaches every record.
+            (
+                None,
+                "ReadProjectIncident",
+                "ProjectMember",
+                everywhere,
+                false,
+            ),
+            (None, "ReadProjectIncident", "ProjectMember", &[L1], false),
+            (
+                None,
+                "ReadProjectIncident",
+                "IncidentMember",
+                everywhere,
+                false,
+            ),
+            (
+                None,
+                "ReadProjectIncident",
+                "MonitorViewer",
+                everywhere,
+                true,
+            ),
+            (None, "DeleteProject", "ProjectMember", everywhere, true),
+            // A block on one role is a block for the holders of every other that does the same.
+            (None, "IncidentViewer", "ProjectMember", everywhere, false),
+            (None, "IncidentViewer", "MonitorViewer", everywhere, true),
+            // With labels, it reaches the records that carry one of them.
+            (
+                Some(L1),
+                "ReadProjectIncident",
+                "ProjectMember",
+                everywhere,
+                false,
+            ),
+            (
+                Some(L1),
+                "ReadProjectIncident",
+                "ProjectMember",
+                &[L1, L2],
+                false,
+            ),
+            (
+                Some(L1),
+                "ReadProjectIncident",
+                "ProjectMember",
+                &[L2],
+                true,
+            ),
+            (
+                Some(L1),
+                "ReadProjectIncident",
+                "MonitorViewer",
+                &[L1],
+                true,
+            ),
+            // What a wildcard grants is cut by the blocks of each list it counts in; a block on
+            // the wildcard takes what the wildcard grants, and with labels those records whatever
+            // grants them. Who may read a probe is the one list that names it.
+            (
+                None,
+                "ReadProjectIncident",
+                "ReadAllOperationalResources",
+                everywhere,
+                false,
+            ),
+            (
+                Some(L1),
+                "ReadProjectIncident",
+                "ReadAllOperationalResources",
+                &[L2],
+                true,
+            ),
+            (
+                None,
+                "ReadAllOperationalResources",
+                "ReadAllOperationalResources",
+                everywhere,
+                false,
+            ),
+            (
+                None,
+                "ReadAllOperationalResources",
+                "IncidentMember",
+                everywhere,
+                true,
+            ),
+            (
+                None,
+                "ReadAllOperationalResources",
+                "MonitorViewer",
+                everywhere,
+                false,
+            ),
+            (
+                Some(L1),
+                "ReadAllOperationalResources",
+                "ProjectMember",
+                everywhere,
+                false,
+            ),
+            (
+                Some(L1),
+                "ReadAllOperationalResources",
+                "ProjectMember",
+                &[L1],
+                false,
+            ),
+            (
+                Some(L1),
+                "ReadAllOperationalResources",
+                "ProjectMember",
+                &[L2],
+                true,
+            ),
+        ] {
+            let row = match held {
+                Some(label) => scoped_block(blocked, label),
+                None => block(blocked),
+            };
+            assert_eq!(
+                may_give_a_key_and_a_team(&member(row), permission, label_ids),
+                (may_give, may_give),
+                "{permission} for {label_ids:?}, blocked from {blocked} on {held:?}"
+            );
+        }
+    }
+
+    /// A block a team of the Dashboard sets for one label.
+    fn scoped_block(permission: &str, label: &str) -> UserPermission {
+        UserPermission {
+            scope: Some(PermissionScope::Labels),
+            ..UserPermission::block(permission).with_labels([label])
+        }
+    }
+
+    /// Project Owner gives anything but what a block keeps from its holder, and Project Admin
+    /// with a block only what it holds by name and may use. A Project Owner may take any block
+    /// off themselves, so what they give a team is not held to one; no key needs them to.
+    #[test]
+    fn an_owner_or_admin_gives_a_key_nothing_they_are_blocked_from() {
+        let blocked = |role: &str| {
+            person_holding(vec![
+                UserPermission::allow(role),
+                UserPermission::block("ReadProjectIncident"),
+            ])
+        };
+        let owner = blocked("ProjectOwner");
+        for reaches_incidents in [
+            "ProjectOwner",
+            "ProjectAdmin",
+            "ProjectMember",
+            "Viewer",
+            "ReadProjectIncident",
+            "ReadAllOperationalResources",
+        ] {
+            assert_eq!(
+                may_give_a_key_and_a_team(&owner, reaches_incidents, &[]),
+                (false, true),
+                "{reaches_incidents}"
+            );
+        }
+        for reaches_none in ["MonitorViewer", "DeleteProject", "EditProjectMonitor"] {
+            assert_eq!(
+                may_give_a_key_and_a_team(&owner, reaches_none, &[]),
+                (true, true),
+                "{reaches_none}"
+            );
+        }
+        let admin = blocked("ProjectAdmin");
+        for refused in ["ProjectAdmin", "ProjectMember", "MonitorViewer"] {
+            assert_eq!(
+                may_give_a_key_and_a_team(&admin, refused, &[]),
+                (false, false),
+                "{refused}"
+            );
+        }
+    }
+
+    /// The API key `KEY` of `PROJECT`, holding `rows`.
+    fn key_holding(rows: Vec<UserPermission>) -> InteractionProps {
+        InteractionProps {
+            user_id: None,
+            api_key_id: Some(KEY.to_string()),
+            user_type: crate::props::UserType::Api,
+            ..person_holding(rows)
+        }
+    }
+
+    /// A Project Owner may take any block off themselves, and an API key none of its own. So a key
+    /// with Project Owner gives nobody what a block takes from it, a team neither.
+    #[test]
+    fn a_key_with_project_owner_is_held_to_its_blocks_whoever_it_gives_to() {
+        let holding = |block: Option<UserPermission>| {
+            let owner = UserPermission::allow("ProjectOwner");
+            key_holding([owner].into_iter().chain(block).collect())
+        };
+        let blocked = holding(Some(UserPermission::block("ReadProjectIncident")));
+        assert!(!can_grant_every_permission(&blocked));
+        for (permission, may_give) in [
+            ("ProjectOwner", false),
+            ("ProjectMember", false),
+            ("ReadProjectIncident", false),
+            ("MonitorViewer", true),
+            ("DeleteProject", true),
+        ] {
+            assert_eq!(
+                may_give_a_key_and_a_team(&blocked, permission, &[]),
+                (may_give, may_give),
+                "{permission}"
+            );
+        }
+        let for_a_label = holding(Some(scoped_block("ReadProjectIncident", L1)));
+        for (label, may_give) in [(L1, false), (L2, true)] {
+            assert_eq!(
+                may_give_a_key_and_a_team(&for_a_label, "ProjectMember", &[label]),
+                (may_give, may_give),
+                "{label}"
+            );
+        }
+        let unblocked = holding(None);
+        assert!(can_grant_every_permission(&unblocked));
+        assert_eq!(
+            may_give_a_key_and_a_team(&unblocked, "ProjectOwner", &[]),
+            (true, true)
+        );
+    }
+
+    /// Nobody with a block builds a workflow that runs with the default permissions: it acts as
+    /// Project Admin. So a block that takes a part of that one keeps its holder from giving what
+    /// builds them, too. For some labels alone, nothing builds one.
+    #[test]
+    fn a_block_refuses_what_builds_a_workflow_that_gets_around_it() {
+        let holds = [
+            "ProjectMember",
+            "WorkflowAdmin",
+            "EditWorkflow",
+            "EditWorkflowVariable",
+            "WorkflowViewer",
+        ];
+        let blocked = |permission: &str| {
+            let rows = holds.into_iter().map(UserPermission::allow);
+            person_holding(rows.chain([UserPermission::block(permission)]).collect())
+        };
+        for (block, permission, labels, may_give) in [
+            ("ReadProjectIncident", "WorkflowAdmin", &[][..], false),
+            ("ReadProjectIncident", "EditWorkflow", &[], false),
+            ("ReadProjectIncident", "EditWorkflowVariable", &[], false),
+            ("ReadProjectIncident", "WorkflowAdmin", &[L1], true),
+            ("ReadProjectIncident", "WorkflowViewer", &[], true),
+            // Project Member edits no team, and builds the workflow that does.
+            ("EditProjectTeam", "ProjectMember", &[], false),
+            ("EditProjectTeam", "ProjectMember", &[L1], true),
+            // No workflow deletes the project.
+            ("DeleteProject", "WorkflowAdmin", &[], true),
+            ("DeleteProject", "ProjectMember", &[], true),
+        ] {
+            assert_eq!(
+                may_give_a_key_and_a_team(&blocked(block), permission, labels),
+                (may_give, may_give),
+                "{permission} for {labels:?}, blocked from {block}"
+            );
+        }
+        // A grant of what its holder owns builds none either.
+        assert!(may_give_team_permission(
+            &key_holding(vec![
+                UserPermission::allow("WorkflowAdmin"),
+                UserPermission::block("ReadProjectIncident"),
+            ]),
+            "WorkflowAdmin",
+            Some(PermissionScope::Owned),
+            &[],
+            None
+        ));
+    }
+
+    /// Somebody who holds what they hand on finds nothing wrong in their own access, so a refusal
+    /// for a block says which it is and which team has it, and tells an owner what to do.
+    #[test]
+    fn a_refusal_names_the_block_and_the_team_that_has_it() {
+        let holding = |role: &str, blocked: &str| {
+            person_holding(vec![
+                UserPermission::allow(role),
+                UserPermission::block(blocked).with_team(L2, Some("Support")),
+            ])
+        };
+        let to_a_team = |props: &InteractionProps, permission: &str| {
+            let scope = Some(PermissionScope::All);
+            assert_can_grant_team_permission(props, permission, scope, &[], None)
+        };
+        let to_a_key = |props: &InteractionProps, permission: &str| {
+            assert_can_grant_api_key_permission(props, PROJECT, permission, &[])
+        };
+        let refused = |words: &str| Err(DbError::NotAuthorized(words.to_string()));
+        let owner = holding("ProjectOwner", "ReadProjectIncident");
+        assert_eq!(to_a_team(&owner, "ProjectMember"), Ok(()));
+        assert_eq!(
+            to_a_key(&owner, "ProjectMember"),
+            refused("You cannot grant an API key permission beyond your own authority. The \"Support\" team's block on Read Incident takes part of Project Member away from you. You are a Project Owner, so you can take that block off first.")
+        );
+        let member = holding("ProjectMember", "ReadProjectIncident");
+        assert_eq!(
+            to_a_team(&member, "ProjectMember"),
+            refused("You cannot grant Project Member because your own access does not include that permission at an equal or broader scope. The \"Support\" team's block on Read Incident takes part of Project Member away from you.")
+        );
+        let same = holding("ReadAlert", "ReadAlert");
+        assert_eq!(
+            to_a_team(&same, "ReadAlert"),
+            refused("You cannot grant Read Alert because your own access does not include that permission at an equal or broader scope. The \"Support\" team's block on Read Alert takes it away from you.")
+        );
+        let admin = holding("ProjectAdmin", "DeleteProject");
+        let why = "The \"Support\" team's block on Delete Project keeps you from handing on all that Project Admin includes: with a block, you can only hand on permissions that you were given by name.";
+        assert_eq!(
+            to_a_key(&admin, "MonitorMember"),
+            refused(&format!(
+                "You cannot grant an API key permission beyond your own authority. {why}"
+            ))
+        );
+        // What Project Admin does not include, it is no block that keeps back.
+        assert_eq!(
+            to_a_key(&admin, "ProjectOwner"),
+            refused("You cannot grant an API key permission beyond your own authority")
+        );
+        // A key's own rows are of no team, and it takes none of them off.
+        let key = key_holding(vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::block("ReadProjectIncident"),
+        ]);
+        assert_eq!(
+            to_a_team(&key, "ProjectMember"),
+            refused("You cannot grant Project Member because your own access does not include that permission at an equal or broader scope. A block on Read Incident takes part of Project Member away from you.")
+        );
+    }
+
+    /// The labels of a grant and of a row are the same labels however their ids are written.
+    #[test]
+    fn a_label_is_the_same_label_however_its_id_is_written() {
+        let blocked = person_holding(vec![
+            UserPermission::allow("MonitorViewer"),
+            scoped_block("MonitorViewer", L1),
+        ]);
+        let limited = person_holding(vec![scoped(
+            "MonitorViewer",
+            PermissionScope::Labels,
+            &[L1],
+        )]);
+        for written in ou_testkit::spellings_of_an_id(L1) {
+            assert_eq!(
+                may_give_a_key_and_a_team(&blocked, "MonitorViewer", &[&written]),
+                (false, false),
+                "{written}"
+            );
+            assert_eq!(
+                may_give_a_key_and_a_team(&limited, "MonitorViewer", &[&written]),
+                (true, true),
+                "{written}"
+            );
+        }
     }
 
     /// A reader that names the project it weighs (the tool import's invite teams) is held to
