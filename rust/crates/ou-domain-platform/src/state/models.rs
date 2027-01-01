@@ -451,8 +451,6 @@ pub struct StatusPageMasterPageRecord {
     pub is_archived: bool,
     /// Internal page name (fallback for `pageTitle`; never serialized as `name`).
     pub name: String,
-    /// URL slug.
-    pub slug: Option<String>,
     /// Cover image file UUID.
     pub cover_image_file_id: Option<String>,
     /// Logo file UUID.
@@ -556,7 +554,6 @@ impl Default for StatusPageMasterPageRecord {
             project_on_forms_plan: true,
             is_archived: false,
             name: String::new(),
-            slug: None,
             cover_image_file_id: None,
             logo_file_id: None,
             dark_theme_logo_file_id: None,

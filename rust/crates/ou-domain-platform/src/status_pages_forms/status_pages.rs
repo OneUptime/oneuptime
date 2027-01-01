@@ -812,40 +812,7 @@ pub(super) async fn status_page_overview(
     Query(query): Query<status_page_content::OverviewQuery>,
     body: Bytes,
 ) -> Result<Response, PlatformError> {
-    if state.store.pg_pool().is_some() {
-        return status_page_content::overview(
-            &state,
-            &method,
-            &headers,
-            &id_or_domain,
-            &query,
-            &body,
-        )
-        .await;
-    }
-    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    let content = state.store.status_page_content(&page.id).await?;
-    let payload = json!({
-        "statusPage": {
-            "id": page.id,
-            "name": page.name,
-            "description": page.description,
-            "isPublic": page.is_public,
-            "overallStatus": content.overall_status,
-            "uptimePercentage": content.uptime_percentage,
-        },
-        "resources": content.resources,
-        "incidents": content.incidents,
-        "episodes": content.episodes,
-        "scheduledMaintenanceEvents": content.scheduled_maintenances,
-        "announcements": content.announcements,
-    });
-    Ok(status_page_content::status_page_json(
-        &method,
-        &headers,
-        is_status_page_record_open_to_everyone(&page),
-        &payload,
-    ))
+    status_page_content::overview(&state, &method, &headers, &id_or_domain, &query, &body).await
 }
 
 pub(super) async fn status_page_summary(

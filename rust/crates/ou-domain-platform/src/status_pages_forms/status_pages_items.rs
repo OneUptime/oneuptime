@@ -391,7 +391,6 @@ pub(super) fn build_master_page_payload(
 
     let mut sp = Map::new();
     sp.insert("_id".to_string(), Value::String(page.id.clone()));
-    sp.insert("slug".to_string(), opt_str_value(&page.slug));
     sp.insert(
         "logoAltText".to_string(),
         opt_str_value(&page.logo_alt_text),

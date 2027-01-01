@@ -231,9 +231,9 @@ async fn status_page_data_assets_subscribers_and_legacy_unsubscribe() -> TestRes
         assert_eq!(resp.status, StatusCode::OK, "GET {uri} failed");
     }
 
-    // Overview, Summary, Incidents, Episodes, Maintenances, Announcements, Resources, Uptime
+    // Summary, Incidents, Episodes, Maintenances, Announcements, Resources, Uptime
     for uri in [
-        "/api/status-page/overview/status.acme.test".to_string(),
+        "/api/status-page/summary/status.acme.test".to_string(),
         format!("/api/status-page/summary/{page_id}"),
         format!("/api/status-page/incidents/{page_id}"),
         format!("/api/status-page/incidents/{page_id}/inc-1"),
@@ -1772,7 +1772,7 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
     };
     for (method, uri) in reads(&guarded) {
         let read = send(&router, method, &uri, &[("cookie", cookie.as_str())], None).await?;
-        let expected = if uri.contains("/announcements/") {
+        let expected = if uri.contains("/announcements/") || uri.contains("/overview/") {
             contents
         } else {
             StatusCode::OK
@@ -3690,7 +3690,7 @@ async fn private_status_page_reads_accept_authorized_api_keys() -> TestResult {
                 body,
             )
             .await?;
-            let expected = if uri.contains("/announcements/") {
+            let expected = if uri.contains("/announcements/") || uri.contains("/overview/") {
                 contents
             } else {
                 StatusCode::OK
