@@ -65,9 +65,6 @@ rust/crates/ou-http-kit/src/client.rs
 rust/crates/ou-mcp/src/pg_store/oauth_and_audit.rs
   PgMcpOAuthStore::new - leftover
 
-rust/crates/ou-model-hooks/src/resource_defaults/status_page_users.rs
-  validate_new_password - leftover
-
 rust/crates/ou-notifications/src/email_senders.rs
   send_confirm_status_page_subscription - leftover
   send_manage_status_page_subscription - leftover
