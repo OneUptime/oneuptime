@@ -243,6 +243,7 @@ const PROVIDER_FIELDS: Readonly<
         { value: "Custom", label: "Custom" },
         { value: "SMSEagle", label: "SMSEagle" },
         { value: "Teltonika", label: "Teltonika" },
+        { value: "FarazSms", label: "Faraz SMS" },
       ],
     },
     {
@@ -252,6 +253,20 @@ const PROVIDER_FIELDS: Readonly<
       inputType: "url",
       isSecret: false,
       required: true,
+    },
+    {
+      key: "fromNumber",
+      title: "From Number",
+      exampleValue: "3000505",
+      inputType: "text",
+      isSecret: false,
+      required: true,
+      channel: "sms",
+      showIf: (
+        values: Record<string, string | number | boolean | undefined>,
+      ): boolean => {
+        return values["preset"] === "FarazSms";
+      },
     },
     {
       key: "method",

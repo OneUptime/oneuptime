@@ -33,6 +33,7 @@ enum Preset {
     Custom,
     SmsEagle,
     Teltonika,
+    FarazSms,
 }
 
 /// A gateway, and the message it is to send.
@@ -95,6 +96,7 @@ impl<'a> Gateway<'a> {
             preset: match preset.as_deref() {
                 Some("smseagle") => Preset::SmsEagle,
                 Some("teltonika") => Preset::Teltonika,
+                Some("farazsms") => Preset::FarazSms,
                 _ => Preset::Custom,
             },
             // The dashboard's form saves the first of each, the API may the second.
@@ -118,6 +120,7 @@ impl<'a> Gateway<'a> {
             Preset::Custom => "HTTP Template",
             Preset::SmsEagle => "SMSEagle",
             Preset::Teltonika => "Teltonika",
+            Preset::FarazSms => "Faraz SMS",
         }
     }
 
@@ -186,6 +189,9 @@ impl<'a> Gateway<'a> {
 
     /// The request that sends the message, and its method (Node `buildHttpTemplateRequest`).
     fn request(&self) -> Result<(Method, Request), TelephonyError> {
+        if self.preset == Preset::FarazSms {
+            return self.farazsms_request();
+        }
         let saved = self.saved();
         let address = self.address()?;
         let chosen = match saved.setting("method") {
@@ -234,6 +240,45 @@ impl<'a> Gateway<'a> {
             self.add_cgi_values(&mut request.url);
         }
         Ok((method, request))
+    }
+
+    /// Sends an SMS through the official Faraz SMS API.
+    fn farazsms_request(&self) -> Result<(Method, Request), TelephonyError> {
+        if self.message.is_call {
+            return Err(self.refused("only SMS is supported."));
+        }
+        if self.auth_token.trim().is_empty() {
+            return Err(self.refused("API Token is required."));
+        }
+        let address = self.saved().setting("url").unwrap_or_default();
+        let endpoint = "https://api.farazsms.com/ws/v1/sms/simple";
+        if !address.is_empty()
+            && address.trim_end_matches('/') != "https://api.farazsms.com"
+            && address != endpoint
+        {
+            return Err(self.refused(
+                "Endpoint URL must be https://api.farazsms.com/ws/v1/sms/simple.",
+            ));
+        }
+        let line = self.message.setting("fromNumber").unwrap_or_default();
+        if line.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(self.refused("From Number must be a numeric Faraz SMS line."));
+        }
+        let recipient = farazsms_recipient(self.message.to).ok_or_else(|| {
+            self.refused("Recipient must be an Iranian mobile number (09XXXXXXXXX).")
+        })?;
+        let body = serde_json::json!({
+            "text": self.message.text,
+            "recipients": [recipient],
+            "line_number": line,
+            "number_format": "english",
+        });
+        let mut headers = super::super::asker::json_headers("Faraz SMS", None)?;
+        headers.insert(
+            HeaderName::from_static("api-key"),
+            credential("Faraz SMS", &self.auth_token)?,
+        );
+        Ok((Method::POST, Request::to(endpoint, headers, Some(body.to_string()))?))
     }
 
     /// Where the message goes, with its placeholders (Node `resolveEndpointUrl`).
@@ -361,6 +406,7 @@ impl<'a> Gateway<'a> {
         match self.preset {
             Preset::SmsEagle => r#"{"to":["{{to}}"],"text":"{{message}}"}"#,
             Preset::Teltonika => r#"{"data":{"number":"{{to}}","message":"{{message}}"}}"#,
+            Preset::FarazSms => r#"{"text":"{{message}}","recipients":["{{to}}"],"line_number":"{{from}}","number_format":"english"}"#,
             Preset::Custom => match escape {
                 Escape::Form => "to={{to}}&message={{message}}&from={{from}}&id={{id}}",
                 Escape::Raw => "{{message}}",
@@ -414,6 +460,19 @@ impl<'a> Gateway<'a> {
             let words = refusal(&refused, answer.status, &answer.text);
             return Err(not_sent(config, answer.status, words));
         }
+        if self.preset == Preset::FarazSms {
+            let parsed: Value = serde_json::from_str(&answer.text).unwrap_or_default();
+            let state = parsed
+                .get("data")
+                .and_then(|data| data.get("status"))
+                .and_then(Value::as_str);
+            if parsed.get("status").and_then(Value::as_str) != Some("success")
+                || matches!(state, Some("insufficient-balance" | "cancelled" | "rejected"))
+            {
+                let words = "Faraz SMS did not accept the message. Check the API key, sender line, and account balance.".to_owned();
+                return Err(not_sent(config, answer.status, words));
+            }
+        }
         if let Some(pattern) = self.saved().setting("successBodyPattern") {
             if !reads_as_sent(&pattern, &answer.text)? {
                 tracing::warn!(
@@ -433,6 +492,7 @@ impl<'a> Gateway<'a> {
             Preset::Custom => None,
             Preset::SmsEagle => Some("0.id"),
             Preset::Teltonika => Some("data.sms_id"),
+            Preset::FarazSms => Some("data.id"),
         });
         Ok(taken(config, answer.status, message_id(&answer.text, path)))
     }
@@ -519,4 +579,131 @@ fn reads_as_sent(pattern: &str, answer: &str) -> Result<bool, TelephonyError> {
         ))
     })?;
     Ok(expression.test(answer))
+}
+
+/// An Iranian mobile number in the local format Faraz SMS expects.
+fn farazsms_recipient(to: &str) -> Option<String> {
+    let compact: String = to
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')'))
+        .collect();
+    let local = if let Some(rest) = compact
+        .strip_prefix("+98")
+        .or_else(|| compact.strip_prefix("0098"))
+        .or_else(|| compact.strip_prefix("98"))
+    {
+        format!("0{rest}")
+    } else {
+        compact
+    };
+    (local.len() == 11
+        && local.starts_with("09")
+        && local.bytes().all(|b| b.is_ascii_digit()))
+    .then_some(local)
+}
+
+#[cfg(test)]
+mod farazsms_tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::voice_sms::TelephonyProviderKind;
+    use crate::voice_sms::{AlternativeProviderConfig, ProviderOwner};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn config(line: &str, key: &str, url: &str) -> Result<AlternativeProviderConfig, &'static str> {
+        let settings = json!({"preset": "FarazSms", "url": url, "fromNumber": line});
+        let secrets = json!({"authToken": key});
+        let saved = ProviderSettings::new(
+            settings.as_object().cloned().unwrap_or_default(),
+            secrets.as_object().cloned().unwrap_or_default(),
+        );
+        AlternativeProviderConfig::from_saved(
+            TelephonyProviderKind::HttpTemplate,
+            ProviderOwner::Server,
+            saved,
+        )
+        .ok_or("missing configuration")
+    }
+
+    #[test]
+    fn builds_a_farazsms_request() -> TestResult {
+        let config = config("3000505", "test-key", "https://api.farazsms.com")?;
+        let text = "Service \"down\"";
+        let message = Message::new(&config, "+989120000000", text, text, false);
+        let (method, request) = Gateway::of(&message).request()?;
+        assert_eq!(method, Method::POST);
+        assert_eq!(
+            request.url.as_str(),
+            "https://api.farazsms.com/ws/v1/sms/simple"
+        );
+        assert_eq!(request.headers.get("Api-Key").ok_or("missing key")?, "test-key");
+        let body: Value = serde_json::from_str(request.body.as_deref().ok_or("missing body")?)?;
+        assert_eq!(
+            body,
+            json!({
+                "text": text,
+                "recipients": ["09120000000"],
+                "line_number": "3000505",
+                "number_format": "english"
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_farazsms_requests() -> TestResult {
+        let url = "https://api.farazsms.com/ws/v1/sms/simple";
+        for (line, key, address, to, call) in [
+            ("", "test-key", url, "09120000000", false),
+            ("3000505", "", url, "09120000000", false),
+            ("3000505", "test-key", "https://example.com", "09120000000", false),
+            ("3000505", "test-key", url, "+14155550100", false),
+            ("3000505", "test-key", url, "09120000000", true),
+        ] {
+            let config = config(line, key, address)?;
+            let message = Message::new(&config, to, "alert", "alert", call);
+            assert!(Gateway::of(&message).request().is_err());
+        }
+        for number in ["09120000000", "+98 912 000 0000", "00989120000000", "989120000000"] {
+            assert_eq!(farazsms_recipient(number).as_deref(), Some("09120000000"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_farazsms_responses() -> TestResult {
+        let config = config("3000505", "test-key", "https://api.farazsms.com")?;
+        let message = Message::new(&config, "09120000000", "alert", "alert", false);
+        let gateway = Gateway::of(&message);
+        let answer = |status, text: &str| -> Result<Answer, url::ParseError> {
+            Ok(Answer {
+                asked: Url::parse("https://api.farazsms.com/ws/v1/sms/simple")?,
+                status,
+                text: text.to_owned(),
+            })
+        };
+        assert!(gateway
+            .outcome(
+                &answer(
+                    StatusCode::OK,
+                    r#"{"status":"success","message":"","data":{"id":1,"status":"in-queue"}}"#
+                )?,
+                None
+            )
+            .is_ok());
+        for (status, text) in [
+            (StatusCode::OK, r#"{"status":"error","message":"failed"}"#),
+            (
+                StatusCode::OK,
+                r#"{"status":"success","data":{"id":1,"status":"insufficient-balance"}}"#
+            ),
+            (StatusCode::OK, "not json"),
+            (StatusCode::UNAUTHORIZED, r#"{"status":"error"}"#),
+        ] {
+            assert!(gateway.outcome(&answer(status, text)?, None).is_err());
+        }
+        Ok(())
+    }
 }
