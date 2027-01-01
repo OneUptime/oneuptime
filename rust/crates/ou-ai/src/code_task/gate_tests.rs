@@ -145,6 +145,7 @@ async fn gate_blocker_covers_billing_plan_permission_ai_off_repo_llm_credits_and
         db: &service,
         pool: &pool,
         keeps_connection_tokens_off_global_runners: false,
+        names_runners: true,
         projects: store.as_ref(),
         providers: store.as_ref(),
         usage: &usage,

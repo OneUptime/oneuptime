@@ -40723,6 +40723,7 @@
   "Repository URL": "Arkiv-URL",
   "Repository address": "Repositoriets adresse",
   "Repository connected": "Repositorium forbundet",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "Repositorieforbindelser deles af hele projektet, og din tilladelse dækker kun koderepositorier med bestemte etiketter. En person, hvis tilladelse dækker alle koderepositorier, kan tilføje eller ændre forbindelser.",
   "Request": "Anmodning",
   "Request Aborted": "Anmodning afbrudt",
   "Request Approval": "Anmod om godkendelse",

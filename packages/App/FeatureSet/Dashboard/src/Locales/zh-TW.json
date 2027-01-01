@@ -40723,6 +40723,7 @@
   "Repository URL": "程式碼存放庫 URL",
   "Repository address": "儲存庫位址",
   "Repository connected": "儲存庫已連接",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "儲存庫連線由整個專案共用，而你的權限只涵蓋帶有特定標籤的程式碼儲存庫。權限涵蓋所有程式碼儲存庫的人可以新增或變更連線。",
   "Request": "要求",
   "Request Aborted": "請求中止",
   "Request Approval": "請求核准",

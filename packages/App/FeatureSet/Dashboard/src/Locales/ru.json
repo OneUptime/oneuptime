@@ -40723,6 +40723,7 @@
   "Repository URL": "URL репозитория",
   "Repository address": "Адрес репозитория",
   "Repository connected": "Репозиторий подключён",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "Подключения репозиториев общие для всего проекта, а ваше разрешение распространяется только на репозитории кода с определёнными метками. Добавлять и изменять подключения может тот, чьё разрешение распространяется на все репозитории кода.",
   "Request": "Запрос",
   "Request Aborted": "Запрос прерван",
   "Request Approval": "Запросить одобрение",

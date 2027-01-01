@@ -40723,6 +40723,7 @@
   "Repository URL": "रिपॉजिटरी URL",
   "Repository address": "रिपॉजिटरी का पता",
   "Repository connected": "रिपॉजिटरी जुड़ गई",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "रिपॉजिटरी कनेक्शन पूरे प्रोजेक्ट के साझा होते हैं, और आपकी अनुमति केवल कुछ खास लेबल वाली कोड रिपॉजिटरीज़ पर लागू होती है। जिसकी अनुमति हर कोड रिपॉजिटरी पर लागू होती है, वह कनेक्शन जोड़ या बदल सकता है।",
   "Request": "अनुरोध",
   "Request Aborted": "अनुरोध रद्द हुआ",
   "Request Approval": "अनुमोदन का अनुरोध करें",

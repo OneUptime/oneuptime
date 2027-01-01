@@ -5,7 +5,8 @@
 //! - `POST /telemetry-ai/readiness` `{ lane }`: whether OneUptime AI can open pull requests for
 //!   the lane's problems now, and the first thing to do when it cannot - connect a repository in
 //!   Code, or what Code's own gate says. A fact about the project, read as OneUptime, for any
-//!   signed-in member of it: it is OneUptime that opens the pull requests.
+//!   signed-in member of it: it is OneUptime that opens the pull requests. Only who may read the
+//!   repository it is about is told which one that is, and the name of the Runner it works on.
 //! - `POST /telemetry-ai/logs` `{ lane, skip? }`: what OneUptime AI did with the lane's
 //!   problems, newest first, a page at a time - each investigation (an insight's triage) and
 //!   each pull request it was asked to open (a Code task). The problems are read as the reader,
@@ -35,9 +36,11 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::access::{
-    connection_summaries, is_code_readable, select_of, table, text_at, uuid_at, Access, Repository,
+    connection_summaries, is_code_readable, is_refusal, select_of, table, text_at, uuid_at, Access,
+    Repository,
 };
 use super::filter::run_about_sql;
+use super::gate::Gate;
 use super::reads::{fetch, PullRequest, Runs, Turn, CODE_FIX};
 use super::{
     answer, assert_authenticated_project_member, body_of, caller, is_uuid, next_err,
@@ -190,7 +193,7 @@ pub(crate) async fn readiness(
     };
     let result = async {
         let lane = parse_lane(&body)?;
-        read_readiness(&state, project_id, lane).await
+        read_readiness(&state, &props, project_id, lane).await
     }
     .await;
     answer(result, &props)
@@ -365,6 +368,7 @@ async fn readable_insight_lane(
 /// `TelemetryAiActivityReader.readReadiness`.
 async fn read_readiness(
     state: &CodeTaskApiState,
+    reader: &InteractionProps,
     project_id: Uuid,
     lane: TelemetryAiLane,
 ) -> Result<Value, DbError> {
@@ -391,26 +395,31 @@ async fn read_readiness(
 
     // Only whether there is one, and the first: never every repository.
     let repository = first_locatable_repository(state, project_id).await?;
-    let mut blocker = None;
+    let mut blocker = Value::Null;
     if let Some(repository) = &repository {
+        // Which repository it is about, and its Runner's name, are for who may read it.
+        let access = state.access(reader, project_id);
+        let readable = match access.find_readable_repository(repository.id).await {
+            Err(error) if is_refusal(&error) => None,
+            found => found?,
+        };
+        let gate = Gate {
+            names_runners: readable.is_some(),
+            ..state.gate()
+        };
         let gate_props = oneuptime_gate_props(state, project_id).await;
-        blocker = state
-            .gate()
+        let found = gate
             .blocker(&gate_props, project_id, Some(repository), true)
             .await
             // Enable AI is the page's own notice: not said twice.
             .filter(|blocker| blocker.kind != "AiDisabled");
-    }
-    let blocker = match (blocker, &repository) {
-        (Some(blocker), Some(repository)) => {
-            let mut json = blocker.to_json();
-            if let Value::Object(fields) = &mut json {
-                fields.insert("repositoryId".to_string(), json!(repository.id.to_string()));
+        if let Some(found) = found {
+            blocker = found.to_json();
+            if let (Some(readable), Value::Object(fields)) = (readable, &mut blocker) {
+                fields.insert("repositoryId".to_string(), json!(readable.id.to_string()));
             }
-            json
         }
-        _ => Value::Null,
-    };
+    }
     Ok(json!({
         "lane": lane.as_str(),
         "isAiEnabled": is_ai_enabled,

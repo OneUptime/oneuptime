@@ -110,6 +110,9 @@ pub(crate) struct Gate<'a> {
     /// Whether global Runners stay out of repositories reached with their connection's own
     /// token (OneUptime Cloud, `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
     pub(crate) keeps_connection_tokens_off_global_runners: bool,
+    /// Whether a blocker names the project's Runner it is about: whoever may not read the
+    /// repository that picks it is not told.
+    pub(crate) names_runners: bool,
     pub(crate) projects: &'a dyn ProjectAiStore,
     pub(crate) providers: &'a dyn LlmProviderStore,
     pub(crate) usage: &'a AiUsage,
@@ -212,7 +215,7 @@ impl Gate<'_> {
         let (Some(repository), Some(connection)) = (repository, connection) else {
             return None;
         };
-        let status = RunnerChoice {
+        let mut status = RunnerChoice {
             pool: self.pool,
             project_id,
             keeps_connection_tokens_off_global_runners: self
@@ -236,6 +239,9 @@ impl Gate<'_> {
                 "RepositoryNeedsOwnRunner",
                 CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE,
             ));
+        }
+        if !self.names_runners {
+            status.runner_name = None;
         }
         runner_blocker(&status)
     }

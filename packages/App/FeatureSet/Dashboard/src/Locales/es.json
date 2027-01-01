@@ -40723,6 +40723,7 @@
   "Repository URL": "URL del repositorio",
   "Repository address": "Dirección del repositorio",
   "Repository connected": "Repositorio conectado",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "Las conexiones de repositorios las comparte todo el proyecto, y tu permiso solo abarca los repositorios de código con ciertas etiquetas. Puede añadir o cambiar conexiones alguien cuyo permiso abarque todos los repositorios de código.",
   "Request": "Solicitud",
   "Request Aborted": "Solicitud abortada",
   "Request Approval": "Solicitar aprobación",

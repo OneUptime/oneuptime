@@ -504,6 +504,7 @@ impl CodeTaskApiState {
             pool: &self.pool,
             keeps_connection_tokens_off_global_runners: self
                 .keeps_connection_tokens_off_global_runners,
+            names_runners: true,
             projects: self.projects.as_ref(),
             providers: self.providers.as_ref(),
             usage: &self.usage,

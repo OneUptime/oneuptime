@@ -1612,6 +1612,16 @@ async fn a_form_names_what_is_the_projects_own() -> TestResult {
     });
     for (name, right, refusal) in [
         (
+            "monitorIds",
+            json!([monitor]),
+            "One or more of these monitors were not found in this project.",
+        ),
+        (
+            "statusPageIds",
+            json!([page]),
+            "One or more of these status pages were not found in this project.",
+        ),
+        (
             "incidentSeverityId",
             json!(severity),
             "This incident severity was not found in this project.",
@@ -1627,16 +1637,6 @@ async fn a_form_names_what_is_the_projects_own() -> TestResult {
             "One or more of these labels were not found in this project.",
         ),
         ("customFields", json!({ "Ticket": 7 }), "Ticket"),
-        (
-            "monitorIds",
-            json!([monitor]),
-            "One or more of these monitors were not found in this project.",
-        ),
-        (
-            "statusPageIds",
-            json!([page]),
-            "One or more of these status pages were not found in this project.",
-        ),
     ] {
         let form = declaring(incident.clone());
         let refused = server
@@ -1707,6 +1707,98 @@ async fn a_form_names_what_is_the_projects_own() -> TestResult {
     let shown = server
         .ask(&auth.viewer_token, "preview", &writing(labelled, "Fixed."))
         .await?;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.text());
+    Ok(())
+}
+
+/// A draft names the monitors that an incident its writer declares may name. One they may not
+/// read is answered as one that is none, and nothing of it is told. A status page they may not
+/// read is counted, and not named.
+#[tokio::test]
+async fn a_draft_names_only_what_its_writer_may_read() -> TestResult {
+    let Some(server) = Server::new().await? else {
+        return Ok(());
+    };
+    let color = json!({ "color": "#2563eb" });
+    let ours = server.named("Label", "Ours", color.clone()).await?;
+    let theirs = server.named("Label", "Theirs", color).await?;
+    // An incident takes it from its monitors, and the email about it says it.
+    let region = json!({
+        "name": "Region",
+        "variableKey": "region",
+        "customFieldType": "Text",
+        "includeInSubscriberNotifications": true,
+        "mapFromResourceType": "Monitor",
+        "mapFromCustomFieldName": "Data center",
+    });
+    server.record("IncidentCustomField", region).await?;
+    let checkout = json!({ "customFields": { "Data center": "Frankfurt" } });
+    let checkout = server.monitor("checkout", checkout).await?;
+    let payroll = json!({ "customFields": { "Data center": "Reykjavik" } });
+    let payroll = server.monitor("payroll", payroll).await?;
+    let shop = server.page("Shop", &[checkout, payroll], json!({})).await?;
+    let staff = server.page("Staff", &[checkout], json!({})).await?;
+    for (monitor, page, label) in [(checkout, shop, ours), (payroll, staff, theirs)] {
+        let of_monitor = json!({ "monitorId": monitor, "labelId": label });
+        server.write("MonitorLabel", of_monitor).await?;
+        let of_page = json!({ "statusPageId": page, "labelId": label });
+        server.write("StatusPageLabel", of_page).await?;
+    }
+
+    let auth = &server.auth;
+    let writer_holds = |permissions: Vec<UserPermission>| {
+        let held = UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions,
+        };
+        let (user, project) = (&auth.viewer_user_id, &auth.project_id);
+        auth.resolver
+            .set_user_tenant_permissions(user, project, held, Vec::new());
+    };
+    let everywhere = |permission: &str| UserPermission::allow(permission);
+    let on_ours =
+        |permission: &str| UserPermission::allow(permission).with_labels([ours.to_string()]);
+    let draft = |monitors: &[Uuid], pages: &[Uuid]| {
+        let incident = json!({ "title": "Down", "monitorIds": monitors, "statusPageIds": pages });
+        let mut form = declaring(incident);
+        form["statusPageId"] = json!(shop);
+        form
+    };
+    writer_holds(vec![
+        on_ours("CreateProjectIncident"),
+        on_ours("ReadProjectMonitor"),
+        on_ours("ReadProjectStatusPage"),
+    ]);
+    let theirs_too = draft(&[checkout, payroll], &[]);
+    for route in ["preview", "send-test"] {
+        let refused = server.ask(&auth.viewer_token, route, &theirs_too).await?;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{route}: {}",
+            refused.text()
+        );
+        assert_eq!(
+            refused.error()?,
+            "One or more of these monitors were not found in this project.",
+            "{route}"
+        );
+    }
+    let form = draft(&[checkout], &[shop, staff]);
+    let shown = server.ask(&auth.viewer_token, "preview", &form).await?;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.text());
+    assert!(shown.text().contains("Frankfurt"), "{}", shown.text());
+    assert!(!shown.text().contains("Staff"), "{}", shown.text());
+    assert_eq!(shown.json()?["audience"]["hiddenStatusPageCount"], 1);
+    assert!(server.post.take().is_empty());
+
+    // Whoever reads no monitor at all still declares incidents about them, and sees the email.
+    writer_holds(vec![
+        everywhere("CreateProjectIncident"),
+        everywhere("ReadProjectStatusPage"),
+    ]);
+    let form = draft(&[checkout, payroll], &[]);
+    let shown = server.ask(&auth.viewer_token, "preview", &form).await?;
     assert_eq!(shown.status, StatusCode::OK, "{}", shown.text());
     Ok(())
 }

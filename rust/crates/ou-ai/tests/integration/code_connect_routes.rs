@@ -34,6 +34,9 @@ const PROJ: &str = "c0de0000-0000-4000-8000-0000000000e1";
 const OWNER: &str = "c0de0000-0000-4000-8000-0000000000e2";
 const VIEWER: &str = "c0de0000-0000-4000-8000-0000000000e3";
 const OUTSIDER: &str = "c0de0000-0000-4000-8000-0000000000e4";
+/// Adds code repositories with one label.
+const LABELLED: &str = "c0de0000-0000-4000-8000-0000000000e5";
+const LABEL: &str = "c0de0000-0000-4000-8000-0000000000f1";
 const SECRET: &str = "code-connect-routes-secret";
 
 /// The token the GitLab here takes, built when the test runs.
@@ -105,6 +108,7 @@ struct Harness {
     owner: String,
     viewer: String,
     outsider: String,
+    labelled: String,
 }
 
 /// The routes, for a project on `plan` (billing on when there is one), with the products
@@ -120,9 +124,13 @@ async fn harness(
         r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdAt", "updatedAt")
            VALUES ('{OWNER}', 'Ada Owner', 'ada@example.com', 'ada-connect', 1, now(), now()),
                   ('{VIEWER}', NULL, 'viewer@example.com', 'viewer-connect', 1, now(), now()),
-                  ('{OUTSIDER}', 'Out Sider', 'out@example.com', 'out-connect', 1, now(), now());
+                  ('{OUTSIDER}', 'Out Sider', 'out@example.com', 'out-connect', 1, now(), now()),
+                  ('{LABELLED}', 'Lee Labels', 'lee@example.com', 'lee-connect', 1, now(), now());
            INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
-           VALUES ('{PROJ}', 'Connect Co', 'connect-co', 1, now(), now());"#
+           VALUES ('{PROJ}', 'Connect Co', 'connect-co', 1, now(), now());
+           INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt",
+                  "updatedAt")
+           VALUES ('{LABEL}', '{PROJ}', 'Payments', 'payments-connect', '#111111', 1, now(), now());"#
     )))
     .execute(&pool)
     .await?;
@@ -142,14 +150,19 @@ async fn harness(
         requires_sso: false,
     });
     for (user, permission) in [
-        (OWNER, Some("ProjectOwner")),
-        (VIEWER, Some("Viewer")),
+        (OWNER, Some(UserPermission::allow("ProjectOwner"))),
+        (VIEWER, Some(UserPermission::allow("Viewer"))),
         (OUTSIDER, None),
+        (
+            LABELLED,
+            Some(UserPermission::allow("CreateCodeRepository").with_labels([LABEL])),
+        ),
     ] {
         auth.set_user_global_permissions(
             user,
             UserGlobalAccessPermission {
                 project_ids: permission
+                    .as_ref()
                     .map(|_| vec![PROJ.to_string()])
                     .unwrap_or_default(),
                 global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
@@ -160,7 +173,7 @@ async fn harness(
                 user,
                 PROJ,
                 UserTenantAccessPermission {
-                    permissions: vec![UserPermission::allow(permission)],
+                    permissions: vec![permission],
                     is_sso_sign_in_awaited: false,
                 },
                 Vec::new(),
@@ -187,6 +200,7 @@ async fn harness(
         owner: token(OWNER)?,
         viewer: token(VIEWER)?,
         outsider: token(OUTSIDER)?,
+        labelled: token(LABELLED)?,
         _db: db,
         pool,
         app: Router::new().nest("/api", build_code_connection_router(Arc::new(state))),
@@ -344,6 +358,60 @@ async fn only_someone_who_may_add_code_repositories_connects_one() -> TestResult
     let (status, _) = h.post("/list", None, json!({})).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(h.count("CodeRepositoryConnection").await?, 0);
+    Ok(())
+}
+
+/// What is connected carries no label, and the project's repositories share a connection: a
+/// permission to add repositories with one label reaches neither, as an ordinary create refuses a
+/// repository without the label.
+#[tokio::test]
+async fn a_permission_limited_to_a_label_connects_nothing() -> TestResult {
+    let Some(h) = harness(None, "").await? else {
+        return Ok(());
+    };
+    let base = serve_gitlab().await?;
+    let gitlab = json!({
+        "provider": "GitLab",
+        "hostUrl": base,
+        "token": gitlab_token(),
+        "repositoryIds": ["101"],
+    });
+    let (status, body) = h.post("/connect", Some(&h.owner), gitlab.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, listed) = h.post("/list", Some(&h.owner), json!({})).await?;
+    let connection = listed["connections"][0]["id"]
+        .as_str()
+        .ok_or("the owner's connection")?
+        .to_string();
+    sqlx::query(r#"DELETE FROM "CodeRepository" WHERE "projectId" = $1"#)
+        .bind(uuid::Uuid::parse_str(PROJ)?)
+        .execute(&h.pool)
+        .await?;
+
+    let git = json!({
+        "url": "https://git.example.com/team/app.git",
+        "username": "team",
+        "password": "secret-password-1",
+        "connectWithoutCheck": true,
+    });
+    let another_token = format!("/{connection}/token");
+    for (path, request) in [
+        ("/connect", gitlab.clone()),
+        ("/connect-git", git),
+        ("/repositories", gitlab),
+        ("/list", json!({})),
+        (another_token.as_str(), json!({ "token": gitlab_token() })),
+    ] {
+        let (status, body) = h.post(path, Some(&h.labelled), request).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+        assert_eq!(
+            body["error"],
+            json!("Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections."),
+            "{path}"
+        );
+    }
+    assert_eq!(h.count("CodeRepository").await?, 0);
+    assert_eq!(h.count("CodeRepositoryConnection").await?, 1);
     Ok(())
 }
 

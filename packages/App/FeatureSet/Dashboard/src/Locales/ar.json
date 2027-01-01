@@ -40723,6 +40723,7 @@
   "Repository URL": "عنوان URL للمستودع",
   "Repository address": "عنوان المستودع",
   "Repository connected": "تم ربط المستودع",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "اتصالات المستودعات مشتركة بين المشروع كله، وإذنك لا يشمل إلا مستودعات التعليمات البرمجية التي تحمل تسميات معينة. يمكن لشخص يشمل إذنه كل مستودعات التعليمات البرمجية إضافة الاتصالات أو تغييرها.",
   "Request": "الطلب",
   "Request Aborted": "أُلغي الطلب",
   "Request Approval": "طلب موافقة",

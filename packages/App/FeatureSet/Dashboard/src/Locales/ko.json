@@ -40723,6 +40723,7 @@
   "Repository URL": "리포지토리 URL",
   "Repository address": "저장소 주소",
   "Repository connected": "저장소가 연결됨",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "저장소 연결은 프로젝트 전체가 공유하지만, 내 권한은 특정 레이블이 있는 코드 저장소에만 해당됩니다. 모든 코드 저장소에 대한 권한이 있는 사람이 연결을 추가하거나 변경할 수 있습니다.",
   "Request": "요청",
   "Request Aborted": "요청 중단됨",
   "Request Approval": "승인 요청",

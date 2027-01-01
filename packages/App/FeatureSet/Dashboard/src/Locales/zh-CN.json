@@ -40723,6 +40723,7 @@
   "Repository URL": "代码仓库 URL",
   "Repository address": "存储库地址",
   "Repository connected": "存储库已连接",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "存储库连接由整个项目共用，而你的权限只涵盖带有特定标签的代码存储库。权限涵盖所有代码存储库的人可以添加或更改连接。",
   "Request": "请求",
   "Request Aborted": "请求中止",
   "Request Approval": "请求审批",

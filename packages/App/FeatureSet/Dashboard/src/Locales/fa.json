@@ -40723,6 +40723,7 @@
   "Repository URL": "نشانی مخزن",
   "Repository address": "نشانی مخزن",
   "Repository connected": "مخزن متصل شد",
+  "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.": "اتصال‌های مخازن میان کل پروژه مشترک‌اند و دسترسی شما فقط مخازن کد با برچسب‌های مشخص را پوشش می‌دهد. کسی که دسترسی‌اش همه مخازن کد را پوشش می‌دهد می‌تواند اتصال‌ها را اضافه یا تغییر دهد.",
   "Request": "درخواست",
   "Request Aborted": "درخواست لغو شد",
   "Request Approval": "درخواست تأیید",

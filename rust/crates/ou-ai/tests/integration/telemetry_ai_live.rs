@@ -32,6 +32,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const PROJ: &str = "7e1e0000-0000-4000-8000-000000000001";
 const OWNER: &str = "7e1e0000-0000-4000-8000-0000000000a1";
 const OUTSIDER: &str = "7e1e0000-0000-4000-8000-0000000000a4";
+/// Reads only what carries `LABEL`.
+const LABELLED: &str = "7e1e0000-0000-4000-8000-0000000000a5";
+const LABEL: &str = "7e1e0000-0000-4000-8000-0000000000f1";
 const REPO_WEB: &str = "7e1e0000-0000-4000-8000-0000000000b1";
 const REPO_API: &str = "7e1e0000-0000-4000-8000-0000000000b2";
 const INSIGHT_SLOW: &str = "7e1e0000-0000-4000-8000-0000000000e1";
@@ -46,6 +49,7 @@ const AUTOMATIC_FIX: &str = "7e1e0000-0000-4000-8000-0000000000c4";
 const YESTERDAYS_FIX: &str = "7e1e0000-0000-4000-8000-0000000000c5";
 const LOG_TRIAGE: &str = "7e1e0000-0000-4000-8000-0000000000c6";
 const PULL_REQUEST: &str = "7e1e0000-0000-4000-8000-0000000000d1";
+const RUNNER: &str = "7e1e0000-0000-4000-8000-0000000000d2";
 const SECRET: &str = "telemetry-ai-live-secret";
 
 struct Harness {
@@ -54,18 +58,24 @@ struct Harness {
     app: Router,
     owner: String,
     outsider: String,
+    labelled: String,
 }
 
 async fn seed(pool: &PgPool) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdAt", "updatedAt")
            VALUES ('{OWNER}', 'Ada Owner', 'ada@example.com', 'ada-telemetry-ai', 1, now(), now()),
-                  ('{OUTSIDER}', 'Out Sider', 'out@example.com', 'out-telemetry-ai', 1, now(), now());
+                  ('{OUTSIDER}', 'Out Sider', 'out@example.com', 'out-telemetry-ai', 1, now(), now()),
+                  ('{LABELLED}', 'Lee Labels', 'lee@example.com', 'lee-telemetry-ai', 1, now(), now());
            INSERT INTO "Project" ("_id", "name", "slug", "gitHubAppInstallationId", "enableAi",
                   "enableTraceInsights", "enableAutomaticTraceRemediation", "enableProfileInsights",
                   "enableAutomaticProfileRemediation", "version", "createdAt", "updatedAt")
            VALUES ('{PROJ}', 'Shop', 'shop-telemetry-ai', '4242', true, true, false, false, true, 1,
                   now(), now());
+           INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt",
+                  "updatedAt")
+           VALUES ('{LABEL}', '{PROJ}', 'Payments', 'payments-telemetry-ai', '#111111', 1, now(),
+                  now());
            INSERT INTO "CodeRepository" ("_id", "projectId", "name", "slug", "organizationName",
                   "repositoryName", "repositoryHostedAt", "gitHubAppInstallationId", "mainBranchName",
                   "version", "createdAt", "updatedAt")
@@ -146,11 +156,19 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         is_subscription_unpaid: false,
         requires_sso: false,
     });
-    for (user, permission) in [(OWNER, Some("ProjectOwner")), (OUTSIDER, None)] {
+    for (user, permission) in [
+        (OWNER, Some(UserPermission::allow("ProjectOwner"))),
+        (OUTSIDER, None),
+        (
+            LABELLED,
+            Some(UserPermission::allow("Viewer").with_labels([LABEL])),
+        ),
+    ] {
         auth.set_user_global_permissions(
             user,
             UserGlobalAccessPermission {
                 project_ids: permission
+                    .as_ref()
                     .map(|_| vec![PROJ.to_string()])
                     .unwrap_or_default(),
                 global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
@@ -161,7 +179,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
                 user,
                 PROJ,
                 UserTenantAccessPermission {
-                    permissions: vec![UserPermission::allow(permission)],
+                    permissions: vec![permission],
                     is_sso_sign_in_awaited: false,
                 },
                 Vec::new(),
@@ -176,7 +194,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
             exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
         })
     };
-    let (owner, outsider) = (token(OWNER)?, token(OUTSIDER)?);
+    let (owner, outsider, labelled) = (token(OWNER)?, token(OUTSIDER)?, token(LABELLED)?);
     let state = CodeTaskApiState::new(
         auth.clone(),
         service,
@@ -192,6 +210,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         app: build_code_task_router(Arc::new(state)),
         owner,
         outsider,
+        labelled,
     }))
 }
 
@@ -302,6 +321,79 @@ async fn the_readiness_says_the_lanes_switches_its_first_repository_and_what_cod
     assert_eq!(none["isAiEnabled"], json!(true));
     assert_eq!(none["connectedRepositoryCount"], json!(0));
     assert_eq!(none["blocker"], Value::Null);
+    Ok(())
+}
+
+/// Every member is told what stops a fix in the project, and which repository it is about only
+/// when they may read it.
+#[tokio::test]
+async fn the_readiness_names_no_repository_its_reader_may_not_read() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let blocker = async || -> Result<Value, Box<dyn std::error::Error>> {
+        let trace = json!({ "lane": "Trace" });
+        let (status, body) = h
+            .call("/telemetry-ai/readiness", Some(&h.labelled), trace)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["connectedRepositoryCount"], json!(1));
+        Ok(body["blocker"].clone())
+    };
+    assert_eq!(
+        blocker().await?,
+        json!({ "type": "NoLlmProvider", "message": CODE_FIX_NO_LLM_PROVIDER_DETAIL })
+    );
+    h.execute(&format!(
+        r#"INSERT INTO "CodeRepositoryLabel" ("codeRepositoryId", "labelId")
+           VALUES ('{REPO_WEB}', '{LABEL}')"#
+    ))
+    .await?;
+    assert_eq!(blocker().await?["repositoryId"], json!(REPO_WEB));
+    Ok(())
+}
+
+/// The Runner a repository works on is named to who may read the repository, as its settings name
+/// it there. Anybody else is told what to do, without the name.
+#[tokio::test]
+async fn the_readiness_names_the_runner_of_a_repository_to_its_readers_alone() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    h.execute(&format!(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "isDefault")
+           VALUES (gen_random_uuid(), 1, '{PROJ}', 'Ours', 'ours-telemetry-ai', 'OpenAI', true);
+           INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner",
+                  "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ('{RUNNER}', 1, '{PROJ}', 'payments-prod', 'payments-prod', 'runner-key', false,
+                   false, true, true);
+           UPDATE "CodeRepository" SET "runnerId" = '{RUNNER}' WHERE "_id" = '{REPO_WEB}'"#
+    ))
+    .await?;
+    let blocker = async |reader: &str| -> Result<Value, Box<dyn std::error::Error>> {
+        let trace = json!({ "lane": "Trace" });
+        let (status, body) = h
+            .call("/telemetry-ai/readiness", Some(reader), trace)
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(body["blocker"].clone())
+    };
+    let named = json!({
+        "type": "RunnerNotOnline",
+        "message": "The Runner \"payments-prod\" this repository picks is not online. Check that its container is running, or pick another Runner in the repository's settings in Code.",
+        "runnerName": "payments-prod",
+        "repositoryId": REPO_WEB,
+    });
+    assert_eq!(blocker(&h.owner).await?, named);
+    assert_eq!(
+        blocker(&h.labelled).await?,
+        json!({
+            "type": "RunnerNotOnline",
+            "message": "The Runner this repository picks is not online. Check that its container is running, or pick another Runner in the repository's settings in Code.",
+        })
+    );
+    h.execute(&format!(
+        r#"INSERT INTO "CodeRepositoryLabel" ("codeRepositoryId", "labelId")
+           VALUES ('{REPO_WEB}', '{LABEL}')"#
+    ))
+    .await?;
+    assert_eq!(blocker(&h.labelled).await?, named);
     Ok(())
 }
 
