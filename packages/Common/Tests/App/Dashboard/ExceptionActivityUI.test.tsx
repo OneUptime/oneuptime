@@ -229,7 +229,10 @@ describe("each kind of entry, as a sentence", () => {
     ]);
   });
 
-  test("merges link the other exception; one deleted since, a sentence without it", async () => {
+  test("merges link the other exception; one deleted since or not the reader's to read, a sentence without it", async () => {
+    const unnamed: TelemetryException = new TelemetryException();
+    unnamed._id = OTHER_ID;
+
     renderActivity([
       entry(TelemetryExceptionActivityType.Merged, {
         user: person("Priya Raman", "priya@example.com"),
@@ -251,9 +254,16 @@ describe("each kind of entry, as a sentence", () => {
         user: person("Alex Kim", "alex@example.com"),
         relatedTelemetryExceptionId: new ObjectID(OTHER_ID),
       }),
+      // On a service whose exceptions the reader may not read: its id alone.
+      entry(TelemetryExceptionActivityType.Merged, {
+        user: person("Alex Kim", "alex@example.com"),
+        relatedTelemetryExceptionId: new ObjectID(OTHER_ID),
+        relatedTelemetryException: unnamed,
+      }),
     ]);
 
     expect(await sentences()).toEqual([
+      "Alex Kim merged another exception into this exception",
       "Alex Kim unmerged this exception from another one",
       "Alex Kim unmerged another exception from this exception",
       "Priya Raman merged this exception into RangeError: too far",

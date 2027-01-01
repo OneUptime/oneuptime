@@ -18,7 +18,11 @@ import { nameException } from "./TelemetryRecordName";
  * first seen, which is no entry: it is the exception's own first seen.
  */
 
-// What the timeline reads of each entry.
+/*
+ * What the timeline reads of each entry, as its reader may
+ * (PermissionGate.getSelectReadableThroughRelations): the other exception
+ * of a merge is named to those who may read it.
+ */
 export const EXCEPTION_ACTIVITY_SELECT: Select<TelemetryExceptionActivity> = {
   _id: true,
   activityType: true,
@@ -101,8 +105,9 @@ export const FIRST_SEEN_IN_RELEASE_TEMPLATE: string = translationKey(
 );
 
 /*
- * The same sentences for a person, team or exception that is no longer
- * there - deleted since, so the entry no longer names it. Whole sentences
+ * The same sentences for a person, team or exception the entry does not
+ * name: deleted since, or an exception the reader may not read, such as one
+ * that moved to another team's service since the merge. Whole sentences
  * rather than a word such as "someone" in the slot: a language whose nouns
  * take a case (German, Russian, Hindi) words each its own way.
  */
@@ -149,7 +154,7 @@ export interface ExceptionActivityLine {
   actor: ExceptionActivityActor;
   // Assigned / Unassigned: the person or team. Null: no longer there.
   assigneeName: string | null;
-  // Merges: the other exception, linked. Null: no longer there.
+  // Merges: the other exception, linked. Null: no longer there, or not the reader's to read.
   relatedException: { id: string; name: string } | null;
   release: string | null;
   at: Date | null;
@@ -297,7 +302,7 @@ export function getExceptionActivityLine(
   const relatedException: { id: string; name: string } | null =
     relatedId && relatedName ? { id: relatedId, name: relatedName } : null;
 
-  // An entry whose person, team or exception is gone says so in a sentence of its own.
+  // An entry that does not name its person, team or exception has a sentence of its own.
   const isNameGone: boolean =
     activityType === TelemetryExceptionActivityType.Assigned ||
     activityType === TelemetryExceptionActivityType.Unassigned

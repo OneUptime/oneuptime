@@ -11,6 +11,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -82,7 +83,10 @@ const ExceptionActivity: FunctionComponent<ComponentProps> = (
           await ModelAPI.getList<TelemetryExceptionActivity>({
             modelType: TelemetryExceptionActivity,
             query: { telemetryExceptionId: props.telemetryExceptionId },
-            select: EXCEPTION_ACTIVITY_SELECT,
+            select: PermissionGate.getSelectReadableThroughRelations(
+              TelemetryExceptionActivity,
+              EXCEPTION_ACTIVITY_SELECT,
+            ),
             limit: EXCEPTION_ACTIVITY_LIMIT,
             skip: 0,
             sort: { createdAt: SortOrder.Descending },

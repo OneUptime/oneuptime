@@ -663,6 +663,105 @@ async fn an_exceptions_activity_is_shown_only_to_those_who_can_read_the_exceptio
     Ok(())
 }
 
+/// Two exceptions of a service were merged, and one was moved to another service since. What it
+/// says is read where it is now: the timeline of the first names it to those who can read it, and
+/// tells the others of the merge alone.
+#[tokio::test]
+async fn a_merged_exception_moved_to_another_service_is_not_read_through_the_first() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let api = api_on(&pool)?;
+    let seen = exceptions_of_two_services(&api).await?;
+    let owner = api.person(false).await?;
+    api.member(seen.project, owner, "ProjectOwner", "All")
+        .await?;
+    let owner = api.signed_in(owner, false).await?;
+    for statement in [
+        r#"UPDATE "TelemetryException" SET "exceptionType" = 'CardDeclined', "environment" = 'production',
+            "lastSeenInRelease" = 'v2' WHERE "_id" = $1"#,
+        r#"UPDATE "TelemetryException" SET "mergedIntoTelemetryExceptionId" = $1 WHERE "_id" <> $1"#,
+        r#"UPDATE "TelemetryExceptionActivity" SET "activityType" = 'Merged', "relatedTelemetryExceptionId" = $1
+            WHERE "telemetryExceptionId" <> $1"#,
+    ] {
+        sqlx::query(statement)
+            .bind(seen.other)
+            .execute(&api.pool)
+            .await?;
+    }
+
+    // As the timeline reads it (EXCEPTION_ACTIVITY_SELECT), and the exception's own link.
+    let words = json!({
+        "_id": true, "exceptionType": true, "message": true, "environment": true, "lastSeenInRelease": true,
+    });
+    let unnamed = json!({ "_id": seen.other.to_string() });
+    let named = json!({
+        "_id": seen.other.to_string(), "exceptionType": "CardDeclined", "message": "billing failed",
+        "environment": "production", "lastSeenInRelease": "v2",
+    });
+    let on_first = json!({ "telemetryExceptionId": object_id(seen.owned) });
+    for (path, query, relation) in [
+        (
+            "telemetry-exception-activity",
+            &on_first,
+            "relatedTelemetryException",
+        ),
+        (
+            "telemetry-exception",
+            &json!({ "_id": seen.owned.to_string() }),
+            "mergedIntoTelemetryException",
+        ),
+    ] {
+        for (token, shown) in [(&seen.reader, &unnamed), (&owner, &named)] {
+            let (status, body) = api
+                .ask(
+                    Method::POST,
+                    &format!("/api/{path}/get-list"),
+                    token,
+                    Some(seen.project),
+                    json!({ "query": query, "select": { relation: words } }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(&body["data"][0][relation], shown, "{path}: {body}");
+        }
+    }
+
+    // Nor do they find out what it says by looking for it.
+    for (token, found) in [(&seen.reader, 0), (&owner, 1)] {
+        let (status, body) = api
+            .ask(
+                Method::POST,
+                "/api/telemetry-exception-activity/count",
+                token,
+                Some(seen.project),
+                json!({ "query": {
+                    "telemetryExceptionId": object_id(seen.owned),
+                    "relatedTelemetryException": { "message": "billing failed" },
+                } }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["count"], json!(found), "{body}");
+    }
+
+    // The exception of their own service is named as before.
+    let (status, body) = api
+        .ask(
+            Method::POST,
+            "/api/telemetry-exception-activity/get-list",
+            &seen.reader,
+            Some(seen.project),
+            json!({ "query": on_first, "select": { "telemetryException": words } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"][0]["telemetryException"]["message"],
+        json!("checkout failed"),
+        "{body}"
+    );
+    Ok(())
+}
+
 /// The lists of the Exceptions page that look exceptions up by the occurrences that match a
 /// filter: the occurrences of a merged exception keep the fingerprint they were recorded with,
 /// and count on the exception it was merged into.
