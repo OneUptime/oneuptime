@@ -2570,6 +2570,119 @@ async fn pg_calendar_feeds_all_four_kinds_rotation_and_leaving() -> TestResult {
     Ok(())
 }
 
+/// A schedule has one published link, whoever asks for it: another project can neither replace it
+/// nor turn it back on, and a link another project once wrote for a schedule is the schedule's own
+/// project's again with its next publish, and names nothing of the schedule until then.
+#[tokio::test]
+async fn a_schedules_calendar_feed_is_written_only_for_its_own_project() -> TestResult {
+    let Some((database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let (owner, stranger) = (Uuid::new_v4(), Uuid::new_v4());
+    for project in [owner, stranger] {
+        testing::ensure_project(&pool, project).await?;
+    }
+    let schedule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" (
+               "_id", "projectId", "name", "slug",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'Primary SRE', $3, 1, 'System', now(), now())"#,
+    )
+    .bind(schedule)
+    .bind(owner)
+    .bind(format!("sched-{}", schedule.simple()))
+    .execute(&pool)
+    .await?;
+    let config = PlatformConfig {
+        encryption_secret: node_secret(),
+        ..PlatformConfig::default()
+    };
+    let store = PgPlatformStore::new(pool.clone(), &config);
+    let now = at(12, 10)?;
+    let feed = |project: Uuid, token: &str, is_enabled: bool| CalendarFeedRecord {
+        id: id(),
+        kind: CalendarFeedKind::OnCallSchedule,
+        project_id: project.to_string(),
+        user_id: None,
+        schedule_id: Some(schedule.to_string()),
+        calendar_name: "Name".to_string(),
+        is_enabled,
+        plan_enabled: true,
+        owner_is_project_member: true,
+        include_covering_shifts: true,
+        include_coverage_gaps: false,
+        minimum_gap_minutes: 60,
+        rotate_when_member_leaves: false,
+        encrypted_token: ou_crypto::encrypt(token, &node_secret()),
+        token_hash: format!("hash-{token}"),
+        token_hint: "hint".to_string(),
+        rotated_at: now,
+        previous_token_hash: None,
+        previous_token_expires_at: None,
+        past_days: 5,
+        future_days: 60,
+        refresh_interval: "PT1H".to_string(),
+        last_modified: now,
+        fetch_count: 0,
+        last_fetched_at: None,
+        last_fetched_client: None,
+        last_render_truncated: false,
+    };
+    let stored = async || {
+        sqlx::query_as::<_, (Uuid, String, bool)>(
+            r#"SELECT "projectId", "tokenHash", "isEnabled" FROM "OnCallDutyPolicyScheduleCalendarFeed"
+               WHERE "onCallDutyPolicyScheduleId" = $1"#,
+        )
+        .bind(schedule)
+        .fetch_optional(&pool)
+        .await
+    };
+
+    // No link yet, one that is on, and one that its project turned off.
+    for published in [None, Some(true), Some(false)] {
+        if let Some(is_enabled) = published {
+            store
+                .upsert_calendar_feed(feed(owner, "published", is_enabled))
+                .await?;
+        }
+        let refused = store
+            .upsert_calendar_feed(feed(stranger, "planted", true))
+            .await;
+        assert!(
+            matches!(&refused, Err(PlatformError::NotFound(said)) if said == "On-call schedule not found."),
+            "{published:?}: {refused:?}"
+        );
+        assert_eq!(
+            stored().await?,
+            published.map(|is_enabled| (owner, "hash-published".to_string(), is_enabled)),
+        );
+    }
+
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyScheduleCalendarFeed" SET "projectId" = $1, "tokenHash" = 'hash-planted'"#,
+    )
+    .bind(stranger)
+    .execute(&pool)
+    .await?;
+    let (planted, _) = store
+        .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallSchedule, "hash-planted")
+        .await?
+        .ok_or("the planted link")?;
+    assert_eq!(planted.calendar_name, "On-Call Schedule");
+    store
+        .upsert_calendar_feed(feed(owner, "published", true))
+        .await?;
+    assert_eq!(
+        stored().await?,
+        Some((owner, "hash-published".to_string(), true))
+    );
+
+    pool.close().await;
+    drop(database);
+    Ok(())
+}
+
 /// Live PostgreSQL round-trip for ShortLinks (lookup + soft delete).
 #[tokio::test]
 async fn pg_short_links() -> TestResult {

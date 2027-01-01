@@ -351,7 +351,8 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       f."includeCoverageGaps", f."minimumGapMinutes", f."rotateWhenMemberLeaves"
                FROM "OnCallDutyPolicyScheduleCalendarFeed" f
                LEFT JOIN "OnCallDutyPolicySchedule" s
-                 ON s."_id" = f."onCallDutyPolicyScheduleId" AND s."deletedAt" IS NULL
+                 ON s."_id" = f."onCallDutyPolicyScheduleId" AND s."projectId" = f."projectId"
+                AND s."deletedAt" IS NULL
                LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
         }
         CalendarFeedKind::OnCallProject => {
@@ -647,7 +648,7 @@ impl PgPlatformStore {
                         "A schedule calendar feed requires a UUID schedule_id.".to_string(),
                     )));
                 };
-                sqlx::query(
+                let written = sqlx::query(
                     r#"INSERT INTO "OnCallDutyPolicyScheduleCalendarFeed" (
                            "_id", "projectId", "onCallDutyPolicyScheduleId", "tokenHash", "token",
                            "previousTokenHash", "previousTokenExpiresAt", "tokenHint",
@@ -656,11 +657,12 @@ impl PgPlatformStore {
                            "lastRenderTruncated", "version", "createdByActorType",
                            "createdAt", "updatedAt"
                        )
-                       VALUES (
-                           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                           $13, $14, $15, $16, 1, $17, now(), now()
-                       )
+                       SELECT $1, s."projectId", s."_id", $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                              $13, $14, $15, $16, 1, $17, now(), now()
+                       FROM "OnCallDutyPolicySchedule" s
+                       WHERE s."_id" = $3 AND s."projectId" = $2 AND s."deletedAt" IS NULL
                        ON CONFLICT ("onCallDutyPolicyScheduleId") DO UPDATE SET
+                           "projectId" = EXCLUDED."projectId",
                            "tokenHash" = EXCLUDED."tokenHash",
                            "token" = EXCLUDED."token",
                            "previousTokenHash" = EXCLUDED."previousTokenHash",
@@ -698,6 +700,11 @@ impl PgPlatformStore {
                 .execute(self.pool())
                 .await
                 .map_err(failed)?;
+                if written.rows_affected() == 0 {
+                    return Err(PlatformError::NotFound(
+                        "On-call schedule not found.".to_string(),
+                    ));
+                }
             }
             CalendarFeedKind::OnCallProject => {
                 sqlx::query(
