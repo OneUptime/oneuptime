@@ -967,6 +967,7 @@ pub async fn read_waste_rows(
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
+    use chrono::Datelike as _;
     use ou_workers::execution::{DeadlineReason, JobDeadline};
     use serde_json::json;
     use std::sync::Arc;
@@ -996,7 +997,11 @@ mod coverage_push_tests {
         };
         let pid = Uuid::new_v4();
         let cloud_id = Uuid::new_v4();
-        let now = now_to_the_millisecond();
+        // A month's first day has no full day to compare: the day before it then.
+        let now = match now_to_the_millisecond() {
+            now if now.day() == 1 => now - chrono::Duration::days(1),
+            now => now,
+        };
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
                VALUES ($1, 'OSUsage', $2, NOW(), NOW(), 1)"#,
