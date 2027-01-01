@@ -20,7 +20,8 @@ use crate::query::{
     extract_uuid, quote_ident, quote_table_ident, FindStrategy, ScopePredicate, ScopedQueryBranch,
 };
 use crate::rbac::{
-    effective_column_permissions, stamp_tenant_on_create, ColumnWithholdingPlan, RbacEngine,
+    effective_column_permissions, granted_labels_condition_for_unlabelled, stamp_tenant_on_create,
+    ColumnWithholdingPlan, RbacEngine,
 };
 use crate::read_replica::ReadReplicaRouter;
 use crate::record_privacy::{
@@ -881,6 +882,21 @@ impl PgService {
                 labels_by_row.entry(src).or_default().push(dst);
             }
         }
+        // The rows of a table without labels go by those of the records they name: which of them
+        // each list of labels reaches, looked up once.
+        let mut reached_by: HashMap<&[Uuid], HashSet<Uuid>> = HashMap::new();
+        if label_links.is_none() {
+            for labels in plan.columns_kept_to_labels.values() {
+                if reached_by.contains_key(labels.as_slice()) {
+                    continue;
+                }
+                let condition = granted_labels_condition_for_unlabelled(table, labels);
+                let reached = self
+                    .read_seen_ids(table, row_ids.to_vec(), condition.into_iter().collect())
+                    .await?;
+                reached_by.insert(labels, reached);
+            }
+        }
 
         let (owners_by_row, always_owned) = if plan.columns_kept_to_owners.is_empty() {
             (HashMap::new(), HashSet::new())
@@ -906,16 +922,19 @@ impl PgService {
 
         for row in rows {
             let rid = row.get("_id").and_then(|v| extract_uuid(v).ok());
-            let row_labels = rid
-                .and_then(|id| labels_by_row.get(&id))
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let is_reached_by = |labels: &[Uuid]| {
+                rid.is_some_and(|id| {
+                    let own = labels_by_row.get(&id);
+                    own.is_some_and(|own| own.iter().any(|label| labels.contains(label)))
+                        || reached_by.get(labels).is_some_and(|ids| ids.contains(&id))
+                })
+            };
             let (ou, ot) = rid
                 .and_then(|id| owners_by_row.get(&id))
                 .map(|(u, t)| (u.as_slice(), t.as_slice()))
                 .unwrap_or((&[], &[]));
             let row_is_owned = rid.is_some_and(|id| always_owned.contains(&id));
-            plan.apply_to_row_with_owned(row, row_labels, ou, ot, row_is_owned);
+            plan.apply_to_row_with_owned(row, is_reached_by, ou, ot, row_is_owned);
         }
         Ok(())
     }

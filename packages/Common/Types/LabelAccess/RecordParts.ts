@@ -111,6 +111,7 @@ export interface RecordPartModel {
   tableName?: string | null | undefined;
   canAccessIfCanReadOn?: string | null | undefined;
   getAccessControlColumn?: (() => string | null) | undefined;
+  getTableColumns?: (() => { columns: Array<string> }) | undefined;
   getTableColumnMetadata?:
     | ((column: string) =>
         | {
@@ -192,6 +193,43 @@ export default class RecordParts {
       key: column.manyToOneRelationColumn,
       isList: false,
     };
+  }
+
+  /*
+   * Whether labels limit which of a model's records are read: its records
+   * carry labels of their own, or a relation names a record that does - a
+   * subscriber its status page, a discovery scan its probe. An id no
+   * relation follows may name one too: the server knows, and has the last
+   * word.
+   */
+  public static isNarrowedByLabels(model: RecordPartModel): boolean {
+    if (model.getAccessControlColumn?.()) {
+      return true;
+    }
+
+    return (model.getTableColumns?.().columns || []).some(
+      (column: string): boolean => {
+        const metadata:
+          | {
+              modelType?: unknown;
+              manyToOneRelationColumn?: string | undefined;
+            }
+          | undefined = model.getTableColumnMetadata?.(column);
+
+        if (
+          !metadata?.manyToOneRelationColumn ||
+          typeof metadata.modelType !== "function"
+        ) {
+          return false;
+        }
+
+        const named: RecordPartModel = new (metadata.modelType as {
+          new (): RecordPartModel;
+        })();
+
+        return Boolean(named.getAccessControlColumn?.());
+      },
+    );
   }
 
   // Whether `part` is a part of the records of `recordTableName`.

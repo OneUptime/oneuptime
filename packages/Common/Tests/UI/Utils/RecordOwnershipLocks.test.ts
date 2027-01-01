@@ -1,8 +1,11 @@
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorOwnerUser from "../../../Models/DatabaseModels/MonitorOwnerUser";
 import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
+import NetworkDeviceDiscoveryScan from "../../../Models/DatabaseModels/NetworkDeviceDiscoveryScan";
+import ProjectSSO from "../../../Models/DatabaseModels/ProjectSso";
 import Runner from "../../../Models/DatabaseModels/Runner";
 import Team from "../../../Models/DatabaseModels/Team";
+import TelemetryUsageBilling from "../../../Models/DatabaseModels/TelemetryUsageBilling";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
@@ -638,6 +641,41 @@ describe("the columns a list is not sorted by, and why", () => {
     // The name, the relation, and a column the reader reads wherever the monitor: no lock.
     expect(getColumnSortLock(new Monitor(), "name")).toBeNull();
     expect(getColumnSortLock(new Monitor(), "labels.name")).toBeNull();
+  });
+
+  test("a record with no labels of its own goes by those of the records it names: a scan by its probe's", () => {
+    signInAs([
+      row(Permission.Viewer, { scope: PermissionScope.All }),
+      ...[
+        Permission.NetworkMember,
+        Permission.ManageProjectBilling,
+        Permission.ReadProjectSSO,
+      ].map((permission: Permission): UserPermission => {
+        return row(permission, {
+          scope: PermissionScope.Labels,
+          labelIds: [LABEL_X],
+        });
+      }),
+    ]);
+
+    for (const [model, column] of [
+      [new NetworkDeviceDiscoveryScan(), "snmpConfigs"],
+      [new TelemetryUsageBilling(), "totalCostInUSD"],
+    ] as const) {
+      expect(getColumnSortLock(model, column)).toEqual({
+        column: column,
+        labelIds: [LABEL_X],
+        isKeptToOwners: false,
+      });
+    }
+
+    // Read by everyone who reads the scan.
+    expect(
+      getColumnSortLock(new NetworkDeviceDiscoveryScan(), "name"),
+    ).toBeNull();
+
+    // A project's sign-on names nothing with labels: a grant on one reads all of it.
+    expect(getColumnSortLock(new ProjectSSO(), "issuerURL")).toBeNull();
   });
 
   test("a runner's key for a Runbook Admin of what their team owns beside a Viewer: kept to owners", () => {

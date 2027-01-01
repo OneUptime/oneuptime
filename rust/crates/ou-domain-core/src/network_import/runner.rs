@@ -132,7 +132,7 @@ impl From<sqlx::Error> for ImportError {
 }
 
 /// The scan `scan_id`, read as `props` may read it (`readScanAsPerson`): its credentials too,
-/// which the devices are made with.
+/// which the devices are made with. Whoever may not read those of this scan is refused.
 pub async fn read_scan(
     service: &PgService,
     project_id: Uuid,
@@ -160,15 +160,16 @@ pub async fn read_scan(
                 ImportError::Server(err.to_string())
             }
         })?;
-    found
-        .rows
-        .first()
-        .and_then(ImportScan::of_row)
-        .ok_or_else(|| {
-            ImportError::BadData(
-                "This discovery scan was not found. It may have been deleted.".to_string(),
-            )
-        })
+    let row = found.rows.first();
+    // A column they may not read on this scan is missing from the row; one that is empty is null.
+    if row.is_some_and(|row| !row.contains_key("snmpConfigs")) {
+        return Err(ImportError::NotAuthorized(SCAN_REFUSED.to_string()));
+    }
+    row.and_then(ImportScan::of_row).ok_or_else(|| {
+        ImportError::BadData(
+            "This discovery scan was not found. It may have been deleted.".to_string(),
+        )
+    })
 }
 
 /// What came of each of an import's hosts before it starts (`initialResults`).

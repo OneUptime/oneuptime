@@ -39,6 +39,7 @@ const SEVERITY: &str = "d5000000-0000-4000-8000-000000000004";
 
 const OWN_RUNNER: &str = "d5000000-0000-4000-8000-000000000005";
 const OTHER_RUNNER: &str = "d5000000-0000-4000-8000-000000000006";
+const RUNNER_OF_PAYMENTS: &str = "d5000000-0000-4000-8000-000000000007";
 
 // What sent the exceptions.
 const SERVICE_OF_PAYMENTS: &str = "e5000000-0000-4000-8000-000000000001";
@@ -315,7 +316,8 @@ async fn a_permission_scoped_to_owned_reads_every_runner_and_the_keys_of_its_own
         format!("('{id}', 1, '{PROJECT}', '{name}', '{name}', '{key}')")
     };
     run(&pool, vec![
-        format!("INSERT INTO \"Runner\" (_id, version, \"projectId\", name, slug, key) VALUES {}, {}", runner(OWN_RUNNER, "ours", "key-of-ours"), runner(OTHER_RUNNER, "theirs", "key-of-theirs")),
+        format!("INSERT INTO \"Runner\" (_id, version, \"projectId\", name, slug, key) VALUES {}, {}, {}", runner(OWN_RUNNER, "ours", "key-of-ours"), runner(OTHER_RUNNER, "theirs", "key-of-theirs"), runner(RUNNER_OF_PAYMENTS, "tills", "key-of-tills")),
+        format!("INSERT INTO \"RunnerLabel\" (\"runnerId\", \"labelId\") VALUES ('{RUNNER_OF_PAYMENTS}', '{PAYMENTS}')"),
         format!("INSERT INTO \"RunnerOwnerUser\" (_id, version, \"projectId\", \"runnerId\", \"userId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{OWN_RUNNER}', '{CALLER}')"),
         format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{STATE}', 1, '{PROJECT}', 'Identified', 'identified', '#ff0000', 1)"),
     ])
@@ -325,7 +327,7 @@ async fn a_permission_scoped_to_owned_reads_every_runner_and_the_keys_of_its_own
     let admin = caller(vec![owned("RunbookAdmin"), owned("ProjectMember")]);
     assert_eq!(
         read(&service, "Runner", "name", &admin).await?,
-        texts(&["ours", "theirs"]),
+        texts(&["ours", "theirs", "tills"]),
         "a runner is picked by its name"
     );
     assert_eq!(
@@ -335,11 +337,113 @@ async fn a_permission_scoped_to_owned_reads_every_runner_and_the_keys_of_its_own
     );
     // A runner's key is its owners' to read, however far the caller reads runners.
     for also in [owned("ProjectMember"), UserPermission::allow("Viewer")] {
-        let admin = caller(vec![owned("RunbookAdmin"), also]);
+        let admin = caller(vec![owned("RunbookAdmin"), also.clone()]);
         assert_eq!(
             read(&service, "Runner", "key", &admin).await?,
             texts(&["key-of-ours", "null"])
         );
+        // Another team gives it on a label: on those runners as well, and still on no other.
+        let on_payments = UserPermission::allow("RunbookAdmin").with_labels([PAYMENTS]);
+        let admin = caller(vec![owned("RunbookAdmin"), on_payments, also]);
+        assert_eq!(
+            read(&service, "Runner", "key", &admin).await?,
+            texts(&["key-of-ours", "key-of-tills", "null"])
+        );
+    }
+    Ok(())
+}
+
+/// A source map carries no labels of its own, but those of its service, and has the service's
+/// owners. Its contents are read by fewer than the map is: by a permission limited to a label, or
+/// to what its holder owns, on the maps of those services alone - shown, found, counted and
+/// grouped there, and no list is put in their order.
+#[tokio::test]
+async fn a_column_of_what_carries_no_labels_is_read_by_the_labels_of_what_it_names() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    let named = |id: &str, name: &str| format!("('{id}', 1, '{PROJECT}', '{name}', '{name}')");
+    let map = |of: &str, hash: &str| {
+        format!("(gen_random_uuid(), 1, '{PROJECT}', '{of}', '1.0', 'app.js', '{hash}')")
+    };
+    run(&pool, vec![
+        format!("INSERT INTO \"Service\" (_id, version, \"projectId\", name, slug) VALUES {}, {}, {}", named(SERVICE_OF_PAYMENTS, "checkout"), named(SERVICE_OF_SECRET, "vault"), named(SERVICE_UNLABELLED, "search")),
+        format!("INSERT INTO \"ServiceLabel\" (\"serviceId\", \"labelId\") VALUES ('{SERVICE_OF_PAYMENTS}', '{PAYMENTS}'), ('{SERVICE_OF_SECRET}', '{SECRET}')"),
+        format!("INSERT INTO \"ServiceOwnerUser\" (_id, version, \"projectId\", \"serviceId\", \"userId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{SERVICE_UNLABELLED}', '{CALLER}')"),
+        format!("INSERT INTO \"TelemetrySourceMap\" (_id, version, \"projectId\", \"serviceId\", \"serviceVersion\", \"bundlePath\", \"contentHash\") VALUES {}, {}, {}", map(SERVICE_OF_PAYMENTS, "hash-of-checkout"), map(SERVICE_OF_SECRET, "hash-of-vault"), map(SERVICE_UNLABELLED, "hash-of-search")),
+    ])
+    .await?;
+    let everyone = || UserPermission::allow("Viewer");
+    let admin = || UserPermission::allow("ServiceAdmin");
+    let of_payments = || admin().with_labels([PAYMENTS]);
+    let owned = || admin().with_scope(PermissionScope::Owned);
+    let (checkout, search, vault) = ("hash-of-checkout", "hash-of-search", "hash-of-vault");
+    let maps = table("TelemetrySourceMap")?;
+    for (permissions, reads) in [
+        (vec![everyone(), of_payments()], vec![checkout]),
+        (
+            vec![everyone(), of_payments(), owned()],
+            vec![checkout, search],
+        ),
+        (vec![everyone(), owned()], vec![search]),
+        // The maps of that label alone, and every map: nothing is left out of one they read.
+        (vec![of_payments()], vec![checkout]),
+        (vec![everyone(), admin()], vec![checkout, search, vault]),
+    ] {
+        let props = caller(permissions.clone());
+        let is_kept = permissions.len() > 1 && reads.len() < 3;
+        let mut shown = texts(&reads);
+        if is_kept {
+            shown.insert("null".to_string());
+        }
+        let hashes = read(&service, "TelemetrySourceMap", "contentHash", &props).await?;
+        assert_eq!(hashes, shown, "{permissions:?}");
+
+        let by_hash = || object(json!({ "contentHash": { "_type": "Search", "value": "hash" } }));
+        let found = rows(
+            &service,
+            "TelemetrySourceMap",
+            (Value::Object(by_hash()), json!({ "contentHash": true })),
+            &props,
+        )
+        .await?;
+        let found: BTreeSet<&str> = found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|map| map["contentHash"].as_str())
+            .collect();
+        assert_eq!(found, reads.iter().copied().collect(), "{permissions:?}");
+        let counted = service
+            .count_by(maps, by_hash(), None, &props, false)
+            .await?;
+        assert_eq!(counted.count, reads.len() as u64, "{permissions:?}");
+
+        if permissions.contains(&of_payments()) || !is_kept {
+            let by_hash = ["contentHash".to_string()];
+            let groups = service
+                .count_by_group(maps, Map::new(), &by_hash, &props, false)
+                .await?;
+            let groups: BTreeSet<&str> = groups
+                .groups
+                .iter()
+                .filter_map(|group| group.values["contentHash"].as_str())
+                .collect();
+            assert_eq!(groups, reads.iter().copied().collect(), "{permissions:?}");
+        }
+
+        let in_its_order = service
+            .find_by(
+                maps,
+                Map::new(),
+                Some(&object(json!({ "bundlePath": true }))),
+                Some(&object(json!({ "contentHash": "ASC" }))),
+                0,
+                100,
+                &props,
+                false,
+            )
+            .await;
+        assert_eq!(in_its_order.is_err(), is_kept, "{permissions:?}");
     }
     Ok(())
 }

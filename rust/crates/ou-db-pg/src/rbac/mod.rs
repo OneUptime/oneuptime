@@ -620,7 +620,7 @@ fn metric_catalogue_scope(
 /// `None` for a model whose rows name no labelled record (`IncidentState`, `IncidentSeverity`,
 /// `AlertState`, `AlertSeverity`, `MonitorStatus`, the note templates): they are about none of
 /// them, and the grant reaches every one (#14487).
-fn granted_labels_condition_for_unlabelled(
+pub(crate) fn granted_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
 ) -> Option<ScopePredicate> {
@@ -992,7 +992,9 @@ impl HeldPermissions {
 /// but holds narrower label- or owned-scoped grants for specific sensitive columns.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnWithholdingPlan {
-    /// Columns restricted to rows carrying at least one of these label UUIDs.
+    /// Columns restricted to rows carrying at least one of these label UUIDs: the row's own, or, on
+    /// a table without labels, what a grant limited to them reaches
+    /// ([`granted_labels_condition_for_unlabelled`]).
     pub columns_kept_to_labels: HashMap<String, Vec<Uuid>>,
     /// Columns restricted to rows owned by caller (`user_id` or strictly grant-row `team_ids`).
     pub columns_kept_to_owners: HashMap<String, (Option<Uuid>, Vec<Uuid>)>,
@@ -1105,25 +1107,26 @@ impl ColumnWithholdingPlan {
     ) {
         self.apply_to_row_with_owned(
             row,
-            row_label_ids,
+            |labels| row_label_ids.iter().any(|id| labels.contains(id)),
             row_owner_user_ids,
             row_owner_team_ids,
             false,
         );
     }
 
-    /// Strips withheld columns from `row`, treating `row_is_owned` rows (such as unattributed or
-    /// project-scoped `@OwnedThrough` rows) as satisfying any `Owned`-scoped grant.
+    /// Strips withheld columns from `row`, which a grant limited to some labels reaches when
+    /// `is_reached_by` them, treating `row_is_owned` rows (such as unattributed or project-scoped
+    /// `@OwnedThrough` rows) as satisfying any `Owned`-scoped grant.
     pub fn apply_to_row_with_owned(
         &self,
         row: &mut Map<String, Value>,
-        row_label_ids: &[Uuid],
+        is_reached_by: impl Fn(&[Uuid]) -> bool,
         row_owner_user_ids: &[Uuid],
         row_owner_team_ids: &[Uuid],
         row_is_owned: bool,
     ) {
         for (col, allowed_labels) in &self.columns_kept_to_labels {
-            let label_ok = row_label_ids.iter().any(|id| allowed_labels.contains(id));
+            let label_ok = is_reached_by(allowed_labels);
             let owner_ok = self
                 .columns_kept_to_owners
                 .get(col)
