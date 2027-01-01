@@ -614,6 +614,31 @@ async fn take_deliveries_twice(pool: &PgPool, cache: Arc<dyn ServerCache>) -> Te
     Ok(())
 }
 
+/// Whoever sends a delivery chooses its id, which the cache keeps for an hour. A text longer than
+/// any id of AWS's or Google's is none.
+#[tokio::test]
+async fn an_overlong_id_of_a_delivery_is_not_kept() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let id = "7".repeat(100_000);
+    for cache in each_server_cache().await? {
+        let buffer = Arc::new(MemoryIngestBuffer::new());
+        let streams = Streams::of(&pool, cache.clone(), buffer.clone()).await?;
+        for (feed, answered) in [
+            (Feed::Aws, StatusCode::OK),
+            (Feed::Google, StatusCode::BAD_REQUEST),
+        ] {
+            let answer = streams.send(feed, &id).await?;
+            let (noted, _) = streams.keys(feed, &id);
+            let is_kept = cache.get(&noted).await?.is_some();
+            cache.delete(&noted).await?;
+            assert!(!is_kept, "{feed:?}");
+            assert_eq!(answer.status(), answered, "{feed:?}");
+        }
+        assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_delivery_counts_as_taken_once_it_is_stored() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

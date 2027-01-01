@@ -30,6 +30,19 @@ pub(super) struct FirehoseRecord {
     pub(super) data: Option<String>,
 }
 
+/// The most bytes that the id of a delivery may have. AWS's have 36, and Google's fewer.
+const MAX_DELIVERY_ID_BYTES: usize = 200;
+
+/// The id that AWS or Google gave a delivery, "" for one without. A longer text is none of theirs:
+/// whoever sends it chooses it, and the cache would keep it for an hour.
+fn delivery_id(sent: &str) -> &str {
+    let id = sent.trim();
+    if id.len() > MAX_DELIVERY_ID_BYTES {
+        return "";
+    }
+    id
+}
+
 /// Node's per-connection Firehose RPM ceiling (`CLOUD_STREAM_REQUESTS_PER_MINUTE`).
 pub const CLOUD_STREAM_REQUESTS_PER_MINUTE: u64 = 600;
 /// Node's per-connection GCP Pub/Sub RPM ceiling (`CLOUD_STREAM_PUBSUB_REQUESTS_PER_MINUTE`).
@@ -236,10 +249,8 @@ pub(super) async fn handle_firehose(
     body: Body,
     is_metrics: bool,
 ) -> Response {
-    let hdr_request_id = header_str(&headers, "x-amz-firehose-request-id")
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let hdr_request_id = header_str(&headers, "x-amz-firehose-request-id").unwrap_or("");
+    let hdr_request_id = delivery_id(hdr_request_id).to_string();
 
     if state.shedding.is_ingestion_disabled() {
         return firehose_response(StatusCode::OK, &hdr_request_id, None);
@@ -609,7 +620,7 @@ fn unpack_firehose_delivery(
     }
     let request_id = envelope.request_id.as_str().unwrap_or_default();
     let delivery = UnpackedDelivery {
-        request_id: request_id.trim().to_string(),
+        request_id: delivery_id(request_id).to_string(),
         records,
         unreadable,
     };
@@ -1057,8 +1068,8 @@ pub(super) async fn gcp_pubsub_ingest(
         subscription,
     } = envelope;
     let message_id = message.message_id.or(message.message_id_again);
-    let message_id = message_id.unwrap_or_default();
-    if message_id.trim().is_empty() {
+    let message_id = delivery_id(message_id.as_deref().unwrap_or(""));
+    if message_id.is_empty() {
         state
             .key_store
             .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Malformed);
