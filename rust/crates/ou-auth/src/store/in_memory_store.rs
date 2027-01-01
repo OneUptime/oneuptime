@@ -815,12 +815,13 @@ impl IdentityStore for InMemoryIdentityStore {
             .collect())
     }
 
-    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
-        Ok(self
-            .inner
-            .read()
-            .projects_managing_sign_in_with_sso
-            .contains(&project_id.to_ascii_lowercase()))
+    async fn projects_manage_sign_in(&self, projects: &HashSet<String>) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        let managing = &guard.projects_managing_sign_in_with_sso;
+        let is_managed = projects
+            .iter()
+            .all(|project| managing.contains(&project.to_ascii_lowercase()));
+        Ok(is_managed && projects.iter().any(|project| !guard.is_blocked(project)))
     }
 
     async fn find_user_sso_projects(
@@ -845,6 +846,7 @@ impl IdentityStore for InMemoryIdentityStore {
         }
         let mut projects: Vec<UserSsoProject> = joined
             .into_iter()
+            .filter(|pid| !guard.is_blocked(pid))
             .filter(|pid| {
                 let has_saml = guard
                     .saml_providers
@@ -1023,6 +1025,9 @@ impl IdentityStore for InMemoryIdentityStore {
         }
         let mut found = Vec::new();
         for (project, ids) in projects {
+            if guard.is_blocked(&project) {
+                continue;
+            }
             let mut listed = HashSet::new();
             for id in ids {
                 let provider = match protocol {
@@ -1058,10 +1063,11 @@ impl IdentityStore for InMemoryIdentityStore {
         // not a project's.
         let is_project = |owner: &Option<String>| {
             owner.as_ref().is_some_and(|owner| {
-                !guard
-                    .private_resources
-                    .keys()
-                    .any(|(_, id)| id.eq_ignore_ascii_case(owner))
+                !guard.is_blocked(owner)
+                    && !guard
+                        .private_resources
+                        .keys()
+                        .any(|(_, id)| id.eq_ignore_ascii_case(owner))
             })
         };
         let saml = guard
@@ -1129,12 +1135,14 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         owner_id: &str,
     ) -> Result<Vec<SamlProviderConfig>, AuthError> {
-        Ok(self
-            .inner
-            .read()
+        let guard = self.inner.read();
+        let is_listed = |p: &&SamlProviderConfig| {
+            p.owner_id.as_deref() == Some(owner_id) && p.is_enabled && !guard.is_blocked(owner_id)
+        };
+        Ok(guard
             .saml_providers
             .values()
-            .filter(|p| p.owner_id.as_deref() == Some(owner_id) && p.is_enabled)
+            .filter(is_listed)
             .cloned()
             .collect())
     }
@@ -1143,17 +1151,42 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         owner_id: &str,
     ) -> Result<Vec<OidcProviderConfig>, AuthError> {
-        Ok(self
-            .inner
-            .read()
+        let guard = self.inner.read();
+        let is_listed = |p: &&OidcProviderConfig| {
+            p.owner_id.as_deref() == Some(owner_id) && p.is_enabled && !guard.is_blocked(owner_id)
+        };
+        Ok(guard
             .oidc_providers
             .values()
-            .filter(|p| p.owner_id.as_deref() == Some(owner_id) && p.is_enabled)
+            .filter(is_listed)
             .cloned()
             .collect())
     }
 
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {
+        let found = self.find_saml_provider_to_sign_out(id).await?;
+        let guard = self.inner.read();
+        Ok(found.filter(|p| {
+            p.owner_id
+                .as_ref()
+                .is_none_or(|owner| !guard.is_blocked(owner))
+        }))
+    }
+
+    async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
+        let found = self.find_oidc_provider_to_sign_out(id).await?;
+        let guard = self.inner.read();
+        Ok(found.filter(|p| {
+            p.owner_id
+                .as_ref()
+                .is_none_or(|owner| !guard.is_blocked(owner))
+        }))
+    }
+
+    async fn find_saml_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError> {
         let guard = self.inner.read();
         Ok(guard.saml_providers.get(id).cloned().or_else(|| {
             let canonical = Uuid::parse_str(id.trim()).ok()?.to_string();
@@ -1161,7 +1194,10 @@ impl IdentityStore for InMemoryIdentityStore {
         }))
     }
 
-    async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
+    async fn find_oidc_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError> {
         let guard = self.inner.read();
         Ok(guard.oidc_providers.get(id).cloned().or_else(|| {
             let canonical = Uuid::parse_str(id.trim()).ok()?.to_string();

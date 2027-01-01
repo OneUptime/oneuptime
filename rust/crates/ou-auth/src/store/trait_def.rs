@@ -354,9 +354,11 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         email: &str,
     ) -> Result<Vec<InvitationRecord>, AuthError>;
-    /// Whether `project_id` requires single sign-on and manages its people's
-    /// sign-in with it (`Project.requireSsoForLogin` and `manageSignInWithSso`).
-    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError>;
+    /// Whether the single sign-on of `projects` manages the sign-in of somebody who is in them
+    /// and in no other: each requires it and manages its people's sign-in with it
+    /// (`Project.requireSsoForLogin` and `manageSignInWithSso`), and at least one is not
+    /// blocked. A blocked project's providers sign nobody in, so it manages nobody's sign-in.
+    async fn projects_manage_sign_in(&self, projects: &HashSet<String>) -> Result<bool, AuthError>;
     /// Projects `user_id` has joined (accepted invitations only) that have an
     /// enabled project SAML or OIDC provider, ordered by project name ascending,
     /// up to `limit` rows (`SsoSignInLinksEmail.findProjects`, #13904).
@@ -404,7 +406,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         domain: &str,
     ) -> Result<Vec<DiscoveredProvider>, AuthError>;
 
-    /// Whether any project has an enabled SAML or OIDC provider
+    /// Whether any project that is not blocked has an enabled SAML or OIDC provider
     /// (`SsoSignInMethods.hasProjectSsoProviders`).
     async fn has_enabled_project_sso_providers(&self) -> Result<bool, AuthError>;
 
@@ -437,7 +439,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Lists enabled Global SAML & OIDC providers.
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError>;
     async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError>;
-    /// Lists enabled SAML & OIDC providers owned by `owner_id` (project, status page, dashboard, form).
+    /// Lists enabled SAML & OIDC providers owned by `owner_id` (project, status page, dashboard, form):
+    /// none of a blocked project's.
     async fn list_scoped_saml_providers(
         &self,
         owner_id: &str,
@@ -446,10 +449,21 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         owner_id: &str,
     ) -> Result<Vec<OidcProviderConfig>, AuthError>;
-    /// Finds a single SAML provider by ID.
+    /// Finds a single SAML provider by ID, to sign somebody in with: a blocked project's own sign
+    /// nobody in, and is not found.
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError>;
-    /// Finds a single OIDC provider by ID.
+    /// Finds a single OIDC provider by ID, as [`Self::find_saml_provider`] does.
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError>;
+    /// Finds a single SAML provider by ID, to sign somebody out of: a blocked project's too.
+    async fn find_saml_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError>;
+    /// Finds a single OIDC provider by ID, to sign somebody out of: a blocked project's too.
+    async fn find_oidc_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError>;
     /// Optional configured `nameClaimName` on an OIDC provider (`#14488` Finding 16).
     async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError>;
 
@@ -515,7 +529,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// (`SsoManagedSignIn.isManagedBySsoFor`, `#14488` Finding 5): never a
     /// master admin's; everybody else's while the server requires single
     /// sign-on; otherwise while they have a project and every one they are in
-    /// or invited to requires it and manages sign-in with it.
+    /// or invited to requires it and manages sign-in with it, as
+    /// [`Self::projects_manage_sign_in`] says.
     async fn is_user_managed_by_sso(&self, user: &UserRecord) -> Result<bool, AuthError> {
         if user.is_master_admin {
             return Ok(false);
@@ -526,15 +541,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         let mut projects = self.user_projects(&user.id).await?;
         let invitations = self.find_pending_invitations(&user.email).await?;
         projects.extend(invitations.into_iter().map(|i| i.project_id));
-        if projects.is_empty() {
-            return Ok(false);
-        }
-        for project in &projects {
-            if !self.manages_sign_in_with_sso(project).await? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        self.projects_manage_sign_in(&projects).await
     }
 
     /// Reseller lookup.

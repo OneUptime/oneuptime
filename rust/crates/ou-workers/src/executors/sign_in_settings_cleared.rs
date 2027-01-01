@@ -557,8 +557,8 @@ pub enum SignInNow {
 /// How the person signs in now, by the rule (`readSignInNow` over
 /// `SsoManagedSignIn.getSignInManagement`): with single sign-on and its providers while it
 /// manages their sign-in - the server's requirement, or every project of theirs requiring
-/// SSO and managing sign-in with it - with a new password otherwise. A rule that cannot be
-/// read is no reason to hold the email: it then names both ways.
+/// SSO and managing sign-in with it, one at least not blocked - with a new password otherwise.
+/// A rule that cannot be read is no reason to hold the email: it then names both ways.
 pub async fn read_sign_in_now(deps: &ExecutorDeps, user_id: Uuid) -> SignInNow {
     match read_management(&deps.pool, user_id).await {
         Ok(None) => SignInNow::ForgotPassword,
@@ -602,7 +602,8 @@ async fn read_management(
     }
     // Every project they belong to, an invitation not accepted yet included.
     let rows = sqlx::query(
-        r#"SELECT p."_id", p."requireSsoForLogin" AND p."manageSignInWithSso" AS "isManaging"
+        r#"SELECT p."_id", p."requireSsoForLogin" AND p."manageSignInWithSso" AS "isManaging",
+             p."isBlocked"
            FROM "Project" p
            WHERE p."deletedAt" IS NULL AND p."_id" IN (
              SELECT m."projectId" FROM "TeamMember" m
@@ -617,10 +618,11 @@ async fn read_management(
     for row in &rows {
         let id: Uuid = row.try_get("_id")?;
         let is_managing: Option<bool> = row.try_get("isManaging")?;
-        if is_managing.unwrap_or(false) {
-            managing.push(id.to_string());
-        } else {
+        if !is_managing.unwrap_or(false) {
             others += 1;
+        } else if !row.try_get::<bool, _>("isBlocked")? {
+            // A blocked project's providers sign nobody in, so it manages nobody's sign-in.
+            managing.push(id.to_string());
         }
     }
     let is_managed = !managing.is_empty() && others == 0;

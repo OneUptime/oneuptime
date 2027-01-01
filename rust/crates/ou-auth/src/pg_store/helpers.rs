@@ -502,6 +502,15 @@ pub(super) fn invitation_of(row: &PgRow) -> Result<InvitationRecord, sqlx::Error
 // Single sign-on providers
 // ============================================================================
 
+/// What a provider is read for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProviderUse {
+    /// To sign people in, which the providers of a project that is blocked or gone do not do.
+    SignIn,
+    /// To sign people out of it again, which a blocked project's go on doing.
+    SignOut,
+}
+
 /// One of the tables a kind of provider is kept in.
 pub(super) struct ProviderTable {
     pub(super) table: &'static str,
@@ -603,7 +612,7 @@ pub(super) const OIDC_TABLES: [ProviderTable; 5] = [
 ];
 
 impl ProviderTable {
-    pub(super) fn select(&self, columns: &str) -> String {
+    pub(super) fn select(&self, columns: &str, provider_use: ProviderUse) -> String {
         let owner = self.owner.map_or_else(
             || "NULL::uuid".to_string(),
             |column| format!(r#""{column}""#),
@@ -618,9 +627,16 @@ impl ProviderTable {
         } else {
             "false"
         };
+        let of_an_open_project = match (self.owner, provider_use) {
+            (Some("projectId"), ProviderUse::SignIn) => {
+                r#" AND "projectId" IN (SELECT "_id" FROM "Project"
+                    WHERE "deletedAt" IS NULL AND "isBlocked" = false)"#
+            }
+            _ => "",
+        };
         format!(
             r#"SELECT {columns}, {owner} AS "ownerId", {sign_out} AS "signsOut",
-               {sign_up} AS "noSignUp" FROM "{}" WHERE "deletedAt" IS NULL"#,
+               {sign_up} AS "noSignUp" FROM "{}" WHERE "deletedAt" IS NULL{of_an_open_project}"#,
             self.table
         )
     }
@@ -690,14 +706,14 @@ impl PgIdentityStore {
 
     pub(super) async fn provider_rows(
         &self,
-        table: &ProviderTable,
+        (table, provider_use): (&ProviderTable, ProviderUse),
         columns: &str,
         condition: &str,
         bind: Option<Uuid>,
     ) -> Result<Vec<PgRow>, AuthError> {
         let sql = format!(
             r#"{} AND {condition} ORDER BY "createdAt""#,
-            table.select(columns)
+            table.select(columns, provider_use)
         );
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         if let Some(bind) = bind {
@@ -852,13 +868,14 @@ impl PgIdentityStore {
     pub(super) async fn saml_providers(
         &self,
         tables: &[&ProviderTable],
+        provider_use: ProviderUse,
         condition: &str,
         bind: Option<Uuid>,
     ) -> Result<Vec<SamlProviderConfig>, AuthError> {
         let mut found = Vec::new();
         for table in tables {
             for row in self
-                .provider_rows(table, SAML_COLUMNS, condition, bind)
+                .provider_rows((table, provider_use), SAML_COLUMNS, condition, bind)
                 .await?
             {
                 found.push(self.saml_of(table, &row).await?);
@@ -870,13 +887,14 @@ impl PgIdentityStore {
     pub(super) async fn oidc_providers(
         &self,
         tables: &[&ProviderTable],
+        provider_use: ProviderUse,
         condition: &str,
         bind: Option<Uuid>,
     ) -> Result<Vec<OidcProviderConfig>, AuthError> {
         let mut found = Vec::new();
         for table in tables {
             for row in self
-                .provider_rows(table, OIDC_COLUMNS, condition, bind)
+                .provider_rows((table, provider_use), OIDC_COLUMNS, condition, bind)
                 .await?
             {
                 found.push(self.oidc_of(table, &row).await?);

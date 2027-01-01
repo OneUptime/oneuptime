@@ -1033,7 +1033,7 @@ pub(super) async fn find_saml_provider_that_signs_out(
     }
     Ok(state
         .store
-        .find_saml_provider(provider_id)
+        .find_saml_provider_to_sign_out(provider_id)
         .await?
         .and_then(|provider| {
             let sign_out_url = provider

@@ -57,7 +57,7 @@ async fn run(scene: &Scene, statement: &'static str, id: Uuid) -> TestResult {
 }
 
 /// Another project, which does not manage anybody's sign-in, `person` invited to it.
-async fn invite_to_another_project(scene: &Scene, person: &Person, name: &str) -> TestResult {
+async fn invite_to_another_project(scene: &Scene, person: &Person, name: &str) -> TestResult<Uuid> {
     let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query(
         r#"WITH "project" AS (
@@ -76,7 +76,7 @@ async fn invite_to_another_project(scene: &Scene, person: &Person, name: &str) -
     .bind(person.id)
     .execute(&scene.pool)
     .await?;
-    Ok(())
+    Ok(project)
 }
 
 #[tokio::test]
@@ -129,5 +129,43 @@ async fn a_profile_says_who_manages_the_sign_in_and_nothing_where_nobody_does() 
     let by_server = answer(true, &["Company Login"], &[]);
     assert_eq!(sign_in_management_of(&scene, &alice).await?, by_server);
     assert_eq!(sign_in_management_of(&scene, &master_admin).await?, nothing);
+    Ok(())
+}
+
+/// A blocked project's own providers sign nobody in, so it manages nobody's sign-in and is named on
+/// no profile. Another one that does goes on doing so.
+#[tokio::test]
+async fn a_blocked_project_manages_nobodys_sign_in() -> TestResult {
+    const MANAGE: &str = r#"UPDATE "Project" SET "requireSsoForLogin" = true,
+        "manageSignInWithSso" = true WHERE "_id" = $1"#;
+    const BLOCK: &str = r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#;
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let scene = Scene::start_on(pool, Server::default()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let (alice, _) = scene.person(false, &[members]).await?;
+    let on_her_profile = async || -> TestResult<Value> {
+        let uri = "/api/user/sign-in-management";
+        let asked = scene.ask_as_cookie_without_tenant(&alice, Method::GET, uri, None);
+        let (status, answer) = asked.await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(answer)
+    };
+    add_provider(&scene, Some(scene.project), "Okta", true).await?;
+    run(&scene, MANAGE, scene.project).await?;
+    assert_eq!(on_her_profile().await?, answer(true, &["Okta"], &[]));
+
+    run(&scene, BLOCK, scene.project).await?;
+    assert_eq!(on_her_profile().await?, answer(false, &[], &[]));
+
+    let other = invite_to_another_project(&scene, &alice, "Side project").await?;
+    add_provider(&scene, Some(other), "Entra", true).await?;
+    run(&scene, MANAGE, other).await?;
+    assert_eq!(on_her_profile().await?, answer(true, &["Entra"], &[]));
+
+    // One that leaves its people their own sign-in does so while it is blocked too.
+    let open = invite_to_another_project(&scene, &alice, "Open project").await?;
+    run(&scene, BLOCK, open).await?;
+    let in_part = answer(false, &["Entra"], &["Open project"]);
+    assert_eq!(on_her_profile().await?, in_part);
     Ok(())
 }

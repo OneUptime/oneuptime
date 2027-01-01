@@ -37,7 +37,7 @@ use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
 };
 use ou_workers::executors::sign_in_settings_cleared::{
-    send_sign_in_settings_cleared_email, SignInSettingsClearedEmail,
+    read_sign_in_now, send_sign_in_settings_cleared_email, SignInNow, SignInSettingsClearedEmail,
     SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB,
 };
 use ou_workers::node_dates::date_in_timezone;
@@ -743,6 +743,39 @@ async fn an_owner_clears_only_their_organization_s_people_and_each_is_emailed_on
     assert!(shared[0].html.contains("Alpha"), "{}", shared[0].html);
     assert!(sent_to(&h.mailbox, "elsewhere@acme.test").is_empty());
     assert!(sent_to(&h.mailbox, "invited@acme.test").is_empty());
+    Ok(())
+}
+
+/// The email names the providers of the projects that sign the person in. Whom every one of their
+/// projects would sign in while every one is blocked chooses a new password.
+#[tokio::test]
+async fn whoever_has_only_blocked_projects_is_told_to_choose_a_password() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = harness(&pool).await?;
+    let through_okta = SignInNow::SingleSignOn {
+        provider_names: vec!["Acme Okta".to_string()],
+    };
+    let in_b = SignInNow::SingleSignOn {
+        provider_names: Vec::new(),
+    };
+    for (blocked, member, shared) in [
+        (vec![PROJECT_B], through_okta.clone(), through_okta),
+        (vec![PROJECT_A], SignInNow::ForgotPassword, in_b),
+        (
+            vec![PROJECT_A, PROJECT_B],
+            SignInNow::ForgotPassword,
+            SignInNow::ForgotPassword,
+        ),
+    ] {
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = "_id"::text = ANY($1)"#)
+            .bind(&blocked)
+            .execute(&pool)
+            .await?;
+        for (person, now) in [(MEMBER, member), (SHARED, shared)] {
+            let read = read_sign_in_now(&h.worker, id(person)?).await;
+            assert_eq!(read, now, "{person} {blocked:?}");
+        }
+    }
     Ok(())
 }
 

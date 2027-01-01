@@ -401,12 +401,7 @@ pub async fn is_managed_by_projects_once_in(
     let mut projects = store.user_projects(&user.id).await?;
     projects.extend(invitations.iter().map(|i| i.project_id.clone()));
     projects.insert(project_id.to_string());
-    for project in &projects {
-        if !store.manages_sign_in_with_sso(project).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    store.projects_manage_sign_in(&projects).await
 }
 
 /// Mints a registration token stored in `EmailVerificationToken` for 7 days

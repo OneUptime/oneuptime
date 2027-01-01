@@ -993,6 +993,35 @@ pub(super) struct ProjectSsoCompletion<'a> {
     pub(super) sign_in_again: Option<SessionSignInAgain>,
 }
 
+/// Refuses a sign-in whose provider signs nobody in any more. How long a sign-in takes is the
+/// provider's choice, and meanwhile its project may have been blocked, or the provider switched
+/// off or removed.
+async fn assert_still_signs_people_in(
+    state: &IdentityAppState,
+    kind: &str,
+    project_id: &str,
+    provider_id: &str,
+) -> Result<(), AuthError> {
+    let store = &state.store;
+    let (provider, refusal) = if kind == "saml" {
+        let found = store.find_saml_provider(provider_id).await?;
+        (
+            found.map(|p| (p.owner_id, p.is_enabled)),
+            "SSO Config not found",
+        )
+    } else {
+        let found = store.find_oidc_provider(provider_id).await?;
+        (
+            found.map(|p| (p.owner_id, p.is_enabled)),
+            OidcScope::Project.provider_not_found_message(),
+        )
+    };
+    match provider {
+        Some((Some(owner), true)) if owner == project_id => Ok(()),
+        _ => Err(AuthError::BadData(refusal.to_string())),
+    }
+}
+
 pub(super) async fn complete_project_sso_login(
     state: &IdentityAppState,
     completion: ProjectSsoCompletion<'_>,
@@ -1198,6 +1227,7 @@ pub(super) async fn complete_project_sso_login(
 
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);
     refresh_all_permissions(state, &user).await?;
+    assert_still_signs_people_in(state, kind, project_id, provider_id).await?;
     let sign_in = SessionSignIn {
         method: if kind == "saml" {
             SignInMethod::Saml

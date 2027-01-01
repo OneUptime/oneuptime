@@ -60,6 +60,8 @@ pub(super) struct MemState {
     pub(super) project_seat_limits: HashMap<String, usize>,
     pub(super) is_billing_enabled: bool,
     pub(super) projects_managing_sign_in_with_sso: HashSet<String>,
+    /// Projects a master admin has blocked, by lowercase ID.
+    pub(super) blocked_projects: HashSet<String>,
     pub(super) resellers: HashMap<String, ResellerRecord>,
     pub(super) private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceDetails>,
     pub(super) private_users: HashMap<String, PrivateUserRecord>,
@@ -199,6 +201,13 @@ impl std::fmt::Debug for InMemoryIdentityStore {
             .field("sessions", &state.sessions.len())
             .field("invitations", &state.invitations.len())
             .finish_non_exhaustive()
+    }
+}
+
+impl MemState {
+    pub(super) fn is_blocked(&self, project_id: &str) -> bool {
+        let project = project_id.to_ascii_lowercase();
+        self.blocked_projects.contains(&project)
     }
 }
 
@@ -375,6 +384,17 @@ impl InMemoryIdentityStore {
             .write()
             .projects_managing_sign_in_with_sso
             .insert(project_id.to_ascii_lowercase());
+    }
+
+    /// Blocks `project_id` as a master admin does, or unblocks it.
+    pub fn set_project_blocked(&self, project_id: &str, is_blocked: bool) {
+        let project = project_id.to_ascii_lowercase();
+        let blocked = &mut self.inner.write().blocked_projects;
+        if is_blocked {
+            blocked.insert(project);
+        } else {
+            blocked.remove(&project);
+        }
     }
 
     /// Seeds a team invitation.

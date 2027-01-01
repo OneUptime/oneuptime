@@ -153,7 +153,7 @@ async fn open_page(
     .await
 }
 
-async fn confirm_page(
+pub async fn confirm_page(
     app: &App,
     kind: &str,
     provider: &str,

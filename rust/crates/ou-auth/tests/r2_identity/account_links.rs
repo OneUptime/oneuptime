@@ -43,7 +43,7 @@ fn node_hash(token: &str) -> String {
 }
 
 /// The token of `mail`'s link to `page`, checking the link is Node's.
-fn token_of(mail: &AccountMail, page: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub fn token_of(mail: &AccountMail, page: &str) -> Result<String, Box<dyn std::error::Error>> {
     let link = mail.link.as_deref().ok_or("no link")?;
     let token = link
         .strip_prefix(&format!("{SERVER}/accounts/{page}/"))

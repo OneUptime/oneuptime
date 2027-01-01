@@ -1191,6 +1191,23 @@ async fn no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(
     assert!(world.password_and_links(&person.id).await?.0);
     assert_eq!(apps(&person).await?, 0);
 
+    // A blocked project signs nobody in: what its people sign in with is theirs again.
+    let block = async |is_blocked: bool| {
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = $2 WHERE "_id" = $1::uuid"#)
+            .bind(&project)
+            .bind(is_blocked)
+            .execute(&world.pool)
+            .await
+    };
+    for (is_blocked, status) in [(true, StatusCode::OK), (false, StatusCode::BAD_REQUEST)] {
+        block(is_blocked).await?;
+        let answer = world
+            .ask(&person, Method::POST, "user-totp-auth", app.clone())
+            .await?;
+        assert_eq!(answer.status, status, "{is_blocked} {answer:?}");
+        assert_eq!(apps(&person).await?, 1);
+    }
+
     sqlx::query(r#"UPDATE "Project" SET "manageSignInWithSso" = false WHERE "_id" = $1::uuid"#)
         .bind(&project)
         .execute(&world.pool)
@@ -1199,7 +1216,7 @@ async fn no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(
         .ask(&person, Method::POST, "user-totp-auth", app)
         .await?;
     assert_eq!(added.status, StatusCode::OK, "{added:?}");
-    assert_eq!(apps(&person).await?, 1);
+    assert_eq!(apps(&person).await?, 2);
     Ok(())
 }
 

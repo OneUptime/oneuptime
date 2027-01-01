@@ -317,6 +317,23 @@ impl PgIdentityStore {
         Ok(())
     }
 
+    /// Blocks a project as a master admin does, or unblocks it.
+    pub async fn set_project_blocked(
+        &self,
+        project_id: &str,
+        is_blocked: bool,
+    ) -> Result<(), AuthError> {
+        let project = uuid(project_id)?;
+        self.ensure_project(project).await?;
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = $2 WHERE "_id" = $1"#)
+            .bind(project)
+            .bind(is_blocked)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
     async fn ensure_project(&self, project: Uuid) -> Result<(), AuthError> {
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType",

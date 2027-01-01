@@ -251,7 +251,7 @@ pub(super) async fn oidc_sign_out_url(
 ) -> Option<String> {
     let provider = state
         .store
-        .find_oidc_provider(&sign_in.provider_id)
+        .find_oidc_provider_to_sign_out(&sign_in.provider_id)
         .await
         .ok()??;
     let is_global = sign_in.provider_type == GLOBAL_OIDC;
@@ -276,7 +276,7 @@ pub(super) async fn saml_sign_out_url(
 ) -> Option<String> {
     let provider = state
         .store
-        .find_saml_provider(&sign_in.provider_id)
+        .find_saml_provider_to_sign_out(&sign_in.provider_id)
         .await
         .ok()??;
     let owner = provider.owner_id.clone();

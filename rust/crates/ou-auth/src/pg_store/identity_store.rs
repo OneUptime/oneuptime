@@ -1408,19 +1408,8 @@ impl IdentityStore for PgIdentityStore {
             .map_err(failed)
     }
 
-    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
-        let Some(project) = id_of(project_id) else {
-            return Ok(false);
-        };
-        let manages: Option<bool> = sqlx::query_scalar(
-            r#"SELECT COALESCE("manageSignInWithSso", false) AND COALESCE("requireSsoForLogin", false)
-               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(manages.unwrap_or(false))
+    async fn projects_manage_sign_in(&self, projects: &HashSet<String>) -> Result<bool, AuthError> {
+        self.pg_projects_manage_sign_in(projects).await
     }
 
     async fn find_user_sso_projects(
@@ -1435,6 +1424,7 @@ impl IdentityStore for PgIdentityStore {
             r#"SELECT DISTINCT p."_id", p."name"
                FROM "TeamMember" tm
                INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
                WHERE tm."userId" = $1
                  AND tm."hasAcceptedInvitation" = true
                  AND tm."deletedAt" IS NULL
@@ -1675,11 +1665,25 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {
-        self.pg_find_saml_provider(id).await
+        self.pg_find_saml_provider(id, ProviderUse::SignIn).await
     }
 
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
-        self.pg_find_oidc_provider(id).await
+        self.pg_find_oidc_provider(id, ProviderUse::SignIn).await
+    }
+
+    async fn find_saml_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError> {
+        self.pg_find_saml_provider(id, ProviderUse::SignOut).await
+    }
+
+    async fn find_oidc_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError> {
+        self.pg_find_oidc_provider(id, ProviderUse::SignOut).await
     }
 
     async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError> {

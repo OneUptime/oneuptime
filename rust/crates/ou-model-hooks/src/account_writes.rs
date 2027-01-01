@@ -478,7 +478,7 @@ fn writes_password(data: &Map<String, Value>) -> bool {
 /// Refuses a change to how someone signs in while single sign-on manages it
 /// (`SsoManagedSignIn.assertMayChangeLocalSignIn`): while the server requires it, or while every
 /// project they are in, an invitation not accepted yet included, requires it and manages
-/// sign-in with it. Never a master admin.
+/// sign-in with it, and at least one of them is not blocked. Never a master admin.
 pub(crate) async fn assert_may_change_local_sign_in(
     ctx: HookContext<'_>,
     user_id: &str,
@@ -536,14 +536,15 @@ pub(crate) async fn assert_may_change_local_sign_in(
         ctx,
         "Project",
         json!({ "_id": { "_type": "Includes", "value": projects } }),
-        json!({ "requireSsoForLogin": true, "manageSignInWithSso": true }),
+        json!({ "requireSsoForLogin": true, "manageSignInWithSso": true, "isBlocked": true }),
         LIMIT_MAX,
     )
     .await?;
     let manages = |project: &PgRow| {
         flag(project, "requireSsoForLogin") && flag(project, "manageSignInWithSso")
     };
-    if !projects.is_empty() && projects.iter().all(manages) {
+    let is_open = |project: &PgRow| !flag(project, "isBlocked");
+    if projects.iter().any(is_open) && projects.iter().all(manages) {
         return Err(sso_managed());
     }
     Ok(())

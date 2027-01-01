@@ -117,6 +117,7 @@ enum Seed {
     ServerEmail(Option<Box<ServerEmailConfig>>),
     Project(String, Vec<String>, Option<usize>),
     ManagesSso(String),
+    ProjectBlocked(String, bool),
     Saml(SamlProviderConfig),
     Oidc(OidcProviderConfig),
     KeptToAttachedProjects(String),
@@ -211,6 +212,14 @@ impl TwinStore {
                 .seed_project_managing_sign_in_with_sso(project_id);
         }
         self.seed(Seed::ManagesSso(project_id.to_string()));
+    }
+
+    /// Blocks `project_id` as a master admin does, or unblocks it.
+    pub fn set_project_blocked(&self, project_id: &str, is_blocked: bool) {
+        if self.postgres.is_none() {
+            return self.memory.set_project_blocked(project_id, is_blocked);
+        }
+        self.seed(Seed::ProjectBlocked(project_id.to_string(), is_blocked));
     }
 
     pub fn seed_saml_provider(&self, provider: SamlProviderConfig) {
@@ -433,6 +442,9 @@ impl TwinStore {
                     postgres
                         .seed_project_managing_sign_in_with_sso(&project)
                         .await
+                }
+                Seed::ProjectBlocked(project, is_blocked) => {
+                    postgres.set_project_blocked(&project, is_blocked).await
                 }
                 Seed::Saml(provider) => postgres.seed_saml_provider(&provider).await,
                 Seed::Oidc(provider) => postgres.seed_oidc_provider(&provider).await,
@@ -974,11 +986,8 @@ impl IdentityStore for TwinStore {
         self.ready().await?.find_pending_invitations(email).await
     }
 
-    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
-        self.ready()
-            .await?
-            .manages_sign_in_with_sso(project_id)
-            .await
+    async fn projects_manage_sign_in(&self, projects: &HashSet<String>) -> Result<bool, AuthError> {
+        self.ready().await?.projects_manage_sign_in(projects).await
     }
 
     async fn find_user_sso_projects(
@@ -1123,6 +1132,23 @@ impl IdentityStore for TwinStore {
 
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
         let found = self.ready().await?.find_oidc_provider(id).await?;
+        Ok(found.map(|p| self.with_endpoint(p)))
+    }
+
+    async fn find_saml_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError> {
+        let store = self.ready().await?;
+        store.find_saml_provider_to_sign_out(id).await
+    }
+
+    async fn find_oidc_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError> {
+        let store = self.ready().await?;
+        let found = store.find_oidc_provider_to_sign_out(id).await?;
         Ok(found.map(|p| self.with_endpoint(p)))
     }
 
