@@ -392,6 +392,103 @@ async fn what_belongs_to_a_security_case_goes_with_the_incident_it_declared() ->
     Ok(())
 }
 
+/// An announcement goes with each status page it is on, and so does a template of one. Once a page is
+/// deleted its labels go on setting them apart.
+#[tokio::test]
+async fn an_announcement_goes_with_the_status_pages_it_is_on() -> TestResult {
+    const LABELLED: &str = "7a110000-0000-4000-8000-000000000601";
+    const OWNED: &str = "7a110000-0000-4000-8000-000000000602";
+    const OPEN: &str = "7a110000-0000-4000-8000-000000000603";
+    const ON_NONE: &str = "7a110000-0000-4000-8000-000000000604";
+    const ON_TWO: &str = "7a110000-0000-4000-8000-000000000605";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let project = id(PROJECT)?;
+    for page in [LABELLED, OWNED, OPEN] {
+        let slug = json!({ "slug": page });
+        stored(&pool, "StatusPage", id(page)?, project, slug).await?;
+    }
+    run(
+        &pool,
+        format!(
+            r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ('{LABELLED}', '{LABEL}');
+               INSERT INTO "StatusPageOwnerTeam" ("projectId", "statusPageId", "teamId", "version")
+               VALUES ('{PROJECT}', '{OWNED}', '{DEV_TEAM}', 1)"#
+        ),
+    )
+    .await?;
+    // One of each on a page, named after it: by an id of its own that ends as the page's does.
+    let lists = [
+        (
+            "StatusPageAnnouncement",
+            r#""AnnouncementStatusPage" ("announcementId", "statusPageId")"#,
+            "0007",
+        ),
+        (
+            "StatusPageAnnouncementTemplate",
+            r#""AnnouncementTemplateStatusPage" ("announcementTemplateId", "statusPageId")"#,
+            "0008",
+        ),
+    ];
+    let named_after = |page: &str, kind_digits: &str| page.replace("0006", kind_digits);
+    for (kind, list, digits) in lists {
+        for page in [LABELLED, OWNED, OPEN, ON_NONE, ON_TWO] {
+            let record = id(&named_after(page, digits))?;
+            stored(&pool, kind, record, project, json!({})).await?;
+        }
+        let on_pages = [
+            (LABELLED, LABELLED),
+            (OWNED, OWNED),
+            (OPEN, OPEN),
+            (ON_TWO, OPEN),
+            (ON_TWO, LABELLED),
+        ];
+        let on = on_pages.map(|(on, page)| format!("('{}', '{page}')", named_after(on, digits)));
+        run(
+            &pool,
+            format!("INSERT INTO {list} VALUES {}", on.join(", ")),
+        )
+        .await?;
+    }
+    let db = service(&pool);
+    let reads = async |audience: &ReadAudience, on_pages: &[&str]| {
+        for (kind, _, digits) in lists {
+            let expected: HashSet<String> = on_pages
+                .iter()
+                .map(|page| named_after(page, digits))
+                .collect();
+            assert_eq!(kept(&db, audience, kind).await?, expected, "{kind}");
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let everyone = ReadAudience::of_project(project);
+    let all = [LABELLED, OWNED, OPEN, ON_NONE, ON_TWO];
+    // Some read status pages only by a label, or what is on them.
+    let by_label = |permission: &str| ReadAudience {
+        labelled_permissions: vec![permission.to_string()],
+        ..everyone.clone()
+    };
+    let by_labels = ["ReadProjectStatusPage", "Viewer"].map(by_label);
+    let by_owner = ReadAudience {
+        owned_only_permissions: vec!["ReadProjectStatusPage".to_string()],
+        ..everyone.clone()
+    };
+    reads(&everyone, &all).await?;
+    for audience in &by_labels {
+        reads(audience, &[OWNED, OPEN, ON_NONE]).await?;
+    }
+    reads(&by_owner, &[LABELLED, OPEN, ON_NONE, ON_TWO]).await?;
+
+    let pages = table("StatusPage")?;
+    db.delete_one_by_id(pages, id(LABELLED)?, false, &InteractionProps::root())
+        .await?;
+    reads(&everyone, &all).await?;
+    for audience in &by_labels {
+        reads(audience, &[OWNED, OPEN, ON_NONE]).await?;
+    }
+    Ok(())
+}
+
 /// The telemetry of a service is kept longer than the service, and what set it apart sets it apart
 /// as long (#18735).
 #[tokio::test]
