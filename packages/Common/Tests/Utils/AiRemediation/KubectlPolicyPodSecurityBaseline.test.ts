@@ -27,13 +27,20 @@ import { describe, expect, it } from "@jest/globals";
  *     readiness and startup probes, postStart and preStop hooks, on any
  *     container (init and ephemeral containers are refused whole by name) —
  *     in every patch type, including a JSON-patch value placed at
- *     .../httpGet and a whole probe placed at .../livenessProbe.
- *  4. Each stays Denied under Bypass approval and under the allowlist entry
+ *     .../httpGet, a whole probe placed at .../livenessProbe, and a
+ *     strategic-merge directive that names the handler after its slash
+ *     (the API server merges its map into the handler).
+ *  4. A JSON-patch copy or move into a container or a pod template's
+ *     metadata: it names where a value comes from and not what it holds, so
+ *     a map of annotations could become the httpGet with the host in it, or
+ *     the pod's annotations with the AppArmor one among them.
+ *  5. Each stays Denied under Bypass approval and under the allowlist entry
  *     `kubectl patch deployment web -n web -p *` (Denied is never promoted).
- *  5. Negative controls: a ports patch with only containerPort, a probe
+ *  6. Negative controls: a ports patch with only containerPort, a probe
  *     whose path or port changes, an Ingress rule's host (not a pod field),
  *     a `host` annotation or label, other annotations, hostname, dnsPolicy,
- *     image and resources all stay RiskyWrite and run under Bypass approval.
+ *     image and resources, and a copy or move to anywhere else all stay
+ *     RiskyWrite and run under Bypass approval.
  */
 
 function evaluate(command: string): KubectlPolicyResult {
@@ -205,13 +212,56 @@ const HOST_PATCHES: Array<string> = [
     '"livenessProbe":{"httpGet":{"\\u0068ost":"10.0.0.1","port":80}}',
   ),
   `kubectl patch deployment web -n web --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/livenessProbe/TCPSOCKET/HOST","value":"x"}]'`,
+  // Nor does a directive that names the handler after its slash.
+  ...HANDLERS.map(([handler, body]: [string, string]) => {
+    return containerPatch(
+      `"livenessProbe":{"$deleteFromPrimitiveList/${handler}":${body}}`,
+    );
+  }),
+  containerPatch(
+    '"lifecycle":{"preStop":{"$deleteFromPrimitiveList/HTTPGet":{"Host":"10.0.0.1"}}}',
+  ),
 ];
 
 // The refusal names the handler and its host, as the patch spelled them.
 const HANDLER_HOST_REFUSAL: RegExp =
   /kubectl patch that touches (httpGet|tcpSocket)\.host is never allowed/i;
 
-// ---- 5. Negative controls ------------------------------------------------------
+// ---- 4. What a JSON patch copies or moves into a pod ---------------------------
+
+const ANNOTATIONS: string = "/metadata/annotations";
+
+// The place the copy or move writes, which the refusal names.
+const PLACES_IN_A_POD: Array<[string, string]> = [
+  ["deployment web", "/spec/template/spec/containers/0/livenessProbe/httpGet"],
+  ["deployment web", "/spec/template/spec/containers/0/lifecycle"],
+  ["deployment web", "/spec/template/spec/containers/1/ports/0"],
+  ["deployment web", "/spec/template/spec/containers/0/env/0/value"],
+  ["deployment web", "/spec/template/metadata/annotations"],
+  ["deployment web", "/spec/template/metadata"],
+  ["deployment web", "/Spec/Template/Metadata/annotations/note"],
+  ["pod web-1", "/spec/containers/0/readinessProbe/tcpSocket"],
+  ["podtemplate web", "/template/metadata/annotations"],
+  [
+    "cronjob nightly",
+    "/spec/jobTemplate/spec/template/spec/containers/0/startupProbe",
+  ],
+  ["cronjob nightly", "/spec/jobTemplate/spec/template/metadata/annotations"],
+];
+
+const COPIES_INTO_A_POD: Array<[string, string, string]> =
+  PLACES_IN_A_POD.flatMap(([object, path]: [string, string]) => {
+    return ["copy", "move"].map((op: string): [string, string, string] => {
+      const body: string = JSON.stringify([{ op, from: ANNOTATIONS, path }]);
+      return [
+        op,
+        path,
+        `kubectl patch ${object} -n web --type=json -p '${body}'`,
+      ];
+    });
+  });
+
+// ---- 6. Negative controls ------------------------------------------------------
 
 const STILL_PATCHABLE: Array<string> = [
   containerPatch('"ports":[{"containerPort":8080,"protocol":"TCP"}]'),
@@ -236,6 +286,14 @@ const STILL_PATCHABLE: Array<string> = [
   `kubectl patch deployment web -n web -p '{"spec":{"template":{"metadata":{"annotations":{"host":"a","prometheus.io/scrape":"true"}}}}}'`,
   `kubectl patch deployment web -n web -p '{"metadata":{"labels":{"host":"a"}}}'`,
   `kubectl patch deployment web -n web -p '{"spec":{"template":{"metadata":{"annotations":{"example.com/apparmor":"note"}}}}}'`,
+  // A directive on a list beside the probes, and under a container's resources.
+  podTemplatePatch('{"tolerations":[{"$patch":"delete","key":"spot"}]}'),
+  containerPatch('"resources":{"$patch":"replace","limits":{"cpu":"1"}}'),
+  // A copy or move that ends outside the pods, or beside their containers.
+  `kubectl patch deployment web -n web --type=json -p '[{"op":"copy","from":"/spec/template/metadata/annotations","path":"/metadata/annotations"}]'`,
+  `kubectl patch deployment web -n web --type=json -p '[{"op":"move","from":"/metadata/annotations/a","path":"/metadata/annotations/b"}]'`,
+  `kubectl patch deployment web -n web --type=json -p '[{"op":"copy","from":"/metadata/labels","path":"/spec/template/spec/nodeSelector"}]'`,
+  `kubectl patch cronjob nightly -n web --type=json -p '[{"op":"copy","from":"/metadata/labels","path":"/spec/jobTemplate/metadata/labels"}]'`,
 ];
 
 describe("KubectlPolicy: patches may not name any Pod Security Standards baseline control", () => {
@@ -275,6 +333,24 @@ describe("KubectlPolicy: patches may not name any Pod Security Standards baselin
     });
   });
 
+  describe("a copy or move into a container or a pod template's metadata is Denied", () => {
+    it.each(COPIES_INTO_A_POD)(
+      "denies a %s to %s",
+      (op: string, path: string, command: string) => {
+        const result: KubectlPolicyResult = evaluate(command);
+
+        expect(result.tier).toBe(KubectlCommandTier.Denied);
+        expect(result.verb).toBe("patch");
+        expect(result.reason).toContain(
+          `kubectl patch with a JSON-patch "${op}" to ${path} is never allowed`,
+        );
+        expect(result.reason).toContain(
+          "write the value itself with add or replace",
+        );
+      },
+    );
+  });
+
   describe("Denied is never promoted: not by Bypass approval, not by a patch entry", () => {
     it.each([
       ...NEW_FIELD_PATCHES.map(([, command]: [string, string]) => {
@@ -282,6 +358,9 @@ describe("KubectlPolicy: patches may not name any Pod Security Standards baselin
       }),
       ...APPARMOR_PATCHES,
       ...HOST_PATCHES,
+      ...COPIES_INTO_A_POD.map(([, , command]: [string, string, string]) => {
+        return command;
+      }),
     ])("%s", (command: string) => {
       for (const bypassApproval of [false, true]) {
         const verdict: AiRemediationCommandPolicyVerdict =

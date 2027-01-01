@@ -723,7 +723,9 @@ pub fn evaluate_args(args: &[String]) -> KubectlPolicyResult {
     if verb == "patch" {
         let patch_types = read_patch_types(parsed.values("type"));
         for body in parsed.values("p").iter().chain(parsed.values("patch")) {
-            if let Some(problem) = find_patch_body_problem(body, &patch_types) {
+            if let Some(problem) =
+                find_patch_body_problem(body, &patch_types, targets.has("namespace"))
+            {
                 return ctx.deny(problem, "patch");
             }
         }

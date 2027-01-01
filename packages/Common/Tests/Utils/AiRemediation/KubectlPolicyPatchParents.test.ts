@@ -31,6 +31,15 @@ import { describe, expect, it } from "@jest/globals";
  *     containers list, one container, its env list, one env entry or its
  *     valueFrom; and an add whose path is one of those as an object member
  *     (add replaces an existing member).
+ * Nor may it drop the Pod Security Admission labels of a Namespace, which
+ * decide whether privileged pods may run there:
+ *  4. on a Namespace, any of those shapes on metadata or on metadata.labels:
+ *     a directive that is about either, null, or a JSON-patch operation on
+ *     them, a move from them included. Applied the same way (kubectl v1.31.0)
+ *     to a Namespace that enforces the restricted level, each body dropped
+ *     that label, but for the one with the names in another case, which are
+ *     matched here like the name check matches them. A directive about its
+ *     finalizers, or about one label, dropped nothing else.
  * Each is Denied, so it stays Denied under Bypass approval and every
  * allowlist entry. Negative controls: the ordinary fixes — a strategic merge
  * of one container's image or resources by name, a JSON-patch replace of
@@ -91,6 +100,10 @@ const DENIED_STRATEGIC: Array<[string, string]> = [
   ],
   [strategic('{"spec":{"$patch":"replace","replicas":2}}'), "/spec"],
   [strategic('{"$patch":"replace","spec":{"replicas":1}}'), "the whole object"],
+  [
+    `kubectl patch ns web -p '{"$deleteFromPrimitiveList/metadata":{"labels":null}}'`,
+    "the whole object",
+  ],
   [
     strategic('{"spec":{"template":{"spec":{"$patch":"delete"}}}}'),
     "/spec/template/spec",
@@ -418,10 +431,68 @@ const DENIED_JSON: Array<[string, string]> = [
   ],
 ];
 
+function namespacePatch(body: string, flags: string = ""): string {
+  return `kubectl patch ns web${flags} -p '${body}'`;
+}
+
+function namespaceJsonPatch(
+  operations: Array<Record<string, unknown>>,
+): string {
+  return namespacePatch(JSON.stringify(operations), " --type=json");
+}
+
+const DENIED_NAMESPACE_LABELS: Array<string> = [
+  // strategic merge.
+  namespacePatch('{"metadata":{"labels":{"$patch":"replace","team":"a"}}}'),
+  namespacePatch('{"metadata":{"labels":{"$retainKeys":["team"]}}}'),
+  namespacePatch('{"metadata":{"labels":null}}'),
+  namespacePatch(
+    '{"metadata":{"$patch":"replace","name":"web","labels":{"team":"a"}}}',
+  ),
+  namespacePatch('{"metadata":{"$retainKeys":["name","annotations"]}}'),
+  namespacePatch('{"metadata":{"$deleteFromPrimitiveList/labels":null}}'),
+  namespacePatch(
+    '{"metadata":{"$deleteFromPrimitiveList/labels":{"$patch":"replace"}}}',
+  ),
+  namespacePatch('{"metadata":null}'),
+  // merge.
+  namespacePatch('{"metadata":{"labels":null}}', " --type=merge"),
+  namespacePatch('{"Metadata":{"Labels":"none"}}', " --type=merge"),
+  // JSON patch: add replaces an existing member, and move removes its source.
+  namespaceJsonPatch([{ op: "remove", path: "/metadata/labels" }]),
+  namespaceJsonPatch([
+    { op: "replace", path: "/metadata/labels", value: { team: "a" } },
+  ]),
+  namespaceJsonPatch([
+    { op: "add", path: "/metadata/labels", value: { team: "a" } },
+  ]),
+  namespaceJsonPatch([
+    { op: "copy", from: "/metadata/annotations", path: "/metadata/labels" },
+  ]),
+  namespaceJsonPatch([
+    { op: "move", from: "/metadata/labels", path: "/metadata/annotations" },
+  ]),
+  namespaceJsonPatch([
+    { op: "replace", path: "/metadata", value: { name: "web" } },
+  ]),
+  namespaceJsonPatch([{ op: "remove", path: "x/metadata/labels" }]),
+  // However the command names the Namespace, and whatever else it names.
+  `kubectl patch namespaces/web -p '{"metadata":{"labels":null}}'`,
+  `kubectl patch deployment/web namespace/web -n web -p '{"metadata":{"labels":null}}'`,
+];
+
+// One of those labels alone, which a directive names after its slash.
+const DENIED_NAMESPACE_LABEL: string = namespacePatch(
+  '{"metadata":{"labels":{"$deleteFromPrimitiveList/pod-security.kubernetes.io/enforce":null}}}',
+);
+
 const DENIED: Array<[string, string]> = [
   ...DENIED_STRATEGIC,
   ...DENIED_MERGE,
   ...DENIED_JSON,
+  ...DENIED_NAMESPACE_LABELS.map((command: string): [string, string] => {
+    return [command, "the labels of a Namespace as a whole"];
+  }),
 ];
 
 // ---- Negative controls: ordinary fixes stay RiskyWrite -------------------------------
@@ -518,6 +589,27 @@ const ORDINARY_FIXES: Array<string> = [
   `kubectl patch pod web -n web --type=json -p '[{"op":"replace","path":"/spec/containers/0/image","value":"nginx:1.28"}]'`,
 ];
 
+// A Namespace whose labels stay, but for the one that is named.
+const NAMESPACE_FIXES: Array<string> = [
+  namespacePatch('{"metadata":{"labels":{"team":"a"}}}'),
+  namespacePatch('{"metadata":{"labels":{"team":null}}}', " --type=merge"),
+  namespacePatch('{"metadata":{"annotations":null,"finalizers":null}}'),
+  namespacePatch(
+    '{"metadata":{"$deleteFromPrimitiveList/finalizers":["example.com/hold"]}}',
+  ),
+  namespacePatch(
+    '{"metadata":{"$setElementOrder/finalizers":["example.com/b","example.com/a"],"finalizers":["example.com/b"]}}',
+  ),
+  namespacePatch(
+    '{"metadata":{"labels":{"$deleteFromPrimitiveList/team":null}}}',
+  ),
+  namespaceJsonPatch([
+    { op: "test", path: "/metadata/labels", value: {} },
+    { op: "add", path: "/metadata/labels/team", value: "a" },
+    { op: "copy", from: "/metadata/labels", path: "/metadata/annotations" },
+  ]),
+];
+
 describe("KubectlPolicy: a patch may not drop pod-security fields by replacing what holds them", () => {
   it.each(DENIED)("denies %s (at %s)", (command: string, where: string) => {
     const result: KubectlPolicyResult = KubectlPolicy.evaluateCommand(command);
@@ -581,6 +673,16 @@ describe("KubectlPolicy: a patch may not drop pod-security fields by replacing w
     expect(reason).toContain("kubectl patch that touches serviceAccountName");
   });
 
+  it("denies a directive about one Pod Security Admission label by its name", () => {
+    const result: KubectlPolicyResult = KubectlPolicy.evaluateCommand(
+      DENIED_NAMESPACE_LABEL,
+    );
+    expect(result.tier).toBe(KubectlCommandTier.Denied);
+    expect(result.reason).toContain(
+      "kubectl patch of pod-security.kubernetes.io/enforce is never allowed",
+    );
+  });
+
   it.each(ORDINARY_FIXES)(
     "negative control: %s stays RiskyWrite and still runs under Bypass approval or a matching entry",
     (command: string) => {
@@ -607,6 +709,15 @@ describe("KubectlPolicy: a patch may not drop pod-security fields by replacing w
     },
   );
 
+  it.each(NAMESPACE_FIXES)(
+    "negative control: %s stays RiskyWrite",
+    (command: string) => {
+      expect(KubectlPolicy.evaluateCommand(command).tier).toBe(
+        KubectlCommandTier.RiskyWrite,
+      );
+    },
+  );
+
   it("negative control: the same containers list is a merge by name under strategic merge, and wholesale under merge", () => {
     const body: string = `{"spec":{"template":{"spec":{"containers":${ONE_CONTAINER}}}}}`;
     expect(KubectlPolicy.evaluateCommand(strategic(body)).tier).toBe(
@@ -626,6 +737,8 @@ describe("KubectlPolicy: a patch may not drop pod-security fields by replacing w
         return command;
       }),
       ...ORDINARY_FIXES,
+      ...NAMESPACE_FIXES,
+      DENIED_NAMESPACE_LABEL,
     ])("returns the same verdict for %s", (command: string) => {
       const tokenized: KubectlTokenizeResult = KubectlPolicy.tokenize(command);
       expect(tokenized.args).toBeDefined();

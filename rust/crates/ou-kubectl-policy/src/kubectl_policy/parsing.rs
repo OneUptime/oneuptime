@@ -577,7 +577,11 @@ pub(super) fn describe_pod_spec_path(segments: &[String]) -> String {
 }
 
 /// `findPatchBodyProblem`: why a patch body may not be applied.
-pub(super) fn find_patch_body_problem(body: &str, patch_types: &[PatchType]) -> Option<String> {
+pub(super) fn find_patch_body_problem(
+    body: &str,
+    patch_types: &[PatchType],
+    is_of_namespace: bool,
+) -> Option<String> {
     // A value at depth 65 already makes the body too deep.
     let Some(parsed) = js_json::parse(body, MAX_PATCH_BODY_DEPTH + 1) else {
         return Some("kubectl patch with a body that is not JSON is never allowed for OneUptime AI: kubectl reads any other body as YAML, whose tags, anchors and merge keys can spell a field name that appears nowhere in the text (write the patch body as JSON, e.g. -p '{\"spec\":{\"replicas\":3}}')".to_string());
@@ -586,7 +590,9 @@ pub(super) fn find_patch_body_problem(body: &str, patch_types: &[PatchType]) -> 
         Some(ForbiddenField::TooDeep) => Some(format!("kubectl patch with a body nested more than {MAX_PATCH_BODY_DEPTH} levels deep is never allowed for OneUptime AI (no fix needs one)")),
         Some(ForbiddenField::Named(field)) if is_pod_security_key(&field) => Some(format!("kubectl patch of {field} is never allowed for OneUptime AI: Pod Security Admission reads these labels to decide whether privileged pods may run in a namespace")),
         Some(ForbiddenField::Named(field)) => Some(format!("kubectl patch that touches {field} is never allowed for OneUptime AI: it changes which identity, privileges, host access, Secrets or program a pod runs with (patch other fields, or use set image / set env / set resources)")),
-        None => find_pod_spec_replacement(&parsed, patch_types),
+        None => find_pod_spec_replacement(&parsed, patch_types).or_else(|| {
+            (is_of_namespace && replaces_all_labels(&parsed)).then(|| "kubectl patch that replaces or removes the labels of a Namespace as a whole is never allowed for OneUptime AI: it drops Pod Security Admission's labels, which decide whether privileged pods may run there, without naming any of them (name the label to change, or use kubectl label)".to_string())
+        }),
     }
 }
 
@@ -631,6 +637,16 @@ pub(super) fn forbidden_field_in_path(path: &str) -> Option<String> {
     })
 }
 
+/// `fieldOfPatchKey`: the field that a key of a patch body is about. The directive
+/// `$deleteFromPrimitiveList/httpGet` names it after the slash, and a map in it is merged into
+/// that field.
+fn field_of_patch_key(key: &str) -> &str {
+    match key.split_once('/') {
+        Some((_, field)) if key.starts_with('$') => field,
+        _ => key,
+    }
+}
+
 /// `findForbiddenJsonField`: the first field, depth first, that a patch may
 /// never touch; or that the body nests too deep to read. Values the reader
 /// did not keep ([`JsJson::Deep`]) are the ones nested too deep.
@@ -654,14 +670,9 @@ pub(super) fn find_forbidden_json_field(
                 })
                 .unwrap_or_default();
             for (key, child) in entries {
+                let field = field_of_patch_key(key);
                 let found = forbidden_field_in_name(key, parent_key)
-                    // "$deleteFromPrimitiveList/securityContext" names the
-                    // field after the slash.
-                    .or_else(|| {
-                        key.split_once('/')
-                            .filter(|_| key.starts_with('$'))
-                            .and_then(|(_, field)| forbidden_field_in_name(field, parent_key))
-                    })
+                    .or_else(|| forbidden_field_in_name(field, parent_key))
                     .or_else(|| match child {
                         JsJson::String(path)
                             if is_operation && (key == "path" || key == "from") =>
@@ -675,7 +686,7 @@ pub(super) fn find_forbidden_json_field(
                         let parent = if is_operation && key == "value" {
                             operation_value_parent.as_str()
                         } else {
-                            key.as_str()
+                            field
                         };
                         find_forbidden_json_field(child, parent)
                     });
@@ -776,6 +787,78 @@ pub(super) fn read_json_patch_target(pointer: &str) -> Option<(PodSpecPathStep, 
     Some((step, is_list_position))
 }
 
+/// `isInContainerOrPodMetadata`: whether a JSON-patch path goes on into a
+/// container or a pod template's metadata.
+pub(super) fn is_in_container_or_pod_metadata(pointer: &str) -> bool {
+    let mut step = PodSpecPathStep::PodSpecOrAbove;
+    let mut holder = String::new();
+    for segment in json_pointer_segments(pointer).iter().skip(1) {
+        let key = segment.to_lowercase();
+        let Some(next) = next_pod_spec_path_step(step, &key) else {
+            return step != PodSpecPathStep::PodSpecOrAbove
+                || (holder == "template" && key == "metadata");
+        };
+        step = next;
+        holder = key;
+    }
+    false
+}
+
+/// `LABELS_PATH`.
+const LABELS_PATH: [&str; 2] = ["metadata", "labels"];
+
+/// `replacesAllLabels`: whether a patch replaces or removes an object's labels as a whole.
+pub(super) fn replaces_all_labels(parsed: &JsJson) -> bool {
+    let JsJson::Array(operations) = parsed else {
+        return replaces_member(parsed, &LABELS_PATH);
+    };
+    operations.iter().any(|operation| {
+        let JsJson::Object(operation) = operation else {
+            return false;
+        };
+        let text = |name: &str| {
+            operation.iter().find_map(|(key, value)| match value {
+                JsJson::String(text) if key == name => Some(text.as_str()),
+                _ => None,
+            })
+        };
+        text("op") != Some("test")
+            && (text("path").is_some_and(is_pointer_to_labels)
+                || (text("op") == Some("move") && text("from").is_some_and(is_pointer_to_labels)))
+    })
+}
+
+/// `replacesMember`. `$patch` and `$retainKeys` are about the whole object that they are in, any
+/// other directive is about its field: the finalizers, say.
+fn replaces_member(value: &JsJson, path: &[&str]) -> bool {
+    let JsJson::Object(members) = value else {
+        return true;
+    };
+    members.iter().any(|(key, member)| {
+        let field = field_of_patch_key(key);
+        if key.starts_with('$') && field == key {
+            return true;
+        }
+        let Some((name, rest)) = path.split_first() else {
+            return false;
+        };
+        field.to_lowercase() == *name && (field != key || replaces_member(member, rest))
+    })
+}
+
+/// `isPointerToLabels`: whether a JSON pointer names the labels or what holds them.
+fn is_pointer_to_labels(pointer: &str) -> bool {
+    json_pointer_segments(pointer)
+        .iter()
+        .skip(1)
+        .enumerate()
+        .all(|(index, segment)| {
+            LABELS_PATH
+                .get(index)
+                .is_some_and(|key| segment.to_lowercase() == *key)
+        })
+}
+
 /// `describeJsonPointer`.
 pub(super) fn describe_json_pointer(pointer: &str) -> &str {
     if pointer.is_empty() {
@@ -786,7 +869,8 @@ pub(super) fn describe_json_pointer(pointer: &str) -> &str {
 }
 
 /// `findJsonPatchReplacement`: a JSON-patch operation that replaces or
-/// removes a pod spec, a container or what holds them.
+/// removes a pod spec, a container or what holds them, or that copies or
+/// moves something into a container or a pod template's metadata.
 pub(super) fn find_json_patch_replacement(operation: &[(String, JsJson)]) -> Option<String> {
     let field = |name: &str| {
         operation
@@ -809,7 +893,15 @@ pub(super) fn find_json_patch_replacement(operation: &[(String, JsJson)]) -> Opt
     }
     match field("from") {
         Some(JsJson::String(from)) if !is_op("add") && read_json_patch_target(from).is_some() => {
-            Some(format!("kubectl patch with a JSON-patch \"{op_text}\" from {} is never allowed for OneUptime AI: {POD_SPEC_REPLACEMENT_DROPS} ({POD_SPEC_REPLACEMENT_INSTEAD})", describe_json_pointer(from)))
+            return Some(format!("kubectl patch with a JSON-patch \"{op_text}\" from {} is never allowed for OneUptime AI: {POD_SPEC_REPLACEMENT_DROPS} ({POD_SPEC_REPLACEMENT_INSTEAD})", describe_json_pointer(from)));
+        }
+        _ => {}
+    }
+    match field("path") {
+        Some(JsJson::String(path))
+            if (is_op("copy") || is_op("move")) && is_in_container_or_pod_metadata(path) =>
+        {
+            Some(format!("kubectl patch with a JSON-patch \"{op_text}\" to {path} is never allowed for OneUptime AI: the patch does not say what it puts there, which can be a probe's host, an AppArmor annotation or another field that decides what a pod may reach or do (write the value itself with add or replace)"))
         }
         _ => None,
     }
