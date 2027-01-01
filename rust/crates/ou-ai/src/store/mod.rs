@@ -277,8 +277,9 @@ pub trait LlmProviderStore: Send + Sync + fmt::Debug {
     /// The global providers no project owns, by name.
     async fn unowned_global_providers(&self) -> Result<Vec<LlmProviderRecord>, DbError>;
 
-    /// Every provider marked global, a project's included (`{ isGlobalLlm: true }`): what
-    /// Settings → AI lists as the shared providers.
+    /// Every global provider, which no project owns
+    /// (`{ projectId: isNull, isGlobalLlm: true }`): what Settings → AI lists as the shared
+    /// providers.
     async fn global_providers(&self) -> Result<Vec<LlmProviderRecord>, DbError>;
 
     /// The project's own provider (`LlmProviderService.getProjectOwnedLlmProvider`): its
@@ -363,9 +364,10 @@ pub async fn selectable_providers(
 }
 
 /// Whether `project_id` may use `provider` (`isProviderUsableBy`): every project may use a
-/// global provider, and a project its own.
+/// global provider, and a project its own. One that has a project is that project's own, whatever
+/// it is marked as: it would read what the others ask it.
 pub fn is_provider_usable_by(provider: &LlmProviderRecord, project_id: Uuid) -> bool {
-    provider.is_global_llm || provider.project_id == Some(project_id)
+    is_unowned_global_provider(provider) || provider.project_id == Some(project_id)
 }
 
 /// Whether `provider` is a global provider no project owns (`isUnownedGlobalProvider`): its

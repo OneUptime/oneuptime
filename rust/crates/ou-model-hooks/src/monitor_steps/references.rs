@@ -302,8 +302,8 @@ impl Check<'_> {
         Ok(found.rows)
     }
 
-    /// A monitor watches the probes it could run on: the project's own and the global ones
-    /// (`validateWatchedProbesBelongToProject`).
+    /// A monitor watches the probes it could run on: the project's own and the global ones, which
+    /// have no project (`validateWatchedProbesBelongToProject`).
     async fn probes(&self, introduced: &[String]) -> Result<(), DbError> {
         if introduced.is_empty() {
             return Ok(());
@@ -318,11 +318,11 @@ impl Check<'_> {
         let mut watchable = self
             .find(
                 "Probe",
-                json!({ "_id": ids, "isGlobalProbe": true }),
+                json!({ "_id": ids, "isGlobalProbe": true, "projectId": { "_type": "IsNull" } }),
                 &["_id"],
             )
             .await?;
-        let own = json!({ "_id": ids, "isGlobalProbe": false, "projectId": self.project_id });
+        let own = json!({ "_id": ids, "projectId": self.project_id });
         watchable.extend(self.find("Probe", own, &["_id"]).await?);
         let watchable: HashSet<String> = watchable
             .iter()

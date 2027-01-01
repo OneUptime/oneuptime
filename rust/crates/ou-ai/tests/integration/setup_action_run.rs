@@ -315,6 +315,30 @@ async fn an_agents_call_makes_the_monitor_an_approved_card_makes_and_says_so_in_
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let f = fixture(pool, None).await?;
+    // Two locations check it: one that serves every project, and the project's own. Another
+    // project's probe is none of them, whatever it is marked as.
+    let other = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Other', 'other')"#,
+    )
+    .bind(other)
+    .execute(&f.pool)
+    .await?;
+    for (slug, project) in [
+        ("server", None),
+        ("own", Some(f.project)),
+        ("theirs", Some(other)),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("version", "projectId", "name", "slug", "key", "probeVersion",
+                   "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors")
+               VALUES (1, $1, $2, $2, $2, '1.0.0', true, true)"#,
+        )
+        .bind(project)
+        .bind(slug)
+        .execute(&f.pool)
+        .await?;
+    }
 
     // What the caller hands beside the schema's arguments is dropped before anything is read.
     let (status, answer) = f
@@ -365,6 +389,10 @@ async fn an_agents_call_makes_the_monitor_an_approved_card_makes_and_says_so_in_
             .first()
             .is_some_and(|line| line
                 .starts_with("A website monitor checks https://example.com every minute.")),
+        "{answer}"
+    );
+    assert!(
+        details.contains(&"It is checked from 2 locations."),
         "{answer}"
     );
     let message = answer["message"].as_str().unwrap_or_default();

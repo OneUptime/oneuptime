@@ -35,9 +35,11 @@ const MISSING: &str = "77777777-7777-4777-8777-777777777777";
 const ALSO_MISSING: &str = "88888888-8888-4888-8888-888888888888";
 
 const GLOBAL_PROBE: &str = "a1a1a1a1-0000-4000-8000-000000000001";
-const GLOBAL_PROBE_OF_A_PROJECT: &str = "a1a1a1a1-0000-4000-8000-000000000002";
-const OUR_PROBE: &str = "a1a1a1a1-0000-4000-8000-000000000003";
-const THEIR_PROBE: &str = "a1a1a1a1-0000-4000-8000-000000000004";
+const OUR_PROBE: &str = "a1a1a1a1-0000-4000-8000-000000000002";
+const THEIR_PROBE: &str = "a1a1a1a1-0000-4000-8000-000000000003";
+/// Probes of a project that are marked as global ones, as no release makes them.
+const OUR_MARKED_PROBE: &str = "a1a1a1a1-0000-4000-8000-000000000004";
+const THEIR_MARKED_PROBE: &str = "a1a1a1a1-0000-4000-8000-000000000005";
 const MONITOR_STATUS: &str = "b2b2b2b2-0000-4000-8000-000000000001";
 const MONITOR: &str = "b2b2b2b2-0000-4000-8000-000000000002";
 const LABEL: &str = "c3c3c3c3-0000-4000-8000-000000000001";
@@ -190,9 +192,10 @@ fn projects_and_people() -> Vec<String> {
 fn probes() -> Vec<String> {
     [
         (GLOBAL_PROBE, None, true),
-        (GLOBAL_PROBE_OF_A_PROJECT, Some(OTHER_PROJECT), true),
         (OUR_PROBE, Some(PROJECT), false),
         (THEIR_PROBE, Some(OTHER_PROJECT), false),
+        (OUR_MARKED_PROBE, Some(PROJECT), true),
+        (THEIR_MARKED_PROBE, Some(OTHER_PROJECT), true),
     ]
     .iter()
     .enumerate()
@@ -448,21 +451,23 @@ async fn a_probe_is_held_to_the_rule_of_the_service_that_uses_it() -> TestResult
     let hosted = service(&pool, true)?;
     let owner = project_owner();
 
-    // A monitor, a device and a site take a global probe, wherever it is kept, or their own.
+    // A monitor, a device and a site take a global probe or their own. One that has a project is
+    // that project's alone, whatever it is marked as.
     for table_name in ["MonitorProbe", "NetworkDevice", "NetworkSite"] {
-        for probe in [GLOBAL_PROBE, GLOBAL_PROBE_OF_A_PROJECT, OUR_PROBE] {
+        for probe in [GLOBAL_PROBE, OUR_PROBE, OUR_MARKED_PROBE] {
             let said =
                 create_check(&hosted, table_name, json!({ "probeId": probe }), &owner).await?;
             assert_eq!(said, Ok(()), "{table_name} {probe}");
         }
-        let said = create_check(
-            &hosted,
-            table_name,
-            json!({ "probe": { "_id": THEIR_PROBE } }),
-            &owner,
-        )
-        .await?;
-        assert_eq!(said, refused(PROBE_NOT_ATTACHABLE_MESSAGE), "{table_name}");
+        for probe in [THEIR_PROBE, THEIR_MARKED_PROBE] {
+            let named = json!({ "probe": { "_id": probe } });
+            let said = create_check(&hosted, table_name, named, &owner).await?;
+            assert_eq!(
+                said,
+                refused(PROBE_NOT_ATTACHABLE_MESSAGE),
+                "{table_name} {probe}"
+            );
+        }
     }
 
     // A collector takes its own probe, or, on a self-hosted install, one of the instance's.
@@ -480,64 +485,42 @@ async fn a_probe_is_held_to_the_rule_of_the_service_that_uses_it() -> TestResult
         ("XcpNgConnectionTest", "probeId", "Pick a probe of your own. Shared probes never receive XCP-ng secrets - add a probe in the network of your Xen Orchestra or pool and pick it here."),
     ];
     for (table_name, key, refusal) in shared {
-        for probe in [GLOBAL_PROBE, GLOBAL_PROBE_OF_A_PROJECT] {
+        let global = json!({ key: GLOBAL_PROBE });
+        let said = create_check(&self_hosted, table_name, global.clone(), &owner).await?;
+        assert_eq!(said, Ok(()), "{table_name}");
+        let said = create_check(&hosted, table_name, global, &owner).await?;
+        assert_eq!(said, refused(refusal), "{table_name}");
+        for probe in [OUR_PROBE, OUR_MARKED_PROBE] {
+            let said = create_check(&hosted, table_name, json!({ key: probe }), &owner).await?;
+            assert_eq!(said, Ok(()), "{table_name} {probe}");
+        }
+        for probe in [THEIR_PROBE, THEIR_MARKED_PROBE] {
             let said =
                 create_check(&self_hosted, table_name, json!({ key: probe }), &owner).await?;
-            assert_eq!(said, Ok(()), "{table_name} {probe}");
-            let said = create_check(&hosted, table_name, json!({ key: probe }), &owner).await?;
-            assert_eq!(said, refused(refusal), "{table_name} {probe}");
+            assert_eq!(
+                said,
+                refused(PROBE_OF_ANOTHER_PROJECT_MESSAGE),
+                "{table_name} {probe}"
+            );
         }
-        let said = create_check(&hosted, table_name, json!({ key: OUR_PROBE }), &owner).await?;
-        assert_eq!(said, Ok(()), "{table_name}");
-        let said = create_check(
-            &self_hosted,
-            table_name,
-            json!({ key: THEIR_PROBE }),
-            &owner,
-        )
-        .await?;
-        assert_eq!(
-            said,
-            refused(PROBE_OF_ANOTHER_PROJECT_MESSAGE),
-            "{table_name}"
-        );
     }
 
     // A packet capture runs on the project's own probes only.
-    for probe in [GLOBAL_PROBE, GLOBAL_PROBE_OF_A_PROJECT] {
-        let said = create_check(
-            &self_hosted,
-            "PacketCapture",
-            json!({ "probeId": probe }),
-            &owner,
-        )
-        .await?;
-        assert_eq!(
-            said,
-            refused(PACKET_CAPTURE_GLOBAL_PROBE_MESSAGE),
-            "{probe}"
-        );
+    let not_found = || refused(PACKET_CAPTURE_PROBE_NOT_FOUND_MESSAGE);
+    for (probe, expected) in [
+        (GLOBAL_PROBE, refused(PACKET_CAPTURE_GLOBAL_PROBE_MESSAGE)),
+        (THEIR_PROBE, not_found()),
+        (THEIR_MARKED_PROBE, not_found()),
+        (OUR_PROBE, Ok(())),
+        (OUR_MARKED_PROBE, Ok(())),
+    ] {
+        let capture = json!({ "probeId": probe });
+        let said = create_check(&self_hosted, "PacketCapture", capture, &owner).await?;
+        assert_eq!(said, expected, "{probe}");
     }
-    let said = create_check(
-        &self_hosted,
-        "PacketCapture",
-        json!({ "probeId": THEIR_PROBE }),
-        &owner,
-    )
-    .await?;
-    assert_eq!(said, refused(PACKET_CAPTURE_PROBE_NOT_FOUND_MESSAGE));
-    let said = create_check(
-        &self_hosted,
-        "PacketCapture",
-        json!({ "probeId": OUR_PROBE }),
-        &owner,
-    )
-    .await?;
-    assert_eq!(said, Ok(()));
 
-    // Through the whole create: a monitor takes a global probe kept in another project, which
-    // the project check alone would refuse, and another project's probe is refused in the
-    // service's words.
+    // Through the whole create: a monitor takes a global probe, and another project's is refused
+    // in the service's words.
     seed(
         &pool,
         &[
@@ -550,25 +533,20 @@ async fn a_probe_is_held_to_the_rule_of_the_service_that_uses_it() -> TestResult
     let attach =
         |probe: &str| row(json!({ "projectId": PROJECT, "monitorId": MONITOR, "probeId": probe }));
     let created = self_hosted
-        .create(
-            monitor_probes,
-            attach(GLOBAL_PROBE_OF_A_PROJECT),
-            &owner,
-            vec![],
-        )
+        .create(monitor_probes, attach(GLOBAL_PROBE), &owner, vec![])
         .await?;
-    assert_eq!(
-        created.record.get("probeId"),
-        Some(&json!(GLOBAL_PROBE_OF_A_PROJECT))
-    );
-    let refusal = self_hosted
-        .create(monitor_probes, attach(THEIR_PROBE), &owner, vec![])
-        .await
-        .err();
-    assert_eq!(
-        refusal,
-        Some(DbError::BadData(PROBE_NOT_ATTACHABLE_MESSAGE.to_string()))
-    );
+    assert_eq!(created.record.get("probeId"), Some(&json!(GLOBAL_PROBE)));
+    for probe in [THEIR_PROBE, THEIR_MARKED_PROBE] {
+        let refusal = self_hosted
+            .create(monitor_probes, attach(probe), &owner, vec![])
+            .await
+            .err();
+        assert_eq!(
+            refusal,
+            Some(DbError::BadData(PROBE_NOT_ATTACHABLE_MESSAGE.to_string())),
+            "{probe}"
+        );
+    }
     Ok(())
 }
 

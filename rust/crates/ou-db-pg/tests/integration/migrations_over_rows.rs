@@ -277,6 +277,102 @@ async fn empty_verified_authenticator_setup_urls_migration_clears_only_verified_
     Ok(())
 }
 
+/// What serves every project belongs to none. A row that is marked as such and has a project is
+/// that project's own: it loses the mark and stays with its project, whose monitors, devices and
+/// sites keep it, while those of another project lose it.
+#[tokio::test]
+async fn what_has_a_project_is_no_longer_marked_as_global() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::raw_sql(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           SELECT md5(name)::uuid, 1, name, name FROM unnest(ARRAY['bank', 'shop']) AS name;
+
+           INSERT INTO public."Probe" ("_id", "version", "projectId", "isGlobalProbe", "name", "slug",
+                                       "key", "probeVersion")
+           SELECT md5(name)::uuid, 1, md5(project)::uuid, is_marked, name, name, name, '1.0.0'
+           FROM (VALUES ('global', NULL, true), ('marked', 'shop', true), ('own', 'shop', false))
+             AS probe (name, project, is_marked);
+           INSERT INTO public."Runner" ("version", "projectId", "isGlobalRunner", "name", "slug", "key")
+           SELECT 1, "projectId", "isGlobalProbe", "name", "slug", "key" FROM public."Probe";
+           INSERT INTO public."AIAgent" ("version", "projectId", "isGlobalAIAgent", "name", "slug", "key",
+                                         "aiAgentVersion")
+           SELECT 1, "projectId", "isGlobalProbe", "name", "slug", "key", '1.0.0' FROM public."Probe";
+           INSERT INTO public."LlmProvider" ("version", "projectId", "isGlobalLlm", "name", "slug",
+                                             "llmType")
+           SELECT 1, "projectId", "isGlobalProbe", "name", "slug", 'OpenAI' FROM public."Probe";
+
+           INSERT INTO public."MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                                               "priority")
+           SELECT "_id", 1, "_id", 'Up', "slug", '#00ff00', 1 FROM public."Project";
+           INSERT INTO public."Monitor" ("_id", "version", "projectId", "currentMonitorStatusId", "name",
+                                         "slug", "monitorType")
+           SELECT "_id", 1, "_id", "_id", 'Website', "slug", 'Website' FROM public."Project";
+
+           -- Each project uses the probes that it could choose while the mark was all that counted.
+           CREATE TEMPORARY VIEW chosen AS
+           SELECT project."_id" AS project, probe."_id" AS probe,
+                  project."name" || '-' || probe."name" AS name
+           FROM public."Project" project JOIN public."Probe" probe
+             ON probe."isGlobalProbe" OR probe."projectId" = project."_id";
+           INSERT INTO public."MonitorProbe" ("version", "projectId", "monitorId", "probeId")
+           SELECT 1, project, project, probe FROM chosen;
+           INSERT INTO public."NetworkDevice" ("version", "projectId", "probeId", "name", "slug", "hostname")
+           SELECT 1, project, probe, name, name, name FROM chosen;
+           INSERT INTO public."NetworkSite" ("version", "projectId", "probeId", "name", "slug")
+           SELECT 1, project, probe, name, name FROM chosen;
+           DROP VIEW chosen;"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "GlobalRecordsHaveNoProject")
+        .ok_or("no such migration")?;
+    sqlx::raw_sql(AssertSqlSafe(migration.sql))
+        .execute(&pool)
+        .await?;
+
+    let names = |sql: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))
+                .fetch_all(&pool)
+                .await
+        }
+    };
+    for (table, mark) in [
+        ("Probe", "isGlobalProbe"),
+        ("Runner", "isGlobalRunner"),
+        ("AIAgent", "isGlobalAIAgent"),
+        ("LlmProvider", "isGlobalLlm"),
+    ] {
+        let global = format!(r#"SELECT "name" FROM public."{table}" WHERE "{mark}""#);
+        assert_eq!(names(global).await?, ["global"], "{table}");
+        let of_the_shop = format!(
+            r#"SELECT "name" FROM public."{table}" WHERE "projectId" = md5('shop')::uuid ORDER BY 1"#
+        );
+        assert_eq!(names(of_the_shop).await?, ["marked", "own"], "{table}");
+    }
+    let of_the_shop = ["shop: global", "shop: marked", "shop: own"];
+    for (table, of_the_bank) in [
+        ("MonitorProbe", vec!["bank: global"]),
+        ("NetworkDevice", vec!["bank: global", "bank: none"]),
+        ("NetworkSite", vec!["bank: global", "bank: none"]),
+    ] {
+        let used = format!(
+            r#"SELECT project."name" || ': ' || coalesce(probe."name", 'none')
+               FROM public."{table}" used
+               JOIN public."Project" project ON project."_id" = used."projectId"
+               LEFT JOIN public."Probe" probe ON probe."_id" = used."probeId"
+               ORDER BY 1"#
+        );
+        let expected = [of_the_bank, of_the_shop.to_vec()].concat();
+        assert_eq!(names(used).await?, expected, "{table}");
+    }
+    Ok(())
+}
+
 /// Everyone who was subscribed before the report was one more thing to choose goes on getting it,
 /// whatever they picked and whoever added them, as does everyone the release before this one adds
 /// while the two run side by side: it names neither column (#12474). Run again, the migration

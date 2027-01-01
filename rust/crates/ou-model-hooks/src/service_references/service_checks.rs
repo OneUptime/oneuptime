@@ -305,7 +305,7 @@ pub(super) async fn check_packet_capture(
         let facts = read_probe(ctx.service, &probe)
             .await?
             .ok_or_else(not_found)?;
-        if facts.is_global || facts.project.is_none() {
+        if facts.project.is_none() {
             return Err(DbError::BadData(
                 PACKET_CAPTURE_GLOBAL_PROBE_MESSAGE.to_string(),
             ));

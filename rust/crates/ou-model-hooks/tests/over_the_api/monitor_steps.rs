@@ -633,12 +633,22 @@ async fn probes_and_watchlists_the_project_does_not_have_are_named() -> TestResu
     let Some((server, member)) = start().await? else {
         return Ok(());
     };
+    let other = Uuid::new_v4().to_string();
+    server
+        .run(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, $1, $1)"#,
+            &[&other],
+        )
+        .await?;
     let probe = |id: &str| json!({ "probeStatusMonitor": { "probeIds": [id] } });
     let mut probes = Vec::new();
+    // One that has a project is that project's, whatever it is marked as.
     for (is_global, project) in [
         ("true", None),
         ("false", Some(&server.project)),
+        ("true", Some(&server.project)),
         ("false", None),
+        ("true", Some(&other)),
     ] {
         let id = Uuid::new_v4().to_string();
         sqlx::query(
@@ -652,7 +662,8 @@ async fn probes_and_watchlists_the_project_does_not_have_are_named() -> TestResu
         .await?;
         probes.push(id);
     }
-    for watchable in &probes[..2] {
+    let (watchable, not_theirs) = probes.split_at(3);
+    for watchable in watchable {
         let watched = steps_of(&probe(watchable), &json!({}));
         let (status, answer) = create(&server, &member, "Probe Status", watched).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -661,7 +672,8 @@ async fn probes_and_watchlists_the_project_does_not_have_are_named() -> TestResu
     for (named, told) in [
         (probe("eu-west"), "\"eu-west\" is not a probe ID. A Probe Status monitor watches probes by their ID.".to_string()),
         (probe(&nobodys), format!("A Probe Status monitor can watch this project's own probes and the global probes. This project has no probe with the ID {nobodys}.")),
-        (probe(&probes[2]), format!("A Probe Status monitor can watch this project's own probes and the global probes. This project has no probe with the ID {}.", probes[2])),
+        (probe(&not_theirs[0]), format!("A Probe Status monitor can watch this project's own probes and the global probes. This project has no probe with the ID {}.", not_theirs[0])),
+        (probe(&not_theirs[1]), format!("A Probe Status monitor can watch this project's own probes and the global probes. This project has no probe with the ID {}.", not_theirs[1])),
         (
             json!({ "securityEventsMonitor": { "watchlistFilters": [{ "watchlist": "vip_users" }] } }),
             "There is no watchlist named vip_users in this project.".to_string(),

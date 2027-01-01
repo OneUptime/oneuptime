@@ -2316,11 +2316,19 @@ async fn probe_status_monitor_enforces_tenant_isolation_for_scoped_probe_ids() -
     .await?;
 
     let ps_eval = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator);
-    let cross_result = ps_eval.evaluate_monitor(cross_mon_id, now).await?;
-    assert!(
-        cross_result.is_empty(),
-        "Project A must not observe Project B's private probe status: a step naming no probe it can see is not judged"
-    );
+    // It is Project B's own, whatever it is marked as.
+    for is_marked in [false, true] {
+        sqlx::query(r#"UPDATE "Probe" SET "isGlobalProbe" = $1 WHERE "_id" = $2"#)
+            .bind(is_marked)
+            .bind(foreign_private_probe)
+            .execute(&pool)
+            .await?;
+        let cross_result = ps_eval.evaluate_monitor(cross_mon_id, now).await?;
+        assert!(
+            cross_result.is_empty(),
+            "Project A must not observe Project B's private probe status: a step naming no probe it can see is not judged"
+        );
+    }
 
     // A global probe (isGlobalProbe = true) remains observable by Project A.
     let global_probe = Uuid::new_v4();

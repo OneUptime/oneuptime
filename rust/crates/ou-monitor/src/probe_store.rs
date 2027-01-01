@@ -1166,14 +1166,16 @@ impl PgProbeStore {
     }
 
     /// The global probe holding `presented_key` (`ProbeService.findGlobalProbeByKey`):
-    /// every global probe's key is compared, the first match kept.
+    /// every global probe's key is compared, the first match kept. One that has a project is that
+    /// project's own, whatever it is marked as: registered as it, a probe of the server would do
+    /// the project's work, and the project could read its key.
     async fn find_global_probe_by_key(
         &self,
         presented_key: &str,
     ) -> Result<Option<Uuid>, ProbeStoreError> {
         let rows = sqlx::query(
             r#"SELECT "_id", "key" FROM "Probe"
-               WHERE "isGlobalProbe" = true AND "deletedAt" IS NULL
+               WHERE "isGlobalProbe" = true AND "projectId" IS NULL AND "deletedAt" IS NULL
                LIMIT $1"#,
         )
         .bind(LIMIT_MAX)
@@ -1202,7 +1204,8 @@ impl PgProbeStore {
     ) -> Result<Option<Uuid>, ProbeStoreError> {
         let rows = sqlx::query(
             r#"SELECT "_id", "key", "lastAlive" FROM "Probe"
-               WHERE "name" = $1 AND "isGlobalProbe" = true AND "deletedAt" IS NULL
+               WHERE "name" = $1 AND "isGlobalProbe" = true AND "projectId" IS NULL
+                 AND "deletedAt" IS NULL
                LIMIT $2"#,
         )
         .bind(name)
@@ -1229,7 +1232,8 @@ impl PgProbeStore {
         };
         let others: Result<i64, sqlx::Error> = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "Probe"
-               WHERE "isGlobalProbe" = true AND "name" = $1 AND "_id" <> $2 AND "deletedAt" IS NULL"#,
+               WHERE "isGlobalProbe" = true AND "projectId" IS NULL AND "name" = $1
+                 AND "_id" <> $2 AND "deletedAt" IS NULL"#,
         )
         .bind(name)
         .bind(id)

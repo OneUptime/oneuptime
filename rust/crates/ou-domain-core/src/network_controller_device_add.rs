@@ -814,7 +814,8 @@ pub fn assert_may_add(
     }
 }
 
-/// `ProbeService.isProbeAttachableToProject`: a global probe, or one of the project's own.
+/// `ProbeService.isProbeAttachableToProject`: a global probe, which has no project, or one of the
+/// project's own.
 pub async fn is_probe_attachable(
     pool: &PgPool,
     probe_id: &str,
@@ -826,7 +827,7 @@ pub async fn is_probe_attachable(
     sqlx::query_scalar(
         r#"SELECT EXISTS (
              SELECT 1 FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL
-               AND ("isGlobalProbe" = TRUE OR ("isGlobalProbe" = FALSE AND "projectId" = $2)))"#,
+               AND ("projectId" = $2 OR ("isGlobalProbe" = TRUE AND "projectId" IS NULL)))"#,
     )
     .bind(probe_id)
     .bind(project_id)
@@ -2197,6 +2198,7 @@ mod coverage_push_tests {
         let global_probe_id = Uuid::new_v4();
         let project_probe_id = Uuid::new_v4();
         let other_probe_id = Uuid::new_v4();
+        let marked_probe_id = Uuid::new_v4();
 
         for (p, slug) in [(pid, "p1"), (other_pid, "p2")] {
             sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, $2, $3, 1)"#)
@@ -2212,6 +2214,7 @@ mod coverage_push_tests {
             (global_probe_id, None, true, "gp"),
             (project_probe_id, Some(pid), false, "pp"),
             (other_probe_id, Some(other_pid), false, "op"),
+            (marked_probe_id, Some(other_pid), true, "mp"),
         ] {
             sqlx::query(r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version") VALUES ($1, $2, $3, $4, $4, '1.0', $5, 1)"#)
                 .bind(pr_id).bind(pr_pid).bind(slug).bind(format!("{slug}-{}", pr_id.simple())).bind(is_global).execute(&pool).await?;
@@ -2220,6 +2223,9 @@ mod coverage_push_tests {
         assert!(is_probe_attachable(&pool, &global_probe_id.to_string(), pid).await?);
         assert!(is_probe_attachable(&pool, &project_probe_id.to_string(), pid).await?);
         assert!(!is_probe_attachable(&pool, &other_probe_id.to_string(), pid).await?);
+        // One that has a project is that project's own, whatever it is marked as.
+        assert!(!is_probe_attachable(&pool, &marked_probe_id.to_string(), pid).await?);
+        assert!(is_probe_attachable(&pool, &marked_probe_id.to_string(), other_pid).await?);
 
         // PgPersonProps debug + non-member / blocked paths
         let mut env = EnvSource::new();

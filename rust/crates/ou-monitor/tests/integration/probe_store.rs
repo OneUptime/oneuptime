@@ -674,6 +674,56 @@ async fn registers_global_probes_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// A probe of a project is not one of the server's own, whatever it is marked as: the server's
+/// probe of the same name, or with the same key, registers as a new one. Its key would else be
+/// readable by that project.
+#[tokio::test]
+async fn a_global_probe_does_not_register_as_a_projects_probe() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let project_id = project(&fx.pool, Uuid::new_v4()).await?;
+    let same_key = Uuid::new_v4().to_string();
+    let kept = |key: &str| ou_crypto::encrypt(key, &secret());
+    let of_same_name = probe(&fx.pool, &kept(&shipped_key()), "Tokyo", true).await?;
+    let of_same_key = probe(&fx.pool, &kept(&same_key), "Mine", true).await?;
+    sqlx::query(r#"UPDATE "Probe" SET "projectId" = $1, "lastAlive" = now()"#)
+        .bind(project_id)
+        .execute(&fx.pool)
+        .await?;
+
+    for (key, name) in [
+        (Uuid::new_v4().to_string(), "Tokyo"),
+        (same_key, "Frankfurt"),
+    ] {
+        let registered = fx
+            .store
+            .register_global_probe(&GlobalProbeRegistration {
+                probe_key: key,
+                name: Some(name.to_string()),
+                description: Some("The server's own".to_string()),
+            })
+            .await?;
+        assert!(registered.newly_registered, "{name}: {registered:?}");
+        let project: Option<Uuid> =
+            sqlx::query_scalar(r#"SELECT "projectId" FROM "Probe" WHERE "_id" = $1::uuid"#)
+                .bind(&registered.id)
+                .fetch_one(&fx.pool)
+                .await?;
+        assert_eq!(project, None, "{name}");
+    }
+    let untouched: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Probe"
+           WHERE "_id" = ANY($1) AND "projectId" = $2 AND "description" IS NULL"#,
+    )
+    .bind([of_same_name, of_same_key])
+    .bind(project_id)
+    .fetch_one(&fx.pool)
+    .await?;
+    assert_eq!(untouched, 2);
+    Ok(())
+}
+
 /// A global probe's row says which of its columns the probe sent of itself as it last started:
 /// people do not change those (#20673).
 #[tokio::test]

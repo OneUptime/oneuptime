@@ -655,7 +655,7 @@ impl ProbeStatusMonitorEvaluator {
                FROM "Probe"
                WHERE "_id" = ANY($1::uuid[])
                  AND "deletedAt" IS NULL
-                 AND ("isGlobalProbe" = true OR "projectId" = $2)"#,
+                 AND ("projectId" = $2 OR ("isGlobalProbe" = true AND "projectId" IS NULL))"#,
         )
         .bind(&ids)
         .bind(project_id)

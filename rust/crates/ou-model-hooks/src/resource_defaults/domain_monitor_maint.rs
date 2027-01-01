@@ -777,11 +777,12 @@ async fn resolve_probe_ids_for_new_monitor(
                 .get("isGlobalProbe")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let same_project = row
+            // One that has a project is that project's own, whatever it is marked as.
+            let is_allowed = row
                 .get("projectId")
                 .and_then(ou_db_pg::relation_id::read)
-                .is_some_and(|pid| pid.eq_ignore_ascii_case(project_id));
-            if is_global || same_project {
+                .map_or(is_global, |pid| pid.eq_ignore_ascii_case(project_id));
+            if is_allowed {
                 allowed.insert(id.to_ascii_lowercase());
             }
         }
@@ -819,6 +820,7 @@ async fn resolve_probe_ids_for_new_monitor(
     if !skip_global {
         let mut gq = Map::new();
         gq.insert("isGlobalProbe".to_string(), Value::Bool(true));
+        gq.insert("projectId".to_string(), json!({ "_type": "IsNull" }));
         gq.insert(
             "shouldAutoEnableProbeOnNewMonitors".to_string(),
             Value::Bool(true),
@@ -856,7 +858,6 @@ async fn resolve_probe_ids_for_new_monitor(
     }
 
     let mut pq = Map::new();
-    pq.insert("isGlobalProbe".to_string(), Value::Bool(false));
     pq.insert(
         "shouldAutoEnableProbeOnNewMonitors".to_string(),
         Value::Bool(true),

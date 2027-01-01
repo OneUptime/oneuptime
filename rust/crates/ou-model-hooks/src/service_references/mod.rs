@@ -799,30 +799,30 @@ fn held_ids(
 // The rules the services hold references to.
 // ---------------------------------------------------------------------------------------------
 
-/// A probe's project and whether it is a global one.
+/// A probe's project. One of the instance's has none, and one that has a project is that
+/// project's own, whatever it is marked as.
 struct ProbeFacts {
     project: Option<String>,
-    is_global: bool,
 }
 
 async fn read_probe(service: &PgService, id: &str) -> Result<Option<ProbeFacts>, DbError> {
     let query = json!({ "_id": id });
-    let columns = ["_id", "projectId", "isGlobalProbe"];
+    let columns = ["_id", "projectId"];
     let probe = find_one(service, "Probe", query, &columns, &lookup_props()).await?;
     Ok(probe.map(|probe| ProbeFacts {
         project: row_text(&probe, "projectId").map(ToString::to_string),
-        is_global: probe.get("isGlobalProbe") == Some(&Value::Bool(true)),
     }))
 }
 
-/// `ProbeService.isProbeAttachableToProject`: a global probe, or one of the project's own.
+/// `ProbeService.isProbeAttachableToProject`: a global probe, which has no project, or one of the
+/// project's own.
 async fn check_attachable_probe(
     service: &PgService,
     probe: &str,
     project: &str,
 ) -> Result<(), DbError> {
-    let global = json!({ "_id": probe, "isGlobalProbe": true });
-    let own = json!({ "_id": probe, "isGlobalProbe": false, "projectId": project });
+    let global = json!({ "_id": probe, "isGlobalProbe": true, "projectId": { "_type": "IsNull" } });
+    let own = json!({ "_id": probe, "projectId": project });
     for query in [global, own] {
         if find_one(service, "Probe", query, &["_id"], &lookup_props())
             .await?
@@ -845,7 +845,7 @@ async fn check_collecting_probe(
     let Some(probe) = read_probe(service, probe).await? else {
         return Err(DbError::BadData(collector.missing.to_string()));
     };
-    if probe.is_global || probe.project.is_none() {
+    if probe.project.is_none() {
         if service.rbac().is_billing_enabled {
             return Err(DbError::BadData(collector.shared.to_string()));
         }

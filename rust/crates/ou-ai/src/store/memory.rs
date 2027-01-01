@@ -280,7 +280,7 @@ impl LlmProviderStore for InMemoryAiStore {
     }
 
     async fn global_providers(&self) -> Result<Vec<LlmProviderRecord>, DbError> {
-        Ok(self.providers_where(|p| p.is_global_llm))
+        Ok(self.providers_where(|p| p.project_id.is_none() && p.is_global_llm))
     }
 }
 

@@ -1739,6 +1739,17 @@ async fn pg_insights_security_cases_and_global_llms() -> TestResult {
         false,
     )
     .await?;
+    // One that has a project is that project's own, whatever it is marked as.
+    seed_llm_provider(
+        &pool,
+        Some(other_project_id),
+        "Other Marked",
+        "Groq",
+        "llama-3.3-70b-versatile",
+        true,
+        false,
+    )
+    .await?;
 
     let globals = store.list_global_llms().await?;
     assert_eq!(globals.len(), 1);

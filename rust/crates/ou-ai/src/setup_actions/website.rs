@@ -158,9 +158,9 @@ async fn count_new_monitor_locations(ctx: &SetupActionContext) -> Option<i64> {
                  FROM "Project" p WHERE p."_id" = $1) AS "noGlobal",
               (SELECT COUNT(*) FROM "Probe"
                 WHERE "isGlobalProbe" = TRUE AND "shouldAutoEnableProbeOnNewMonitors" = TRUE
-                  AND "deletedAt" IS NULL) AS "globalProbes",
+                  AND "projectId" IS NULL AND "deletedAt" IS NULL) AS "globalProbes",
               (SELECT COUNT(*) FROM "Probe"
-                WHERE "isGlobalProbe" = FALSE AND "shouldAutoEnableProbeOnNewMonitors" = TRUE
+                WHERE "shouldAutoEnableProbeOnNewMonitors" = TRUE
                   AND "projectId" = $1 AND "deletedAt" IS NULL) AS "projectProbes""#,
     )
     .bind(ctx.project_id)

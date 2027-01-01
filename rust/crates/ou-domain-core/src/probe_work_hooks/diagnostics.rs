@@ -350,6 +350,14 @@ pub fn validate_global_probe_diagnostic_host(
     Ok(())
 }
 
+/// Whether `probe` is a global one. Such a probe has no project: one that has is that project's
+/// own, whatever it is marked as.
+async fn is_global_probe(ctx: HookContext<'_>, probe: &str) -> Result<bool, DbError> {
+    let query = json!({ "_id": probe, "isGlobalProbe": true, "projectId": { "_type": "IsNull" } });
+    let found = find_one(ctx, "Probe", query, &["_id"]).await?;
+    Ok(found.is_some())
+}
+
 /// `ProbeService.isProbeAttachableToProject`: returns `Some(is_global_probe)` when `probe` is
 /// either a global probe or belongs to `project`, and `None` otherwise.
 async fn find_attachable_probe_is_global(
@@ -357,21 +365,13 @@ async fn find_attachable_probe_is_global(
     probe: &str,
     project: &str,
 ) -> Result<Option<bool>, DbError> {
-    if find_one(
-        ctx,
-        "Probe",
-        json!({ "_id": probe, "isGlobalProbe": true }),
-        &["_id"],
-    )
-    .await?
-    .is_some()
-    {
+    if is_global_probe(ctx, probe).await? {
         return Ok(Some(true));
     }
     if find_one(
         ctx,
         "Probe",
-        json!({ "_id": probe, "isGlobalProbe": false, "projectId": project }),
+        json!({ "_id": probe, "projectId": project }),
         &["_id"],
     )
     .await?
@@ -480,7 +480,7 @@ impl ModelHooks for NetworkDeviceDiagnosticHooks {
             })?;
         // A probe the caller names arrives from the browser and would read the device's
         // hostname: it must be one the project may use, failing closed without a project.
-        let is_global_probe = if let Some(named_probe) = &named_probe {
+        let runs_on_global_probe = if let Some(named_probe) = &named_probe {
             match &project {
                 Some(project) => find_attachable_probe_is_global(ctx, named_probe, project)
                     .await?
@@ -488,17 +488,9 @@ impl ModelHooks for NetworkDeviceDiagnosticHooks {
                 None => return Err(DbError::BadData(PROBE_NOT_ATTACHABLE_MESSAGE.to_string())),
             }
         } else {
-            find_one(
-                ctx,
-                "Probe",
-                json!({ "_id": &probe }),
-                &["_id", "isGlobalProbe"],
-            )
-            .await?
-            .and_then(|row| row.get("isGlobalProbe").and_then(Value::as_bool))
-            .unwrap_or(false)
+            is_global_probe(ctx, &probe).await?
         };
-        if is_global_probe {
+        if runs_on_global_probe {
             validate_global_probe_diagnostic_host(&hostname, ctx.service.rbac().is_billing_enabled)
                 .map_err(|message| DbError::BadData(message.to_string()))?;
         }

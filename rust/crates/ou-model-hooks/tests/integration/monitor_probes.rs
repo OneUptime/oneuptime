@@ -14,6 +14,7 @@ use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS
 use ou_model_hooks::probe_pending_work::{feature, key_for, ProbePendingWork};
 use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::support::{refusal, TestResult, World};
@@ -235,6 +236,49 @@ async fn a_new_monitor_is_given_probes_that_are_switched_off() -> TestResult {
         .await?;
         assert_eq!(probes, given, "{picked}");
         assert_eq!(world.says(monitor).await?, says, "{picked}");
+    }
+    Ok(())
+}
+
+/// A new monitor starts with the global probes and its project's own, and is given none of another
+/// project by name either. A probe that has a project is that project's, whatever it is marked as.
+#[tokio::test]
+async fn a_new_monitor_is_given_no_probe_of_another_project() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    world.add_first_status().await?;
+    let other_project = world.add_project("Globex").await?;
+    let global = world.add_probe("connected", true).await?;
+    let ours = world.add_probe("connected", false).await?;
+    let theirs = world.add_probe("connected", false).await?;
+    for probe in [global, ours, theirs] {
+        world.add_to_new_monitors(probe).await?;
+    }
+    for (probe, project) in [(ours, world.project), (theirs, other_project)] {
+        sqlx::query(
+            r#"UPDATE "Probe" SET "projectId" = $1, "isGlobalProbe" = true WHERE "_id" = $2"#,
+        )
+        .bind(project)
+        .bind(probe)
+        .execute(&world.pool)
+        .await?;
+    }
+
+    for picked in [json!({}), json!({"probes": [theirs, global, ours]})] {
+        let row = json!({"name": "Shop", "monitorType": "Website"});
+        let monitor = world
+            .create_with("Monitor", row, picked.clone(), &owner)
+            .await?;
+        let probes: Vec<Uuid> =
+            sqlx::query_scalar(r#"SELECT "probeId" FROM "MonitorProbe" WHERE "monitorId" = $1"#)
+                .bind(monitor)
+                .fetch_all(&world.pool)
+                .await?;
+        assert_eq!(
+            probes.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([global, ours]),
+            "{picked}"
+        );
     }
     Ok(())
 }

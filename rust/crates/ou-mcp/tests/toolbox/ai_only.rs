@@ -340,7 +340,11 @@ async fn a_probe_is_told_with_when_it_was_last_alive_and_how_much_it_checks() ->
     let went_quiet = now - Duration::minutes(90);
     let office = make(pool, "Probe", PROJECT_A, probe("Office", now)).await?;
     let warehouse = make(pool, "Probe", PROJECT_A, probe("Warehouse", went_quiet)).await?;
-    make(pool, "Probe", PROJECT_B, probe("Theirs", now)).await?;
+    // Another project's probe is its own, whatever it is marked as.
+    for (name, is_marked) in [("Theirs", false), ("Marked", true)] {
+        let fields = and(probe(name, now), json!({ "isGlobalProbe": is_marked }));
+        make(pool, "Probe", PROJECT_B, fields).await?;
+    }
     // One the installation runs for every project: it is in none.
     let frankfurt = id("frankfurt");
     insert_row(
