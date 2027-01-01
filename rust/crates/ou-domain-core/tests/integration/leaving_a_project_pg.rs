@@ -12,25 +12,28 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
-use ou_base_api::{PgAuthResolver, PgAuthSettings, HEADER_PROJECT_ID};
+use ou_base_api::{
+    BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings, HEADER_PROJECT_ID,
+};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
     CarryForward, DbError, DeleteBy, HookContext, ModelHooks, OnDelete, PermissionRefreshRelay,
     PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
-use ou_domain_core::hooks::TeamMemberHooks;
+use ou_domain_core::hooks::{register_model_hooks_with_permissions, TeamMemberHooks};
 use ou_domain_core::projects::REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE;
 use ou_domain_core::{
     api_key_hash, build_router, CoreDomainConfig, CoreDomainState, PgCoreStore,
     USER_SESSION_REQUIRED_MESSAGE,
 };
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -441,6 +444,101 @@ async fn somebody_taken_out_of_a_project_may_do_nothing_there_from_their_next_re
 
     // Nobody else's access changed.
     assert!(scene.may_read(&owner).await?);
+    Ok(())
+}
+
+/// What a team gives its people ends with the rows that give it, whichever request changes them:
+/// the person removed from the project, their membership, the team's permission or the team itself
+/// deleted over the API, or the permission made a smaller one. An admin who stays signed in all
+/// along makes no API key in the project from then on.
+#[tokio::test]
+async fn an_admin_makes_no_api_key_once_what_made_them_one_is_gone() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let permissions = PermissionRefreshRelay::new();
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks_with_permissions(&mut hooks, permissions.clone())?;
+    let deps = ModelHookDeps::new().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    let service_config = PgServiceConfig {
+        hooks,
+        encryption_secret: SECRET.to_string(),
+        ..PgServiceConfig::default()
+    };
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service = PgService::new(executor.clone(), service_config.clone());
+    let auth = Arc::new(OnceLock::new());
+    let found = auth.clone();
+    let server = Server {
+        records: Some((Arc::new(service), permissions)),
+        own: Some(Box::new(move |state| {
+            let _ = found.set(state.auth.clone());
+        })),
+        ..Server::default()
+    };
+    let scene = Scene::start_on(pool, server).await?;
+    // The same project's records, as the API serves them to the same people.
+    let records = Scene {
+        app: BaseApiRouter::build(BaseApiConfig {
+            executor,
+            auth_resolver: auth.get().ok_or("no resolver")?.clone(),
+            service_config,
+            markdown_files_resolver: None,
+            mount_prefix: "/api".to_string(),
+        }),
+        pool: scene.pool.clone(),
+        project: scene.project,
+    };
+    let owners = scene.team("ProjectOwner").await?;
+    let (owner, _) = scene.person(false, &[owners]).await?;
+    for way in ["removed", "membership", "permission", "smaller", "team"] {
+        let team = scene.team("ProjectAdmin").await?;
+        let (admin, memberships) = scene.person(false, &[team]).await?;
+        let makes_a_key = || {
+            let key = json!({ "name": "Nightly export", "expiresAt": "2100-01-01T00:00:00.000Z" });
+            let key = Some(json!({ "data": key }));
+            records.ask(&admin, Method::POST, "/api/api-key", key)
+        };
+        let (status, body) = makes_a_key().await?;
+        assert_eq!(status, StatusCode::OK, "{way}: {body}");
+
+        let permission: Uuid =
+            sqlx::query_scalar(r#"SELECT "_id" FROM "TeamPermission" WHERE "teamId" = $1"#)
+                .bind(team)
+                .fetch_one(&scene.pool)
+                .await?;
+        let (at, method, uri, body) = match way {
+            "removed" => (
+                &scene,
+                Method::POST,
+                "/api/team-member/remove-user-from-project".to_string(),
+                Some(json!({ "userId": admin.id })),
+            ),
+            "membership" => (
+                &records,
+                Method::DELETE,
+                format!("/api/team-member/{}", memberships[0]),
+                None,
+            ),
+            "permission" => (
+                &records,
+                Method::DELETE,
+                format!("/api/team-permission/{permission}"),
+                None,
+            ),
+            "smaller" => (
+                &records,
+                Method::PUT,
+                format!("/api/team-permission/{permission}"),
+                Some(json!({ "data": { "permission": "Viewer" } })),
+            ),
+            _ => (&records, Method::DELETE, format!("/api/team/{team}"), None),
+        };
+        let (status, body) = at.ask(&owner, method, &uri, body).await?;
+        assert_eq!(status, StatusCode::OK, "{way}: {body}");
+
+        let (status, body) = makes_a_key().await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{way}: {body}");
+    }
     Ok(())
 }
 

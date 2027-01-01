@@ -145,8 +145,10 @@ impl Sites {
     }
 }
 
-async fn until_a_write_is_stopped(pool: &PgPool) -> TestResult {
-    for _ in 0..400 {
+/// Waits until a write waits for another one's lock, half a minute at most: a busy machine takes
+/// long to get there.
+pub(super) async fn until_a_write_is_stopped(pool: &PgPool) -> TestResult {
+    for _ in 0..1_200 {
         let stopped: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_stat_activity
              WHERE datname = current_database() AND wait_event_type = 'Lock'",
