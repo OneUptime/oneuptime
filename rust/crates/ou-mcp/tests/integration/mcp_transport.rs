@@ -85,6 +85,17 @@ fn app_with(oauth_disabled: bool, policy: WritePolicy) -> (Arc<McpState>, Router
             is_master_admin: false,
         },
     );
+    api_keys.insert(
+        "bare-key",
+        ApiKeyIdentity {
+            project_id: Some("proj-1".to_string()),
+            key_id: None,
+            key_name: "Bare Key".to_string(),
+            permissions: Vec::new(),
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
     let dns = Arc::new(StaticWebhookDnsResolver::new().with_host(
         "hooks.example.com",
         vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
@@ -1329,6 +1340,39 @@ async fn tools_are_gated_listed_and_called_with_the_credential_given() -> TestRe
     Ok(())
 }
 
+/// A few tools need no credential, so anybody may call them, a hundred at a time. A server
+/// remembers the last thousand calls of all, and of each who called which tool: nothing of
+/// what the caller wrote.
+#[tokio::test]
+async fn calls_without_a_credential_are_remembered_only_up_to_the_last_thousand() -> TestResult {
+    let (state, app) = app();
+    let call = |tool: &str, written: &str| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool,
+            "arguments": {"resource": written},
+            "_meta": {"clientInfo": {"name": written, "version": written}}
+        }})
+    };
+    let describe = vec![call("oneuptime_describe_resource", "no-such-thing"); 100];
+    for _ in 0..11 {
+        let reply = post_rpc(&app, Value::Array(describe.clone()).to_string()).await?;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+        assert_eq!(reply.json().as_array().map(Vec::len), Some(100));
+    }
+    assert_eq!(state.audit_entries().len(), 1_000);
+
+    // The last are the ones it keeps, whoever makes them.
+    let long = "written-by-the-caller".repeat(1_000);
+    let reply = post_rpc(&app, call("oneuptime_list_resources", &long).to_string()).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let kept = state.audit_entries();
+    assert_eq!(kept.len(), 1_000);
+    let last = kept.last().ok_or("the last call")?;
+    assert_eq!(last.tool_name, "oneuptime_list_resources");
+    assert!(!format!("{kept:?}").contains("written-by-the-caller"));
+    Ok(())
+}
+
 /// A tool call that fails is answered in-band, as Node's `buildErrorResult` answers it, so the
 /// agent can read why; a call naming a tool the request may not call is a protocol error.
 #[tokio::test]
@@ -1831,6 +1875,87 @@ async fn a_webhook_is_managed_only_by_a_writing_credential_of_its_project() -> T
     )
     .await?;
     assert_eq!(del_refused.status, StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+/// A webhook is kept until somebody deletes it, so a key that may not manage them leaves
+/// nothing behind, and one that may leaves only a few short ones, whatever it sends.
+#[tokio::test]
+async fn what_a_key_sends_to_the_webhooks_is_kept_only_in_small_number_and_size() -> TestResult {
+    let (_, app) = app();
+    let send = async |key: &str, body: &Value| {
+        let headers = [("content-type", "application/json"), ("x-api-key", key)];
+        call(
+            &app,
+            Method::POST,
+            "/mcp/webhooks",
+            &headers,
+            body.to_string(),
+        )
+        .await
+    };
+    let kept = async || {
+        let headers = [("x-api-key", "rw-key")];
+        call(&app, Method::GET, "/mcp/webhooks", &headers, Body::empty()).await
+    };
+    let to = |path: &str| format!("https://hooks.example.com/{path}");
+    let many_ids: Vec<String> = (0..2_000).map(|id| id.to_string()).collect();
+    let (too_large, bad) = (StatusCode::PAYLOAD_TOO_LARGE, StatusCode::BAD_REQUEST);
+    let refused = [
+        // A megabyte in one request, as an address or as the names of events.
+        (json!({"url": to(&"a".repeat(1_000_000))}), too_large),
+        (
+            json!({"url": to("1"), "events": vec!["a"; 262_000]}),
+            too_large,
+        ),
+        // What a small request can hold.
+        (json!({"url": to(&"a".repeat(60_000))}), bad),
+        (json!({"url": to(&"a".repeat(2_048))}), bad),
+        (
+            json!({"url": to("1"), "eventTypes": vec!["a"; 10_000]}),
+            bad,
+        ),
+        (json!({"url": to("1"), "secret": "s".repeat(60_000)}), bad),
+        (
+            json!({"url": to("1"), "serviceIds": [&"s".repeat(60_000)]}),
+            bad,
+        ),
+        (json!({"url": to("1"), "codeRepositoryIds": many_ids}), bad),
+    ];
+    // What it takes: a type named often is one type, and what it does not know it leaves out.
+    let taken = json!({
+        "url": to("1"),
+        "eventTypes": vec!["fix.verified"; 2_000],
+        "events": vec!["a"; 2_000],
+        "note": "n".repeat(10_000),
+    });
+
+    // A key that holds no permission at all.
+    for body in refused.iter().map(|(body, _)| body).chain([&taken]) {
+        let reply = send("bare-key", body).await?;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.text);
+    }
+    for (body, status) in &refused {
+        let reply = send("rw-key", body).await?;
+        assert_eq!(reply.status, *status, "{}", reply.text);
+    }
+    assert_eq!(kept().await?.json()["count"], json!(0));
+
+    for index in 0..30 {
+        let reply = send("rw-key", &taken).await?;
+        let status = if index < DEFAULT_MAX_WEBHOOK_SUBSCRIPTIONS_PER_PROJECT {
+            StatusCode::CREATED
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        assert_eq!(reply.status, status, "{index}: {}", reply.text);
+    }
+    let reply = kept().await?;
+    assert_eq!(reply.json()["count"], json!(20));
+    for subscription in reply.json()["subscriptions"].as_array().ok_or("a list")? {
+        assert_eq!(subscription["eventTypes"], json!(["fix.verified"]));
+    }
+    assert!(reply.text.len() < 20 * 1_000, "{}", reply.text.len());
     Ok(())
 }
 
