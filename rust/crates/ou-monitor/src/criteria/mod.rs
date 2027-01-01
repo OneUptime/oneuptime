@@ -39,7 +39,7 @@ use self::types::{
     why_not_read, NameOfRow, EVERY_ENTITY, EVERY_SERIES_TIMES,
 };
 use self::words::compared::{boolean_found, number_found, Condition, NumberStyle};
-use self::words::quoted::why_it_failed;
+use self::words::quoted::{short_text, why_it_failed};
 use crate::active_hours::is_criteria_active;
 use crate::anomaly::hour_baseline::BaselineWindow;
 use crate::anomaly::settings::AnomalySettings;
@@ -69,6 +69,7 @@ use ou_monitor_text::evaluation_sentence::{EvaluationSentence, EvaluationText, S
 use ou_network_events::snmp_trap::noted_trap_interface;
 use serde::de::IgnoredAny;
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -266,6 +267,30 @@ fn parse_js_int(text: &str) -> Option<f64> {
     (!value.is_nan()).then_some(value)
 }
 
+/// [`js_string`] of `value`, whose text is borrowed where it is one: it may be a large body.
+pub(crate) fn js_text(value: &Value) -> Cow<'_, str> {
+    match value {
+        Value::String(text) => text.into(),
+        value => js_string(value).into(),
+    }
+}
+
+/// The start of [`js_text`] with `chars` characters of it, as JavaScript counts them, or a few more:
+/// no more than that is written out of a large body that is JSON.
+pub(crate) fn start_of_js_text(value: &Value, chars: usize) -> Cow<'_, str> {
+    if !matches!(value, Value::Array(_) | Value::Object(_)) {
+        return js_text(value);
+    }
+    // No character takes more than three bytes.
+    let mut start = vec![0; 3 * chars];
+    let mut room = start.as_mut_slice();
+    // It ends with an error where there is no room for all of it.
+    let _ = serde_json::to_writer(&mut room, value);
+    let left = room.len();
+    start.truncate(start.len() - left);
+    String::from_utf8_lossy(&start).into_owned().into()
+}
+
 /// A JS value as `String(value)` writes a threshold.
 pub(crate) fn js_string(value: &Value) -> String {
     match value {
@@ -319,9 +344,9 @@ pub(crate) fn number_at(response: &Value, pointer: &str) -> Option<f64> {
 /// of nothing has the empty text, so that "Not Contains" is met by it. There is no body where the
 /// check got no answer, where a stored copy of it leaves the body out, or where the probe asked a
 /// website for its headers alone, as it does until a filter reads the page.
-pub(crate) fn body_text(monitor_type: &str, response: &Value) -> Option<String> {
+pub(crate) fn body_text<'a>(monitor_type: &str, response: &'a Value) -> Option<Cow<'a, str>> {
     let body = response.get("responseBody");
-    let text = body.map(js_string).unwrap_or_default();
+    let text = body.map(js_text).unwrap_or_default();
     let is_empty_answer = || {
         (monitor_type == monitor_type::API || (monitor_type == WEBSITE && body.is_some()))
             && number_at(response, "/responseCode").is_some_and(|code| code != 0.0)
@@ -346,7 +371,10 @@ pub(crate) fn text_as_json(monitor_type: &str, body: &str, wanted: &str) -> Opti
     let start = body.trim_start_matches([' ', '\t', '\n', '\r']);
     let is_text =
         !start.starts_with(['{', '[']) || serde_json::from_str::<IgnoredAny>(body).is_err();
-    is_text.then(|| json!({ "data": body }).to_string())
+    if !is_text {
+        return None;
+    }
+    serde_json::to_string(&BTreeMap::from([("data", body)])).ok()
 }
 
 /// A response's header names or values, lowercased as Node reads them.
@@ -537,15 +565,13 @@ pub fn minutes_between(earlier: DateTime<Utc>, later: DateTime<Utc>) -> i64 {
 /// A request's body as `IncomingRequestCriteria` searches it: an object as
 /// its JSON, nothing as empty text. Node fails on a body that is another
 /// JSON value (a number has no `includes`); it is searched as its text here.
-pub(crate) fn request_body_text(request: &Value) -> String {
+pub(crate) fn request_body_text(request: &Value) -> Cow<'_, str> {
     if let Some(sent) = request.get(REQUEST_BODY_TEXT).and_then(Value::as_str) {
-        return sent.to_string();
+        return sent.into();
     }
     match request.get("requestBody") {
-        Some(Value::String(text)) => text.clone(),
-        Some(body @ (Value::Object(_) | Value::Array(_))) => body.to_string(),
-        Some(body) if truthy(Some(body)) => js_string(body),
-        _ => String::new(),
+        Some(body) if truthy(Some(body)) => js_text(body),
+        _ => Cow::default(),
     }
 }
 
@@ -944,8 +970,10 @@ pub fn format_milliseconds(value: f64) -> String {
     format!("{value:.places$} ms")
 }
 
+/// One line of what a record tells of a check, which may have a value of any length.
 fn detail(label: &str, value: &str) -> MarkdownText {
-    FeedMarkdown::template(&[label, ""], &[MarkdownArg::Text(value)])
+    let value = short_text(value);
+    FeedMarkdown::template(&[label, ""], &[MarkdownArg::Text(&value)])
 }
 
 fn section(heading: &str, details: &[MarkdownText]) -> Option<MarkdownText> {

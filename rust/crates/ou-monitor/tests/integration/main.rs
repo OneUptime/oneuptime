@@ -45,6 +45,7 @@ mod kept_telemetry;
 mod late_crashes;
 mod latest_readings;
 mod managed_device_alerts;
+mod many_filters;
 mod many_groups;
 mod metric_formulas;
 mod metric_groups;

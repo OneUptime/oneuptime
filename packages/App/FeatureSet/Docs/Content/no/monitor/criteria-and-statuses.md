@@ -61,6 +61,8 @@ Fra to filtre og oppover vises **Samsvarsbetingelse** under dem: **Alle** betyr 
 
 Filtre som måler hver kontroll, som **Er tilkoblet**, **Statuskode for svar** og **Svartid (i ms)**, tilbyr **Evaluer disse kriteriene over en tidsperiode**. Det vurderer et vindu av nylige kontroller i stedet for bare den siste, og starter på de siste 5 minuttene med **Alle verdier**, som først samsvarer når hver kontroll i vinduet har samsvart. Vinduet kan være opptil 24 timer langt og telle sjekkene, slik [Vurdere et vindu av sjekker](#vurdere-et-vindu-av-sjekker) forklarer. Se [Evaluering over en tidsperiode](/docs/monitor/website-monitor#evaluering-over-en-tidsperiode).
 
+En monitor kan ha opptil 500 kriterier med til sammen opptil 1 000 filtre, og verdien i et filter kan være opptil 10 000 tegn lang. I en monitor med flere trinn gjelder det for hvert trinn. Del en større opp i flere monitorer.
+
 ### Handlinger
 
 Hver handling er en bryter under **Handlinger**:

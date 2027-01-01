@@ -2,7 +2,10 @@
 //! checks, by how many of them matched, or beside the check before
 //! (`MonitorCriteriaEvaluator.isMonitorInstanceCriteriaFiltersMet`).
 
+use super::words::quoted::in_short;
 use super::*;
+use ou_runtime::turns::Turns;
+use parking_lot::Mutex;
 use std::collections::btree_map::Entry;
 
 /// The check a step is judged on, and what the filters that keep a history of their matches
@@ -14,9 +17,19 @@ pub(super) struct StepCheck {
     is_stored: bool,
     /// Whether it matched, by the filter's key.
     matches: BTreeMap<String, bool>,
+    /// The turns of the step's filters.
+    turns: Mutex<Turns>,
 }
 
 impl StepCheck {
+    /// Between two filters, each of which may go through all of a large body: lets others have
+    /// their turn, once those of the step have taken long enough.
+    pub(super) async fn next_turn(&self) {
+        let mut turns = *self.turns.lock();
+        turns.next().await;
+        *self.turns.lock() = turns;
+    }
+
     /// A check that was just made. Every filter of an enabled criteria that keeps a history of
     /// its matches is judged on it first, also one whose criteria is not reached or is outside
     /// its active hours: its window would have a hole otherwise (`judgeMatchHistoryFilters`).
@@ -31,6 +44,7 @@ impl StepCheck {
             checked_at: ctx.monitor.now,
             is_stored: false,
             matches: BTreeMap::new(),
+            turns: Mutex::new(Turns::start()),
         };
         let filters: Vec<&Map<String, Value>> = criteria
             .iter()
@@ -45,6 +59,7 @@ impl StepCheck {
             if !keeps_match_history(ctx.monitor.monitor_type, filter) {
                 continue;
             }
+            check.next_turn().await;
             let filter_key = match_history_filter_key(step_id, filter);
             if let Entry::Vacant(is_matched) = check.matches.entry(filter_key) {
                 let judged = judge_filter_alone(ctx, step_scope, response, filter, false).await?;
@@ -63,6 +78,7 @@ impl StepCheck {
             checked_at: date_at(response.get("monitoredAt")).unwrap_or(ctx.monitor.now),
             is_stored: true,
             matches: BTreeMap::new(),
+            turns: Mutex::new(Turns::start()),
         }
     }
 
@@ -136,8 +152,22 @@ fn unless_not_read(
     why.map_or(judged, CheckJudgement::unread)
 }
 
-/// Judges one filter, with the checks before this one where it asks for them.
+/// Judges one filter, with the checks before this one where it asks for them. What it found is
+/// kept beside that of every other filter of the step, so it is short.
 pub(super) async fn judge_filter_async(
+    ctx: &AsyncJudgeContext<'_>,
+    criteria: &AsyncCriteriaEvalInput<'_>,
+    filter: &Map<String, Value>,
+) -> Result<CheckJudgement, NotJudged> {
+    criteria.check.next_turn().await;
+    let judged = judge_one_filter(ctx, criteria, filter).await?;
+    Ok(CheckJudgement {
+        message: judged.message.map(in_short),
+        ..judged
+    })
+}
+
+async fn judge_one_filter(
     ctx: &AsyncJudgeContext<'_>,
     criteria: &AsyncCriteriaEvalInput<'_>,
     filter: &Map<String, Value>,

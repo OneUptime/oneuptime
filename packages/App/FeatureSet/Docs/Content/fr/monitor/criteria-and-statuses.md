@@ -61,6 +61,8 @@ Un filtre lit une donnée de la vérification et la compare : un **Type de filtr
 
 Les filtres qui mesurent chaque vérification, comme **En ligne**, **Code de statut de la réponse** et **Temps de réponse (en ms)**, proposent **Évaluer ce critère sur une période donnée**. Il juge une fenêtre de vérifications récentes au lieu de la dernière seule, et commence sur les 5 dernières minutes avec **Toutes les valeurs**, qui ne correspond qu'une fois que chaque vérification de la fenêtre a correspondu. La fenêtre peut durer jusqu'à 24 heures et compter les vérifications, comme l'explique [Juger une fenêtre de vérifications](#juger-une-fenêtre-de-vérifications). Voir [Évaluer sur une période](/docs/monitor/website-monitor#évaluer-sur-une-période).
 
+Un moniteur peut avoir jusqu'à 500 critères, avec jusqu'à 1 000 filtres au total, et la valeur d'un filtre peut compter jusqu'à 10 000 caractères. Dans un moniteur à plusieurs étapes, cela vaut pour chaque étape. Répartissez un moniteur plus grand sur plusieurs.
+
 ### Actions
 
 Chaque action est un interrupteur sous **Actions** :

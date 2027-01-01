@@ -61,6 +61,8 @@ Con due o più filtri, sotto di essi compare la **Condizione di corrispondenza**
 
 I filtri che misurano ogni controllo, come **Online**, **Codice di stato della risposta** e **Tempo di risposta (in ms)**, offrono **Valuta questo criterio su un periodo di tempo**. Giudica una finestra di controlli recenti invece del solo ultimo, e parte dagli ultimi 5 minuti con **Tutti i valori**, che corrisponde solo quando ogni controllo della finestra ha corrisposto. La finestra può durare fino a 24 ore e contare i controlli, come spiega [Giudicare una finestra di controlli](#giudicare-una-finestra-di-controlli). Vedere [Valutare su un periodo di tempo](/docs/monitor/website-monitor#valutare-su-un-periodo-di-tempo).
 
+Un monitor può avere fino a 500 criteri con al massimo 1.000 filtri in tutto, e il valore di un filtro può essere lungo fino a 10.000 caratteri. In un monitor con più passaggi, questo vale per ogni passaggio. Dividete un monitor più grande in più monitor.
+
 ### Azioni
 
 Ogni azione è un interruttore sotto **Azioni**:

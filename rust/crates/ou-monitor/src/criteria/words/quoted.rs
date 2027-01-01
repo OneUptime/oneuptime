@@ -5,6 +5,7 @@
 //! cut: the rest is with the incident's evaluation details.
 
 use crate::evidence_redaction::{mask_sensitive_json_text_values, redact_json, redact_text};
+use ou_monitor_text::evaluation_sentence::EvaluationText;
 use serde_json::Value;
 
 /// How much of a value a sentence quotes, in UTF-16 units.
@@ -33,11 +34,28 @@ pub(super) fn quoted_up_to(value: &Value, max: usize) -> String {
     cut(&on_one_line(&text), max)
 }
 
+/// As much of a text as a record says of one thing.
+pub(crate) fn short_text(text: &str) -> String {
+    cut(text, SAID_CHARS)
+}
+
 /// Why a check failed, as a record says it. A script, a database or a server words that itself, and
 /// may have a token or somebody's address in it.
 pub(crate) fn why_it_failed(cause: &str) -> String {
     let cause = ou_config::js::utf16_prefix(cause, READ_CHARS);
-    cut(&redact_text(cause), SAID_CHARS)
+    short_text(&redact_text(cause))
+}
+
+/// What a filter found, as it is kept: a long text that it quotes ends early. It is in English then,
+/// as the sentence for other languages would have all of the text in it.
+pub(crate) fn in_short(found: EvaluationText) -> EvaluationText {
+    let whole = found.to_string();
+    let start = ou_config::js::utf16_prefix(&whole, SAID_CHARS);
+    if start.len() == whole.len() {
+        found
+    } else {
+        format!("{start}…").into()
+    }
 }
 
 /// At most `max` UTF-16 units of a text, and a mark when there was more.

@@ -132,10 +132,12 @@ async fn judge_criteria_with_recovery(
 
         explain(
             ctx,
+            input.check,
             series.response,
             &recovery_criteria,
             &mut recovery.result,
-        );
+        )
+        .await;
         judged.take_in_recovery(&recovery);
     }
 
@@ -232,13 +234,14 @@ impl CriteriaOverSeries<'_> {
     /// Has the filters say what they found in a series or a `part`, when the monitor's log keeps
     /// what the criteria made of it, and takes down how near it is to meeting each. `response` is
     /// the check as the series sees it; for a part, all of the check.
-    fn explain(
+    async fn explain(
         &mut self,
-        ctx: &AsyncJudgeContext<'_>,
+        input: &PerSeriesStepInput<'_>,
         response: &Value,
         part: &PartName,
         judged: &mut JudgedCriteria,
     ) {
+        let (ctx, check) = (input.ctx, input.check);
         let monitor_type = ctx.monitor.monitor_type;
         for (place, nearness) in &judged.nearness {
             let told = judged.result.filters.get(*place);
@@ -256,6 +259,7 @@ impl CriteriaOverSeries<'_> {
         let filters = filters_of(self.criteria);
         if judged.finding.is_some() || (is_undecided && !self.is_undecided) {
             for (filter, told) in filters.zip(&mut judged.result.filters) {
+                check.next_turn().await;
                 let filter = part.as_asked_of(monitor_type, filter);
                 explain_filter(ctx, response, &filter, told);
             }
@@ -272,6 +276,7 @@ impl CriteriaOverSeries<'_> {
             self.reasons = reasons.map(|(place, _)| place).collect();
             // One that is not met speaks of every part it is written for.
             for (filter, told) in filters.zip(&mut judged.result.filters) {
+                check.next_turn().await;
                 explain_filter(ctx, response, filter, told);
             }
             return;
@@ -280,6 +285,7 @@ impl CriteriaOverSeries<'_> {
         for (place, ((kept, told), filter)) in told.zip(filters).enumerate() {
             let is_first_reason = has_reason(told) && !self.reasons.contains(&place);
             if !kept.met && (told.met || is_first_reason) {
+                check.next_turn().await;
                 self.reasons.insert(place);
                 kept.clone_from(told);
                 explain_filter(ctx, response, filter, kept);

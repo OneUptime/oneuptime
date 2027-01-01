@@ -366,6 +366,71 @@ fn steps_no_check_could_read_are_refused_in_the_forms_words() -> TestResult {
     Ok(())
 }
 
+/// Every check is judged on all of its step, so a few monitors could keep a server busy.
+#[test]
+fn steps_that_ask_too_much_of_a_check_are_refused() -> TestResult {
+    let fixture = fixture()?;
+    // So many criteria, with the filters they alert by and recover by.
+    let steps_of = |count: usize, filters: &Value, recovery: &Value| {
+        let criteria = json!({
+            "name": "Down", "filters": filters,
+            "recoveryFilters": recovery, "recoveryFilterCondition": "All",
+        });
+        let mut steps = steps_with(&fixture, &json!({}), &criteria);
+        let path = FIRST_CRITERIA.trim_end_matches("/0/value");
+        if let Some(Value::Array(all)) = steps.pointer_mut(path) {
+            *all = vec![all[0].clone(); count];
+        }
+        steps
+    };
+    let filter = |value: Value| json!({ "checkOn": "Request Body", "filterType": "Contains", "value": value });
+    let filters = |count: usize| json!(vec![filter(json!("down")); count]);
+    let long = |length: usize| json!([filter(json!("x".repeat(length)))]);
+    let none = json!([]);
+    let too_many_criteria = "A monitor step can have at most 500 criteria, and one of these has 501. Split them across more monitors.";
+    let too_many_filters = "The criteria of a monitor step can have at most 1000 filters together, and those of one of these steps have 1001. Split them across more monitors.";
+    let too_long = |place: &str, length: usize| {
+        format!("Criteria \"Down\": {place}.value has {length} characters, and a filter's value can have at most 10000. Use a shorter one.")
+    };
+    let listed = json!([filter(json!(vec!["x"; 2_500]))]);
+    for (steps, refusal) in [
+        (steps_of(500, &filters(1), &filters(1)), None),
+        (steps_of(1, &filters(1_000), &none), None),
+        (steps_of(1, &long(10_000), &long(10_000)), None),
+        (
+            steps_of(501, &filters(1), &none),
+            Some(too_many_criteria.to_string()),
+        ),
+        (
+            steps_of(1, &filters(1_000), &filters(1)),
+            Some(too_many_filters.to_string()),
+        ),
+        (
+            steps_of(1, &long(10_001), &none),
+            Some(too_long("filters[0]", 10_001)),
+        ),
+        (
+            steps_of(1, &filters(1), &long(10_001)),
+            Some(too_long("recoveryFilters[0]", 10_001)),
+        ),
+        (
+            steps_of(1, &listed, &none),
+            Some(too_long("filters[0]", 10_001)),
+        ),
+    ] {
+        // What is stored is read all the same.
+        read_steps(&mut steps.clone())?;
+        let refused = match read_written_steps(&mut PgRow::from_iter([(STEPS.to_string(), steps)]))
+        {
+            Ok(()) => None,
+            Err(DbError::BadData(refusal)) => Some(refusal),
+            Err(other) => return Err(other.into()),
+        };
+        assert_eq!(refused, refusal);
+    }
+    Ok(())
+}
+
 /// Issue #21674: lowercase/padded API HTTP methods are normalized to uppercase on save and invalid
 /// method tokens are refused; DNSSEC steps without a `dnssecMonitor.domainName` are refused.
 #[test]

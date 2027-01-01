@@ -7,6 +7,7 @@
 //! the API, Terraform, a workflow, an assistant, an import rule or a template's changes.
 
 mod addresses;
+mod limits;
 pub mod metric_names;
 mod references;
 mod request_body;
@@ -297,10 +298,14 @@ fn monitor_type_of(row: &PgRow) -> Option<&str> {
     row.get(TYPE).and_then(Value::as_str)
 }
 
-/// Reads the steps a write sends, before anything else reads them.
+/// Reads the steps a write sends, before anything else reads them. Steps that are stored already
+/// are read whatever they ask of a check; those that are written have their limits.
 pub fn read_written_steps(data: &mut PgRow) -> Result<(), DbError> {
     match data.get_mut(STEPS) {
-        Some(steps) if !steps.is_null() => read_steps(steps),
+        Some(steps) if !steps.is_null() => {
+            read_steps(steps)?;
+            limits::check(steps)
+        }
         _ => Ok(()),
     }
 }

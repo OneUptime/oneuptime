@@ -61,6 +61,8 @@ Com dois filtros ou mais, a **Condição de correspondência** aparece abaixo de
 
 Os filtros que medem cada verificação, como **Online**, **Código de status da resposta** e **Tempo de resposta (em ms)**, oferecem **Avaliar este critério durante um período de tempo**. Isso julga uma janela de verificações recentes em vez da última apenas, e começa com os últimos 5 minutos e **Todos os valores**, que só corresponde quando toda verificação da janela correspondeu. A janela pode ter até 24 horas e contar as verificações, como explica [Julgar uma janela de verificações](#julgar-uma-janela-de-verificações). Veja [Avaliar durante um período de tempo](/docs/monitor/website-monitor#avaliar-durante-um-período-de-tempo).
 
+Um monitor pode ter até 500 critérios com até 1.000 filtros ao todo, e o valor de um filtro pode ter até 10.000 caracteres. Em um monitor com várias etapas, isso vale para cada etapa. Divida um monitor maior em vários.
+
 ### Ações
 
 Cada ação é uma chave em **Ações**:

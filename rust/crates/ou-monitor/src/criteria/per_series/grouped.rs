@@ -281,7 +281,7 @@ pub(super) async fn judge_step_grouped_check(
     if items.is_empty() {
         let without_group = |judged: &&mut CriteriaOverSeries<'_>| judged.is_active;
         for judged in criteria.iter_mut().filter(without_group) {
-            judged.result = Some(no_group_result(input, judged.criteria));
+            judged.result = Some(no_group_result(input, judged.criteria).await);
         }
     }
     let judged_on = |criteria: &Map<String, Value>| {
@@ -319,7 +319,7 @@ pub(super) fn name_rows(summary: &mut MonitorEvaluationSummary, items: &[Value])
 }
 
 /// What the monitor's log says of a criteria of a grouped search that found no group.
-fn no_group_result(
+async fn no_group_result(
     input: &PerSeriesStepInput<'_>,
     criteria: &Map<String, Value>,
 ) -> MonitorEvaluationCriteriaResult {
@@ -335,7 +335,14 @@ fn no_group_result(
         filters: filters.collect(),
         ..not_met_result(criteria, not_enough_met(criteria))
     };
-    explain(input.ctx, input.response, criteria, &mut result);
+    explain(
+        input.ctx,
+        input.check,
+        input.response,
+        criteria,
+        &mut result,
+    )
+    .await;
     result
 }
 
@@ -422,7 +429,8 @@ async fn judge_series(
         let mut on_series = judge_criteria_with_recovery(input, &judged_series).await?;
         let seen = (response, series.item);
         let reason = reason_of_series(monitor.monitor_type, seen, judged.criteria, &on_series);
-        judged.explain(input.ctx, response, &PartName::Whole, &mut on_series);
+        let whole = &PartName::Whole;
+        judged.explain(input, response, whole, &mut on_series).await;
         if on_series.has_recovered {
             judged.recovered.push(series.fingerprint.clone());
         }
