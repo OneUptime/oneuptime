@@ -1310,6 +1310,60 @@ fn a_credential_that_may_only_read_gets_no_key_that_only_editors_read(
     Ok(())
 }
 
+/// Comparing a column that is masked when it is read tells what the mask hides, one guess at a
+/// time. So nobody searches or sorts by one but OneUptime itself. Whether it holds anything,
+/// every reader may ask.
+#[test]
+fn a_column_masked_when_it_is_read_is_compared_by_nobody() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
+    let server_admin = InteractionProps::master_admin(Some(U1));
+    let root = InteractionProps::root();
+    for (name, column) in [
+        ("MonitorProbe", "lastMonitoringLog"),
+        ("WorkspaceProjectAuthToken", "miscData"),
+    ] {
+        let table = find_table(name).ok_or(name)?;
+        let read = |query: &Value, sort: &Value, props: &InteractionProps| {
+            let (query, sort) = (object(query.clone()), object(sort.clone()));
+            let op = DatabaseRequestType::Read;
+            rbac.check_query_permissions(table, &query, None, Some(&sort), props, op, None)
+                .map(|_| ())
+        };
+        let (everything, unsorted) = (json!({}), json!({}));
+        let search = json!({ "_type": "Search", "value": "sid=a" });
+        let by_key = json!({ column: { "step": search } });
+        let compared = [
+            by_key.clone(),
+            json!({ column: search }),
+            json!({ column: { "step": { "_type": "NotNull" } } }),
+            json!({ "_any": { "_type": "MultiSearch", "value": "sid=a", "fields": [column] } }),
+            json!({ "_any": { "_type": "FilterGroups", "groups": [by_key] } }),
+        ];
+        let sorted = json!({ column: "ASC" });
+        for props in [&viewer, &server_admin] {
+            let singular = table.singular_name;
+            for query in &compared {
+                let refusal = format!("Cannot query protected column '{column}' on {singular}.");
+                let refusal = Err(DbError::NotAuthorized(refusal));
+                assert_eq!(read(query, &unsorted, props), refusal, "{query}");
+            }
+            let refusal = format!("Cannot sort by protected column '{column}' on {singular}.");
+            let refusal = Err(DbError::NotAuthorized(refusal));
+            assert_eq!(read(&everything, &sorted, props), refusal);
+            for asks in ["IsNull", "NotNull"] {
+                let query = json!({ column: { "_type": asks } });
+                assert_eq!(read(&query, &unsorted, props), Ok(()), "{query}");
+            }
+        }
+        for query in &compared {
+            assert_eq!(read(query, &sorted, &root), Ok(()), "{query}");
+        }
+    }
+    Ok(())
+}
+
 /// A model without labels read through a parent that carries them: a grant on it limited
 /// to labels reaches the rows whose parent carries one of them (Node's `ReadPermission
 /// .getGrantedLabelsCondition`, by the key naming the parent), within the caller's read of

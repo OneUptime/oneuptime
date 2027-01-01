@@ -7,7 +7,7 @@ mod engine_query;
 mod tests;
 
 pub(crate) use engine_columns_write::is_protected;
-pub use engine_columns_write::kept_from_read_only_refusal;
+pub use engine_columns_write::{columns_masked_when_read, kept_from_read_only_refusal};
 use engine_columns_write::{is_disable_only_update, is_plan_gated_column_default};
 
 use crate::deleted_resource_limits;

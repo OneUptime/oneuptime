@@ -757,7 +757,8 @@ pub trait ModelHooks: Send + Sync {
     }
 
     /// Node's `onFindSuccess`: with the rows read, as the caller may see them; the rows it
-    /// returns are the ones the caller is handed.
+    /// returns are the ones the caller is handed. A column of which it hides something belongs in
+    /// `columns_masked_when_read`, or a filter tells what it hides.
     async fn on_find_success(
         &self,
         _ctx: HookContext<'_>,

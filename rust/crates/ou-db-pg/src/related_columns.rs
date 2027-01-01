@@ -175,7 +175,7 @@ pub fn is_sorted_by_through_a_relation(
 ) -> bool {
     is_read_through_a_relation(table, column)
         && column.is_sortable()
-        && !is_protected(column)
+        && !is_protected(table, column)
         && !is_held_to_its_own_read(column)
         && !is_owner_only_column(table.table_name, column.name)
         && !is_account_date_column(table.table_name, column.name)

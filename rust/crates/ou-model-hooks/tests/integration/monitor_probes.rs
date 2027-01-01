@@ -8,7 +8,7 @@
 use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc, Weekday};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{DbError, InteractionProps};
 use ou_model_hooks::monitoring_interval::next_probe_check_after;
 use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS_OF_PROBES_JOB};
 use ou_model_hooks::probe_pending_work::{feature, key_for, ProbePendingWork};
@@ -638,6 +638,63 @@ impl World {
             .await?;
         Ok(found.rows.into_iter().next().ok_or("nothing is read")?)
     }
+
+    /// How many rows a list of `query` in this order answers `props`.
+    async fn listed(
+        &self,
+        query: &Map<String, Value>,
+        sort: Option<&Map<String, Value>>,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let table = find_table(ROW).ok_or(DbError::BadData(ROW.to_string()))?;
+        let select = object(json!({"_id": true}));
+        let found = self
+            .svc
+            .find_by(
+                table,
+                query.clone(),
+                Some(&select),
+                sort,
+                0,
+                10,
+                props,
+                false,
+            )
+            .await?;
+        Ok(found.rows.len() as u64)
+    }
+
+    /// How many rows a count of `query` finds for `props`.
+    async fn counted(
+        &self,
+        query: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let table = find_table(ROW).ok_or(DbError::BadData(ROW.to_string()))?;
+        let counted = self.svc.count_by(table, query.clone(), None, props, false);
+        Ok(counted.await?.count)
+    }
+}
+
+/// Queries by a text in what a probe's last check set as a cookie: of its step, in the whole
+/// check, and in a group of filters.
+fn searches_of_last_checks() -> [Map<String, Value>; 3] {
+    let cookie = json!({"_type": "Search", "value": "sid=abcdef01"});
+    let by_step = json!({"lastMonitoringLog": {STEP: cookie}});
+    let anywhere = json!({
+        "_type": "MultiSearch", "value": "sid=abcdef01", "fields": ["lastMonitoringLog"],
+    });
+    let in_a_group = json!({"_type": "FilterGroups", "groups": [by_step]});
+    [
+        by_step,
+        json!({"_any": anywhere}),
+        json!({"filterGroups": in_a_group}),
+    ]
+    .map(object)
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
 }
 
 /// A probe's last check is stored as the probe sent it, by this server and by the one before it:
@@ -697,6 +754,7 @@ async fn a_probes_last_check_hides_credentials_and_customers_data_from_every_rea
         world.as_owner(),
         world.as_api_key(),
     ];
+    let by_check = object(json!({"lastMonitoringLog": "ASC"}));
     for reader in &readers {
         let read = world
             .last_check(row, &["lastMonitoringLog"], reader)
@@ -718,12 +776,33 @@ async fn a_probes_last_check_hides_credentials_and_customers_data_from_every_rea
         let read = world.last_check(row, &asked, reader).await?;
         assert_eq!(read["lastMonitoringLog"], seen);
         assert_eq!(read["monitorId"], json!(monitor));
+        // Nor do the rows a search finds tell what is hidden, their number, or a list's order.
+        let mut compared = vec![world.listed(&Map::new(), Some(&by_check), reader).await];
+        for query in searches_of_last_checks() {
+            compared.push(world.listed(&query, None, reader).await);
+            compared.push(world.counted(&query, reader).await);
+        }
+        for refused in compared {
+            let words = refused.err().ok_or("it was compared")?.to_string();
+            assert!(
+                words.contains("protected column 'lastMonitoringLog'"),
+                "{words}"
+            );
+        }
+        let is_checked = object(json!({"lastMonitoringLog": {"_type": "NotNull"}}));
+        assert_eq!(world.listed(&is_checked, None, reader).await?, 1);
+        assert_eq!(world.counted(&is_checked, reader).await?, 1);
     }
 
-    // OneUptime itself reads the check as it came.
+    // OneUptime itself reads the check as it came, and searches it.
     let root = InteractionProps::root();
     let read = world.last_check(row, &["lastMonitoringLog"], &root).await?;
     assert_eq!(read["lastMonitoringLog"], stored["lastMonitoringLog"]);
+    assert_eq!(world.listed(&Map::new(), Some(&by_check), &root).await?, 1);
+    for query in searches_of_last_checks() {
+        assert_eq!(world.listed(&query, None, &root).await?, 1);
+        assert_eq!(world.counted(&query, &root).await?, 1);
+    }
 
     // A monitor that keeps no response content shows none, whoever asks.
     let off = json!({"keepResponseContent": false});

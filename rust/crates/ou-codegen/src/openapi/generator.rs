@@ -513,10 +513,10 @@ fn insert_pg_model_schemas(
             created_props.insert(name(), answered);
             if is_documented_column(table, col) {
                 if !is_unfilterable_column(table, col) {
-                    query_props.insert(name(), named(pg_query_filter(col)));
+                    query_props.insert(name(), named(pg_query_filter(table, col)));
                 }
                 select_props.insert(name(), serde_json::json!({ "type": "boolean" }));
-                if col.is_sortable() && !is_protected_column(col) {
+                if col.is_sortable() && !is_protected_column(table, col) {
                     sort_props.insert(name(), sort_order.clone());
                 }
             }

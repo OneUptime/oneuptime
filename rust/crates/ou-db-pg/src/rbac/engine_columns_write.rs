@@ -3,10 +3,22 @@
 use super::*;
 use crate::query::where_clause::{MAX_FILTER_RELATION_DEPTH, NESTED_FILTER_GROUPS};
 
-/// Whether nobody sorts by the column or compares it in a filter, whoever reads it: a secret, or a
-/// value stored encrypted or hashed, whose stored form says nothing of what it holds.
-pub(crate) fn is_protected(col: &PgColumnDescriptor) -> bool {
-    col.secret || col.hashed || col.encrypted || col.shown_once
+/// The columns of `table` that a hook masks as they are read (`ModelHooks::on_find_success`): a
+/// probe's last check without the credentials in it, a workspace's settings without its old keys.
+pub fn columns_masked_when_read(table: &str) -> &'static [&'static str] {
+    match table {
+        "MonitorProbe" => &["lastMonitoringLog"],
+        "WorkspaceProjectAuthToken" => &["miscData"],
+        _ => &[],
+    }
+}
+
+/// Whether nobody sorts by the column or compares it in a filter, whoever reads it: a secret, a
+/// value stored encrypted or hashed, whose stored form says nothing of what it holds, or one that
+/// is masked when it is read, of which a filter would say what the mask hides.
+pub(crate) fn is_protected(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    let is_secret = col.secret || col.hashed || col.encrypted || col.shown_once;
+    is_secret || columns_masked_when_read(table.table_name).contains(&col.name)
 }
 
 /// Whether a column holds a one-way secret hash, salt, or unencrypted server-only token that no
@@ -384,7 +396,7 @@ impl RbacEngine {
         if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
             return Err(owner_only_refusal(col.name, table));
         }
-        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(col)) {
+        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(table, col)) {
             return Err(self.deny(
                 props,
                 format!(
@@ -511,7 +523,7 @@ impl RbacEngine {
                     return Err(self.deny(props, refusal));
                 }
                 if is_unfilterable_secret_column(target, col)
-                    || (is_protected(col) && !asks_whether_filled_in(inner_val))
+                    || (is_protected(target, col) && !asks_whether_filled_in(inner_val))
                 {
                     return Err(self.deny(
                         props,
@@ -1110,7 +1122,7 @@ impl RbacEngine {
             if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
                 return Err(owner_only_sort_refusal(col.name, None));
             }
-            if is_protected(col) {
+            if is_protected(table, col) {
                 return Err(self.deny(
                     props,
                     format!(
@@ -1196,7 +1208,7 @@ impl RbacEngine {
                     Some((target, relation_path)),
                 ));
             }
-            if is_protected(col) {
+            if is_protected(target, col) {
                 return Err(self.deny(
                     props,
                     format!(
@@ -1932,7 +1944,7 @@ impl RbacEngine {
         if is_never_selectable_by_api(table, col) {
             return Err(self.deny(props, column_query_refusal(col.name, &[])));
         }
-        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(col)) {
+        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(table, col)) {
             return Err(self.deny(
                 props,
                 format!(
@@ -1981,7 +1993,7 @@ impl RbacEngine {
                 if is_never_selectable_by_api(table, col) {
                     return Err(self.deny(props, column_sort_refusal(col.name, &[])));
                 }
-                if is_protected(col) {
+                if is_protected(table, col) {
                     return Err(self.deny(
                         props,
                         format!(

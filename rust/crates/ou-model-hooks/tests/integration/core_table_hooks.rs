@@ -3108,6 +3108,15 @@ async fn workspace_project_auth_token_strips_legacy_keys_for_root_and_cascades_d
     assert!(!misc.contains_key("appAccessToken"));
     assert!(!misc.contains_key("appAccessTokenExpiresAt"));
     assert!(!misc.contains_key("lastAppTokenIssuedAt"));
+    // Nor does a search tell them: the owner's finds nothing by what is left out of the answer.
+    let token = json!({ "_type": "Search", "value": "legacy-secret" });
+    let searched = row(json!({ "miscData": { "appAccessToken": token } }));
+    let counted = h
+        .service
+        .count_by(proj_tok_tbl, searched, None, &owner, false)
+        .await;
+    let refused = counted.err().ok_or("the token was compared")?.to_string();
+    assert!(refused.contains("protected column 'miscData'"), "{refused}");
 
     // Seed two WorkspaceUserAuthTokens: one MicrosoftTeams (should cascade), one Slack (should stay!)
     h.service
