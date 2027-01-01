@@ -8,6 +8,7 @@
 
 use crate::decode_budget::TelemetryDecodeBudgetTimeoutError;
 use crate::decode_share::take_of_share;
+use crate::kept_names::kept_name;
 use crate::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric,
     OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfilesRequest, OtlpResource, OtlpSpan,
@@ -365,20 +366,24 @@ pub(crate) fn log_bytes(shared: usize, record: &OtlpLogRecord) -> usize {
     ])
 }
 
-/// What the rows of `span` come to: its own, and one for each exception it reports, which has
-/// the span's attributes too.
+/// What the rows of `span` come to: its own, and one for each exception it reports. That has the
+/// span's name and its ids too, what the span's attributes say of the release and the user, and
+/// what its event says.
 pub(crate) fn span_bytes(shared: usize, span: &OtlpSpan) -> usize {
-    let row = total([RECORD_BYTES, shared, attributes_bytes(&span.attributes)]);
-    let exceptions = span
-        .events
-        .iter()
-        .filter(|event| event.name == "exception")
-        .count();
-    total([
-        row.saturating_mul(1 + exceptions),
+    let row = total([
+        RECORD_BYTES,
+        shared,
+        attributes_bytes(&span.attributes),
         span.name.len(),
+        kept_name(&span.trace_id).len(),
+        kept_name(&span.span_id).len(),
+    ]);
+    let events = span.events.iter();
+    let exceptions = events.clone().filter(|event| event.name == "exception");
+    total([
+        row.saturating_mul(1 + exceptions.clone().count()),
         span.status_message.len(),
-        total(span.events.iter().map(|event| {
+        total(events.chain(exceptions).map(|event| {
             total([
                 EVENT_BYTES,
                 event.name.len(),
@@ -399,7 +404,7 @@ pub(crate) fn metric_bytes(shared: usize, metric: &OtlpMetric) -> usize {
         total([
             RECORD_BYTES,
             shared,
-            metric.name.len(),
+            kept_name(&metric.name).len(),
             // Copied for each point too, though only the metric's catalog keeps them.
             metric.description.len(),
             metric.unit.len(),
@@ -557,6 +562,7 @@ impl ProfileTables {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exception::extract_exceptions_from_span;
     use crate::otlp_codec::{
         log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, NumberDataPoint,
         OtlpProfileSample, OtlpSpanEvent, ProfileFunction, ProfileLine, ProfileLocation,
@@ -666,6 +672,34 @@ mod tests {
                 }],
                 ..OtlpSpan::default()
             };
+            // The row of each exception has the name and the ids of its span, and what its event
+            // says.
+            let failed = OtlpSpan {
+                trace_id: "ab".repeat(16),
+                span_id: "cd".repeat(8),
+                name: "SELECT * FROM orders WHERE customer = ? ".repeat(200),
+                events: vec![
+                    OtlpSpanEvent {
+                        name: "exception".to_string(),
+                        attributes: texts(&[
+                            ("exception.type", "java.net.SocketTimeoutException"),
+                            ("exception.message", "Read timed out after 5000 ms"),
+                            (
+                                "exception.stacktrace",
+                                &"\tat com.example.OrderService.place(OrderService.java:120)\n"
+                                    .repeat(20),
+                            ),
+                        ]),
+                        ..OtlpSpanEvent::default()
+                    };
+                    3
+                ],
+                ..span.clone()
+            };
+            let failed_row = span_to_row(&failed, resource, None, &context);
+            let exceptions =
+                extract_exceptions_from_span(&failed_row, None, "key", context.now, 15);
+            assert_eq!(exceptions.len(), 3);
             let point = NumberDataPoint {
                 attributes: of_record,
                 ..NumberDataPoint::default()
@@ -691,6 +725,11 @@ mod tests {
                     "span",
                     span_bytes(shared, &span),
                     in_the_log(&[span_to_row(&span, resource, None, &context)])?,
+                ),
+                (
+                    "span with exceptions",
+                    span_bytes(shared, &failed),
+                    in_the_log(&[failed_row])? + in_the_log(&exceptions)?,
                 ),
                 (
                     "metric",

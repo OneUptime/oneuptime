@@ -14,8 +14,8 @@ use ou_telemetry::otlp_codec::{
     encode_logs_protobuf, encode_metrics_protobuf, encode_profiles_protobuf,
     encode_traces_protobuf, AnyValue, KeyValue, NumberDataPoint, OtlpLogRecord, OtlpLogsRequest,
     OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfileSample,
-    OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpTracesRequest, ProfileFunction, ProfileLine,
-    ProfileLocation, ProfileStack, ProfilesDictionary, ResourceLogs, ResourceMetrics,
+    OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpTracesRequest, ProfileFunction,
+    ProfileLine, ProfileLocation, ProfileStack, ProfilesDictionary, ResourceLogs, ResourceMetrics,
     ResourceProfiles, ResourceSpans, ScopeLogs, ScopeMetrics, ScopeProfiles, ScopeSpans,
 };
 use ou_telemetry::otlp_grpc::{
@@ -32,9 +32,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub(crate) const TOKEN: (&str, &str) = (HEADER_ONEUPTIME_TOKEN, "srv-token");
 
 /// `records` logs, spans and points of one resource that has `text`, as many samples of a stack
-/// whose function has it for its name, as many fields of a map of that name, and as many points of
-/// a metric it describes: the path each is sent to over HTTP and over gRPC, and the request.
-pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static str, Vec<u8>); 6] {
+/// whose function has it for its name, as many fields of a map of that name, as many exceptions of
+/// a span of that name, and as many points of a metric it describes: the path each is sent to over
+/// HTTP and over gRPC, and the request.
+pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static str, Vec<u8>); 7] {
     let resource = Some(OtlpResource {
         attributes: vec![KeyValue {
             key: "path".into(),
@@ -77,6 +78,26 @@ pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static s
             resource: resource.clone(),
             scope_spans: vec![ScopeSpans {
                 spans: vec![OtlpSpan::default(); records],
+                ..ScopeSpans::default()
+            }],
+            ..ResourceSpans::default()
+        }],
+    };
+    let failed = OtlpSpan {
+        name: text.into(),
+        events: vec![
+            OtlpSpanEvent {
+                name: "exception".into(),
+                ..OtlpSpanEvent::default()
+            };
+            records
+        ],
+        ..OtlpSpan::default()
+    };
+    let failed = OtlpTracesRequest {
+        resource_spans: vec![ResourceSpans {
+            scope_spans: vec![ScopeSpans {
+                spans: vec![failed],
                 ..ScopeSpans::default()
             }],
             ..ResourceSpans::default()
@@ -134,6 +155,7 @@ pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static s
         ("logs", GRPC_PATH_LOGS, encode_logs_protobuf(&logs)),
         ("logs", GRPC_PATH_LOGS, encode_logs_protobuf(&nested)),
         ("traces", GRPC_PATH_TRACES, encode_traces_protobuf(&traces)),
+        ("traces", GRPC_PATH_TRACES, encode_traces_protobuf(&failed)),
         (
             "metrics",
             GRPC_PATH_METRICS,

@@ -81,11 +81,12 @@ async fn stored(harness: &TestHarness) -> Result<(BTreeMap<String, usize>, usize
 #[tokio::test]
 async fn a_request_of_more_rows_than_wait_in_memory_is_stored_in_parts() -> TestResult {
     let text = "x".repeat(1024);
-    let tables: [&[(&str, usize)]; 6] = [
+    let tables: [&[(&str, usize)]; 7] = [
         &[("LogItemV3", 300)],
         // One row of 300 fields, which is more than a part by itself.
         &[("LogItemV3", 1)],
         &[("SpanItemV3", 300)],
+        &[("ExceptionItemV3", 300), ("SpanItemV3", 1)],
         &[("MetricItemV3", 300)],
         &[("MetricItemV3", 300)],
         &[
