@@ -428,7 +428,7 @@ fn assert_can_change_map(props: &InteractionProps, hides: bool) -> Result<(), Do
         )
     };
     refused_as(
-        check_table_level_permissions(&ModelPermissions::for_table(table), props, op),
+        check_model_permissions(&ModelPermissions::for_table(table), props, op),
         refusal,
     )
 }
