@@ -1,6 +1,7 @@
 //! JSON schema validation, structured-output extraction, and repair prompts.
 
 use super::*;
+use ou_config::TextRoom;
 use ou_model_hooks::linear_pattern::{
     describe_pattern_problem_reason, linear_regexp, JsRegExp, LinearRefusal,
 };
@@ -22,6 +23,11 @@ pub struct JsonSchemaValidationError {
     /// Human-readable mismatch explanation.
     pub message: String,
 }
+
+/// The longest structured answer, in MB: as the model wrote it, and as it is kept, with its indents.
+/// A step asks for 16,384 tokens at most, and up to four times for the rest of an answer that was
+/// cut off: that is a few hundred KB. Read as JSON, it may take a hundred times as much in memory.
+const MAX_STRUCTURED_OUTPUT_MB: usize = 2;
 
 /// How JSON was extracted from an LLM's free-form response text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,6 +538,15 @@ pub fn parse_and_validate_structured_output(
             validation_errors: Vec::new(),
         });
     }
+    let room = || TextRoom::of_megabytes(MAX_STRUCTURED_OUTPUT_MB);
+    let too_large = |_| {
+        let error = format!("AI response was too large; JSON matching the output schema may be at most {MAX_STRUCTURED_OUTPUT_MB} MB long, indents included. Ask for fewer values, or for less nesting.");
+        StructuredOutputFailure {
+            error,
+            validation_errors: Vec::new(),
+        }
+    };
+    room().take(trimmed.len()).map_err(too_large)?;
     let candidates = collect_json_candidates(trimmed);
     let strict = candidates.iter().filter_map(|candidate| {
         serde_json::from_str::<Value>(&candidate.raw)
@@ -545,6 +560,8 @@ pub fn parse_and_validate_structured_output(
     for (value, method) in strict.chain(repaired) {
         let errors = validate_against_json_schema(&value, schema);
         if errors.is_empty() {
+            // Each value has a line of its own, and deep inside lists its indents are most of it.
+            room().take_json(&value).map_err(too_large)?;
             return Ok(StructuredOutputMatch {
                 formatted_json: format!("{value:#}"),
                 value,

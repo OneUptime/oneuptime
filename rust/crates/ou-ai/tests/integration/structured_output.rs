@@ -615,6 +615,22 @@ fn json_is_found_in_an_answer_as_node_finds_it() -> TestResult {
 }
 
 #[test]
+fn an_answer_that_is_too_large_is_not_laid_out() {
+    let refusal = |answer: &str| found(answer).err();
+    let too_large = Some("AI response was too large; JSON matching the output schema may be at most 2 MB long, indents included. Ask for fewer values, or for less nesting.".to_string());
+    // Each value is two bytes of the answer, and a line with two hundred spaces as it is laid out.
+    let in_lists = |values: usize| {
+        let (open, close) = ("[".repeat(100), "]".repeat(100));
+        format!("{open}{}0{close}", "0,".repeat(values))
+    };
+    assert_eq!(refusal(&in_lists(5_000)), None);
+    assert_eq!(refusal(&in_lists(15_000)), too_large);
+    let text_of = |length: usize| format!("\"{}\"", "a".repeat(length - 2));
+    assert_eq!(refusal(&text_of(2 * 1024 * 1024)), None);
+    assert_eq!(refusal(&text_of(2 * 1024 * 1024 + 1)), too_large);
+}
+
+#[test]
 fn structured_output_is_the_first_candidate_matching_the_schema() -> TestResult {
     let schema = json!({"type": "object", "required": ["severity"], "properties": {"severity": {"type": "string"}}});
     let empty = parse_and_validate_structured_output(" ", &schema).err();
