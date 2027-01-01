@@ -1571,7 +1571,7 @@ Hver endring har én skrivemåte, i den rekkefølgen: en annen rekkefølge på f
 
 **Rettelser er av til du velger dem to ganger.** På agenten, `ONEUPTIME_AI_ALLOW_WRITES=true` og en legitimasjon for endringer. På skyen, **Hva AI kan gjøre** annet enn Av, eller `ONEUPTIME_AI_FIXES` på agenten. En første tilkobling lar dem stå av, i motsetning til de andre typene ressurser.
 
-**Før en person godkjenner en endring** leser agenten hva den rører, og kortet sier hvor mange instanser og prosjekter, og hvilke. Et evakueringskort sier også hvilken tilstand verten er i, og hva annet den holder som planen ikke navngir. En evakuering agenten ikke kan lese i sin helhet foreslås ikke. Hver rettelse er en endringshendelse i feeden til hver del den rørte, og i skyens, med hvem som godkjente den.
+**Før en person godkjenner en endring** leser agenten hva den rører, og kortet sier hvor mange instanser og prosjekter, og hvilke. Et evakueringskort sier også hvilken tilstand verten er i, og hva annet den holder som planen ikke navngir. En evakuering agenten ikke kan lese i sin helhet foreslås ikke. Hver rettelse er en endringshendelse i feeden til hver del den rørte, og i skyens, med hvem som godkjente den. For en privat hendelse eller et privat varsel sier den bare at en rettelse ble kjørt.
 
 **Hvor en endring kan lande.** Begge innstillingene tar `project:ID`, `host:NAME` og `instance:ID`, atskilt med komma, og hver kan ha en `*`. Et prosjekt og en instans går etter ID-ene sine, fordi et navn kan gjenbrukes: en oppføring som navngir en på noen annen måte holder agenten skrivebeskyttet til den er rettet.
 

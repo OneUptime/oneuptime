@@ -1571,7 +1571,7 @@ Cada cambio tiene una sola grafía, en ese orden: otro orden de indicadores, una
 
 **Las correcciones están desactivadas hasta que las actives dos veces.** En el agente, `ONEUPTIME_AI_ALLOW_WRITES=true` y una credencial para cambios. En la nube, **Lo que puede hacer la IA** distinto de Off, o `ONEUPTIME_AI_FIXES` en el agente. Una primera conexión las deja desactivadas, a diferencia de los otros tipos de recurso.
 
-**Antes de que una persona apruebe un cambio,** el agente lee lo que toca, y la tarjeta dice cuántas instancias y proyectos, y cuáles. La tarjeta de una evacuación también dice en qué estado está el host, y qué más contiene que el plan no nombra. No se propone una evacuación que el agente no puede leer por completo. Toda corrección es un evento de cambio en el feed de cada parte que tocó, y en el de la nube, con quién lo aprobó.
+**Antes de que una persona apruebe un cambio,** el agente lee lo que toca, y la tarjeta dice cuántas instancias y proyectos, y cuáles. La tarjeta de una evacuación también dice en qué estado está el host, y qué más contiene que el plan no nombra. No se propone una evacuación que el agente no puede leer por completo. Toda corrección es un evento de cambio en el feed de cada parte que tocó, y en el de la nube, con quién lo aprobó. Para un incidente o una alerta privados, solo dice que se ejecutó una corrección.
 
 **Dónde puede aterrizar un cambio.** Ambos ajustes aceptan `project:ID`, `host:NAME` e `instance:ID`, separados por comas, y cada uno puede contener un `*`. Un proyecto y una instancia van por sus ID, porque un nombre se puede reutilizar: una entrada que nombra uno de otra forma mantiene el agente en solo lectura hasta que se corrige.
 

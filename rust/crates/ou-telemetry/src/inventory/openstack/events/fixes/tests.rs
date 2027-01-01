@@ -37,6 +37,7 @@ fn command(text: &str) -> AiCommand {
         ai_run_id: None,
         incident_id: None,
         alert_id: None,
+        is_private: false,
     }
 }
 
@@ -165,6 +166,105 @@ fn an_evacuation_is_a_change_of_each_instance_it_moved() -> TestResult {
             evacuate.command
         )
     );
+    Ok(())
+}
+
+/// Fewer people read a private incident or alert than the cloud: of a fix for one they are told
+/// that it ran, on which parts and how it ended, and not what was run, by whose word or why it
+/// failed.
+#[test]
+fn a_fix_for_a_private_record_says_only_that_it_ran_where_and_how_it_ended() -> TestResult {
+    let evacuate = AiCommand {
+        suggestion_id: Some(Uuid::from_u128(5)),
+        ai_run_id: Some(Uuid::from_u128(6)),
+        incident_id: Some(Uuid::from_u128(7)),
+        is_private: true,
+        ..command(&format!("openstack server evacuate {SERVER} {OTHER}"))
+    };
+    let change = change_of(&evacuate.command)?;
+    let output = format!(
+        "{REACH_LINE}route server evacuate\n\
+         {REACH_LINE}kind changes\n\
+         {REACH_LINE}instance {SERVER} - compute-01.example.internal ACTIVE - web-1"
+    );
+    let ran = fix(&evacuate, &change, &output);
+    let entries = ran.entries();
+    let titles: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
+    let on_the_other = format!("OneUptime AI ran a fix on {OTHER}");
+    assert_eq!(titles, ["OneUptime AI ran a fix on web-1", &on_the_other]);
+    let cloud = Uuid::from_u128(3).to_string();
+    let common = [
+        ("oneuptime.change.source", "oneuptime-ai"),
+        ("oneuptime.change.made_by", "oneuptime-ai"),
+        ("oneuptime.change.status", "succeeded"),
+        ("oneuptime.resource.type", "OpenStackCloud"),
+        ("oneuptime.resource.id", cloud.as_str()),
+        ("cloud.provider", "openstack"),
+        ("oneuptime.ai.step", "fix"),
+        ("openstack.cloud.name", "prod-eu"),
+        ("resource.openstack.cloud.name", "prod-eu"),
+        ("openstack.event.outcome", "succeeded"),
+        ("oneuptime.cloud.actor", "OneUptime AI"),
+    ];
+    says(
+        &entries[0],
+        &common,
+        &[
+            ("openstack.event.part_kind", "Instance"),
+            ("cloud.resource_id", SERVER),
+            ("oneuptime.cloud.resource_name", "web-1"),
+            ("openstack.event.part_id", SERVER),
+            ("openstack.event.part_name", "web-1"),
+            ("id", SERVER),
+            ("openstack.instance_id", SERVER),
+            ("openstack.host", "compute-01"),
+            ("hostname", "compute-01.example.internal"),
+        ],
+    );
+    let only_those =
+        "It was for a private incident or alert. Only those who may read it see what was run.";
+    assert_eq!(entries[0].description, only_those);
+    assert_eq!(
+        ran.feed_line().into_string(),
+        format!("OneUptime AI ran a fix on 2 instances. {only_those}")
+    );
+
+    let refused = AiCommand {
+        has_succeeded: false,
+        ..evacuate.clone()
+    };
+    for (exit_code, is_rollback, succeeded, happened) in [
+        (
+            Some(1),
+            false,
+            false,
+            "OneUptime AI's fix on 2 instances failed, and may have changed something",
+        ),
+        (
+            None,
+            false,
+            false,
+            "OneUptime AI's fix on 2 instances did not run, and changed nothing",
+        ),
+        (
+            Some(0),
+            true,
+            true,
+            "OneUptime AI rolled back a fix on 2 instances",
+        ),
+    ] {
+        let fix = Fix {
+            exit_code,
+            is_rollback,
+            failure: Some("Nova answered 409.".to_string()),
+            ..fix(if succeeded { &evacuate } else { &refused }, &change, "")
+        };
+        assert_eq!(
+            fix.feed_line().into_string(),
+            format!("{happened}. {only_those}")
+        );
+        assert_eq!(fix.entries()[0].description, only_those);
+    }
     Ok(())
 }
 

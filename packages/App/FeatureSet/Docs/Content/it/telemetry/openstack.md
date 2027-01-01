@@ -1571,7 +1571,7 @@ Ogni modifica ha un'unica grafia, in quell'ordine: un altro ordine dei flag, un'
 
 **Le correzioni sono disattivate finché non le scegli due volte.** Sull'agente, `ONEUPTIME_AI_ALLOW_WRITES=true` e una credenziale per le modifiche. Sul cloud, **Cosa può fare l'IA** diverso da Off, oppure `ONEUPTIME_AI_FIXES` sull'agente. Una prima connessione le lascia disattivate, a differenza degli altri tipi di risorsa.
 
-**Prima che una persona approvi una modifica,** l'agente legge ciò che tocca, e la scheda dice quante istanze e progetti, e quali. La scheda di un'evacuazione dice anche in che stato è l'host, e cos'altro contiene che il piano non nomina. Un'evacuazione che l'agente non può leggere per intero non viene proposta. Ogni correzione è un evento di modifica nel feed di ogni parte che ha toccato, e in quello del cloud, con chi l'ha approvata.
+**Prima che una persona approvi una modifica,** l'agente legge ciò che tocca, e la scheda dice quante istanze e progetti, e quali. La scheda di un'evacuazione dice anche in che stato è l'host, e cos'altro contiene che il piano non nomina. Un'evacuazione che l'agente non può leggere per intero non viene proposta. Ogni correzione è un evento di modifica nel feed di ogni parte che ha toccato, e in quello del cloud, con chi l'ha approvata. Per un incidente o un avviso privato dice solo che è stata eseguita una correzione.
 
 **Dove può atterrare una modifica.** Entrambe le impostazioni accettano `project:ID`, `host:NAME` e `instance:ID`, separati da virgole, ciascuno dei quali può contenere un `*`. Un progetto e un'istanza vanno per ID, perché un nome può essere riusato: una voce che ne nomina uno in altro modo mantiene l'agente in sola lettura finché non viene corretta.
 

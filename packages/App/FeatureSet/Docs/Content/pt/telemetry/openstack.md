@@ -1571,7 +1571,7 @@ Cada alteração tem uma única grafia, nessa ordem: outra ordem de flags, uma a
 
 **As correções ficam desativadas até você optar duas vezes.** No agente, `ONEUPTIME_AI_ALLOW_WRITES=true` e uma credencial para alterações. Na nuvem, **O que a IA pode fazer** diferente de Off, ou `ONEUPTIME_AI_FIXES` no agente. Uma primeira conexão as deixa desativadas, diferentemente dos outros tipos de recurso.
 
-**Antes que uma pessoa aprove uma alteração,** o agente lê o que ela toca, e o card diz quantas instâncias e projetos, e quais. O card de uma evacuação também diz em que estado está o host e o que mais ele contém que o plano não nomeia. Uma evacuação que o agente não consegue ler por inteiro não é proposta. Toda correção é um evento de mudança no feed de cada parte que ela tocou, e no da nuvem, com quem a aprovou.
+**Antes que uma pessoa aprove uma alteração,** o agente lê o que ela toca, e o card diz quantas instâncias e projetos, e quais. O card de uma evacuação também diz em que estado está o host e o que mais ele contém que o plano não nomeia. Uma evacuação que o agente não consegue ler por inteiro não é proposta. Toda correção é um evento de mudança no feed de cada parte que ela tocou, e no da nuvem, com quem a aprovou. Para um incidente ou alerta privado, ele diz apenas que uma correção foi executada.
 
 **Onde uma alteração pode cair.** Ambas as configurações aceitam `project:ID`, `host:NAME` e `instance:ID`, separados por vírgulas, e cada um pode conter um `*`. Um projeto e uma instância são identificados pelos IDs, porque um nome pode ser reutilizado: uma entrada que nomeia um de outra forma mantém o agente somente leitura até ser corrigida.
 

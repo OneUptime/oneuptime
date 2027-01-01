@@ -425,7 +425,7 @@ OneUptime 會透過帳戶的唯讀連線，自行即時讀取 AWS 帳戶、Azure
 | **始終需要人** | `openstack server evacuate 358ee736-ba74-40ba-a354-7ead413c5df6`——不論數量多少的執行個體撤離、在每種模式下、無論允許清單怎麼寫都一樣，因為 Nova 只有在主機當機後才接受撤離 |
 | **從不允許** | `openstack server delete 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack volume delete 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack project delete 9aee824cac87464292adffc328de1662`、`openstack user list`、`openstack role add --user a --project b c`、`openstack quota set --instances 100 abc`、`openstack security group delete abc`、`openstack server set --state active 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack volume set --state available 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack compute service set --down compute-01 nova-compute`、`openstack server stop 358ee736-ba74-40ba-a354-7ead413c5df6`，以及此處未列出的所有指令 |
 
-修正的卡片會說明一項變更涉及多少個執行個體和專案、是哪些（依代理程式所讀取的結果）：`openstack dry-run <change>` 就是這項讀取，調查也可以執行它。代理程式無法完整讀取的撤離不會被提議。每項修正都會成為它所涉及的每個部分的動態，以及雲端動態上的變更事件，並註明由誰核准。冷 `server migrate` 會讓執行個體停在 `VERIFY_RESIZE`，直到有人確認為止，OneUptime AI 絕不會代為確認。
+修正的卡片會說明一項變更涉及多少個執行個體和專案、是哪些（依代理程式所讀取的結果）：`openstack dry-run <change>` 就是這項讀取，調查也可以執行它。代理程式無法完整讀取的撤離不會被提議。每項修正都會成為它所涉及的每個部分的動態，以及雲端動態上的變更事件，並註明由誰核准。對於私人事件或警示，它只說明執行了一項修正。冷 `server migrate` 會讓執行個體停在 `VERIFY_RESIZE`，直到有人確認為止，OneUptime AI 絕不會代為確認。
 
 與其他資源不同，這裡的修正預設為關閉，直到您兩次選擇開啟：單獨設定 `ONEUPTIME_AI_ALLOW_WRITES=true` 會讓 **AI 可以執行的操作** 維持在關閉，而且需要變更用的憑證，否則什麼都不會做。[OpenStack 代理程式的指南](/docs/telemetry/openstack#用於變更的憑證)說明如何在每種雲端部署方式下，以最少的權限建立該憑證。
 

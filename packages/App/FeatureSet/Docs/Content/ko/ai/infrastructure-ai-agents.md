@@ -425,7 +425,7 @@ OneUptime은 AWS 계정, Azure 구독 또는 Google Cloud 프로젝트를 계정
 | **항상 사람이 필요** | `openstack server evacuate 358ee736-ba74-40ba-a354-7ead413c5df6` — 인스턴스 수와 모드를 가리지 않고, 허용 목록과 무관하게 모든 대피. Nova는 호스트가 다운된 뒤에야 대피를 받기 때문 |
 | **절대 불가** | `openstack server delete 358ee736-ba74-40ba-a354-7ead413c5df6`, `openstack volume delete 358ee736-ba74-40ba-a354-7ead413c5df6`, `openstack project delete 9aee824cac87464292adffc328de1662`, `openstack user list`, `openstack role add --user a --project b c`, `openstack quota set --instances 100 abc`, `openstack security group delete abc`, `openstack server set --state active 358ee736-ba74-40ba-a354-7ead413c5df6`, `openstack volume set --state available 358ee736-ba74-40ba-a354-7ead413c5df6`, `openstack compute service set --down compute-01 nova-compute`, `openstack server stop 358ee736-ba74-40ba-a354-7ead413c5df6`, 그리고 여기에 없는 모든 명령 |
 
-수정 카드에는 변경이 건드리는 인스턴스와 프로젝트의 수와 목록이 에이전트가 읽은 대로 표시됩니다. `openstack dry-run <change>` 가 그 읽기이며 조사에서도 실행할 수 있습니다. 에이전트가 전부 읽을 수 없는 대피는 제안되지 않습니다. 각 수정은 그것이 건드린 모든 부분의 피드와 클라우드의 피드에, 승인한 사람과 함께 변경 이벤트로 남습니다. 콜드 `server migrate` 는 사람이 확인할 때까지 인스턴스를 `VERIFY_RESIZE` 상태로 두며, OneUptime AI는 이를 절대 확인하지 않습니다.
+수정 카드에는 변경이 건드리는 인스턴스와 프로젝트의 수와 목록이 에이전트가 읽은 대로 표시됩니다. `openstack dry-run <change>` 가 그 읽기이며 조사에서도 실행할 수 있습니다. 에이전트가 전부 읽을 수 없는 대피는 제안되지 않습니다. 각 수정은 그것이 건드린 모든 부분의 피드와 클라우드의 피드에, 승인한 사람과 함께 변경 이벤트로 남습니다. 비공개 인시던트나 경고의 경우에는 수정이 실행되었다는 사실만 알려 줍니다. 콜드 `server migrate` 는 사람이 확인할 때까지 인스턴스를 `VERIFY_RESIZE` 상태로 두며, OneUptime AI는 이를 절대 확인하지 않습니다.
 
 다른 리소스와 달리 여기의 수정은 두 번 옵트인할 때까지 꺼져 있습니다. `ONEUPTIME_AI_ALLOW_WRITES=true` 만으로는 **AI가 할 수 있는 작업** 이 꺼짐에 머물며, 변경용 자격 증명이 있어야 비로소 무언가를 합니다. [OpenStack 에이전트 가이드](/docs/telemetry/openstack#변경용-자격-증명)는 클라우드를 배포하는 각 방식에서 필요한 최소 권한으로 그 자격 증명을 만드는 방법을 설명합니다.
 

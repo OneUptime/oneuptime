@@ -57,6 +57,9 @@ async fn setup() -> TestResult<Option<Setup>> {
             }),
         )
         .await?;
+    setup
+        .incident(setup.incident, json!({ "isPrivate": false }))
+        .await?;
     Ok(Some(setup))
 }
 
@@ -84,6 +87,18 @@ impl Setup {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// The incident `id`, with what `row` says of it.
+    async fn incident(&self, id: Uuid, row: Value) -> TestResult {
+        let mut row = row;
+        row["_id"] = json!(id);
+        row["projectId"] = json!(self.project);
+        row["title"] = json!("Leaked customer keys");
+        row["slug"] = json!(id);
+        row["currentIncidentStateId"] = json!(Uuid::from_u128(8));
+        row["incidentSeverityId"] = json!(Uuid::from_u128(9));
+        self.seed("Incident", row).await
     }
 
     /// A run of the runbook `name`, with what `row` says of it.
@@ -124,6 +139,17 @@ impl Setup {
         }
         self.seed("RunnerJob", job).await?;
         Ok(id)
+    }
+
+    /// The lines of the feed of the OpenStack cloud `cloud`.
+    async fn feed(&self, cloud: Uuid) -> TestResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "OpenStackCloudFeed"
+               WHERE "openStackCloudId" = $1 ORDER BY "postedAt""#,
+        )
+        .bind(cloud)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// The changes of the project, the first first.
@@ -431,5 +457,218 @@ async fn a_fix_on_an_openstack_cloud_is_a_change_of_its_part_and_a_line_on_its_f
     .fetch_all(&setup.pool)
     .await?;
     assert_eq!(feed.len(), 1, "{feed:?}");
+    Ok(())
+}
+
+/// Everybody who reads the project's telemetry reads its changes, and only some of them a private
+/// incident or alert. What was done for one is told as a fix or a runbook that ran, with where,
+/// when and how it ended, whichever of the run and the fix names the record, and once the record
+/// is deleted or the run is gone.
+#[tokio::test]
+async fn what_was_done_for_a_private_record_is_a_change_without_what_was_run() -> TestResult {
+    let setup = ou_testkit::or_skip!(setup().await?);
+    let [incident, deleted, alert, person, cloud, cluster] = [(); 6].map(|()| Uuid::new_v4());
+    setup
+        .incident(incident, json!({ "isPrivate": true }))
+        .await?;
+    let deleted_at = "2026-11-05T09:30:00Z";
+    setup
+        .incident(
+            deleted,
+            json!({ "isPrivate": true, "deletedAt": deleted_at }),
+        )
+        .await?;
+    let [for_incident, for_nothing, rolled_out, gone] = [(); 4].map(|()| Uuid::new_v4());
+    for (table, row) in [
+        (
+            "Alert",
+            json!({
+                "_id": alert,
+                "title": "Leaked customer keys",
+                "isPrivate": true,
+                "currentAlertStateId": Uuid::from_u128(8),
+                "alertSeverityId": Uuid::from_u128(9),
+            }),
+        ),
+        (
+            "AIRun",
+            json!({
+                "_id": for_incident,
+                "runType": "RemediationExecution",
+                "triggeredByIncidentId": incident,
+            }),
+        ),
+        (
+            "AIRun",
+            json!({ "_id": for_nothing, "runType": "RemediationExecution" }),
+        ),
+        (
+            "AutoRemediationSuggestion",
+            json!({
+                "_id": rolled_out,
+                "alertId": alert,
+                "status": "Completed",
+                "executionMode": "RequireApproval",
+                "approvedByUserId": person,
+                "approvedFrom": "Slack",
+            }),
+        ),
+        (
+            "OpenStackCloud",
+            json!({ "_id": cloud, "name": "prod-eu", "slug": cloud }),
+        ),
+    ] {
+        let mut row = row;
+        row["projectId"] = json!(setup.project);
+        setup.seed(table, row).await?;
+    }
+    setup
+        .seed(
+            "User",
+            json!({
+                "_id": person,
+                "name": "Jane Doe",
+                "email": "jane@example.com",
+                "slug": person,
+            }),
+        )
+        .await?;
+
+    for (at, status, row) in [
+        ("10:00", "Failed", json!({ "incidentId": incident })),
+        ("10:01", "Completed", json!({ "incidentId": deleted })),
+        ("10:02", "Cancelled", json!({ "alertId": alert })),
+        // One of which nothing says that it was not private.
+        ("10:03", "Completed", json!({ "alertId": gone })),
+    ] {
+        let mut row = row;
+        row["startedAt"] = json!(format!("2026-11-05T{at}:00Z"));
+        row["failureReason"] = json!("The key of Jane Doe could not be revoked.");
+        let run = setup.run("Revoke a leaked key", status, row).await?;
+        setup.servers[0].record_runbook_run(run).await?;
+    }
+    let restart = "kubectl rollout restart deployment/keys -n vault";
+    let evacuate = format!("openstack server evacuate {EVACUATED}");
+    let on_the_cloud = json!({
+        "stepType": "ResourceCommand",
+        "stepId": "ai-approved-1",
+        "resourceType": "OpenStackCloud",
+        "resourceId": cloud,
+        "aiRunId": for_nothing,
+        "autoRemediationSuggestionId": rolled_out,
+        "errorMessage": "Nova answered 409 for the key.",
+        "exitCode": 0,
+        "output": format!(
+            "oneuptime-openstack-reach route server evacuate\n\
+             oneuptime-openstack-reach kind changes\n\
+             oneuptime-openstack-reach instance {EVACUATED} - compute-01.example.internal ACTIVE - web-1"
+        ),
+        "payload": { "command": evacuate, "tier": "RiskyWrite" },
+    });
+    for (at, command, status, row) in [
+        (
+            "11:00",
+            restart,
+            "Succeeded",
+            json!({
+                "stepType": "Kubectl",
+                "kubernetesClusterId": cluster,
+                "aiRunId": for_incident,
+                "payload": {
+                    "command": restart,
+                    "args": ["rollout", "restart", "deployment/keys", "-n", "vault"],
+                },
+            }),
+        ),
+        (
+            "11:01",
+            "systemctl restart vault",
+            "Failed",
+            json!({ "aiRunId": gone }),
+        ),
+        ("11:02", evacuate.as_str(), "Succeeded", on_the_cloud),
+    ] {
+        let mut row = row;
+        row["startedAt"] = json!(format!("2026-11-05T{at}:00Z"));
+        let job = setup.job(command, status, row).await?;
+        setup.servers[0].record_ai_command(job).await?;
+    }
+
+    let changes = setup.changes().await?;
+    assert_eq!(
+        titles(&changes),
+        [
+            "A runbook failed",
+            "A runbook ran",
+            "A runbook was cancelled",
+            "A runbook ran",
+            "OneUptime AI ran a fix",
+            "OneUptime AI's fix failed",
+            "OneUptime AI ran a fix on web-1",
+        ]
+    );
+    let only_those =
+        "It was for a private incident or alert. Only those who may read it see what was run.";
+    assert_eq!(
+        changes[0],
+        json!({
+            "eventType": "runbook",
+            "title": "A runbook failed",
+            "description": format!("OneUptime ran a runbook, and it failed. {only_those}"),
+            "attributes": {
+                "oneuptime.change.source": "runbook",
+                "oneuptime.change.status": "failed",
+            },
+            "entity": "",
+            "at": "2026-11-05 10:00:00",
+            "isKeptAYear": 1,
+        })
+    );
+    assert_eq!(
+        changes[4],
+        json!({
+            "eventType": "remediation",
+            "title": "OneUptime AI ran a fix",
+            "description": format!("OneUptime AI ran a fix, and it succeeded. {only_those}"),
+            "attributes": {
+                "oneuptime.change.source": "oneuptime-ai",
+                "oneuptime.change.status": "succeeded",
+                "oneuptime.kubernetes.cluster.id": cluster,
+                "k8s.namespace.name": "vault",
+                "k8s.deployment.name": "keys",
+            },
+            "entity": "",
+            "at": "2026-11-05 11:00:00",
+            "isKeptAYear": 1,
+        })
+    );
+    let feed = setup.feed(cloud).await?;
+    assert_eq!(feed, [format!("OneUptime AI ran a fix. {only_those}")]);
+    let told = format!("{} {feed:?}", json!(changes));
+    for kept in [
+        "Revoke a leaked key",
+        "could not be revoked",
+        "Leaked customer keys",
+        "rollout",
+        "systemctl",
+        "evacuate",
+        "409",
+        "Jane",
+        "Slack",
+    ] {
+        assert!(!told.contains(kept), "{kept}: {told}");
+    }
+    for kept in [
+        incident,
+        deleted,
+        alert,
+        person,
+        for_incident,
+        for_nothing,
+        rolled_out,
+        gone,
+    ] {
+        assert!(!told.contains(&kept.to_string()), "{kept}: {told}");
+    }
     Ok(())
 }

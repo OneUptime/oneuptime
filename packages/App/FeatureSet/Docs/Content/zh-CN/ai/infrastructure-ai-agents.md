@@ -425,7 +425,7 @@ OneUptime 会通过账户的只读连接，亲自实时读取 AWS 账户、Azure
 | **始终需要人**      | `openstack server evacuate 358ee736-ba74-40ba-a354-7ead413c5df6`——任意数量实例的撤离，在每种模式下，无论允许列表怎么写，因为 Nova 只有在主机宕机后才接受撤离 |
 | **从不允许**        | `openstack server delete 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack volume delete 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack project delete 9aee824cac87464292adffc328de1662`、`openstack user list`、`openstack role add --user a --project b c`、`openstack quota set --instances 100 abc`、`openstack security group delete abc`、`openstack server set --state active 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack volume set --state available 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack compute service set --down compute-01 nova-compute`、`openstack server stop 358ee736-ba74-40ba-a354-7ead413c5df6`，以及此处未列出的所有命令 |
 
-修复的卡片会按代理读取到的结果，说明一项更改涉及多少个实例和项目，以及具体是哪些：`openstack dry-run <change>` 就是这种读取，调查中也可以运行它。代理无法完整读取的撤离不会被提出。每项修复都会作为变更事件，出现在它涉及的每个部分的动态中，也出现在云的动态中，并注明是谁批准的。冷 `server migrate` 会让实例停留在 `VERIFY_RESIZE`，直到有人确认，OneUptime AI 从不会确认。
+修复的卡片会按代理读取到的结果，说明一项更改涉及多少个实例和项目，以及具体是哪些：`openstack dry-run <change>` 就是这种读取，调查中也可以运行它。代理无法完整读取的撤离不会被提出。每项修复都会作为变更事件，出现在它涉及的每个部分的动态中，也出现在云的动态中，并注明是谁批准的。对于私密事件或警报，它只说明执行了一项修复。冷 `server migrate` 会让实例停留在 `VERIFY_RESIZE`，直到有人确认，OneUptime AI 从不会确认。
 
 与其他资源不同，这里的修复默认关闭，直到您两次选择开启：仅设置 `ONEUPTIME_AI_ALLOW_WRITES=true` 会让 **AI 可以执行的操作** 保持关闭，并且在有了用于更改的凭据之前，它什么也做不了。[OpenStack 代理指南](/docs/telemetry/openstack#用于更改的凭据)说明了如何针对云的每种部署方式，创建权限最小的该凭据。
 

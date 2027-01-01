@@ -131,7 +131,8 @@ pub struct StoredRunnerJob {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
-/// One `AutoRemediationSuggestion` row's incident/alert linkage.
+/// One `AutoRemediationSuggestion` row's incident/alert linkage. A private incident or alert is
+/// none: everybody who reads the project's telemetry reads the change that would name it.
 #[derive(Debug, Clone, Copy)]
 pub struct StoredSuggestion {
     pub id: Uuid,
@@ -675,9 +676,13 @@ async fn read_jobs(
         HashMap::new()
     } else {
         match sqlx::query(
-            r#"SELECT "_id", "incidentId", "alertId"
-               FROM "AutoRemediationSuggestion"
-               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+            r#"SELECT fix."_id", incident."_id" AS "incidentId", alert."_id" AS "alertId"
+               FROM "AutoRemediationSuggestion" fix
+               LEFT JOIN "Incident" incident
+                 ON incident."_id" = fix."incidentId" AND incident."isPrivate" IS NOT TRUE
+               LEFT JOIN "Alert" alert
+                 ON alert."_id" = fix."alertId" AND alert."isPrivate" IS NOT TRUE
+               WHERE fix."projectId" = $1 AND fix."_id" = ANY($2) AND fix."deletedAt" IS NULL"#,
         )
         .bind(project_id)
         .bind(&suggestion_ids)
