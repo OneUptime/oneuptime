@@ -1,9 +1,11 @@
 //! When a page's next report goes out: counted from the page's first report, by the job that sends
-//! one as by the write that saves the page.
+//! one as by the write that saves the page. One job sends the reports of every project's pages:
+//! what ends one of them on a panic holds up none of the others.
 
 use super::subscribed::{Subscribed, TestResult};
 use super::*;
-use chrono::NaiveDateTime;
+use crate::test_helpers::PANICS;
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy};
 use ou_model_hooks::resource_defaults::StatusPageHooks;
 
@@ -167,5 +169,54 @@ async fn sending_a_report_and_saving_the_page_give_the_same_next_report() -> Tes
         save(&shop, page, first).await?;
         assert_eq!(next_report(&shop, page).await?, after_report, "{first}");
     }
+    Ok(())
+}
+
+/// The report of another project's page was due at 23:00 in New York, and is next on the last day a
+/// date can hold.
+#[tokio::test]
+async fn a_report_that_ends_on_a_panic_holds_up_no_other_project() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let new_york: Tz = "America/New_York".parse()?;
+    let day = Utc::now().with_timezone(&new_york).date_naive() - ChronoDuration::days(1);
+    let late = NaiveTime::from_hms_opt(23, 0, 0).ok_or("no such time")?;
+    let first = new_york.moment_of(day.and_time(late));
+    let other = shop.neighbour().await?.with_webhooks("", 0).await?;
+    let reader = json!({ "subscriberEmail": PANICS });
+    other.subscriber(reader, true).await?;
+    let days_left = (NaiveDate::MAX - day).num_days();
+    for (page, interval) in [
+        (shop.page, every("Day", 1)),
+        (other.page, every("Day", days_left)),
+    ] {
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "isReportEnabled" = TRUE, "reportStartDateTime" = $2, "sendNextReportBy" = $2,
+                   "reportRecurringInterval" = $3, "reportTimezone" = 'America/New_York'
+               WHERE "_id" = $1"#,
+        )
+        .bind(page)
+        .bind(first)
+        .bind(interval)
+        .execute(&shop.pool)
+        .await?;
+    }
+
+    // The run says what ended it, and has sent the others.
+    let ran = send_status_page_reports(&shop.deps, &JobDeadline::none()).await;
+    let said = ran.err().ok_or("nothing failed")?.to_string();
+    assert!(said.contains("no such sum"), "{said}");
+    let report = ("reader@example.com", "[Report] Shop status");
+    let report = (report.0.to_owned(), report.1.to_owned());
+    assert_eq!(shop.emailed().await, [report]);
+    let next = next_report(&shop, shop.page).await?;
+    assert!(
+        next > Utc::now() && next < first + ChronoDuration::days(3),
+        "{next}"
+    );
+    // It is due no more before the calendar ends.
+    assert_eq!(next_report(&shop, other.page).await?, ou_tz::latest());
     Ok(())
 }

@@ -90,7 +90,8 @@ fn read_first_layer(misc: &Map<String, Value>) -> Result<Option<FirstLayer>, DbE
 }
 
 /// "Layer 1" as a new layer starts (`buildNewScheduleLayer`): on call around the clock from
-/// this minute, its first hand-off one rotation later at the same time of day in `timezone`.
+/// this minute, its first hand-off one rotation later at the same time of day in `timezone`, or
+/// at the last time OneUptime keeps.
 fn first_layer_data(
     project_id: &str,
     schedule_id: &str,
@@ -106,7 +107,8 @@ fn first_layer_data(
         rotation_of(Some(rotation)),
         parse_timezone(timezone),
         1,
-    );
+    )
+    .min(ou_tz::latest());
     let moment = |at: DateTime<Utc>| json!(at.to_rfc3339_opts(SecondsFormat::Millis, true));
     object([
         ("projectId", json!(project_id)),

@@ -36,6 +36,7 @@ use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEma
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::subscriber_messages::subscriber_email_footer;
+use ou_runtime::faults::{caught, Panicked};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -478,7 +479,8 @@ const PAGES_WITH_REPORTS: &str = r#""StatusPage" sp
 ///
 /// A report that is due is begun ([`BegunNotice`]) as the page's date moves to its next one. Until
 /// that one is due, each run goes on with what the one before it could not send, and the page's
-/// Email Reports card says so.
+/// Email Reports card says so. The reports of the other pages are sent, whatever one of them ends
+/// with: a panic too.
 pub async fn send_status_page_reports(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -495,10 +497,16 @@ pub async fn send_status_page_reports(
         let Some(report) = next.map_err(failed)? else {
             break;
         };
-        match send_page_report(deps, &dispatcher, deadline, report).await {
-            Ok(is_over) => processed += u64::from(is_over),
+        let sending = send_page_report(deps, &dispatcher, deadline, report.clone());
+        match caught(sending).await {
+            Ok(Ok(is_over)) => processed += u64::from(is_over),
             // The next run goes on with it, and those of the other pages are not held back.
-            Err(error) => problem = problem.or(Some(error)),
+            Ok(Err(error)) => problem = problem.or(Some(error)),
+            Err(panicked) => {
+                let ended = undelivered_reports::ENDED_TOO_SOON;
+                undelivered_reports::note(&deps.pool, &report, ended).await;
+                problem = problem.or(Some(ended_on(&panicked)));
+            }
         }
     }
     problem.map_or(Ok(processed), Err)
@@ -523,11 +531,18 @@ async fn begin_due_reports(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<()
         .map_err(failed)?;
     let mut problem = None;
     for row in &due {
-        if let Err(error) = begin_report(deps, now, row).await {
-            problem = problem.or(Some(failed(error)));
+        let beginning = async { begin_report(deps, now, row).await.map_err(failed) };
+        let ended = caught(beginning).await;
+        if let Err(error) = ended.unwrap_or_else(|panicked| Err(ended_on(&panicked))) {
+            problem = problem.or(Some(error));
         }
     }
     problem.map_or(Ok(()), Err)
+}
+
+/// How a run fails that ended on `panicked` with the report of one page.
+fn ended_on(panicked: &Panicked) -> HandlerError {
+    HandlerError::Failed(panicked.with_place())
 }
 
 /// Begins the report that is due of one page, and sets when the next one is.

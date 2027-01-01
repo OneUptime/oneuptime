@@ -724,7 +724,7 @@ fn try_resolve_local_in_tz(tz: Tz, naive: NaiveDateTime) -> Option<DateTime<Utc>
 }
 
 /// `at` on the wall clock of `tz`, or `None` when that is past what chrono holds.
-fn local_time_in(tz: Tz, at: DateTime<Utc>) -> Option<NaiveDateTime> {
+pub(crate) fn local_time_in(tz: Tz, at: DateTime<Utc>) -> Option<NaiveDateTime> {
     let utc = at.naive_utc();
     utc.checked_add_offset(tz.offset_from_utc_datetime(&utc).fix())
 }

@@ -6,7 +6,7 @@
 //! so such a length goes through [`earlier`] or [`later`], which stop at the first and the last
 //! time OneUptime keeps.
 
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeDelta, TimeZone, Utc};
 
 /// The earliest time [`earlier`] and [`later`] answer: nothing OneUptime keeps is older.
 pub const EARLIEST: DateTime<Utc> = DateTime::UNIX_EPOCH;
@@ -52,6 +52,19 @@ pub fn later<Z: TimeZone>(at: DateTime<Z>, by: Option<TimeDelta>) -> DateTime<Z>
     .with_timezone(&zone)
 }
 
+/// Whether the calendar people write dates by holds `at`: the years 1 to 9999 on a clock anywhere.
+/// 31 December 9999, 23:59 in New York, which the Dashboard sends for "for ever", is a day later
+/// in UTC. chrono holds a quarter of a million years more, and a date out there is a sum away from
+/// its end.
+pub fn is_on_calendar(at: DateTime<Utc>) -> bool {
+    match at.year() {
+        1..=9_999 => true,
+        0 => (at.month(), at.day()) == (12, 31),
+        10_000 => (at.month(), at.day()) == (1, 1),
+        _ => false,
+    }
+}
+
 /// Where a move past what chrono can hold ends: [`latest`] forwards, [`EARLIEST`] backwards.
 fn past_the_calendar(forwards: bool) -> DateTime<Utc> {
     if forwards {
@@ -88,6 +101,29 @@ mod tests {
         // The zone stays.
         let there = now.with_timezone(&crate::UTC);
         assert_eq!(later(there, TimeDelta::try_hours(1)).timezone(), crate::UTC);
+    }
+
+    #[test]
+    fn the_calendar_holds_the_years_1_to_9999_on_any_clock() {
+        for held in [
+            DateTime::<Utc>::UNIX_EPOCH,
+            latest(),
+            // 1 January of the year 1 in Kiritimati, and 31 December 9999, 23:59 in New York.
+            at("0000-12-31T10:00:00Z"),
+            at("+10000-01-01T04:59:00Z"),
+        ] {
+            assert!(is_on_calendar(held), "{held}");
+        }
+        for past_it in [
+            at("0000-12-30T23:59:59Z"),
+            at("+10000-01-02T00:00:00Z"),
+            at("+20000-01-01T00:00:00Z"),
+            at("+262142-12-31T00:00:00Z"),
+            DateTime::<Utc>::MIN_UTC,
+            DateTime::<Utc>::MAX_UTC,
+        ] {
+            assert!(!is_on_calendar(past_it), "{past_it}");
+        }
     }
 
     #[test]

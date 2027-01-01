@@ -4,6 +4,7 @@ use super::*;
 use crate::maintenance_schedule::MaintenanceEventTimes;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::{DbError, PostgresErrorTranslator};
+use ou_runtime::faults::caught;
 use ou_runtime::job_failures::one_failed;
 use sqlx::postgres::PgRow;
 use sqlx::PgConnection;
@@ -187,7 +188,8 @@ impl CreateLimit for MoveOn {
 /// Creates the `ScheduledMaintenance` events that recurring templates are due for, through
 /// `deps.service.create_with` so that hooks, rules, timelines and reminders run. A template whose
 /// event cannot be created stays due, so the next run tries again, for as long as the event's
-/// work is not over.
+/// work is not over. The templates of every other project go on, whatever it ends with: a panic
+/// too.
 pub async fn schedule_recurring_maintenance_events(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -234,10 +236,8 @@ pub async fn schedule_recurring_maintenance_events(
                 template_id,
                 project_id,
             };
-            if let Err(error) = template
-                .create_events(deps, now, deadline, &mut created)
-                .await
-            {
+            let ended = caught(template.create_events(deps, now, deadline, &mut created)).await;
+            if let Err(error) = ended.unwrap_or_else(|panicked| Err(panicked.with_place())) {
                 tracing::error!(
                     %template_id,
                     %project_id,

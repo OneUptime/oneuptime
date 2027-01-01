@@ -421,6 +421,14 @@ fn bind_value(
                     col.name
                 ))
             })?;
+            // A job that counts on from a date at the far end of what one can hold finds none, so
+            // no write keeps one. A filter may be compared with any.
+            if allow_json_text && !ou_tz::is_on_calendar(ts) {
+                return Err(DbError::BadData(format!(
+                    "{} must be a date from the year 1 to the year 9999.",
+                    col.name
+                )));
+            }
             Ok(binder.push(SqlParam::Timestamp(ts)))
         }
         "jsonb" => Ok(binder.push(SqlParam::Json(storable_json(&val).into_owned()))),
@@ -606,6 +614,48 @@ mod tests {
     use super::*;
     use crate::metadata::find_table;
     use serde_json::json;
+
+    /// What counts on from a stored date finds none past the far end of what one can hold.
+    #[test]
+    fn a_write_keeps_no_date_the_calendar_does_not_hold() -> Result<(), DbError> {
+        let column = find_table("ScheduledMaintenance")
+            .and_then(|events| events.find_column("endsAt"))
+            .ok_or_else(|| DbError::Database("no endsAt".into()))?;
+        let write = |date: &str| {
+            let typed = json!({ "_type": "DateTime", "value": date });
+            let bound = bind_column_value(column, &typed, &mut ParamBinder::new());
+            assert_eq!(
+                bound,
+                bind_column_value(column, &json!(date), &mut ParamBinder::new())
+            );
+            bound
+        };
+        for kept in [
+            "0001-01-01T00:00:00Z",
+            "2026-12-31T23:59:59Z",
+            "9999-12-31T23:59:59.999Z",
+            // 31 December 9999, 23:59 in New York, as the Dashboard sends it.
+            "+010000-01-01T04:59:00.000Z",
+        ] {
+            assert_eq!(write(kept), Ok("$1".to_string()), "{kept}");
+        }
+        for refused in [
+            "-000001-01-01T00:00:00.000Z",
+            "+010000-01-02T00:00:00.000Z",
+            "+262142-12-31",
+            "+262142-12-31T23:59:59Z",
+        ] {
+            let said = "endsAt must be a date from the year 1 to the year 9999.";
+            assert_eq!(
+                write(refused),
+                Err(DbError::BadData(said.into())),
+                "{refused}"
+            );
+            let compared = bind_compared_value(column, &json!(refused), &mut ParamBinder::new());
+            assert_eq!(compared, Ok("$1".to_string()), "{refused}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn bind_column_value_replaces_null_bytes_in_text_and_jsonb() -> Result<(), DbError> {

@@ -759,7 +759,7 @@ async fn wave13_escalation_direct_page_default_store_and_pure_helpers() -> TestR
         Some("America/New_York"),
     )
     .ok_or("spring schedule")?;
-    let ev1 = spring_gap_sched.event_at(1);
+    let ev1 = spring_gap_sched.event_at(1).ok_or("spring event")?;
     assert!(ev1.ends_at > ev1.starts_at);
 
     let fall_sched = MaintenanceTemplateSchedule::from_fields(
@@ -770,7 +770,7 @@ async fn wave13_escalation_direct_page_default_store_and_pure_helpers() -> TestR
         Some("America/New_York"),
     )
     .ok_or("fall schedule")?;
-    let ev_fall = fall_sched.event_at(1);
+    let ev_fall = fall_sched.event_at(1).ok_or("fall event")?;
     assert!(ev_fall.ends_at > ev_fall.starts_at);
 
     // 6. schedule_math/resolution.rs:765-773 — roster_snapshot off-hours when next_shift is outside 90d window!

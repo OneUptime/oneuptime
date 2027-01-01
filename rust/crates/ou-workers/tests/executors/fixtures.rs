@@ -102,12 +102,14 @@ pub async fn run_job_failing(
     }
 }
 
-/// Hooks that refuse a write of one record, or end a run's deadline when a
-/// record is written.
+/// Hooks that refuse a write of one record, end on a panic with it, or end a run's deadline
+/// when a record is written.
 #[derive(Debug, Default)]
 pub struct WriteHooks {
     /// Creates whose `field` is `value` are refused.
     pub refuse_create: Option<(&'static str, String)>,
+    /// Creates whose `field` is `value` end on an error in OneUptime's own code.
+    pub panic_on_create: Option<(&'static str, String)>,
     /// Updates setting `status` to this are refused.
     pub refuse_update_to_status: Option<&'static str>,
     /// Updates of this record fail once written.
@@ -130,6 +132,10 @@ impl ModelHooks for WriteHooks {
             if create_by.data.get(*field) == Some(&json!(value)) {
                 return Err(DbError::BadData("the test refuses this record".to_string()));
             }
+        }
+        if let Some((field, value)) = &self.panic_on_create {
+            let written = create_by.data.get(*field);
+            assert_ne!(written, Some(&json!(value)), "no such sum");
         }
         Ok(OnCreate::new(create_by))
     }
