@@ -24,12 +24,12 @@ Las reglas que realizan una acción en lugar de describir un recurso (**Reglas d
 
 ## Antes de empezar
 
-Para ejecutar una regla necesitas permiso para editar la regla **y** para editar los recursos que cambia: por ejemplo, una regla de etiquetas de monitores necesita tanto el permiso de edición de reglas de etiquetas de monitores como el de edición de monitores. Las reglas de propietarios necesitan además permiso para añadir propietarios. Las reglas de monitores de una página de estado o de un SLO solo necesitan permiso para editar la regla.
+Para ejecutar una regla necesitas permiso para editar la regla **y** para leer y editar los recursos que cambia: por ejemplo, una regla de etiquetas de monitores necesita el permiso de edición de reglas de etiquetas de monitores y los de lectura y edición de monitores. Las reglas de propietarios necesitan además permiso para añadir propietarios. Las reglas de monitores de una página de estado o de un SLO solo necesitan permiso para editar la regla.
 
 > [!IMPORTANT]
 > Un permiso limitado a ciertas etiquetas, o a los recursos de los que eres propietario, no basta: una ejecución puede cambiar todos los recursos del proyecto. Las listas de bloqueo de los equipos se aplican como en cualquier otro sitio, y un bloqueo limitado a algunas etiquetas también cuenta: una ejecución cambiaría los recursos que llevan esas etiquetas, así que un bloqueo con etiquetas sobre la edición de los recursos que cambia una regla rechaza la ejecución.
 
-Las reglas de una red piden lo mismo cuando las ejecutas sobre los dispositivos que ya tienes. **Ejecutar ahora** de una regla de asignación de sitio o de etiquetas de dispositivo necesita permiso para editar la regla y **Edit Network Device**. **Simulación** y **Ejecutar regla** de una regla de importación automática necesitan permiso para editar la regla, **Create Network Device** y, cuando la regla tiene una plantilla de monitor, **Create Monitor**. Cada uno debe abarcar todo el proyecto. Consulta [Importar automáticamente con reglas de importación automática](/docs/monitor/network-device-monitor#importar-automáticamente-con-reglas-de-importación-automática).
+Las reglas de una red piden lo mismo cuando las ejecutas sobre los dispositivos que ya tienes. **Ejecutar ahora** de una regla de asignación de sitio o de etiquetas de dispositivo necesita permiso para editar la regla, **Read Network Device** y **Edit Network Device**. **Simulación** y **Ejecutar regla** de una regla de importación automática necesitan permiso para editar la regla, **Create Network Device** y, cuando la regla tiene una plantilla de monitor, **Create Monitor**. Cada uno debe abarcar todo el proyecto. Consulta [Importar automáticamente con reglas de importación automática](/docs/monitor/network-device-monitor#importar-automáticamente-con-reglas-de-importación-automática).
 
 ## Ejecutar una regla
 

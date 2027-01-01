@@ -122,7 +122,7 @@ describe("Docs: what a subscription, a rule run, an LLM provider list and an AI 
     expectSentences(beforeYouBegin, [
       "A permission limited to specific labels, or to resources you own, is not enough: a run can change every resource in the project.",
       "a block limited to some labels counts too: a run would change the resources carrying those labels, so a block with labels on editing the resources a rule changes refuses the run.",
-      "A site assignment or device label rule's **Run Now** needs permission to edit the rule and **Edit Network Device**.",
+      "A site assignment or device label rule's **Run Now** needs permission to edit the rule, **Read Network Device** and **Edit Network Device**.",
       "An auto import rule's **Dry Run** and **Run Rule** need permission to edit the rule, **Create Network Device** and, when the rule has a Monitor Template, **Create Monitor**.",
       "Each must reach the whole project.",
       "(/docs/monitor/network-device-monitor#importing-automatically-with-auto-import-rules)",
@@ -139,7 +139,7 @@ describe("Docs: what a subscription, a rule run, an LLM provider list and an AI 
     expectSentences(paragraph, [
       "A run reaches every scan of the project, so pressing **Dry Run** or **Run Rule** takes permissions that reach the whole project:",
       "permission to edit the rule, to create network devices and - when the rule has a Monitor Template - to create monitors, each scoped to all resources in the project.",
-      "A site assignment or device label rule's **Run Now** takes permission to edit the rule and to edit network devices, reaching the whole project the same way",
+      "A site assignment or device label rule's **Run Now** takes permission to edit the rule, and to read and edit network devices, reaching the whole project the same way",
       "A permission restricted to labels or to owned devices is not enough, and a team's block with labels on creating devices or monitors refuses the run.",
       "(/docs/configuration/run-rules-now#before-you-begin)",
     ]);

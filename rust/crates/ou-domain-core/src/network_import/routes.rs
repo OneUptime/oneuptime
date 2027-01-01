@@ -510,7 +510,15 @@ impl NetworkWork {
             lock.release().await;
         }
         match ran {
-            Ok(result) => Ok(Json(result.to_json())),
+            Ok(mut result) => {
+                // The addresses are of the scans, which not everybody who may import reads.
+                let scans = permissions_of("NetworkDeviceDiscoveryScan")?;
+                let read = DatabaseRequestType::Read;
+                if check_model_permissions(&scans, &self.props, read).is_err() {
+                    result.matched_ip_address_sample.clear();
+                }
+                Ok(Json(result.to_json()))
+            }
             Err(RunRefusal::Refused(message)) => Err(bad(message)),
             Err(RunRefusal::Server(message)) => Err(DomainError::Internal(message)),
         }
@@ -704,7 +712,54 @@ mod tests {
         .bind(pid)
         .execute(&pool)
         .await?;
-        let _ = work.run_auto_import_rule(missing_tpl_rule, true).await?;
+        // The addresses a run matched are told to whoever may read the scans they are from.
+        let probe = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "version")
+               VALUES ($1, $2, 'Branch', $3, $3, '1.0.0', 1)"#,
+        )
+        .bind(probe)
+        .bind(pid)
+        .bind(format!("branch-{}", probe.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan" (
+                   "projectId", "probeId", "cidr", "status", "discoveredDevices", "version"
+               ) VALUES ($1, $2, '10.99.0.0/24', 'Completed', $3, 1)"#,
+        )
+        .bind(pid)
+        .bind(probe)
+        .bind(json!([{ "ipAddress": "10.99.0.5", "sysName": "edge", "snmpReachable": true }]))
+        .execute(&pool)
+        .await?;
+        let of_an_owner = work.run_auto_import_rule(missing_tpl_rule, true).await?;
+        assert_eq!(
+            of_an_owner.0["matchedIpAddressSample"],
+            json!(["10.99.0.5"])
+        );
+        let mut blocked = InteractionProps {
+            user_id: Some(Uuid::new_v4().to_string()),
+            tenant_id: Some(pid.to_string()),
+            ..InteractionProps::default()
+        };
+        blocked.user_tenant_access_permission.insert(
+            pid.to_string(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![
+                    ou_db_pg::UserPermission::allow("ProjectOwner"),
+                    ou_db_pg::UserPermission::block("ReadNetworkDeviceDiscoveryScan"),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let work = NetworkWork {
+            props: blocked,
+            ..work
+        };
+        let of_one_blocked = work.run_auto_import_rule(missing_tpl_rule, true).await?;
+        assert_eq!(of_one_blocked.0["hostsMatched"], json!(1));
+        assert_eq!(of_one_blocked.0["matchedIpAddressSample"], json!([]));
 
         // preview_for_caller strips ruleId/ruleName for caller without rule read permission
         let unauth_work = NetworkWork {
