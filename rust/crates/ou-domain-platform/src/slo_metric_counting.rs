@@ -223,13 +223,16 @@ fn increases_statement(
                     "This SLO's histogram has no value its good observations stay at or under.",
                 )?
                 * (1.0 + BOUND_TOLERANCE);
+            // Each bucket comes with its bound, the last one with none. ClickHouse before 26.8
+            // copies what a lambda takes from outside for each element, so it takes no list.
             stmt.push_sql(
-                "toFloat64(ifNull(count, 0)), arraySum(arrayMap((bucketCount, bucketIndex) -> \
-                 if(bucketIndex <= length(explicitBounds) AND toFloat64(explicitBounds[bucketIndex]) <= ",
+                "toFloat64(ifNull(count, 0)), arraySum(arrayMap((counted, bucketBound) -> \
+                 if(bucketBound <= ",
             );
             stmt.push_param(ChParamType::Double, format!("{bound:?}"));
             stmt.push_sql(
-                ", toFloat64(bucketCount), 0), bucketCounts, arrayEnumerate(bucketCounts)))",
+                ", toFloat64(counted), 0), bucketCounts, \
+                 arrayResize(explicitBounds, length(bucketCounts), inf)))",
             );
         }
     }
@@ -474,6 +477,8 @@ pub fn slo_metric_uncounted_reason(
 mod tests {
     use super::*;
     use crate::slo_request_filter::SearchValueOperator as Op;
+    use ou_db_ch::testing::fresh_clickhouse_tables;
+    use ou_db_ch::SettingValue;
 
     #[test]
     fn a_metric_search_reads_every_term_as_an_attribute() -> Result<(), SloMetricSearchProblem> {
@@ -548,5 +553,71 @@ mod tests {
             slo_metric_uncounted_reason(Some("ExponentialHistogram"), None),
             Some(SLO_METRIC_UNCOUNTABLE_REASON)
         );
+    }
+
+    /// A histogram may be sent with thousands of buckets. ClickHouse before 26.8 copies a list that
+    /// a lambda takes from outside once for each element it goes through: of as many bounds, that
+    /// is the square of their number.
+    #[tokio::test]
+    async fn a_histogram_of_many_buckets_is_counted_in_memory_in_line_with_their_number(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+        let point = |temporality: &str, minutes_ago: i64, counts: &str, bounds: &str| {
+            format!(
+                "SELECT 'p-1', 's-1', 'sizes', 'Histogram', '{temporality}', \
+                 now() - INTERVAL {minutes_ago} MINUTE, {counts} AS counts, arraySum(counts), \
+                 {bounds}, now() + INTERVAL 1 DAY"
+            )
+        };
+        let limits = "arrayMap(place -> toFloat64(place), range(1, 4000))";
+        let points = [
+            // Each of four thousand buckets grew from 1 to 3.
+            point("Cumulative", 20, "arrayWithConstant(4000, 1)", limits),
+            point("Cumulative", 5, "arrayWithConstant(4000, 3)", limits),
+            // The last bucket has no bound, and is the only one of a histogram without any.
+            point("Delta", 5, "[1, 20, 300]", "[1000, 1001]"),
+            point("Delta", 5, "[4000]", "[]"),
+        ];
+        ch.execute(&format!(
+            "INSERT INTO MetricItemV3 (projectId, primaryEntityId, name, metricPointType, \
+             aggregationTemporality, time, bucketCounts, count, explicitBounds, retentionDate) {}",
+            points.join(" UNION ALL ")
+        ))
+        .await?;
+
+        let config = SloMetricQueryConfig {
+            metric_name: "sizes".to_string(),
+            kind: SloMetricKind::Histogram,
+            good_filter: None,
+            good_at_or_under: Some(1_000.0),
+            filter: None,
+        };
+        let to = Utc::now();
+        let increases = increases_statement(
+            &metric_generator(ch.database())?,
+            &MetricIncreasesInput {
+                database: ch.database(),
+                project_id: "p-1",
+                service_ids: &["s-1".to_string()],
+                config: &config,
+                range: (to - Duration::minutes(10), to),
+                service_version: None,
+            },
+        )?;
+        let mut counts =
+            Statement::from_sql("SELECT sum(increase.2) AS total, sum(increase.3) AS good FROM (");
+        counts.append(&increases);
+        counts.push_sql(")");
+        let little_memory = QuerySettings {
+            max_memory_usage_bytes: 128 * 1024 * 1024,
+            ..QuerySettings::default()
+        };
+        let settings =
+            little_memory.with_additional("enable_lazy_columns_replication", SettingValue::Int(0));
+        let rows = ch.query_statement_json_values(&counts, &settings).await?;
+        let counted = |name: &str| rows.first().map(|row| to_count(row.get(name)));
+        assert_eq!(counted("total"), Some(8_000.0 + 321.0 + 4_000.0));
+        assert_eq!(counted("good"), Some(2_000.0 + 1.0));
+        Ok(())
     }
 }
