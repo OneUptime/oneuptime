@@ -18,6 +18,7 @@ import MonitorEgressGuardOptions, {
   MonitorEgressPolicy,
   PUBLIC_ONLY_MONITOR_EGRESS_POLICY,
 } from "../Utils/MonitorEgressGuardOptions";
+import ResettingSocket from "./ResettingSocket";
 import { MAX_SANDBOX_LOG_BYTES, MAX_SANDBOX_LOG_MESSAGES } from "./RpcProtocol";
 import { SyntheticMonitorWorkerProxy } from "./SyntheticMonitorWorkerTypes";
 import NoProxyList from "../Utils/NoProxyList";
@@ -161,8 +162,19 @@ const MAX_RECORDED_BROWSER_FAILURES: number = 256;
  */
 const MAX_UPSTREAM_ADDRESS_ATTEMPTS: number = 4;
 
-// Connections open at once, both sides counted: far above what a browser opens.
+/*
+ * Connections open at once, both sides counted and the ones being opened
+ * too: far above what a browser opens.
+ */
 const MAX_OPEN_SOCKETS: number = 1_024;
+
+/*
+ * Connections to targets a check closes as any client would. A connection
+ * closed from this side keeps its port for about a minute, and every
+ * project's monitors on this machine share the ports towards an address: a
+ * check that opens more has the rest reset instead (ResettingSocket).
+ */
+export const MAX_CONNECTIONS_CLOSED_FIRST: number = 256;
 
 // Browsers send up to 256 KiB of headers; Node's default is 16 KiB.
 const MAX_HEADER_BYTES: number = 256 * 1024;
@@ -237,6 +249,15 @@ class UnreadableResponseError extends Error {}
 
 const PORT_ZERO_REFUSAL: string =
   "The probe did not send this request: port 0 is not a port a request can be sent to.";
+
+// More connections than a check may have open at once. Its message is the request's own error.
+class TooManyConnectionsError extends Error {
+  public constructor() {
+    super(
+      `The probe did not send this request: the check has as many connections open as it may have at once (${MAX_OPEN_SOCKETS}). Let some of them end first.`,
+    );
+  }
+}
 
 /*
  * A request this proxy will not send as it was asked: one it cannot read,
@@ -367,6 +388,9 @@ export default class SyntheticEgressProxy {
   private port: number = 0;
   private isClosed: boolean = false;
   private readonly sockets: Set<Duplex> = new Set<Duplex>();
+  // The browser's connections that have carried a request (see start).
+  private readonly asked: WeakSet<Duplex> = new WeakSet<Duplex>();
+  private connectionsOpened: number = 0;
   // Bounded: oldestKey() finds the approval to let go of in constant time.
   private readonly approvals: OldestKeyMap<
     string,
@@ -415,6 +439,16 @@ export default class SyntheticEgressProxy {
     const server: http.Server = http.createServer(
       { maxHeaderSize: MAX_HEADER_BYTES },
       (request: IncomingMessage, response: ServerResponse): void => {
+        /*
+         * Every answer is the last on its connection, so what is asked on it
+         * before the answer could never be answered. No browser does that.
+         */
+        if (this.asked.has(request.socket)) {
+          request.socket.destroy();
+          return;
+        }
+
+        this.asked.add(request.socket);
         void this.forwardRequest(request, response);
       },
     );
@@ -747,12 +781,6 @@ export default class SyntheticEgressProxy {
       return;
     }
 
-    if (!this.track(upstreamSocket)) {
-      upstreamSocket.destroy();
-      clientSocket.destroy();
-      return;
-    }
-
     clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
 
     if (head.length > 0) {
@@ -835,6 +863,11 @@ export default class SyntheticEgressProxy {
       return;
     }
 
+    if (request.socket.destroyed) {
+      // Whoever asked went away meanwhile, before anything here listened.
+      return;
+    }
+
     const upstream: URL | null = this.getUpstreamFor(target);
     const hostHeader: string | undefined = SyntheticEgressProxy.readHostHeader(
       request.rawHeaders,
@@ -890,6 +923,9 @@ export default class SyntheticEgressProxy {
       headers.push("Proxy-Authorization", this.upstreamAuthorization);
     }
 
+    // The connection carries this request alone: the far end is to close it.
+    headers.push("Connection", "close");
+
     /*
      * Once this proxy has answered the request itself, nothing that follows
      * - a late error from the target's side - answers it again.
@@ -944,11 +980,6 @@ export default class SyntheticEgressProxy {
 
           connecting.then(
             (socket: net.Socket): void => {
-              if (!this.track(socket)) {
-                socket.destroy();
-                onCreate(new Error("Too many open connections."), socket);
-                return;
-              }
               onCreate(null, socket);
             },
             (error: Error): void => {
@@ -1098,9 +1129,8 @@ export default class SyntheticEgressProxy {
       return;
     }
 
-    if (clientSocket.destroyed || !this.track(upstreamSocket)) {
+    if (clientSocket.destroyed || this.isClosed) {
       upstreamSocket.destroy();
-      clientSocket.destroy();
       return;
     }
 
@@ -1196,7 +1226,7 @@ export default class SyntheticEgressProxy {
     port: number;
     addresses: Array<ResolvedAddress>;
   }): Promise<net.Socket> {
-    const socket: net.Socket = net.connect({
+    const socket: net.Socket = this.dial({
       host: data.hostname,
       port: data.port,
       lookup: DataSourceEgressGuard.createPinnedLookup(
@@ -1218,19 +1248,55 @@ export default class SyntheticEgressProxy {
     const isTls: boolean = upstream.protocol === "https:";
     const port: number =
       Number.parseInt(upstream.port, 10) || (isTls ? 443 : 80);
-    const socket: net.Socket = isTls
-      ? tls.connect({
-          host,
-          port,
-          ...(net.isIP(host) === 0 ? { servername: host } : {}),
-        })
-      : net.connect({ host, port });
-
-    return await SyntheticEgressProxy.whenConnected(
-      socket,
-      isTls ? "secureConnect" : "connect",
+    const deadlineInMs: number = Date.now() + this.connectTimeoutInMs;
+    const connection: net.Socket = await SyntheticEgressProxy.whenConnected(
+      this.dial({ host, port }),
+      "connect",
       this.connectTimeoutInMs,
     );
+
+    if (!isTls) {
+      return connection;
+    }
+
+    const secure: tls.TLSSocket = tls.connect({
+      socket: connection,
+      host,
+      ...(net.isIP(host) === 0 ? { servername: host } : {}),
+    });
+
+    if (connection instanceof ResettingSocket) {
+      // TLS would end the connection under it past that socket's methods.
+      secure._final = (callback: (error?: Error | null) => void): void => {
+        ResettingSocket.endInSilence(secure, callback);
+      };
+    }
+
+    return await SyntheticEgressProxy.whenConnected(
+      secure,
+      "secureConnect",
+      Math.max(deadlineInMs - Date.now(), 1),
+    );
+  }
+
+  /*
+   * Opens a connection to a target or to the outbound proxy. It is counted
+   * before it is opened: it holds a port while it waits for the far end,
+   * and whoever asked for it may be gone by then. Throws when the check has
+   * too many.
+   */
+  private dial(options: net.TcpNetConnectOpts): net.Socket {
+    if (this.isClosed || this.sockets.size >= MAX_OPEN_SOCKETS) {
+      throw new TooManyConnectionsError();
+    }
+
+    this.connectionsOpened += 1;
+    const socket: net.Socket =
+      this.connectionsOpened > MAX_CONNECTIONS_CLOSED_FIRST
+        ? new ResettingSocket().connect(options)
+        : net.connect(options);
+    this.track(socket);
+    return socket;
   }
 
   /*
@@ -1409,6 +1475,10 @@ export default class SyntheticEgressProxy {
         status = 403;
         reason = "Forbidden";
       }
+    } else if (data.error instanceof TooManyConnectionsError) {
+      message = data.error.message;
+      status = 503;
+      reason = "Service Unavailable";
     } else if (data.error instanceof UnreadableResponseError) {
       message = `${MONITOR_TARGET_LABEL} host ${data.hostname} sent a response the probe could not read.`;
     } else if (data.error instanceof RefusedRequestError) {
