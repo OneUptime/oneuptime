@@ -304,8 +304,7 @@ async fn auth_for(
 }
 
 /// `auth_for`, for a read of `table`. One across the caller's projects is checked in each on its
-/// own plan, which is read here where a plan holds the table (Node's `CallerPlan.withPlanFor`).
-/// A project whose plan cannot be told is left out of the read.
+/// own plan ([`read_project_plans`]).
 async fn reader_of(
     state: &BaseApiState,
     table: &PgTableDescriptor,
@@ -339,33 +338,8 @@ async fn reader_of(
             .map_err(AuthRefusal::by_middleware)?;
         }
     }
-    let is_held = props.tenant_id.is_none()
-        && !props.is_master_admin
-        && (state.service.rbac()).is_held_to_a_plan(table, DatabaseRequestType::Read);
-    let mut projects = Vec::new();
-    if is_held {
-        let mut seen = std::collections::HashSet::new();
-        for (project, access) in &props.user_tenant_access_permission {
-            if access.is_sso_sign_in_awaited {
-                continue;
-            }
-            let normalized = project.trim().to_ascii_lowercase();
-            if !normalized.is_empty() && seen.insert(normalized.clone()) {
-                projects.push(normalized);
-            }
-        }
-    }
-    for project in projects {
-        match state.auth_resolver.get_current_plan(&project).await {
-            Ok(Some(plan)) => {
-                props.project_plans.insert(project, plan);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%error, "a read across projects leaves out one whose plan cannot be told");
-            }
-        }
-    }
+    let rbac = state.service.rbac();
+    read_project_plans(state.auth_resolver.as_ref(), rbac, table, &mut props).await;
     Ok(props)
 }
 

@@ -9,9 +9,9 @@
 use super::*;
 use crate::responders::{projects_with, Responders};
 use crate::state::{is_resolved_among, StateDefinition};
-use ou_base_api::WithText;
+use ou_base_api::{read_project_plans, WithText};
 use ou_db_pg::whose_record::{Whose, WhoseRecord};
-use ou_db_pg::{CountBy, CountResult, ScopePredicate};
+use ou_db_pg::{CountBy, CountResult, RbacEngine, ScopePredicate};
 use ou_schema_ir::PgTableDescriptor;
 
 /// A kind of record with a list of what is still open.
@@ -251,10 +251,13 @@ fn person_asking(props: &InteractionProps) -> Result<Uuid, DomainError> {
         })
 }
 
-/// A `PgService` over `pool`, for what a route here reads as its caller.
+/// A `PgService` over `pool`, for what a route here reads as its caller, held to what the app's
+/// own service holds them to: where projects are billed, to their plans too.
 pub(super) fn caller_pg_service(pool: &sqlx::PgPool, state: &IncidentsDomainState) -> PgService {
+    let of_the_app = state.record_service();
     let config = PgServiceConfig {
         encryption_secret: state.encryption_secret.clone(),
+        rbac: of_the_app.map_or_else(RbacEngine::new, |service| service.rbac().clone()),
         ..PgServiceConfig::without_key()
     };
     PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config)
@@ -294,13 +297,18 @@ impl ActiveRead {
             records.state_id.to_string(),
             json!({ "_type": "Includes", "value": state_ids }),
         );
+        let service = caller_pg_service(pool, state);
+        let table = records.descriptor()?;
         let mut props = caller.clone();
         if props.tenant_id.is_none() {
             props.is_multi_tenant_request = true;
+            // Each project is held to its own plan, as it is where a request names it.
+            let resolver = state.auth_resolver.as_ref();
+            read_project_plans(resolver, service.rbac(), table, &mut props).await;
         }
         let mut read = Self {
-            service: caller_pg_service(pool, state),
-            table: records.descriptor()?,
+            service,
+            table,
             query,
             props,
             narrowed_by: Vec::new(),

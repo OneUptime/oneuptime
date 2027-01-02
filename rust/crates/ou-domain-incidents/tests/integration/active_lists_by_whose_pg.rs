@@ -7,9 +7,10 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_db_pg::rbac::SUBSCRIPTION_UNPAID_MESSAGE;
 use ou_db_pg::{
-    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    PermissionScope, PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
@@ -272,6 +273,17 @@ impl Project {
     }
 }
 
+/// What `project` is on, and whether it is paid for.
+fn pays(project: &Project, plan: Option<PlanType>, is_unpaid: bool) -> ProjectAuthState {
+    ProjectAuthState {
+        project_id: project.id.to_string(),
+        is_blocked: false,
+        current_plan: plan,
+        is_subscription_unpaid: is_unpaid,
+        requires_sso: false,
+    }
+}
+
 /// The header lines a request is sent with.
 type Headers = Vec<(&'static str, String)>;
 
@@ -314,13 +326,7 @@ impl World {
             is_sso_sign_in_awaited: false,
         };
         for project in [&acme, &beta] {
-            resolver.add_project(ProjectAuthState {
-                project_id: project.id.to_string(),
-                is_blocked: false,
-                current_plan: Some(PlanType::Enterprise),
-                is_subscription_unpaid: false,
-                requires_sso: false,
-            });
+            resolver.add_project(pays(project, Some(PlanType::Enterprise), false));
         }
         let mut signed_in = Vec::new();
         for (person, teams) in [
@@ -376,6 +382,14 @@ impl World {
             Arc::new(SystemClock),
             IncidentsSharedParts::in_process(),
         );
+        // The app's own service, on a server that bills its projects.
+        state.set_record_service(Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                rbac: RbacEngine::new().with_billing_enabled(true),
+                ..PgServiceConfig::default()
+            },
+        )));
         Ok(Self {
             acme,
             beta,
@@ -607,6 +621,53 @@ async fn the_lists_the_bell_opens_hold_what_waits_for_the_reader_live() -> TestR
             "abcfhijk",
             "{path}"
         );
+    }
+    Ok(())
+}
+
+/// A project nobody pays for any more, or whose plan cannot be told, is in none of the lists and
+/// counts across a reader's projects, as it is refused where a request names it. With no other
+/// project to read, the answer says why.
+#[tokio::test]
+async fn a_project_that_is_not_paid_for_is_in_no_list_across_projects_live() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(&pool).await?;
+    let (them, somebody) = (user(&pool, "ana").await?, user(&pool, "ben").await?);
+    let (acme, beta) = (&world.acme, &world.beta);
+    for kind in KINDS {
+        world.records(kind, them, somebody).await?;
+        for (plan, is_unpaid, seen) in [
+            (Some(PlanType::Free), false, "abcdefghijkmn"),
+            (Some(PlanType::Scale), true, "abcdehijmn"),
+            (None, false, "abcdehijmn"),
+        ] {
+            world.resolver.add_project(pays(beta, plan, is_unpaid));
+            let titles = world.titles(kind, &world.them, json!({})).await?;
+            assert_eq!(letters(&titles), seen, "{} {plan:?}", kind.path);
+        }
+
+        for project in [acme, beta] {
+            let unpaid = pays(project, Some(PlanType::Scale), true);
+            world.resolver.add_project(unpaid);
+        }
+        let mut in_beta = world.them.clone();
+        in_beta.truncate(1);
+        in_beta.push((HEADER_PROJECT_ID, beta.id.to_string()));
+        for route in ["get-list", "count"] {
+            let uri = format!("{}/active/{route}", kind.path);
+            for (headers, refused) in [
+                // Across projects, as a reader of none: the last project's reason is why.
+                (&world.them, StatusCode::UNPROCESSABLE_ENTITY),
+                (&in_beta, StatusCode::PAYMENT_REQUIRED),
+            ] {
+                let (status, answer) = world.post(&uri, headers, &json!({})).await?;
+                assert_eq!(status, refused, "{uri}: {answer}");
+                let said = answer.to_string();
+                assert!(said.contains(SUBSCRIPTION_UNPAID_MESSAGE), "{uri}: {said}");
+            }
+        }
+        let paid = pays(acme, Some(PlanType::Enterprise), false);
+        world.resolver.add_project(paid);
     }
     Ok(())
 }

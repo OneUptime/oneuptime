@@ -29,9 +29,11 @@ use http::{HeaderMap, HeaderValue};
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 pub use ou_db_pg::ProjectPlan;
 use ou_db_pg::{
-    invalid_id_in_query, validate_uuid, AccessChange, DbError, InteractionProps, PlanType,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, SSO_REQUIRED_MESSAGE,
+    invalid_id_in_query, validate_uuid, AccessChange, DatabaseRequestType, DbError,
+    InteractionProps, PlanType, RbacEngine, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission, SSO_REQUIRED_MESSAGE,
 };
+use ou_schema_ir::PgTableDescriptor;
 use ou_wire::{
     is_valid_request_id, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
 };
@@ -954,6 +956,40 @@ pub(crate) async fn populate_across_projects_access(
     Ok(())
 }
 
+/// Reads the plan of every project that `props` reads `table` in across projects, where `rbac`
+/// holds who reads the table to one: each project is then checked on its own plan (Node's
+/// `CallerPlan.withPlanFor`), and one whose plan cannot be told is left out of the read.
+pub async fn read_project_plans(
+    resolver: &dyn AuthResolver,
+    rbac: &RbacEngine,
+    table: &PgTableDescriptor,
+    props: &mut InteractionProps,
+) {
+    let is_held = props.tenant_id.is_none()
+        && !props.is_master_admin
+        && rbac.is_held_to_a_plan(table, DatabaseRequestType::Read);
+    if !is_held {
+        return;
+    }
+    let access = props.user_tenant_access_permission.iter();
+    let projects: HashSet<String> = access
+        .filter(|(_, access)| !access.is_sso_sign_in_awaited)
+        .map(|(project, _)| project.trim().to_ascii_lowercase())
+        .filter(|project| !project.is_empty())
+        .collect();
+    for project in projects {
+        match resolver.get_current_plan(&project).await {
+            Ok(Some(plan)) => {
+                props.project_plans.insert(project, plan);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "a read across projects leaves out one whose plan cannot be told");
+            }
+        }
+    }
+}
+
 /// How many projects' sign-in rules one request reads at once.
 const PROJECTS_ASKED_AT_ONCE: usize = 10;
 
@@ -1245,6 +1281,16 @@ impl AuthResolver for InMemoryAuthResolver {
             .projects
             .get(&project_id.to_ascii_lowercase())
             .cloned())
+    }
+
+    async fn get_current_plan(&self, project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        let project = self.get_project(project_id).await?;
+        Ok(project.and_then(|project| {
+            project.current_plan.map(|plan| ProjectPlan {
+                plan,
+                is_subscription_unpaid: project.is_subscription_unpaid,
+            })
+        }))
     }
 
     async fn check_project_sso(
