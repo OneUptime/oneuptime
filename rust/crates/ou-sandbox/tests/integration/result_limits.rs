@@ -103,6 +103,11 @@ async fn an_arrays_text_is_made_within_the_memory_the_run_has_left() {
         ("return ('' + many).length;", "+"),
         ("return String(many).length;", "String()"),
         ("return `${many}`.length;", "template"),
+        ("console.log(many); return 1;", "console.log"),
+        (
+            "oneuptime.captureMetric('m', 1, { many }); return 1;",
+            "captureMetric",
+        ),
     ] {
         let (result, took) = run_with(&format!("{ONE_STRING_IN_MANY_PLACES} {code}"), None).await;
         assert!(

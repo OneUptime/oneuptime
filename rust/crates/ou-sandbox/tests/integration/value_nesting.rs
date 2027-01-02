@@ -33,6 +33,25 @@ async fn values_nest_as_deep_as_the_memory_holds() {
     assert_eq!(result.return_value, json!([100_000, 10_009]));
 }
 
+/// Functions, lists and clients that each hold the one before, far more of them than any stack is
+/// deep, are let go of: by the script itself, and with the run.
+#[tokio::test]
+async fn a_long_chain_of_values_that_hold_each_other_is_let_go_of() {
+    for chain in [
+        "const around = (held) => () => held;
+         let last = 0; for (let i = 0; i < 1_000_000; i++) last = around(last);",
+        "let last = axios; for (let i = 0; i < 50_000; i++) last = axios.create(last);",
+        "let last = new Array(1_000_000).fill(0).reduce((held) => [held], []);",
+        "let last = new Array(300_000).fill(0).reduce(Array.of);",
+    ] {
+        for end in ["last = null; return 'done';", "return 'done';"] {
+            let result = run_unbounded(&format!("{chain} {end}")).await;
+            assert_eq!(result.script_error, None, "{chain} {end}");
+            assert_eq!(result.return_value, json!("done"), "{chain} {end}");
+        }
+    }
+}
+
 /// A script can catch what goes too deep in its own functions and in most built-in ones.
 #[tokio::test]
 async fn going_too_deep_can_be_caught() {
