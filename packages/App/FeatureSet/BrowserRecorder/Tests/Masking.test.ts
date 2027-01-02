@@ -667,6 +667,96 @@ describe("Masking", (): void => {
     });
   });
 
+  describe("maskStack", (): void => {
+    const url: string = "https://shop.example.com/app.js";
+
+    /* As the browsers write them, and as a library writes its own. */
+    const STACKS: Array<[string, Array<string>, Array<string>]> = [
+      [
+        "Chrome",
+        [
+          "TypeError: Order for Alice",
+          "second line of Alice",
+          "    at Dr Alice 10:12:30",
+          `    at Cart.check (${url}?v=1:3:60)`,
+          `    at new Cart (${url}:3:34)`,
+          `    at ${url}:5:30`,
+          "    at Array.map (<anonymous>)",
+          `    at eval (eval at run (${url}:9:12), <anonymous>:1:48)`,
+          "    at async Promise.all (index 0)",
+          `    at async ${url}:13:16`,
+        ],
+        [
+          "TypeError",
+          `    at Cart.check (${url}?v=1:3:60)`,
+          `    at new Cart (${url}:3:34)`,
+          `    at ${url}:5:30`,
+          "    at Array.map (<anonymous>)",
+          `    at eval (eval at run (${url}:9:12), <anonymous>:1:48)`,
+          "    at async Promise.all (index 0)",
+          `    at async ${url}:13:16`,
+        ],
+      ],
+      [
+        "Firefox",
+        [
+          `sync/<@${url}:5:30`,
+          `inner@${url} line 9 > eval:1:26`,
+          `promise callback*all@${url}:13:53`,
+          `@${url}:13:72`,
+          "",
+        ],
+        [
+          `sync/<@${url}:5:30`,
+          `inner@${url} line 9 > eval:1:26`,
+          `promise callback*all@${url}:13:53`,
+          `@${url}:13:72`,
+        ],
+      ],
+      [
+        "Safari",
+        [
+          "map@[native code]",
+          `native@${url}:7:20`,
+          `${url}:8:21`,
+          "global code@blob:https://shop.example.com/0f3a:1:2",
+        ],
+        [
+          "map@[native code]",
+          `native@${url}:7:20`,
+          `${url}:8:21`,
+          "global code@blob:https://shop.example.com/0f3a:1:2",
+        ],
+      ],
+      [
+        "a library",
+        ["Order for Alice", "alice@example.com", `check@${url}:3:60`],
+        [`check@${url}:3:60`],
+      ],
+      ["nothing but a message", ["Order for Alice: 10:12:30"], []],
+    ];
+
+    it.each(STACKS)(
+      "keeps the frames of %s and no message in MaskAllText mode",
+      (_by: string, stack: Array<string>, kept: Array<string>): void => {
+        expect(maskAll().maskStack(stack.join("\n")).split("\n")).toEqual(
+          kept.length > 0 ? kept : [""],
+        );
+      },
+    );
+
+    it("passes through in the modes that record messages", (): void => {
+      for (const mode of [
+        SessionReplayMaskingMode.MaskInputsOnly,
+        SessionReplayMaskingMode.MaskSensitiveInputsOnly,
+      ]) {
+        expect(new Masking(mode, []).maskStack("Error: boom\n at x")).toBe(
+          "Error: boom\n at x",
+        );
+      }
+    });
+  });
+
   describe("maskConsoleArgument", (): void => {
     it("masks in MaskAllText mode", (): void => {
       expect(maskAll().maskConsoleArgument("alice@example.com")).not.toContain(

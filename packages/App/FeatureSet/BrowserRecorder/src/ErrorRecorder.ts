@@ -141,6 +141,12 @@ export interface ErrorRecorderOptions {
   maskMessage: (message: string) => string;
 
   /*
+   * The stack with the message taken out of it wherever maskMessage hides
+   * the message: some browsers open the one with the other.
+   */
+  maskStack: (stack: string) => string;
+
+  /*
    * URL scrubbing is the one PII channel maskAllText does not cover, and it
    * reaches this module through two doors that are easy to miss.
    *
@@ -388,16 +394,18 @@ export default class ErrorRecorder {
 
     if (error.stack !== undefined) {
       /*
-       * The stack's TEXT is not masked: it is frames and file paths, which is
-       * exactly what makes it useful, and it is the one string in this
+       * The stack's FRAMES are not masked: they are functions and file paths,
+       * which is exactly what makes them useful, and the one part of this
        * payload authored by the customer's own build rather than by their end
-       * user. Its URLs are scrubbed, though - a frame in an inline script is
-       * attributed to the document URL, query string and all.
+       * user. Their URLs are scrubbed, though - a frame in an inline script
+       * is attributed to the document URL, query string and all.
        *
        * Scrubbed before truncation so the cut lands in already-safe text
        * rather than in the middle of a query string.
        */
-      masked.stack = this.scrubUrlsIn(error.stack).slice(0, MAX_STACK_LENGTH);
+      masked.stack = this.scrubUrlsIn(
+        this.options.maskStack(error.stack),
+      ).slice(0, MAX_STACK_LENGTH);
     }
 
     /*

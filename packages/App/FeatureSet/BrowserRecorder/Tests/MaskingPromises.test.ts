@@ -1075,6 +1075,65 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
     expect(recording.text).toContain("Large");
   });
 
+  describe("what an error says", (): void => {
+    const errors: (recording: Recording) => Array<Record<string, unknown>> = (
+      recording: Recording,
+    ): Array<Record<string, unknown>> => {
+      return recording.events
+        .filter((event: RecordedEvent): boolean => {
+          return event.data["tag"] === "oneuptime.error";
+        })
+        .map((event: RecordedEvent): Record<string, unknown> => {
+          return event.data["payload"] as Record<string, unknown>;
+        });
+    };
+
+    const reject: (reason: unknown) => void = (reason: unknown): void => {
+      const event: Event = new Event("unhandledrejection");
+
+      Object.defineProperty(event, "reason", { value: reason });
+      window.dispatchEvent(event);
+    };
+
+    /* The browser the tests run in is V8: its stack opens with the message. */
+    const fail: (mode: SessionReplayMaskingMode) => Promise<Recording> = async (
+      mode: SessionReplayMaskingMode,
+    ): Promise<Recording> => {
+      await startRecording(mode);
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          message: "Uncaught RangeError: Order for Alice",
+          error: new RangeError("Order for Alice"),
+        }),
+      );
+      /* One that says nothing but in its stack. */
+      window.dispatchEvent(
+        new ErrorEvent("error", { error: new Error("Refund for Alice") }),
+      );
+      reject(new TypeError("Order for Alice\nand for Alice's brother"));
+
+      return endRecording();
+    };
+
+    it("is hidden under MaskAllText, and where it happened is not", async (): Promise<void> => {
+      const recording: Recording = await fail(ALL_TEXT);
+
+      expect(recording.text).not.toContain("Alice");
+      expect(errors(recording)).toHaveLength(3);
+
+      for (const error of errors(recording)) {
+        expect(error["stack"]).toMatch(/^\w*Error\n {4}at /);
+        expect(error["stack"]).toContain("MaskingPromises.test.ts");
+      }
+    });
+
+    it("is recorded in the other modes", async (): Promise<void> => {
+      for (const error of errors(await fail(DEFAULT_MODE))) {
+        expect(error["stack"]).toContain("for Alice");
+      }
+    });
+  });
+
   describe("a click in a part of the page with an editor", (): void => {
     const CARD: string = `
       <div id="card">Letter <div id="editor" contenteditable="true"><b id="word">Written</b> text</div></div>

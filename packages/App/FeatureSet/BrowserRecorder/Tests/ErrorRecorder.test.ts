@@ -26,6 +26,9 @@ describe("ErrorRecorder", (): void => {
       maskMessage: (message: string): string => {
         return CommonMasking.maskText(message);
       },
+      maskStack: (stack: string): string => {
+        return stack;
+      },
 
       /* Exactly what Recorder.scrubUrl does, with the default empty allowlist. */
       scrubUrl: (url: string): string => {
@@ -281,6 +284,9 @@ describe("ErrorRecorder while suspended", (): void => {
       maskMessage: (message: string): string => {
         return message;
       },
+      maskStack: (stack: string): string => {
+        return stack;
+      },
       scrubUrl: (url: string): string => {
         return UrlScrubber.scrub(url, []);
       },
@@ -357,6 +363,9 @@ describe("ErrorRecorder resource failures", (): void => {
       },
       maskMessage: (message: string): string => {
         return `masked:${message}`;
+      },
+      maskStack: (stack: string): string => {
+        return stack;
       },
       scrubUrl: (url: string): string => {
         return UrlScrubber.scrub(url, []);
@@ -479,6 +488,9 @@ describe("ErrorRecorder de-duplication", (): void => {
       },
       maskMessage: (message: string): string => {
         return message;
+      },
+      maskStack: (stack: string): string => {
+        return stack;
       },
       scrubUrl: (url: string): string => {
         return url;
@@ -630,6 +642,9 @@ describe("ErrorRecorder trigger-worthiness", (): void => {
       maskMessage: (message: string): string => {
         /* A visible transform, so raw-vs-masked matching is testable. */
         return `masked:${message}`;
+      },
+      maskStack: (stack: string): string => {
+        return stack;
       },
       scrubUrl: (url: string): string => {
         return url;

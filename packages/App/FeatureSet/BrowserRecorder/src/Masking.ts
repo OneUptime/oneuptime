@@ -201,6 +201,17 @@ const ABSOLUTE_HTTP_URL_PATTERN: RegExp = /^https?:\/\//i;
 /* In an image, the tag is in lower case. */
 const STYLE_TAG_PATTERN: RegExp = /^style$/i;
 
+/*
+ * What an error's stack is kept of under MaskAllText: the kind of error that
+ * V8 opens it with, and the lines that say where in the code it was, as V8
+ * writes them and as Firefox and Safari do. Whatever else is in it is text.
+ */
+const ERROR_NAME_PATTERN: RegExp = /^\w*(?:Error|Exception)(?=:|$)/;
+const V8_FRAME_PATTERN: RegExp =
+  /^\s+at (?:[^(]* \(.*|(?:async )?\S*)(?::\d+:\d+|<anonymous>|native|index \d+|:0x[\da-f]+)\)?$/;
+const OTHER_FRAME_PATTERN: RegExp =
+  /^(?:[^@]*@)?(?:(?:blob:)?[a-z][\w+.-]*:\/\/.*:\d+:\d+|\[\w+ code\])$/i;
+
 /* rrweb-snapshot NodeType.Element and NodeType.Text. */
 const SERIALIZED_ELEMENT_NODE: number = 2;
 const SERIALIZED_TEXT_NODE: number = 3;
@@ -1265,6 +1276,27 @@ export default class Masking {
     }
 
     return CommonMasking.maskText(value);
+  }
+
+  /*
+   * An error's stack, without the error's message where that is masked. In V8
+   * (Chrome, Edge) the stack opens with the name and the whole message, and a
+   * library can build one like that anywhere, so it is not asked whether the
+   * message is there: a line stays when it is a frame.
+   */
+  public maskStack(stack: string): string {
+    if (!this.isMaskAllText()) {
+      return stack;
+    }
+
+    const name: RegExpMatchArray | null = stack.match(ERROR_NAME_PATTERN);
+
+    return [
+      ...(name || []),
+      ...stack.split("\n").filter((line: string): boolean => {
+        return V8_FRAME_PATTERN.test(line) || OTHER_FRAME_PATTERN.test(line);
+      }),
+    ].join("\n");
   }
 
   /*

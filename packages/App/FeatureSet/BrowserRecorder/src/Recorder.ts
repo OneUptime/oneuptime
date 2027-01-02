@@ -832,6 +832,9 @@ export default class Recorder {
       maskMessage: (message: string): string => {
         return this.masking.maskConsoleArgument(message);
       },
+      maskStack: (stack: string): string => {
+        return this.masking.maskStack(stack);
+      },
       scrubUrl: (url: string): string => {
         return this.scrubUrl(url);
       },
