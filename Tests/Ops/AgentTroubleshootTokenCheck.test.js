@@ -282,9 +282,8 @@ const CASES = [
  * Anything else it is asked to fetch (a scrape target — a Ceph mgr, a
  * Proxmox or OpenStack exporter, a FlashArray's metrics endpoint, Xen
  * Orchestra's OpenMetrics plugin — or the collector's own metrics) gets a
- * plausible healthy answer. What `docker run -i` is handed on stdin (the
- * OpenStack and XCP-ng agents' key, which stays off the command line) is
- * logged with its arguments.
+ * plausible healthy answer. docker.log has every command line, and stdin.log
+ * what `docker run -i` is handed on stdin: the key and a password go there.
  */
 function dockerStub(bin) {
   writeExecutable(
@@ -310,7 +309,7 @@ case "$1" in
   logs) cat "$STUB_DIR/collector.log" 2>/dev/null; exit 0 ;;
   run)
     case "$*" in
-      "run --rm -i "*) cat >> "$STUB_DIR/docker.log" ;;
+      *" -i "*) cat >> "$STUB_DIR/stdin.log" ;;
     esac
     case "$*" in
       */otlp/v1/validate*) probe_answer validate ;;
@@ -380,7 +379,7 @@ const DOCKER_AGENTS = [
       "VMWARE_VCENTER_NAME=vc-prod",
       "VCENTER_ENDPOINT=https://vcsa.example.com",
       "VCENTER_USERNAME=monitor@vsphere.local",
-      "VCENTER_PASSWORD=secret",
+      'VCENTER_PASSWORD=vc-7Qk$9\\"zT',
     ],
   },
   {
@@ -434,6 +433,7 @@ function runDockerAgent(
   fs.mkdirSync(bin);
   dockerStub(bin);
   writeProbes(dir, probes, true);
+  fs.writeFileSync(path.join(dir, "stdin.log"), "");
 
   const envText = `${[...COMMON_ENV, ...env].join("\n")}\n`;
   fs.writeFileSync(
@@ -476,6 +476,7 @@ function runDockerAgent(
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
     docker: fs.readFileSync(path.join(dir, "docker.log"), "utf8"),
+    stdin: fs.readFileSync(path.join(dir, "stdin.log"), "utf8"),
   };
 }
 
@@ -588,7 +589,11 @@ function runKubernetesAgent(probes) {
     timeout: 60000,
   });
 
-  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+  return {
+    status: result.status,
+    output: `${result.stdout}${result.stderr}`,
+    kubectl: fs.readFileSync(path.join(dir, "kubectl.log"), "utf8"),
+  };
 }
 
 /* ------------------------------------------------------------ reading */
@@ -667,6 +672,27 @@ describe.each(DOCKER_AGENTS)("agents/$agent/troubleshoot.sh", (config) => {
     );
     expectVerdict(run, { refused: false });
   });
+
+  // Anybody who is logged in on the machine can read the command line of each process.
+  test("has neither the key nor a password on a command line", () => {
+    const run = runDockerAgent(config, {
+      validate: answer("404"),
+      "otlp-metrics": answer("200"),
+    });
+    const secrets = config.env
+      .filter((line) => {
+        return /^[A-Z_]*(KEY|TOKEN|PASSWORD|SECRET)=/.test(line);
+      })
+      .map((line) => {
+        return line.slice(line.indexOf("=") + 1);
+      });
+
+    expect(secrets).toContain(KEY);
+    for (const secret of secrets) {
+      expect(run.docker).not.toContain(secret);
+    }
+    expect(run.stdin).toContain(`-token: ${KEY}\n`);
+  });
 });
 
 /*
@@ -703,9 +729,9 @@ describe.each(
     expectVerdict(run, { refused: false });
     // The probe asked the URL and sent the key exactly as typed.
     expect(run.docker).toContain(` ${BASE_URL}/otlp/v1/validate`);
-    expect(run.docker).toContain(`x-oneuptime-token: ${KEY}`);
+    expect(run.stdin).toContain(`x-oneuptime-token: ${KEY}`);
     expect(run.docker).not.toContain(`'${BASE_URL}`);
-    expect(run.docker).not.toContain(`'${KEY}'`);
+    expect(run.stdin).not.toContain(`'${KEY}'`);
   });
 });
 
@@ -715,6 +741,9 @@ describe("HelmChart/Public/kubernetes-agent/troubleshoot.sh", () => {
 
     expect(tokenCheckLines(run.output)).toEqual(testCase.lines);
     expectVerdict(run, testCase);
+    // The pod reads the key from the agent's Secret: no command line and no pod's spec has it.
+    expect(run.kubectl).toContain('"secretKeyRef"');
+    expect(run.kubectl).not.toContain(KEY);
   });
 
   test("a healthy agent with a server key passes outright", () => {
