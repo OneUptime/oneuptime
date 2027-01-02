@@ -66,6 +66,7 @@ mod scrub_custom_patterns;
 mod scrub_json_texts;
 mod scrub_rules_of_keys;
 mod scrub_rules_on_postgres;
+mod scrub_value_counts;
 mod security_vault;
 mod service_facts;
 mod service_names_taken;

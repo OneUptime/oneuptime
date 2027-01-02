@@ -367,19 +367,45 @@ pub(super) fn record_value_count(counts: &mut HashMap<String, u64>, rule_id: &st
     *counts.entry(rule_id.to_string()).or_insert(0) += delta;
 }
 
+/// The attributes that say which version of its service a record is from
+/// (`SERVICE_VERSION_KEYS`).
+const SERVICE_VERSION_KEYS: [&str; 2] = ["resource.service.version", "service.version"];
+
+/// The longest version that values are counted by, in UTF-16 units
+/// (`MAX_SERVICE_VERSION_LENGTH`).
+const MAX_COUNTED_VERSION_LENGTH: usize = 128;
+
+/// The version that a record's values are counted by: none when it says none, and when it says a
+/// longer one (`readServiceVersion`).
+fn counted_version(attributes: &BTreeMap<String, String>) -> &str {
+    let said = SERVICE_VERSION_KEYS
+        .iter()
+        .filter_map(|key| attributes.get(*key))
+        .map(|version| trim_js(version))
+        .find(|version| !version.is_empty());
+    said.filter(|version| utf16_len(version) <= MAX_COUNTED_VERSION_LENGTH)
+        .unwrap_or_default()
+}
+
+/// Hands on what the rules changed in a record, with the version its `attributes` say once they
+/// are scrubbed.
 pub(super) fn flush_value_counts(
     counts: HashMap<String, u64>,
     project_id: &str,
     signal: &str,
     service_id: &str,
-    service_version: &str,
+    attributes: &BTreeMap<String, String>,
     now: DateTime<Utc>,
     sidecars: &mut ScrubSidecars,
 ) {
+    if counts.is_empty() {
+        return;
+    }
+    let service_version = counted_version(attributes);
     let hour = truncate_hour_str(now);
     let now_str = format_ch_datetime(now);
     for (rule_id, value_count) in counts {
-        sidecars.value_counts.push(ScrubRuleValueCountV1 {
+        sidecars.count_values(ScrubRuleValueCountV1 {
             project_id: project_id.to_string(),
             scrub_rule_id: rule_id,
             signal: signal.to_string(),
@@ -523,11 +549,6 @@ impl LogScrubRuleService {
         let keeps_addresses = sidecars.captures_addresses();
         let mut hidden = HiddenInRecord::for_up_to(longest, bytes_of_log(log), keeps_addresses);
         let mut counts: HashMap<String, u64> = HashMap::new();
-        let service_version = log
-            .attributes
-            .get("resource.service.version")
-            .cloned()
-            .unwrap_or_default();
         // The attributes holding the log's own session id, which its column keeps (#8924).
         let correlation_keys = correlation_id_attribute_keys(&log.attributes, &log.session_id, "");
         let service = ServiceOfRecord::of(
@@ -665,7 +686,7 @@ impl LogScrubRuleService {
             &log.project_id,
             "logs",
             &log.primary_entity_id,
-            &service_version,
+            &log.attributes,
             now,
             sidecars,
         );
@@ -721,11 +742,6 @@ impl TraceScrubRuleService {
         let keeps_addresses = sidecars.captures_addresses();
         let mut hidden = HiddenInRecord::for_up_to(longest, bytes_of_span(span), keeps_addresses);
         let mut counts: HashMap<String, u64> = HashMap::new();
-        let service_version = span
-            .attributes
-            .get("resource.service.version")
-            .cloned()
-            .unwrap_or_default();
         // The span's own attributes holding its session id or, on an AI call, its conversation
         // id: what its columns keep (#8924).
         let conversation_id = if span.llm_conversation_id.is_empty() {
@@ -959,7 +975,7 @@ impl TraceScrubRuleService {
             &span.project_id,
             "traces",
             &span.primary_entity_id,
-            &service_version,
+            &span.attributes,
             now,
             sidecars,
         );

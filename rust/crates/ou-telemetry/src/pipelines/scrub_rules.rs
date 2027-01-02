@@ -208,13 +208,19 @@ impl ScrubRuleStore for InMemoryScrubRuleStore {
     }
 }
 
+/// How many counts of a batch are kept at most (`MAX_PENDING_KEYS`): none is worth a record.
+const MAX_VALUE_COUNTS: usize = 50_000;
+
 /// Sidecar records accumulated during scrubbing of a batch: per-rule value change counts
 /// (`ScrubRuleValueCountV1`) plus optional Security Events vault entries
 /// (`SecurityAddressVaultV1`, `SecurityUserVaultV1`) when enabled for the batch (`#16140`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScrubSidecars {
-    /// Per-rule value change counts for `ScrubRuleValueCountV1`.
+    /// How many values each rule changed, for `ScrubRuleValueCountV1`: one row for all records of
+    /// a service and a version, as Node's `ScrubRuleValueCounter` adds them up.
     pub value_counts: Vec<ScrubRuleValueCountV1>,
+    /// Where among them the row of each rule, service and version is.
+    value_count_rows: HashMap<String, usize>,
     /// Deduplicated `SecurityAddressVaultV1` rows captured during `Hash` IP address scrubbing.
     pub address_vault: Vec<SecurityAddressVaultV1>,
     /// Deduplicated `SecurityUserVaultV1` rows captured during `Hash` user scrubbing.
@@ -246,6 +252,30 @@ impl ScrubSidecars {
     /// Returns whether this batch captures `SecurityUserVaultV1` entries on user `Hash` rules.
     pub fn captures_users(&self) -> bool {
         self.capture_users
+    }
+
+    /// Adds what a rule changed in a record to what it changed in others of the same service and
+    /// version. Past [`MAX_VALUE_COUNTS`] of them, a new one is let go.
+    pub(crate) fn count_values(&mut self, counted: ScrubRuleValueCountV1) {
+        let row = [
+            &counted.project_id,
+            &counted.scrub_rule_id,
+            &counted.signal,
+            &counted.service_id,
+            &counted.hour,
+            &counted.service_version,
+        ];
+        let row = row.map(String::as_str).join("|");
+        let place = self.value_count_rows.get(&row).copied();
+        if let Some(held) = place.and_then(|place| self.value_counts.get_mut(place)) {
+            held.value_count += counted.value_count;
+            if held.last_changed_at < counted.last_changed_at {
+                held.last_changed_at = counted.last_changed_at;
+            }
+        } else if self.value_counts.len() < MAX_VALUE_COUNTS {
+            self.value_count_rows.insert(row, self.value_counts.len());
+            self.value_counts.push(counted);
+        }
     }
 
     /// Records a single `(token, canonical_ip)` pair if address vault capture is enabled.

@@ -360,7 +360,9 @@ impl NamedLogProcessing {
 
     /// Keeps what the scrub rules counted and hid in a log.
     fn keep_hidden(&self, hidden: ScrubSidecars, sidecars: &mut ScrubSidecars) {
-        sidecars.value_counts.extend(hidden.value_counts);
+        for counted in hidden.value_counts {
+            sidecars.count_values(counted);
+        }
         if hidden.address_vault.is_empty() && hidden.user_vault.is_empty() {
             return;
         }
