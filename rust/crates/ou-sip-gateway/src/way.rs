@@ -37,9 +37,11 @@ pub(crate) fn uri_in(header_value: &str) -> String {
         let Some(scheme_end) = scheme_at_start(inner) else {
             continue;
         };
-        let rest = &inner[scheme_end..];
-        if let Some(close) = rest.find('>').filter(|close| *close > 0) {
-            return js::trim_string(&inner[..scheme_end + close]);
+        match inner[scheme_end..].find('>') {
+            Some(0) => {}
+            Some(close) => return js::trim_string(&inner[..scheme_end + close]),
+            // None of those that follow is closed either.
+            None => break,
         }
     }
     // /(sips?:[^\s;>]+)/i
@@ -285,6 +287,17 @@ mod tests {
             own_contact("a", "10.0.0.1", 49_152, "TLS"),
             "<sip:a@10.0.0.1:49152;transport=tls>"
         );
+    }
+
+    #[test]
+    fn a_header_with_many_open_brackets_is_read_once() {
+        let many = "<sip:".repeat(1_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(uri_in(&format!("{many}a@h")).len(), many.len() - 1 + 3);
+        assert_eq!(uri_in(&format!("<sip:>{many}")).len(), many.len() - 1);
+        assert_eq!(uri_in("<sip:> <sip:a@h> <sip:b@h>"), "sip:a@h");
+        assert_eq!(uri_in("<sip:a@h"), "sip:a@h");
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

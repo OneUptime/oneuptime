@@ -489,16 +489,30 @@ const FORMATS: [(f64, &str); 8] = [
     (18.0, "G729"),
 ];
 
+/// How many formats are told of: no packet of sound can name more.
+const MOST_FORMATS: usize = 128;
+/// How much is told of the name of one, which is no longer (RFC 6838, 4.2).
+const LONGEST_NAME: usize = 127;
+
 /// The names of the formats `payload_types`, of which `named` have one in the description. Those
 /// for keys and for the noise between words are none.
 fn names_of(payload_types: &[f64], named: &[(f64, String)]) -> String {
-    let names: Vec<String> = payload_types
+    let mut formats: Vec<f64> = Vec::new();
+    for format in payload_types {
+        if formats.len() == MOST_FORMATS {
+            break;
+        }
+        if !formats.contains(format) {
+            formats.push(*format);
+        }
+    }
+    let names: Vec<String> = formats
         .iter()
         .map(|format| {
             let own = named.iter().find(|(number, _)| number == format);
             let known = || FORMATS.iter().find(|(number, _)| number == format);
             match (own, known()) {
-                (Some((_, name)), _) => name.clone(),
+                (Some((_, name)), _) => ou_config::js::substring(name, LONGEST_NAME),
                 (None, Some((_, name))) => (*name).to_string(),
                 (None, None) => format!("number {format}"),
             }
@@ -673,6 +687,23 @@ mod tests {
             ))?;
             assert_eq!(read.without_g711.as_deref(), others, "{formats}");
         }
+        Ok(())
+    }
+
+    /// The log and the answer name them, and a caller outside may have written the description.
+    #[test]
+    fn many_formats_with_long_names_are_told_of_in_few_words() -> Result<(), GatewayError> {
+        let name = "x".repeat(10_000);
+        let same = "96 ".repeat(1_000);
+        let others: Vec<String> = (1_000..3_000).map(|format| format.to_string()).collect();
+        let read = parse_sdp_answer(&format!(
+            "v=0\r\nc=IN IP4 192.0.2.1\r\nm=audio 4000 RTP/AVP 9 {same} 18 {}\r\na=rtpmap:96 {name}/8000\r\n",
+            others.join(" ")
+        ))?;
+        let told = read.without_g711.unwrap_or_default();
+        assert!(told.starts_with("G722, xxxx"), "{told}");
+        assert!(told.contains("x, G729, number 1000, "), "{told}");
+        assert!(told.len() < 3_000, "{}", told.len());
         Ok(())
     }
 

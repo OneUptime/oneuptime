@@ -155,7 +155,12 @@ pub(crate) fn parse_action_array(raw_text: &str) -> Option<Vec<InboundCallAction
 /// `sip:` or `sips:` (any case) and `@`.
 pub fn extract_sip_user(header_or_uri: &str) -> String {
     let raw = ou_config::js::trim(header_or_uri);
+    let mut read_to = 0;
     for start in sip_scheme_starts(raw) {
+        // What ended the user of the one before ends the user of this one too.
+        if start <= read_to {
+            continue;
+        }
         let rest = &raw[start..];
         let end = rest
             .find(|ch: char| ch == '@' || ch == ';' || ch == '>' || is_whitespace(ch))
@@ -163,6 +168,7 @@ pub fn extract_sip_user(header_or_uri: &str) -> String {
         if end > 0 && rest[end..].starts_with('@') {
             return js::trim_string(&rest[..end]);
         }
+        read_to = start + end;
     }
     String::new()
 }
@@ -1596,6 +1602,17 @@ mod tests {
             SipInboundTransportMode::parse_lenient("both"),
             SipInboundTransportMode::Both
         );
+    }
+
+    /// Also in a header as long as a message may be, which may come from a caller outside.
+    #[test]
+    fn a_header_with_many_addresses_and_no_user_is_read_once() {
+        let many = "sip:".repeat(MAX_SIP_STREAM_BUFFER_BYTES / 4);
+        let started = std::time::Instant::now();
+        assert_eq!(extract_sip_user(&many), "");
+        assert_eq!(extract_sip_user(&format!("{many};x@host")), "");
+        assert_eq!(extract_sip_user(&format!("{many}> <sip:a@host>")), "a");
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
