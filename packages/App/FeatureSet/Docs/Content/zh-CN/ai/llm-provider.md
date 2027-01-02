@@ -112,7 +112,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 
 **谁可以看到提供商。** 项目的 LLM 提供商只有能读取项目设置的成员才能读取：**项目所有者**、**项目管理员**、**项目成员**、**查看者**、**设置管理员**、**设置成员**、**设置查看者** 和 **Read LLM**。提供商的 **API 密钥** 和 **附加参数** 只有项目所有者和项目管理员才能读取，因为参数会随每个请求发送给提供商，并且可能像密钥一样携带令牌或请求头。其他成员只能看到是否保存了参数，而看不到参数内容。可以编辑提供商的成员仍然可以在不读取的情况下替换其 API 密钥或参数：在编辑表单中这些字段一开始是空的，留空则保留已保存的值。要删除参数，请保存 `{}`。只有项目所有者和项目管理员才能修改提供商的 **基础 URL**，因为它的 API 密钥和附加参数会被发送到该地址；其他可以编辑提供商的成员可以修改其余所有内容。任何能读取提供商的人都能读取它的 **基础 URL**，所以绝不要在其中放入密钥、令牌或密码：请使用 **API 密钥**。同一页面上的 **全局 LLM 提供商** 列表（项目回退使用的共享提供商）会向任何已登录的人显示它们的名称、描述和价格，此外不显示任何信息。
 
-**哪些请求会带上附加参数。** 所有请求都会带上，只有三个例外：拉取请求的审查、工作流组件 **用 AI 生成文本**，以及 OneUptime AI 在数据安全中无需任何人要求就进行的工作。这三类请求只带上决定模型如何回答的参数：`frequency_penalty`、`length_penalty`、`logit_bias`、`logprobs`、`min_p`、`min_tokens`、`output_config`、`presence_penalty`、`random_seed`、`reasoning_effort`、`repetition_penalty`、`response_format`、`safe_prompt`、`seed`、`stop`、`stop_sequences`、`stream`、`stream_options`、`thinking`、`top_k`、`top_logprobs`、`top_p`、`verbosity`，以及 Ollama 的 `options`。其中没有任何一个会让提供商在网上搜索这些请求的内容或将其保存。它们的 `temperature` 和回答上限由 OneUptime 自行设定。如果网关要求每个请求都带有其他字段，它会拒绝这三类请求。
+**哪些请求会带上附加参数。** 所有请求都会带上，只有三个例外：拉取请求的审查、工作流组件 **用 AI 生成文本**，以及 OneUptime AI 在数据安全中无需任何人要求就进行的工作。这三类请求只带上决定模型如何回答的参数：`frequency_penalty`、`length_penalty`、`logit_bias`、`logprobs`、`min_p`、`min_tokens`、`output_config`、`presence_penalty`、`random_seed`、`reasoning_effort`、`repetition_penalty`、`response_format`、`safe_prompt`、`seed`、`stop`、`stop_sequences`、`stream`、`thinking`、`top_k`、`top_logprobs`、`top_p`、`verbosity`，以及 Ollama 的 `options`。其中没有任何一个会让提供商在网上搜索这些请求的内容或将其保存。它们的 `temperature` 和回答上限由 OneUptime 自行设定。如果网关要求每个请求都带有其他字段，它会拒绝这三类请求。`stream_options` 由 OneUptime 自行设置，让流式回答报告用了多少令牌。
 
 ### 测试它
 

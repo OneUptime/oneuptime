@@ -147,6 +147,78 @@ fn an_openai_wire_body_is_built_as_node_builds_it() -> TestResult {
     Ok(())
 }
 
+// What a call used counts toward the project's daily limits and its AI credits, and a streamed answer
+// only says it when it is asked to.
+#[test]
+fn a_streamed_answer_is_always_asked_what_it_used() {
+    let asked = json!({"include_usage": true});
+    for (additional, stream_options) in [
+        (json!({"stream": true}), Some(&asked)),
+        (
+            json!({"stream": true, "stream_options": {"include_usage": false}}),
+            Some(&asked),
+        ),
+        (json!({"stream": true, "stream_options": {}}), Some(&asked)),
+        (
+            json!({"stream": true, "stream_options": null}),
+            Some(&asked),
+        ),
+        (
+            json!({"stream": true, "stream_options": {"include_obfuscation": false}}),
+            Some(&asked),
+        ),
+        // A server written in Python reads these as true.
+        (json!({"stream": "True"}), Some(&asked)),
+        (
+            json!({"stream": 1, "stream_options": {"include_usage": false}}),
+            Some(&asked),
+        ),
+        // One written in Go knows a field in any letter case.
+        (
+            json!({"Stream": true, "STREAM_OPTIONS": {"include_usage": false}}),
+            Some(&asked),
+        ),
+        // No stream: nothing to ask for, and such a server refuses the options.
+        (json!({"stream": false}), None),
+        (
+            json!({"stream": false, "stream_options": {"include_usage": true}}),
+            None,
+        ),
+        (json!({"stream": "false"}), None),
+        (json!({"stream": null}), None),
+        (json!({"seed": 7}), None),
+    ] {
+        for protected in [false, true] {
+            let mut req = request(LlmType::OpenAICompatible);
+            req.additional_params = params(additional.clone());
+            req.protect_request_parameters = protected;
+            let sent = body(&req, &RequestAdaptation::default());
+            // A protected request is streamed for `true` alone.
+            let streams = !protected || sent["stream"] == true;
+            assert_eq!(
+                sent.get("stream_options"),
+                stream_options.filter(|_| streams),
+                "{additional}, protected: {protected}"
+            );
+            assert_eq!(
+                (sent.get("Stream"), sent.get("STREAM_OPTIONS")),
+                (None, None)
+            );
+        }
+    }
+
+    // An endpoint that refuses them is asked without them from then on, and may tell nothing.
+    let mut req = request(LlmType::OpenAICompatible);
+    req.additional_params = params(json!({"stream": true}));
+    let refused = RequestAdaptation {
+        unsupported_params: ["stream_options".to_string()].into(),
+        ..RequestAdaptation::default()
+    };
+    let sent = body(&req, &refused);
+    assert_eq!(sent["stream"], true);
+    assert_eq!(sent.get("stream_options"), None);
+}
+
 #[test]
 fn thinking_room_and_adaptation_are_applied_as_node_applies_them() -> TestResult {
     let thinking = RequestAdaptation {

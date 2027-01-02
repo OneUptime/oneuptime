@@ -256,7 +256,7 @@ pub fn build_provider_request_body(
 
 /// Node's `PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST`: the only Additional
 /// Parameters sent for a provider whose request parameters are protected.
-pub(super) const PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST: [&str; 24] = [
+pub(super) const PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST: [&str; 23] = [
     "frequency_penalty",
     "length_penalty",
     "logit_bias",
@@ -275,7 +275,6 @@ pub(super) const PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST: [&str; 24] = [
     "stop",
     "stop_sequences",
     "stream",
-    "stream_options",
     "thinking",
     "top_k",
     "top_logprobs",
@@ -310,6 +309,20 @@ pub(super) fn to_openai_messages(messages: &[LLMMessage]) -> Value {
         _ => json!({ "role": m.role, "content": m.content }),
     });
     Value::Array(messages.collect())
+}
+
+/// Whether a server streams its answer for a `stream` of this value: `true`, or what servers
+/// written in Python read as it.
+fn asks_for_a_stream(stream: &Value) -> bool {
+    match stream {
+        Value::Bool(stream) => *stream,
+        Value::Number(number) => number.as_f64() == Some(1.0),
+        Value::String(word) => {
+            let word = word.trim().to_ascii_lowercase();
+            ["1", "on", "t", "true", "y", "yes"].contains(&word.as_str())
+        }
+        _ => false,
+    }
 }
 
 /// Node's `buildOpenAIRequestBody`. A protected provider's Additional
@@ -353,10 +366,16 @@ pub(super) fn build_openai_request_body(
         data.insert("tools".to_string(), Value::Array(tools));
     }
     for (key, value) in request.additional_params.iter().flatten() {
+        // Servers written in Go know a field in any letter case.
+        let key: &str = match key.to_uppercase().as_str() {
+            "STREAM" => "stream",
+            "STREAM_OPTIONS" => continue,
+            _ => key,
+        };
         if !request.protect_request_parameters
-            || PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST.contains(&key.as_str())
+            || PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST.contains(&key)
         {
-            data.insert(key.clone(), value.clone());
+            data.insert(key.to_string(), value.clone());
         }
     }
 
@@ -377,11 +396,12 @@ pub(super) fn build_openai_request_body(
             data.insert("prompt_cache_key".to_string(), Value::String(key.clone()));
         }
     }
-    if data.get("stream") == Some(&Value::Bool(true)) && !data.contains_key("stream_options") {
-        data.insert(
-            "stream_options".to_string(),
-            json!({ "include_usage": true }),
-        );
+    // What a call used counts toward its project's limits and AI credits, and a streamed answer says
+    // it only where it is asked for. The Additional Parameters have no say in it: an endpoint that
+    // refuses what they have of the stream's options is asked without any from then on.
+    if data.get("stream").is_some_and(asks_for_a_stream) {
+        let options = json!({ "include_usage": true });
+        data.insert("stream_options".to_string(), options);
     }
     if data.contains_key("max_completion_tokens") {
         data.remove("max_tokens");
