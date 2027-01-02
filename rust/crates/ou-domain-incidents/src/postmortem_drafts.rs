@@ -26,7 +26,7 @@ use ou_ai::service::{AiLogRequest, ProjectLlm};
 use ou_ai::LLMMessage;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{announce_update, find_table, InteractionProps, PgService};
-use ou_markdown::{escape_markdown_inline, FeedMarkdown};
+use ou_markdown::escape_markdown_inline;
 use ou_model_hooks::feed::BLUE_500;
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
@@ -311,7 +311,6 @@ impl PostmortemDrafter {
             })
             .await
             .map_err(|error| error.to_string())?;
-        let draft = FeedMarkdown::ai_written(&draft).into_string();
         if draft.trim().is_empty() {
             return Ok(false);
         }

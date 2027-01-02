@@ -37,6 +37,7 @@ use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
     UserGlobalAccessPermission, UserTenantAccessPermission,
 };
+use ou_markdown::FeedMarkdown;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use serde::{Deserialize, Serialize};
@@ -1317,7 +1318,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
             .execute_with_logging(ai_request)
             .await
             .map_err(DomainError::from)?;
-        Ok(response.content)
+        Ok(FeedMarkdown::ai_written_for_editor(&response.content).into_string())
     }
 
     async fn summarize_call_transcript(

@@ -15,6 +15,7 @@ testkit = []
 base64.workspace = true
 icu_properties.workspace = true
 ou-config.workspace = true
+ou-wire.workspace = true
 pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true

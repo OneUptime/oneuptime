@@ -1,4 +1,5 @@
 use super::*;
+use ou_wire::strip_nul;
 
 // ============================================================================
 // Untrusted & AI-Written Markdown Neutralization (Strictly O(n))
@@ -88,7 +89,20 @@ pub(super) fn read_closing_fence(line: &str, open_ch: u8, open_len: usize) -> (b
     (by_commonmark, by_marked)
 }
 
-pub(super) fn find_trusted_code(source: &str, lines: &[(usize, usize)]) -> TrustedCode {
+/// Whether the Dashboard's visual editor (`MarkdownConverters.ts`) opens a block of code at a fence
+/// of `run_len` times `ch`, with `rest` after it: at three backticks, with a plain word at most.
+fn opens_in_editor(ch: u8, run_len: usize, rest: &str) -> bool {
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    ch == b'`' && run_len == 3 && js_trim(rest).bytes().all(is_word)
+}
+
+/// The fenced code that everything that shows the text reads as code: CommonMark and `marked`, and,
+/// where a person goes on with the text `in_editor`, the Dashboard's visual editor.
+pub(super) fn find_trusted_code(
+    source: &str,
+    lines: &[(usize, usize)],
+    in_editor: bool,
+) -> TrustedCode {
     let mut code = TrustedCode {
         ranges: Vec::new(),
         opening_info_starts: HashSet::new(),
@@ -101,10 +115,15 @@ pub(super) fn find_trusted_code(source: &str, lines: &[(usize, usize)]) -> Trust
         let text = &source[ls..le];
         if let Some((och, olen)) = open_fence {
             let (by_cm, by_marked) = read_closing_fence(text, och, olen);
-            if by_cm || by_marked {
+            let by_editor = if in_editor {
+                js_trim(text) == "```"
+            } else {
+                by_cm
+            };
+            if by_cm || by_marked || by_editor {
                 open_fence = None;
                 may_open = true;
-                is_trusting = by_cm && by_marked;
+                is_trusting = by_cm && by_marked && by_editor;
                 continue;
             }
             if let Some(prev) = code.ranges.last_mut() {
@@ -131,6 +150,7 @@ pub(super) fn find_trusted_code(source: &str, lines: &[(usize, usize)]) -> Trust
                 } else {
                     !holds_js_line_terminator(rest)
                 };
+                let is_opening = is_opening && (!in_editor || opens_in_editor(ch, run_len, rest));
                 if run_len >= 3 && is_opening {
                     open_fence = Some((ch, run_len));
                     let info_ws = rest
@@ -645,7 +665,7 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
 ///
 /// Linear-time (`O(n)`) and idempotent.
 pub fn neutralize_untrusted_value(value: &str) -> String {
-    let text = neutralize_chat_control_sequences(value);
+    let text = neutralize_chat_control_sequences(&strip_nul(value));
     let text = break_picture_and_link_openers(&text);
     let mut text = break_open_angle_brackets(&break_diagram_words(&text));
     if text.ends_with(']') {
@@ -859,13 +879,16 @@ fn collect_candidate_edits(
 /// Text with neither comes back unchanged; otherwise its line endings come
 /// back as `\n`.
 pub(super) fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
-    let source = replace_line_breaks(markdown, "\n");
+    // PostgreSQL keeps no NUL and no browser shows one: what stands on either side of it is side by
+    // side where the text is read.
+    let markdown = strip_nul(markdown).into_owned();
+    let source = replace_line_breaks(&markdown, "\n");
     let lines = split_line_bounds(&source);
-    let trusted_code = find_trusted_code(&source, &lines);
+    let trusted_code = find_trusted_code(&source, &lines, false);
     let candidates = find_candidates(&source, &lines, &trusted_code);
 
     if candidates.is_empty() {
-        return markdown.to_owned();
+        return markdown;
     }
 
     let found = if crate::fit::utf16_len(&source) <= LEXED_TEXT_MAX_LENGTH {
@@ -876,7 +899,7 @@ pub(super) fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String 
 
     let mut edits = collect_candidate_edits(&source, &candidates, &found, &trusted_code);
     if edits.is_empty() {
-        return markdown.to_owned();
+        return markdown;
     }
 
     // At the same position a replacement (larger delete_len) comes first and wins.
@@ -974,11 +997,22 @@ pub(super) fn is_link_tail_or_html_start(bytes: &[u8], idx: usize) -> bool {
 /// runs; and chat control and Slack link sequences are broken everywhere,
 /// code included. Line endings come back as `\n`.
 pub fn neutralize_ai_written_markdown(markdown: &str) -> String {
+    neutralize_ai_written(markdown, false)
+}
+
+/// [`neutralize_ai_written_markdown`] for a text a person goes on with in the Dashboard's visual
+/// editor. It reads less as code than Markdown does, so only code that is code there too keeps its
+/// `]` as it is.
+pub(super) fn neutralize_ai_written_markdown_for_editor(markdown: &str) -> String {
+    neutralize_ai_written(markdown, true)
+}
+
+fn neutralize_ai_written(markdown: &str, in_editor: bool) -> String {
     // Fences are found line by line, and a "\r" left at the end of a line
     // would keep a closing fence from closing.
     let source = neutralize_markdown_images_and_diagrams(&replace_line_breaks(markdown, "\n"));
     let lines = split_line_bounds(&source);
-    let trusted_code = find_trusted_code(&source, &lines);
+    let trusted_code = find_trusted_code(&source, &lines, in_editor);
     let fenced_code = find_fenced_code(&source, &lines);
 
     let bytes = source.as_bytes();

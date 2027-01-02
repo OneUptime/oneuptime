@@ -1002,6 +1002,7 @@ mod untrusted_lexer;
 pub use template_render::{
     encode_link_address, FeedMarkdown, FeedMarkdownBuilder, NumberedListItem,
 };
+use untrusted::neutralize_ai_written_markdown_for_editor;
 pub use untrusted::{
     break_diagram_words, neutralize_ai_written_markdown, neutralize_untrusted_markdown,
     neutralize_untrusted_value,

@@ -139,7 +139,9 @@ impl fmt::Debug for StartCodeTaskRequest {
 #[async_trait]
 pub trait AiDraftProvider: Send + Sync + fmt::Debug {
     /// Drafts a postmortem or a note (Markdown) of a record from what is recorded on it: the
-    /// record, its state timeline, its notes and the rest Node's context builders read.
+    /// record, its state timeline, its notes and the rest Node's context builders read. What the
+    /// model wrote loads no picture and hides no address, on a page or in the editor its reader
+    /// goes on with it in (`FeedMarkdown::ai_written_for_editor`).
     async fn generate_draft(&self, request: &DraftRequest) -> Result<String, DomainError>;
 
     /// Summarizes a video call transcript into structured cited `CallSummary` v1 JSON,

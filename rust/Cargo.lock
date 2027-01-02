@@ -5208,6 +5208,7 @@ dependencies = [
  "ou-config",
  "ou-markdown",
  "ou-serde-json",
+ "ou-wire",
  "pulldown-cmark",
  "serde",
  "uuid",

@@ -726,6 +726,49 @@ async fn a_draft_reads_the_parts_of_an_incident_that_its_writer_may_read() -> Te
     Ok(())
 }
 
+/// A draft is read, and gone on with in the Dashboard's editor, before anybody checked it: a
+/// picture in it is asked for nowhere, and a link says where it leads. Code stays as it is where
+/// the editor shows it as code.
+#[tokio::test]
+async fn a_draft_loads_no_picture_and_hides_no_address() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let code = "```rust\nhandlers[name](event);\n```";
+    let drafted = format!(
+        "See ![the graph](https://example.com/graph.png) and [the runbook](https://example.com/runbook).\n\n{code}\n\n~~~\n![the graph](https://example.com/graph.png)\n~~~"
+    );
+    let kept = format!(
+        "See \\![the graph]\u{2060}(https://example.com/graph.png) and [the runbook]\u{2060}(https://example.com/runbook).\n\n{code}\n\n~~~\n![the graph]\u{2060}(https://example.com/graph.png)\n~~~"
+    );
+    *w.llm.reply.lock() = Some(drafted);
+    for (uri, column) in [
+        (
+            format!("/incident/generate-postmortem-from-ai/{INC_1}"),
+            "postmortemNote",
+        ),
+        (format!("/incident/generate-note-from-ai/{INC_1}"), "note"),
+        (
+            format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"),
+            "postmortemNote",
+        ),
+        (format!("/alert/generate-note-from-ai/{ALERT_1}"), "note"),
+        (
+            format!("/scheduled-maintenance/generate-note-from-ai/{SM_1}"),
+            "note",
+        ),
+    ] {
+        let (status, body) = w.post(&uri, &w.ada, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(body[column], kept, "{uri}");
+    }
+
+    // So is the postmortem it drafts by itself.
+    let (_, drafter) = w.drafter()?;
+    w.want_draft(INC_RESOLVED).await?;
+    assert_eq!(drafter.write_wanted().await?, 1);
+    assert_eq!(w.postmortem_of(INC_3).await?.0, kept);
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_alert_note_is_written_from_the_alert_and_logged_as_one() -> TestResult {
     let Some(w) = World::new().await? else {

@@ -654,6 +654,11 @@ impl FeedMarkdown {
         MarkdownText(neutralize_ai_written_markdown(markdown))
     }
 
+    /// Neutralizes AI-authored Markdown that a person goes on with in the Dashboard's visual editor.
+    pub fn ai_written_for_editor(markdown: &str) -> MarkdownText {
+        MarkdownText(neutralize_ai_written_markdown_for_editor(markdown))
+    }
+
     /// Neutralizes AI-authored Markdown for Microsoft Teams (also breaks `<` tags in code).
     pub fn ai_written_for_teams(markdown: &str) -> MarkdownText {
         let base = neutralize_ai_written_markdown(markdown);

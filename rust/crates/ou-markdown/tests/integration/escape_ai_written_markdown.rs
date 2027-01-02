@@ -121,3 +121,69 @@ fn a_blank_line_neither_opens_nor_closes_a_fence() {
     assert_eq!(ai("```\n  \n<b>\n```"), "```\n  \n<b>\n```");
     assert_eq!(ai("```\n\t\n```\n<b>"), format!("```\n\t\n```\n<{WJ}b>"));
 }
+
+/// As the Dashboard's visual editor gets a text that OneUptime AI wrote.
+fn in_editor(markdown: &str) -> String {
+    FeedMarkdown::ai_written_for_editor(markdown).into_string()
+}
+
+#[test]
+fn code_that_the_editor_reads_as_code_too_is_kept() {
+    for code in [
+        "```\n[x](y)\n```",
+        "```rust\n[x](y)\n\n[x][y]\n```\n\n``` c_sharp-9 \n[x]: y\n  ```",
+        "```\n[x](y)",
+    ] {
+        assert_eq!(in_editor(code), code);
+        assert_eq!(ai(code), code);
+    }
+    let text = "# Fix\n\n[x](y) <b> ![x](y)\n\n```\n[x](y) <b>\n```\n\n[x](y)";
+    assert_eq!(in_editor(text), ai(text));
+}
+
+#[test]
+fn what_the_editor_reads_as_text_is_broken_in_code_too() {
+    // MarkdownConverters.ts opens a block of code after three backticks and a plain language name
+    // alone, and ends it at three backticks alone. What it reads otherwise than CommonMark does
+    // leaves it in another block, or in none, from there on.
+    for (opening, closing) in [
+        ("~~~", "~~~"),
+        ("````", "````"),
+        ("```c++", "```"),
+        ("```rust ignore", "```"),
+        ("```\n     ```", "```"),
+        ("```\n\u{a0}```", "```"),
+    ] {
+        let code = format!("{opening}\n![x](y) [x][y]\n{closing}");
+        assert_eq!(ai(&code), code);
+        assert_eq!(
+            in_editor(&code),
+            format!("{opening}\n![x]{WJ}(y) [x]{WJ}[y]\n{closing}")
+        );
+        let after = format!("{code}\n\n```\n[x](y)\n```");
+        assert!(in_editor(&after).ends_with(&format!("\n\n```\n[x]{WJ}(y)\n```")));
+    }
+    // A longer fence ends the block, and the editor reads on to the next.
+    let code = "```\n[x](y)\n````\n\n```\n[x](y)\n```";
+    assert_eq!(ai(code), code);
+    assert_eq!(
+        in_editor(code),
+        format!("```\n[x](y)\n````\n\n```\n[x]{WJ}(y)\n```")
+    );
+}
+
+/// PostgreSQL keeps no NUL and a browser shows none: what stands on either side of one is side by
+/// side once the text is stored.
+#[test]
+fn nothing_is_hidden_by_a_character_that_is_not_kept() {
+    assert_eq!(ai("[x]\0(y)"), format!("[x]{WJ}(y)"));
+    assert_eq!(in_editor("<\0b>"), format!("<{WJ}b>"));
+    let outside = ou_markdown::neutralize_untrusted_markdown("a !\0[x](y)");
+    assert_eq!(
+        outside,
+        ou_markdown::neutralize_untrusted_markdown("a ![x](y)")
+    );
+    assert!(!outside.contains(" !["), "{outside}");
+    let value = ou_markdown::neutralize_untrusted_value("[x]\0(y)");
+    assert_eq!(value, format!("[x]{WJ}(y)"));
+}

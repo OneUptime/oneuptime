@@ -4871,6 +4871,7 @@ dependencies = [
  "icu_properties",
  "ou-config",
  "ou-serde-json",
+ "ou-wire",
  "pulldown-cmark",
  "serde",
  "uuid",
