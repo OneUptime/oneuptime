@@ -334,9 +334,8 @@ impl MonitorRecords {
             .await?;
         // One that waits to be written is as good as open, unless it was written already.
         let mut waiting = self.waiting_records(resolving.monitor_id).await?;
-        waiting.retain(|one| {
-            one.record.kind == kind && open.iter().all(|open| open.named.id != one.record.id)
-        });
+        let written: HashSet<Uuid> = open.iter().map(|record| record.named.id).collect();
+        waiting.retain(|one| one.record.kind == kind && !written.contains(&one.record.id));
         open.extend(waiting.iter().map(|one| one.record.as_open()));
         let pass = ResolvingPass {
             kind,

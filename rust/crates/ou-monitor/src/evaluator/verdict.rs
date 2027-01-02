@@ -7,6 +7,7 @@ use super::*;
 use crate::evaluation_events::{status_changed, RecordEvent, ResolvedBy, StatusChangedBy};
 use crate::records::{steps_of_row, OpenRecord, SeriesToOpen};
 use crate::requests_at_once::{read_with_steps, LENGTH_OF_STEPS, STEPS_UP_TO};
+use ou_runtime::turns::set_apart;
 use ou_telemetry::resource_attributes::resource_attributes;
 use ou_wire::storable_text;
 
@@ -99,7 +100,8 @@ fn take_request(
         && is_grouping_configured(criteria);
     let taken = is_grouped.then(|| {
         let matched_on_silence = criteria_has_silence_filter(criteria);
-        decide_for_matched_criteria(judged.check, criteria, matched_on_silence)
+        // It may be 50 MB, which are read for a while.
+        set_apart(|| decide_for_matched_criteria(judged.check, criteria, matched_on_silence))
     })?;
     if let Some(note) = taken.note {
         summary.push_event(note.into_event(&met.criteria_id, judged.now));
@@ -225,11 +227,9 @@ impl PgMonitorEvaluator {
             let is_grouped_incoming = monitor.identity.monitor_type == INCOMING_REQUEST
                 && groups_incidents(&monitor.steps);
             if is_grouped_incoming {
-                let recoveries = collect_recoveries(
-                    response,
-                    &judged.criteria_list,
-                    first_met.map(|m| m.criteria_id.as_str()),
-                );
+                let met_id = first_met.map(|met| met.criteria_id.as_str());
+                let recoveries =
+                    set_apart(|| collect_recoveries(response, &judged.criteria_list, met_id));
                 if !recoveries.fingerprints.is_empty()
                     || !recoveries.whole_monitor_criteria_ids.is_empty()
                 {

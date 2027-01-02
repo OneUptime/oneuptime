@@ -11,14 +11,16 @@
 mod note;
 
 use crate::criteria::stored_id;
-use crate::record_text::{deep_find, js_trim, Json};
+use crate::record_text::{js_trim, value_named, Json, ValuePath};
 use crate::snmp_tables::{each_part_of_name, readable_row};
 pub use note::{GroupingNote, GroupingOutcome};
 use ou_config::js::number_to_string;
+use ou_config::TextRoom;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
 use ou_network_events::device_text::name_in_former_writing;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Sentinel fingerprint for whole-monitor (non-grouped) evaluation.
@@ -26,6 +28,13 @@ pub const WHOLE_MONITOR_FINGERPRINT: &str = "__all__";
 /// How many values of one request open an incident, unless the criteria's `maxKeysPerPayload`
 /// says otherwise.
 const DEFAULT_MAX_KEYS_PER_PAYLOAD: usize = 100;
+/// How many do at most, whatever it says: as many open records of a monitor are read.
+const MOST_KEYS_PER_PAYLOAD: usize = 10_000;
+/// How much is read of one request, and kept of its values, for all criteria together, in MB. Each
+/// reads it from its start to its end: a request of 50 MB with 100,000 alerts takes about 20.
+const READ_OF_A_REQUEST_MB: usize = 256;
+/// About what one of its values takes in memory beside its text and the names it is kept with.
+const KEPT_OF_A_VALUE: usize = 128;
 /// Where a path names every element of a list.
 const ARRAY_WILDCARD: &str = "[*]";
 
@@ -103,12 +112,16 @@ struct GroupedValue {
 struct GroupingScan {
     /// What the values are called in templates.
     label_key: String,
+    /// What each value takes of the memory beside its text.
+    kept_of_each: usize,
     /// Each value once, in the order of the request.
     values: Vec<GroupedValue>,
     /// How many parts of the request that fire have no value.
     firing_without_value: usize,
     /// How many that have recovered have none.
     recovered_without_value: usize,
+    /// Whether there was no room to read the request to its end.
+    is_cut: bool,
 }
 
 /// A per-key match that should open an incident/alert scoped to `fingerprint`.
@@ -190,15 +203,29 @@ pub fn steps_configure_grouping(monitor_steps: &Value) -> bool {
         .any(is_grouping_configured)
 }
 
-/// Parses `requestBody` of an `IncomingMonitorRequest` into a JSON object (if possible).
-pub fn request_body_object(request: &Value) -> Option<Map<String, Value>> {
-    match request.get("requestBody")? {
-        Value::Object(obj) => Some(obj.clone()),
-        Value::String(text) => serde_json::from_str::<Value>(text)
-            .ok()
-            .and_then(|v| v.as_object().cloned()),
-        _ => None,
+/// The `requestBody` of an `IncomingMonitorRequest`, when it is a JSON object.
+pub fn request_body_object(request: &Value) -> Option<Json> {
+    let body = match request.get("requestBody")? {
+        body @ Value::Object(_) => Json::from(body),
+        Value::String(text) => Json::parse(text)?,
+        _ => return None,
+    };
+    matches!(body, Json::Object(_)).then_some(body)
+}
+
+/// What `work` makes of a request with the room there is for that. The server's log says so when
+/// there is not enough for all of it.
+fn read_request<T>(request: &Value, work: impl FnOnce(&TextRoom) -> T) -> T {
+    let room = TextRoom::of_megabytes(READ_OF_A_REQUEST_MB);
+    let read = work(&room);
+    if room.check().is_err() {
+        let monitor_id = request.get("monitorId").and_then(Value::as_str);
+        tracing::warn!(
+            monitor_id,
+            "A request has too many values for the criteria of its monitor that group by a field: not all of them are read"
+        );
     }
+    read
 }
 
 /// Decides how a matched `criteria` acts on `request`.
@@ -206,6 +233,17 @@ pub fn decide_for_matched_criteria(
     request: &Value,
     criteria: &Map<String, Value>,
     matched_on_silence: bool,
+) -> TakenRequest {
+    read_request(request, |room| {
+        decide_within(request, criteria, matched_on_silence, room)
+    })
+}
+
+fn decide_within(
+    request: &Value,
+    criteria: &Map<String, Value>,
+    matched_on_silence: bool,
+    room: &TextRoom,
 ) -> TakenRequest {
     let Some(grouping) = criteria.get("incidentGrouping").and_then(Value::as_object) else {
         return TakenRequest::UNGROUPED;
@@ -254,13 +292,14 @@ pub fn decide_for_matched_criteria(
     }
 
     let body = request_body_object(request);
-    let scan = scan_request_body(body.as_ref(), grouping);
+    let scan = GroupingScan::of(body.as_ref(), grouping, &criteria_id, room);
     let most = grouping
         .get("maxKeysPerPayload")
         .and_then(Value::as_u64)
         .filter(|&most| most > 0)
         .and_then(|most| usize::try_from(most).ok())
-        .unwrap_or(DEFAULT_MAX_KEYS_PER_PAYLOAD);
+        .unwrap_or(DEFAULT_MAX_KEYS_PER_PAYLOAD)
+        .min(MOST_KEYS_PER_PAYLOAD);
 
     let mut firing = scan.values.iter().filter(|value| !value.is_resolved);
     let matches: Vec<PerKeyMatch> = firing
@@ -288,6 +327,11 @@ pub fn decide_for_matched_criteria(
             decision: GroupingDecision::PerKeys { matches, left_out },
             note: (without_value > 0).then(|| note_with_path(some_without, without_value)),
         };
+    }
+
+    if scan.is_cut {
+        // What is not read may fire: somebody hears of it.
+        return TakenRequest::UNGROUPED;
     }
 
     if !scan.values.is_empty() {
@@ -327,6 +371,17 @@ pub fn collect_recoveries(
     criteria_list: &[&Map<String, Value>],
     matched_criteria_id: Option<&str>,
 ) -> IncomingRequestRecoveries {
+    read_request(request, |room| {
+        collect_within(request, criteria_list, matched_criteria_id, room)
+    })
+}
+
+fn collect_within(
+    request: &Value,
+    criteria_list: &[&Map<String, Value>],
+    matched_criteria_id: Option<&str>,
+    room: &TextRoom,
+) -> IncomingRequestRecoveries {
     if request.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true)) {
         return IncomingRequestRecoveries::default();
     }
@@ -343,8 +398,13 @@ pub fn collect_recoveries(
         if !is_grouping_configured(criteria) {
             continue;
         }
-        let scan = scan_request_body(body.as_ref(), grouping);
         let criteria_id = stored_id(criteria.get("id"));
+        let id = criteria_id.as_deref().unwrap_or_default();
+        let scan = GroupingScan::of(body.as_ref(), grouping, id, room);
+        if scan.is_cut {
+            // A value that has recovered so far may fire in what is not read.
+            break;
+        }
 
         let recovered = scan.values.iter().filter(|value| value.is_resolved);
         let recovered: Vec<String> = recovered
@@ -372,48 +432,52 @@ pub fn collect_recoveries(
     }
 }
 
-/// The values `grouping` finds in a request's `body`, each firing or recovered, and the parts of
-/// the request that have none (`scanRequestBody`).
-fn scan_request_body(
-    body: Option<&Map<String, Value>>,
-    grouping: &Map<String, Value>,
-) -> GroupingScan {
-    let mut scan = GroupingScan::default();
-    // A body that is no JSON object names no value, and cannot recover.
-    let Some(body) = body else {
-        scan.count_without_value(false);
-        return scan;
-    };
-    let body = Json::from(&Value::Object(body.clone()));
-    let recovery = Recovery::of(grouping);
-    let is_request_recovered = recovery.as_ref().is_some_and(|sign| sign.is_in(&body));
-    let path = grouping.get("groupByJSONPath").and_then(Value::as_str);
-    let Some(path) = path.and_then(path_in_body) else {
-        scan.count_without_value(is_request_recovered);
-        return scan;
-    };
-    scan.label_key = label_key_from_path(path);
-    let mut places = HashMap::new();
-
-    let Some((list, rest)) = split_at_wildcard(path) else {
-        let value = deep_find(&body, path);
-        scan.add(value, is_request_recovered, &mut places);
-        return scan;
-    };
-    let Some(elements) = elements_at(&body, list).filter(|elements| !elements.is_empty()) else {
-        scan.count_without_value(is_request_recovered);
-        return scan;
-    };
-    for element in &elements {
-        let is_recovered = recovery
-            .as_ref()
-            .is_some_and(|sign| sign.is_in_part(element, is_request_recovered));
-        scan.add(in_element(element, rest), is_recovered, &mut places);
-    }
-    scan
-}
-
 impl GroupingScan {
+    /// The values `grouping` finds in a request's `body` for the criteria `id`, each firing or
+    /// recovered, and how many parts of the request have none (`scanRequestBody`).
+    fn of(body: Option<&Json>, grouping: &Map<String, Value>, id: &str, room: &TextRoom) -> Self {
+        let mut scan = Self::default();
+        // A body that is no JSON object names no value, and cannot recover.
+        let Some(body) = body else {
+            scan.count_without_value(false);
+            return scan;
+        };
+        scan.read(body, grouping, id, room);
+        scan.is_cut = room.check().is_err();
+        scan
+    }
+
+    fn read(&mut self, body: &Json, grouping: &Map<String, Value>, id: &str, room: &TextRoom) {
+        let recovery = Recovery::of(grouping);
+        let is_request_recovered = recovery.as_ref().is_some_and(|sign| sign.is_in(body, room));
+        let path = grouping.get("groupByJSONPath").and_then(Value::as_str);
+        let Some(path) = path.and_then(path_in_body) else {
+            return self.count_without_value(is_request_recovered);
+        };
+        self.label_key = label_key_from_path(path);
+        self.kept_of_each = KEPT_OF_A_VALUE + self.label_key.len() + id.len();
+        let mut places = HashMap::new();
+
+        let Some(path) = ListPath::of(path) else {
+            let value = value_named(body, path, room);
+            return self.add(value, is_request_recovered, &mut places, room);
+        };
+        let elements = path.elements_in(body, room);
+        if elements.is_empty() {
+            return self.count_without_value(is_request_recovered);
+        }
+        for element in elements {
+            if room.look_through(0).and_then(|()| room.check()).is_err() {
+                break;
+            }
+            let is_recovered = recovery
+                .as_ref()
+                .is_some_and(|sign| sign.is_in_part(element, is_request_recovered, room));
+            let value = path.value_in(element, room);
+            self.add(value, is_recovered, &mut places, room);
+        }
+    }
+
     fn count_without_value(&mut self, is_recovered: bool) {
         if is_recovered {
             self.recovered_without_value += 1;
@@ -424,15 +488,29 @@ impl GroupingScan {
 
     /// Adds what a part of the request has at the path. `places` says where each value stands:
     /// one that is there several times fires while one of its parts does.
-    fn add(&mut self, value: Option<Json>, is_resolved: bool, places: &mut HashMap<String, usize>) {
-        let Some(text) = value.as_ref().and_then(scalar_text) else {
+    fn add(
+        &mut self,
+        value: Option<Cow<'_, Json>>,
+        is_resolved: bool,
+        places: &mut HashMap<String, usize>,
+        room: &TextRoom,
+    ) {
+        let Some(text) = value.as_deref().and_then(scalar_text) else {
             self.count_without_value(is_resolved);
             return;
         };
-        if let Some(known) = places.get(&text).and_then(|&at| self.values.get_mut(at)) {
+        if room.look_through(text.len()).is_err() {
+            return;
+        }
+        let known = places.get(text.as_ref());
+        if let Some(known) = known.and_then(|&at| self.values.get_mut(at)) {
             known.is_resolved &= is_resolved;
             return;
         }
+        if room.take(self.kept_of_each + 2 * text.len()).is_err() {
+            return;
+        }
+        let text = text.into_owned();
         places.insert(text.clone(), self.values.len());
         self.values.push(GroupedValue { text, is_resolved });
     }
@@ -446,6 +524,8 @@ impl GroupingScan {
 /// What says that a value has recovered: a path of the request's body, and exactly this there.
 struct Recovery<'a> {
     path: &'a str,
+    /// The path, where it has a `[*]`.
+    of_elements: Option<ListPath<'a>>,
     value: &'a str,
 }
 
@@ -453,36 +533,40 @@ impl<'a> Recovery<'a> {
     /// `getRecoveryPath`: nothing a criteria groups recovers unless it names both.
     fn of(grouping: &'a Map<String, Value>) -> Option<Self> {
         let setting = |name: &str| grouping.get(name).and_then(Value::as_str);
+        let path = path_in_body(setting("resolvedWhenJSONPath")?)?;
         Some(Self {
-            path: path_in_body(setting("resolvedWhenJSONPath")?)?,
+            path,
+            of_elements: ListPath::of(path),
             value: setting("resolvedWhenValue")?,
         })
     }
 
     /// Whether the request as a whole says so (`isRequestRecovered`): with a `[*]`, when each
     /// element of the list does, and there is one.
-    fn is_in(&self, body: &Json) -> bool {
-        let Some((list, rest)) = split_at_wildcard(self.path) else {
-            return self.is_said_by(deep_find(body, self.path));
+    fn is_in(&self, body: &Json, room: &TextRoom) -> bool {
+        let Some(path) = &self.of_elements else {
+            return self.is_said_by(value_named(body, self.path, room));
         };
-        let elements = elements_at(body, list).unwrap_or_default();
-        let says_so = |element: &Json| self.is_said_by(in_element(element, rest));
+        let elements = path.elements_in(body, room);
+        let says_so = |element: &Json| {
+            room.look_through(0).is_ok() && self.is_said_by(path.value_in(element, room))
+        };
         !elements.is_empty() && elements.iter().all(says_so)
     }
 
     /// Whether one element of the grouping's list does (`isPartRecovered`): by its own field,
     /// where the path has a `[*]`.
-    fn is_in_part(&self, element: &Json, is_request_recovered: bool) -> bool {
-        match split_at_wildcard(self.path) {
-            Some((_, rest)) if matches!(element, Json::Object(_) | Json::Array(_)) => {
-                self.is_said_by(in_element(element, rest))
+    fn is_in_part(&self, element: &Json, is_request_recovered: bool, room: &TextRoom) -> bool {
+        match &self.of_elements {
+            Some(path) if matches!(element, Json::Object(_) | Json::Array(_)) => {
+                self.is_said_by(path.value_in(element, room))
             }
             _ => is_request_recovered,
         }
     }
 
-    fn is_said_by(&self, found: Option<Json>) -> bool {
-        let text = found.as_ref().and_then(scalar_text);
+    fn is_said_by(&self, found: Option<Cow<'_, Json>>) -> bool {
+        let text = found.as_deref().and_then(scalar_text);
         text.is_some_and(|text| text == self.value)
     }
 }
@@ -516,38 +600,47 @@ fn label_key_from_path(path: &str) -> String {
     last.unwrap_or("key").to_string()
 }
 
-/// The path of a list before the first `[*]`, and the path into its elements after it.
-fn split_at_wildcard(path: &str) -> Option<(&str, &str)> {
-    let (list, rest) = path.split_once(ARRAY_WILDCARD)?;
-    Some((
-        list.strip_suffix('.').unwrap_or(list),
-        rest.strip_prefix('.').unwrap_or(rest),
-    ))
+/// A path with a `[*]`.
+struct ListPath<'a> {
+    /// The path of the list, before it.
+    list: &'a str,
+    /// The path into each element of the list, after it. None for the elements themselves.
+    within: Option<ValuePath<'a>>,
 }
 
-/// The elements of the list `path` names, when it names one.
-fn elements_at(body: &Json, path: &str) -> Option<Vec<Json>> {
-    match deep_find(body, path)? {
-        Json::Array(elements) => Some(elements),
-        _ => None,
+impl<'a> ListPath<'a> {
+    fn of(path: &'a str) -> Option<Self> {
+        let (list, within) = path.split_once(ARRAY_WILDCARD)?;
+        let within = within.strip_prefix('.').unwrap_or(within);
+        Some(Self {
+            list: list.strip_suffix('.').unwrap_or(list),
+            within: (!within.is_empty()).then(|| within.into()),
+        })
     }
-}
 
-/// What an element of a list has at the path into it: itself, where there is none.
-fn in_element(element: &Json, path: &str) -> Option<Json> {
-    match element {
-        _ if path.is_empty() => Some(element.clone()),
-        Json::Object(_) | Json::Array(_) => deep_find(element, path),
-        _ => None,
+    /// The elements of the list. None when there is no list.
+    fn elements_in<'b>(&self, body: &'b Json, room: &TextRoom) -> &'b [Json] {
+        match value_named(body, self.list, room) {
+            Some(Cow::Borrowed(Json::Array(elements))) => elements,
+            _ => &[],
+        }
+    }
+
+    fn value_in<'b>(&self, element: &'b Json, room: &TextRoom) -> Option<Cow<'b, Json>> {
+        match (&self.within, element) {
+            (None, element) => Some(Cow::Borrowed(element)),
+            (Some(path), Json::Object(_) | Json::Array(_)) => path.value_in(element, room),
+            (Some(_), _) => None,
+        }
     }
 }
 
 /// `toScalarString`: a value as text, unless there is none to group by.
-fn scalar_text(value: &Json) -> Option<String> {
+fn scalar_text(value: &Json) -> Option<Cow<'_, str>> {
     let text = match value {
-        Json::String(text) => text.clone(),
-        Json::Number(number) => number_to_string(*number),
-        Json::Bool(flag) => flag.to_string(),
+        Json::String(text) => Cow::Borrowed(text.as_str()),
+        Json::Number(number) => Cow::Owned(number_to_string(*number)),
+        Json::Bool(flag) => Cow::Owned(flag.to_string()),
         Json::Null | Json::Array(_) | Json::Object(_) => return None,
     };
     (!text.is_empty()).then_some(text)
@@ -557,6 +650,62 @@ fn scalar_text(value: &Json) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A request of 20,000 alerts, and a criteria that groups them by their name.
+    fn many_alerts(status: &str) -> (Value, Map<String, Value>) {
+        let alert = |number| json!({ "name": format!("A{number}"), "status": status });
+        let alerts: Vec<Value> = (0..20_000).map(alert).collect();
+        let criteria = json!({
+            "id": "disk",
+            "incidentGrouping": {
+                "groupByJSONPath": "requestBody.alerts[*].name",
+                "resolvedWhenJSONPath": "requestBody.alerts[*].status",
+                "resolvedWhenValue": "resolved",
+                "maxKeysPerPayload": 1_000_000,
+            },
+        });
+        (
+            json!({ "requestBody": { "alerts": alerts } }),
+            labels(&criteria),
+        )
+    }
+
+    /// How many values of a request open an incident each, and how many more of them fire.
+    fn fired(taken: &TakenRequest) -> (usize, usize) {
+        match &taken.decision {
+            GroupingDecision::PerKeys { matches, left_out } => (matches.len(), *left_out),
+            _ => (0, 0),
+        }
+    }
+
+    #[test]
+    fn no_more_values_of_a_request_open_an_incident_than_open_ones_are_read() {
+        let (request, criteria) = many_alerts("firing");
+        let taken = decide_for_matched_criteria(&request, &criteria, false);
+        assert_eq!(fired(&taken), (10_000, 10_000));
+    }
+
+    #[test]
+    fn a_request_that_is_not_read_to_its_end_opens_incidents_and_resolves_none() {
+        let (firing, criteria) = many_alerts("firing");
+        let decide = |request: &Value| {
+            let room = TextRoom::of_megabytes(1);
+            decide_within(request, &criteria, false, &room)
+        };
+        let (open, left_out) = fired(&decide(&firing));
+        let read = open + left_out;
+        assert!((1_000..20_000).contains(&read), "{read}");
+
+        // One of those that are not read may fire.
+        let (resolved, _) = many_alerts("resolved");
+        assert_eq!(decide(&resolved), TakenRequest::UNGROUPED);
+        let recovered = |megabytes: usize| {
+            let room = TextRoom::of_megabytes(megabytes);
+            collect_within(&resolved, &[&criteria], Some("disk"), &room)
+        };
+        assert_eq!(recovered(1), IncomingRequestRecoveries::default());
+        assert_eq!(recovered(8).fingerprints.len(), 20_000);
+    }
 
     fn labels(of_part: &Value) -> Map<String, Value> {
         of_part.as_object().cloned().unwrap_or_default()

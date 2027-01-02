@@ -324,7 +324,8 @@ pub fn js_trim(text: &str) -> &str {
     ou_config::js::trim(text)
 }
 
-/// A copy of what `path` names in the values of a check ([`value_named`]).
+/// For tests: a copy of what `path` names in the values of a check ([`value_named`]).
+#[cfg(any(test, feature = "testkit"))]
 pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
     let room = TextRoom::of_megabytes(MAX_FILLED_MB);
     value_named(map, path, &room).map(Cow::into_owned)
@@ -333,7 +334,28 @@ pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
 /// What `path` names in the values of a check; `None` where it names nothing, and where there is
 /// no `room` for what is read to find it.
 pub fn value_named<'a>(map: &'a Json, path: &str, room: &TextRoom) -> Option<Cow<'a, Json>> {
-    value_at(&[map], path, room).or_else(|| text_an_api_answered(map, path))
+    ValuePath::from(path).value_in(map, room)
+}
+
+/// A path, split at its dots once for all the values it is looked up in.
+#[derive(Debug)]
+pub struct ValuePath<'p> {
+    text: &'p str,
+    parts: Vec<&'p str>,
+}
+
+impl<'p> From<&'p str> for ValuePath<'p> {
+    fn from(text: &'p str) -> Self {
+        let parts = text.split('.').collect();
+        Self { text, parts }
+    }
+}
+
+impl ValuePath<'_> {
+    /// [`value_named`] of this path.
+    pub fn value_in<'a>(&self, map: &'a Json, room: &TextRoom) -> Option<Cow<'a, Json>> {
+        value_at(&[map], self, room).or_else(|| text_an_api_answered(map, self.text))
+    }
 }
 
 /// The Node.js probe reported the text an API answers with as `{"data": "the text"}`, so
@@ -380,12 +402,15 @@ impl<'a> Within<'_, 'a> {
 /// `layers`, read as one object in which the keys of a layer hide those of the layers after it;
 /// `None` where nothing is, and where there is no `room` to look on. `list[0]` is what `list.0`
 /// is, also when the item is 0, false, empty or null, which Node did not find by its number.
-fn value_at<'a>(layers: &[&'a Json], path: &str, room: &TextRoom) -> Option<Cow<'a, Json>> {
-    room.look_through(path.len()).ok()?;
-    let paths: Vec<&str> = path.split('.').collect();
+fn value_at<'a>(
+    layers: &[&'a Json],
+    path: &ValuePath<'_>,
+    room: &TextRoom,
+) -> Option<Cow<'a, Json>> {
+    room.look_through(path.text.len()).ok()?;
     let mut within = Within::Layers(layers);
     let mut next = 0;
-    while let Some(key) = paths.get(next).copied() {
+    while let Some(key) = path.parts.get(next).copied() {
         if key.is_empty() {
             return None;
         }
@@ -405,7 +430,7 @@ fn value_at<'a>(layers: &[&'a Json], path: &str, room: &TextRoom) -> Option<Cow<
             next += 1;
         } else {
             let look_up = |key: &str| within.look_up(key, room);
-            let (value, after) = find_dotted_key(&paths, next, look_up)?;
+            let (value, after) = find_dotted_key(&path.parts, next, look_up)?;
             within = Within::Value(value);
             next = after;
         }
@@ -447,7 +472,7 @@ impl<'a> EachLoopScope<'a> {
             .copied()
             .filter(is_object)
             .collect();
-        match value_at(&objects, path, room)? {
+        match value_at(&objects, &ValuePath::from(path), room)? {
             Cow::Borrowed(Json::Array(items)) => Some(items),
             _ => None,
         }

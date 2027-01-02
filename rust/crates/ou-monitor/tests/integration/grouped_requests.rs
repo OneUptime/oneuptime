@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::Arc;
+use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -105,6 +106,64 @@ fn a_request_of_many_recoveries_is_read_to_its_end() -> TestResult {
     assert_eq!((names, left_out), (vec![&json!("Disk")], 0));
     let recovered = collect_recoveries(&request, &[criteria], None);
     assert_eq!(recovered.fingerprints.len(), 20_000);
+    Ok(())
+}
+
+/// A criteria that groups by `path`, and by `recovered` tells what has recovered.
+fn grouped_by(id: usize, path: &str, recovered: &str) -> Value {
+    json!({
+        "id": id.to_string(),
+        "incidentGrouping": {
+            "groupByJSONPath": path,
+            "resolvedWhenJSONPath": recovered,
+            "resolvedWhenValue": "resolved",
+        },
+    })
+}
+
+/// The documentation allows a request of 50 MB, and no number of criteria is too many.
+#[test]
+fn a_large_request_is_read_once_for_all_criteria_that_group() -> TestResult {
+    let text = "x".repeat(20 * 1024 * 1024);
+    let request = json!({ "requestBody": {
+        "status": "resolved", "host": "db-1", "text": text,
+    } });
+    let started = Instant::now();
+    let criteria: Vec<Value> = (0..20_000)
+        .map(|id| grouped_by(id, "requestBody.host", "requestBody.status"))
+        .collect();
+    let criteria: Vec<_> = criteria.iter().filter_map(Value::as_object).collect();
+    let recovered = collect_recoveries(&request, &criteria, None);
+    assert_eq!(recovered.fingerprints.len(), 1);
+    assert_eq!(recovered.fingerprints_by_criteria_id.len(), criteria.len());
+    assert!(started.elapsed() < StdDuration::from_secs(10));
+    Ok(())
+}
+
+/// Each item of a list is asked for what a path names in it, and nobody has to keep a path short.
+#[test]
+fn a_long_path_is_read_once_for_all_items_of_a_list() -> TestResult {
+    let items = vec![json!({}); 50_000];
+    let request = json!({ "requestBody": { "items": items } });
+    let long = ".x".repeat(200_000);
+    let started = Instant::now();
+    for path in [
+        format!("requestBody.items[*]{long}"),
+        // As long, in few parts.
+        format!(
+            "requestBody.items[*]{}",
+            ".long".repeat(40_000).replacen('.', "", 20_000)
+        ),
+    ] {
+        let criteria = grouped_by(0, &path, &path);
+        let criteria = criteria.as_object().ok_or("the criteria")?;
+        let taken = decide_for_matched_criteria(&request, criteria, false).decision;
+        assert!(matches!(taken, GroupingDecision::WholeMonitor { .. }));
+        let recovered = collect_recoveries(&request, &[criteria], Some("0"));
+        assert!(recovered.fingerprints.is_empty());
+        assert!(recovered.whole_monitor_criteria_ids.is_empty());
+    }
+    assert!(started.elapsed() < StdDuration::from_secs(20));
     Ok(())
 }
 
