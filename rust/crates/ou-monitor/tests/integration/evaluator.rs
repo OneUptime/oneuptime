@@ -27,6 +27,7 @@ use ou_monitor::maintenance_suppression::{
 use ou_monitor::monitor_log::persist_probe_last_monitoring_log;
 use ou_monitor::records::MonitorRecords;
 use ou_monitor_text::monitor_types::is_probed_monitor_type;
+use ou_runtime::testing::OtherWork;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::error::Error;
@@ -1767,6 +1768,47 @@ async fn a_probe_that_is_switched_off_has_no_say_in_the_status() -> TestResult {
         .evaluate_probe_response(&found, Utc::now())
         .await?;
     assert_eq!(counted.status_changed_to.as_deref(), Some(OFFLINE));
+    Ok(())
+}
+
+/// A title may come to nothing when it is filled in, and then no incident opens: the next template
+/// is filled in at once, from the same answer. Whoever shares the thread has a turn in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn others_go_on_while_many_titles_are_filled_in() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let mut row = node_monitor("website-default")?;
+    let templates: Vec<Value> = (0..300)
+        .map(|id| json!({ "id": id.to_string(), "title": "{{responseBody.none}}" }))
+        .collect();
+    let incidents = row.pointer_mut(
+        "/monitorSteps/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray/0/value/incidents",
+    );
+    *incidents.ok_or("the incidents")? = json!(templates);
+    let monitor_id = seed_monitor(&pool, &row, "Website").await?;
+    let probe = seed_probe(&pool, monitor_id, true).await?;
+    let (store, state) = domain();
+    store.upsert_monitor(monitor_record(monitor_id)).await?;
+    let evaluator = evaluator(&pool, Arc::new(CoreStatusWriter::new(state)));
+    let mut answer = node_verdict("offline", "Check if Website monitor is offline")?;
+    let body = json!({ "none": "", "values": vec![1; 100_000] });
+    answer["probeResponse"]["responseBody"] = json!(body.to_string());
+    let found = check(&row, monitor_id, probe, &answer["probeResponse"]);
+
+    let evaluating = tokio::spawn(async move {
+        let others = OtherWork::begin();
+        tokio::task::yield_now().await;
+        others.longest_wait();
+        let evaluated = evaluator.evaluate_probe_response(&found, Utc::now()).await;
+        tokio::task::yield_now().await;
+        evaluated.map(|evaluation| (evaluation, others.longest_wait()))
+    });
+    let (evaluation, waited) = evaluating.await??;
+    assert_eq!(evaluation.status_changed_to.as_deref(), Some(OFFLINE));
+    assert!(evaluation.incidents_opened.is_empty());
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
     Ok(())
 }
 

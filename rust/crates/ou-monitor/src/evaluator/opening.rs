@@ -11,6 +11,7 @@ use crate::json::items;
 use crate::records::NamedExceptions;
 use crate::records::{OpenRecord, Opened, OwnRecords, RecordToOpen, SeriesToOpen};
 use ou_monitor_text::evaluation_sentence::EvaluationSentence;
+use ou_runtime::turns::Turns;
 use ou_workers::executors::monitors::{not_opened_job, NotOpened as NotOpenedNotice};
 use std::collections::hash_map::Entry;
 
@@ -420,6 +421,7 @@ impl PgMonitorEvaluator {
         let monitor = judged.monitor;
         let monitor = (monitor.project_id, monitor.identity.monitor_type.as_str());
         let mut exceptions = NamedExceptions::of_check(self, monitor, judged.step, judged.now);
+        let mut turns = Turns::start();
         for (mut one, records) in planned {
             summary.events.append(&mut one.events);
             if records.is_empty() {
@@ -432,6 +434,8 @@ impl PgMonitorEvaluator {
             evidence.root_cause = self.whole_reason_of_record(judged, &one).await;
             let opening = opening_of(judged, one.criteria, one.root_cause);
             for record in &records {
+                // Each may read a large answer for its texts, and then have no title to open with.
+                turns.next().await;
                 // A lost lock stops all of it: another server judges the monitor now.
                 ensure_lock_held(guard)?;
                 let (evidence, so_far) = (Some(&*evidence), Some(&*summary));
