@@ -19,6 +19,7 @@ use crate::monitors::answers_memory;
 use crate::monitors::custom_code::js_number_to_string;
 use crate::unreadable::Unreadable;
 use chrono::{DateTime, Datelike, Utc};
+use indexmap::IndexMap;
 use ou_config::{js_json, TextRoom, TextTooLong};
 use ou_data_source_reader::sql_server::server_and_instance;
 use ou_http_kit::{connect_in_turn, most_telling, Hosts};
@@ -333,26 +334,28 @@ fn js_string(value: Option<&Value>) -> String {
 /// A row as the TS probe's drivers built it: a JavaScript object keyed by column name, its
 /// cells already as `SqlMonitor.coerceCell` reported them. A repeated name keeps its first
 /// place and its last value.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct JsRow {
-    entries: Vec<(String, Value)>,
+    entries: IndexMap<String, Value>,
+}
+
+/// Two rows are the same when their cells are in the same order too.
+#[cfg(test)]
+impl PartialEq for JsRow {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries.iter().eq(other.entries.iter())
+    }
 }
 
 impl JsRow {
     /// Sets the cell of column `name`.
     pub(crate) fn insert(&mut self, name: &str, value: Value) {
-        match self.entries.iter_mut().find(|(key, _)| key == name) {
-            Some(entry) => entry.1 = value,
-            None => self.entries.push((name.to_string(), value)),
-        }
+        self.entries.insert(name.to_string(), value);
     }
 
     /// The cell of column `name` (`row[name]`).
     pub(crate) fn get(&self, name: &str) -> Option<&Value> {
-        self.entries
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value)
+        self.entries.get(name)
     }
 
     /// The column names in the order `Object.keys` lists them: the array indexes first,
@@ -394,9 +397,11 @@ impl JsRow {
 
     /// Takes the room that the row needs.
     fn take(&self, room: &TextRoom) -> Result<(), TextTooLong> {
+        // A name, and where its cell is found by it.
+        const COLUMN: usize = mem::size_of::<String>() + 2 * mem::size_of::<usize>();
         room.take(mem::size_of::<Self>())?;
         for (name, value) in &self.entries {
-            room.take(mem::size_of::<String>() + name.len())?;
+            room.take(COLUMN + name.len())?;
             room.take_value(value)?;
         }
         Ok(())
@@ -813,6 +818,7 @@ pub(crate) fn js_number_value(number: f64) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::Instant;
 
     #[test]
     fn the_rows_of_an_answer_are_kept_up_to_a_size_and_a_number_of_columns_or_counted() {
@@ -1097,6 +1103,20 @@ mod tests {
         assert_eq!(array_index("4294967294"), Some(4_294_967_294));
         assert_eq!(array_index("4294967295"), None);
         assert_eq!(array_index("1e3"), None);
+    }
+
+    /// Each column was looked for among all those before it: of so many, for minutes.
+    #[test]
+    fn a_row_takes_its_columns_however_many_it_has() {
+        let begun = Instant::now();
+        let mut row = JsRow::default();
+        for number in 0..200_000 {
+            row.insert(&number.to_string(), Value::Null);
+            let took = begun.elapsed();
+            assert!(took < Duration::from_secs(20), "{number} took {took:?}");
+        }
+        assert_eq!(row.get("199999"), Some(&Value::Null));
+        assert_eq!(row.into_map().len(), 200_000);
     }
 
     #[test]
