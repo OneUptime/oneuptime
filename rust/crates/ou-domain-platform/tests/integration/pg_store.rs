@@ -2568,6 +2568,65 @@ async fn pg_calendar_feeds_all_four_kinds_rotation_and_leaving() -> TestResult {
             .ok_or("prev token")?;
         assert!(is_prev_old);
         assert_eq!(prev.id, cur.id);
+
+        // A calendar app's fetch that began before a change is recorded after it: it says that the
+        // link was fetched, and leaves the link as it is by then - new, turned off or deleted.
+        let mut began_before = by_scope;
+        let stored = |fetches: i32| {
+            let pool = pool.clone();
+            let table = match kind {
+                CalendarFeedKind::OnCallUser => "UserOnCallCalendarFeed",
+                CalendarFeedKind::OnCallSchedule => "OnCallDutyPolicyScheduleCalendarFeed",
+                CalendarFeedKind::OnCallProject => "ProjectOnCallCalendarFeed",
+                CalendarFeedKind::ScheduledMaintenanceProject => "ScheduledMaintenanceCalendarFeed",
+            };
+            let feed = began_before.id.clone();
+            async move {
+                let row: (String, Option<String>, bool, bool, i32) =
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                        r#"SELECT "tokenHash", "previousTokenHash", "isEnabled",
+                                  "deletedAt" IS NOT NULL, "fetchCount"
+                           FROM "{table}" WHERE "_id"::text = $1"#
+                    )))
+                    .bind(&feed)
+                    .fetch_one(&pool)
+                    .await?;
+                assert_eq!(row.4, fetches, "{table}");
+                Ok::<_, sqlx::Error>((table, (row.0, row.1, row.2, row.3)))
+            }
+        };
+        let renewed = |is_enabled: bool, is_deleted: bool| {
+            (
+                format!("hash-{hash_prefix}-v2"),
+                Some(format!("hash-{hash_prefix}-v1")),
+                is_enabled,
+                is_deleted,
+            )
+        };
+        began_before.fetch_count = 7;
+        store.record_calendar_feed_fetch(&began_before).await?;
+        let (table, now_stored) = stored(7).await?;
+        assert_eq!(now_stored, renewed(true, false), "{kind:?}");
+        for (change, fetches, now_is) in [
+            (r#""isEnabled" = false"#, 8, renewed(false, false)),
+            (r#""deletedAt" = now()"#, 8, renewed(false, true)),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "{table}" SET {change} WHERE "_id"::text = $1"#
+            )))
+            .bind(&began_before.id)
+            .execute(&pool)
+            .await?;
+            began_before.fetch_count += 1;
+            store.record_calendar_feed_fetch(&began_before).await?;
+            assert_eq!(stored(fetches).await?.1, now_is, "{kind:?}");
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{table}" SET "deletedAt" = NULL WHERE "_id"::text = $1"#
+        )))
+        .bind(&began_before.id)
+        .execute(&pool)
+        .await?;
     }
 
     // Soft-deleting TeamMember flips owner_is_project_member to false on OnCallUser feed.
