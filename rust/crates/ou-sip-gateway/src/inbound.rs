@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::{pending, Future};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
-use tokio::sync::{Notify, OnceCell};
+use tokio::sync::{Notify, OnceCell, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout, Instant};
 use tokio_util::sync::CancellationToken;
@@ -228,18 +228,38 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A TCP connection a PBX opened.
 struct TcpConnection {
-    writer: tokio::sync::Mutex<OwnedWriteHalf>,
-    closed: AtomicBool,
-    reader: Mutex<Option<JoinHandle<()>>>,
+    /// `None` once it is closed.
+    writer: tokio::sync::Mutex<Option<OwnedWriteHalf>>,
+    /// How long a PBX that takes in nothing of what it is sent is waited for.
+    reads_within: Duration,
+    /// Cancelled when it is closed: nothing is read from it or sent over it any more.
+    closed: CancellationToken,
 }
 
 impl TcpConnection {
-    async fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        if let Some(reader) = lock(&self.reader).take() {
-            reader.abort();
+    /// Sends `buf`, or gives the connection up when it does not take it.
+    async fn send(&self, buf: &[u8]) {
+        let sending = async {
+            let mut writer = self.writer.lock().await;
+            let writer = writer.as_mut()?;
+            let written = async {
+                writer.write_all(buf).await?;
+                writer.flush().await
+            };
+            timeout(self.reads_within, written).await.ok()?.ok()
+        };
+        let sent = self.closed.run_until_cancelled(sending).await;
+        if sent.flatten().is_none() {
+            self.closed.cancel();
         }
-        let _ = self.writer.lock().await.shutdown().await;
+    }
+
+    async fn close(&self) {
+        // Whoever sends lets go of the writer then.
+        self.closed.cancel();
+        if let Some(mut writer) = self.writer.lock().await.take() {
+            let _ = writer.shutdown().await;
+        }
     }
 }
 
@@ -301,14 +321,7 @@ impl PacketSender {
                 }
                 let _ = socket.send_to(buf, peer).await;
             }
-            Self::Tcp(connection) => {
-                if connection.closed.load(Ordering::SeqCst) {
-                    return;
-                }
-                let mut writer = connection.writer.lock().await;
-                let _ = writer.write_all(buf).await;
-                let _ = writer.flush().await;
-            }
+            Self::Tcp(connection) => connection.send(buf).await,
         }
     }
 }
@@ -371,6 +384,8 @@ struct InboundInner {
     given: AnswersGiven,
     /// What is sent until the telephone system has heard it. Cancelled then.
     unheard: Mutex<HashMap<Unheard, CancellationToken>>,
+    /// The places of the answers to INVITEs that are sent until they are confirmed.
+    unconfirmed: Arc<Semaphore>,
 }
 
 /// Releases an in-progress INVITE reservation automatically on any exit path.
@@ -487,6 +502,7 @@ impl SipInboundServer {
                 tcp_port: AtomicU16::new(0),
                 dialogs: Mutex::new(HashMap::new()),
                 in_progress_invites: Mutex::default(),
+                unconfirmed: Arc::new(Semaphore::new(MAX_UNCONFIRMED_ANSWERS)),
             }),
         }
     }
@@ -525,7 +541,7 @@ impl SipInboundServer {
             // spoofed UDP floods cannot exhaust Tokio tasks or amplify bandwidth.
             const MAX_CONCURRENT_UDP_HANDLERS: usize = 64;
             const MAX_DISALLOWED_UDP_REPLIES_PER_SEC: u32 = 16;
-            let udp_permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UDP_HANDLERS));
+            let udp_permits = Arc::new(Semaphore::new(MAX_CONCURRENT_UDP_HANDLERS));
             let task = tokio::spawn(async move {
                 let mut buf = vec![0_u8; 65_536];
                 let mut disallowed_window_start = std::time::Instant::now();
@@ -770,8 +786,14 @@ const SERVICE_UNAVAILABLE: Status = (503, "Service Unavailable");
 
 /// Maximum concurrent inbound SIP TCP connections accepted by the gateway.
 const MAX_INBOUND_TCP_CONNECTIONS: usize = 64;
+/// How many messages of one connection are handled at a time. The next ones wait in the connection,
+/// and the PBX with them.
+const MAX_MESSAGES_OF_A_CONNECTION: usize = 16;
 /// Maximum concurrent active/in-progress inbound SIP dialogs accepted by the gateway.
 const MAX_ACTIVE_INBOUND_DIALOGS: usize = 64;
+/// How many answers to INVITEs are sent again and again at a time. Beyond that one is sent once, and
+/// again when its INVITE comes again.
+const MAX_UNCONFIRMED_ANSWERS: usize = 64;
 
 impl InboundInner {
     fn accept_tcp(self: &Arc<Self>, stream: tokio::net::TcpStream, peer: SocketAddr) {
@@ -788,16 +810,18 @@ impl InboundInner {
         }
         let (mut read_half, write_half) = stream.into_split();
         let connection = Arc::new(TcpConnection {
-            writer: tokio::sync::Mutex::new(write_half),
-            closed: AtomicBool::new(false),
-            reader: Mutex::new(None),
+            writer: tokio::sync::Mutex::new(Some(write_half)),
+            reads_within: timers_of(&self.config).waits_for,
+            closed: CancellationToken::new(),
         });
         let id = self.next_connection.fetch_add(1, Ordering::SeqCst);
         lock(&self.tcp_connections).insert(id, Arc::clone(&connection));
 
         let weak = Arc::downgrade(self);
-        let reader_connection = Arc::clone(&connection);
-        let reader = tokio::spawn(async move {
+        let server = weak.clone();
+        let sender = PacketSender::Tcp(Arc::clone(&connection));
+        let reading = async move {
+            let permits = Arc::new(Semaphore::new(MAX_MESSAGES_OF_A_CONNECTION));
             let mut stream_buf: Vec<u8> = Vec::new();
             let mut chunk = vec![0_u8; 16 * 1024];
             loop {
@@ -822,23 +846,32 @@ impl InboundInner {
                 };
                 let local_port = inner.tcp_port.load(Ordering::SeqCst);
                 for mut message in messages {
+                    let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+                        return;
+                    };
                     message.came_from(peer);
-                    tokio::spawn(Self::handle_sip_message(
+                    let handled = Self::handle_sip_message(
                         Arc::clone(&inner),
                         message,
                         peer_ip.clone(),
                         "TCP",
                         local_port,
-                        PacketSender::Tcp(Arc::clone(&reader_connection)),
-                    ));
+                        sender.clone(),
+                    );
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        handled.await;
+                    });
                 }
             }
-            reader_connection.closed.store(true, Ordering::SeqCst);
-            if let Some(inner) = weak.upgrade() {
+        };
+        tokio::spawn(async move {
+            connection.closed.run_until_cancelled(reading).await;
+            connection.close().await;
+            if let Some(inner) = server.upgrade() {
                 lock(&inner.tcp_connections).remove(&id);
             }
         });
-        *lock(&connection.reader) = Some(reader);
     }
 
     fn is_peer_allowed(&self, peer_ip: &str) -> bool {
@@ -942,7 +975,7 @@ impl InboundInner {
 
     /// Answers a request of the caller's telephone system inside a call, and does what it asks
     /// for.
-    async fn answer_in_call(&self, msg: &SipMessage, request: &SipRequest) {
+    async fn answer_in_call(self: &Arc<Self>, msg: &SipMessage, request: &SipRequest) {
         let Some(dialog) = self.dialog_of(request) else {
             let status = Reply::NO_CALL.status;
             if msg.method.as_deref() == Some("INVITE") {
@@ -974,9 +1007,8 @@ impl InboundInner {
         }
         if method == "INVITE" {
             // The call goes on, also when this is never confirmed.
-            let is_over = dialog.abort.cancelled();
-            self.send_until_heard(&request.sender, &answer, request.invite(), is_over)
-                .await;
+            let is_over = dialog.abort.clone().cancelled_owned();
+            self.answer_invite(request, answer, is_over).await;
         } else {
             request.sender.send(&answer).await;
         }
@@ -995,9 +1027,8 @@ impl InboundInner {
         request.sender.send(&answer).await;
     }
 
-    /// Refuses a call, until the telephone system confirms that it has heard it (RFC 3261,
-    /// 17.2.1).
-    async fn refuse_call(&self, request: &SipRequest, (status, why): Refusal) {
+    /// Refuses a call, until the telephone system confirms that it has heard it.
+    async fn refuse_call(self: &Arc<Self>, request: &SipRequest, (status, why): Refusal) {
         let (code, reason) = status;
         tracing::warn!(
             "Inbound call {} is refused with {code} {reason}: {why}",
@@ -1005,8 +1036,32 @@ impl InboundInner {
         );
         let refusal = request.answer(status, &request.tagged_to(), &[], None);
         self.given.keep(&request.id, &refusal);
-        self.send_until_heard(&request.sender, &refusal, request.invite(), pending())
-            .await;
+        self.answer_invite(request, refusal, pending()).await;
+    }
+
+    /// Sends the final answer to an INVITE: over TCP once, and over UDP until the telephone system
+    /// confirms it (RFC 3261, 17.2.1) or `or` is done. Nobody waits for that confirmation, which
+    /// may be among the messages that wait for their turn.
+    async fn answer_invite(
+        self: &Arc<Self>,
+        request: &SipRequest,
+        answer: Vec<u8>,
+        or: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let sender = request.sender.clone();
+        let place = match sender {
+            PacketSender::Udp { .. } => Arc::clone(&self.unconfirmed).try_acquire_owned().ok(),
+            PacketSender::Tcp(_) => None,
+        };
+        let Some(place) = place else {
+            sender.send(&answer).await;
+            return;
+        };
+        let (inner, invite) = (Arc::clone(self), request.invite());
+        tokio::spawn(async move {
+            let _place = place;
+            inner.send_until_heard(&sender, &answer, invite, or).await;
+        });
     }
 
     /// The telephone system has confirmed or answered the request of `message`'s number.

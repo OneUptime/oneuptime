@@ -46,7 +46,7 @@ pub struct GatewaySettings {
     pub sip_listen_port: u16,
     /// `SIP_LISTEN_TRANSPORT` (both).
     pub listen_transport: SipInboundTransportMode,
-    /// `SIP_INBOUND_ALLOWED_IPS`: the peers inbound calls are taken from; any when empty.
+    /// `SIP_INBOUND_ALLOWED_IPS`: the peers inbound calls are taken from; no calls when empty.
     pub allowed_ips: Vec<String>,
     /// `SIP_LOCAL_IP`: the address advertised in SIP and SDP.
     pub local_ip: Option<String>,

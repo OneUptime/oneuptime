@@ -6,6 +6,7 @@ mod common;
 mod asterisk;
 mod endings;
 mod gateway;
+mod held_up;
 mod in_call;
 mod inbound;
 mod keypad;

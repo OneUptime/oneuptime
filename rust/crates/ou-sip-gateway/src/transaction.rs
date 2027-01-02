@@ -89,7 +89,7 @@ impl Repeats {
 
 /// What tells one request from another: a repeated one has it too (RFC 3261, 17.2.3).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct RequestId(String);
+pub(crate) struct RequestId(Arc<str>);
 
 impl RequestId {
     pub(crate) fn of(request: &SipMessage) -> Self {
@@ -100,12 +100,15 @@ impl RequestId {
             name.eq_ignore_ascii_case("received") || name.eq_ignore_ascii_case("rport")
         };
         let via: Vec<&str> = part("via").split(';').filter(|it| !is_noted(it)).collect();
-        Self([&via.join(";"), part("call-id"), part("cseq")].join("\n"))
+        let id = [&via.join(";"), part("call-id"), part("cseq")].join("\n");
+        Self(id.into())
     }
 }
 
-/// How many answers are kept at most.
+/// How many answers are kept at most, and how many bytes they have with what tells their requests
+/// apart. Each may be as long as a message.
 const MOST_ANSWERS: usize = 10_000;
+const MOST_BYTES: usize = 32 * 1024 * 1024;
 
 /// The answers given lately, for the requests that come again.
 #[derive(Debug)]
@@ -118,6 +121,15 @@ pub(crate) struct AnswersGiven {
 struct Kept {
     answers: HashMap<RequestId, Arc<[u8]>>,
     since: VecDeque<(Instant, RequestId)>,
+    bytes: usize,
+}
+
+impl Kept {
+    fn remove(&mut self, request: &RequestId) {
+        if let Some(answer) = self.answers.remove(request) {
+            self.bytes -= request.0.len() + answer.len();
+        }
+    }
 }
 
 impl AnswersGiven {
@@ -132,11 +144,12 @@ impl AnswersGiven {
     fn kept(&self) -> MutexGuard<'_, Kept> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         while let Some((since, request)) = kept.since.front().cloned() {
-            if since.elapsed() < self.keeps_for && kept.since.len() <= MOST_ANSWERS {
+            let has_room = kept.since.len() <= MOST_ANSWERS && kept.bytes <= MOST_BYTES;
+            if since.elapsed() < self.keeps_for && has_room {
                 break;
             }
             kept.since.pop_front();
-            kept.answers.remove(&request);
+            kept.remove(&request);
         }
         kept
     }
@@ -148,10 +161,12 @@ impl AnswersGiven {
 
     pub(crate) fn keep(&self, request: &RequestId, answer: &[u8]) {
         let mut kept = self.kept();
-        let had = kept.answers.insert(request.clone(), Arc::from(answer));
-        if had.is_none() {
+        if !kept.answers.contains_key(request) {
             kept.since.push_back((Instant::now(), request.clone()));
         }
+        kept.remove(request);
+        kept.bytes += request.0.len() + answer.len();
+        kept.answers.insert(request.clone(), Arc::from(answer));
     }
 }
 
@@ -193,7 +208,7 @@ mod tests {
     }
 
     fn request(number: usize) -> RequestId {
-        RequestId(format!("{number} BYE"))
+        RequestId(format!("{number} BYE").into())
     }
 
     #[tokio::test(start_paused = true)]
@@ -205,6 +220,25 @@ mod tests {
         assert_eq!(given.to(&request(2)), None);
         sleep(Duration::from_secs(1)).await;
         assert_eq!(given.to(&request(1)), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn long_answers_give_way_sooner() {
+        let given = AnswersGiven::new(&SipTimers::default());
+        let long = vec![b' '; 1024 * 1024];
+        for number in 0..100 {
+            given.keep(&request(number), &long);
+        }
+        let kept = (0..100).filter(|number| given.to(&request(*number)).is_some());
+        assert!(kept.count() <= 32);
+        assert!(given.to(&request(99)).is_some());
+
+        // Short ones have their place again.
+        for number in 100..100 + 1_000 {
+            given.keep(&request(number), b"200 OK");
+        }
+        sleep(Duration::from_secs(31)).await;
+        assert!((100..100 + 1_000).all(|number| given.to(&request(number)).is_some()));
     }
 
     #[tokio::test(start_paused = true)]

@@ -30,6 +30,9 @@ use crate::GatewayError;
 pub const RTP_SAMPLES_PER_FRAME: usize = 160;
 const RTP_FRAME_INTERVAL_MS: f64 = 20.0;
 
+/// For how long the name of where the sound goes is looked up.
+const FINDS_A_NAME_WITHIN: Duration = Duration::from_secs(5);
+
 /// How soon a call that found every audio port taken looks for one again.
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(250);
 
@@ -261,10 +264,9 @@ async fn resolve_ipv4(host: &str, port: u64) -> Option<SocketAddr> {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
         return Some(SocketAddr::from((ip, port)));
     }
-    tokio::net::lookup_host((host, port))
-        .await
-        .ok()?
-        .find(SocketAddr::is_ipv4)
+    let found = tokio::net::lookup_host((host, port));
+    let found = tokio::time::timeout(FINDS_A_NAME_WITHIN, found).await;
+    found.ok()?.ok()?.find(SocketAddr::is_ipv4)
 }
 
 impl RtpInner {
