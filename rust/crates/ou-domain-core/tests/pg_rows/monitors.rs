@@ -7,6 +7,7 @@
 use super::{node_project, node_user, pool, TestResult, PROJECT, USER};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{AuditEvent, AuditUpdate, InteractionProps, RecordingAuditEmitter};
+use ou_domain_core::monitor_lifecycle::refresh_monitor_current_status;
 use ou_domain_core::pg_store::{
     PgCoreStore, NOT_A_UUID_MESSAGE, REFERS_TO_NOTHING_MESSAGE, STORE_UNAVAILABLE_MESSAGE,
 };
@@ -758,6 +759,65 @@ async fn status_events_are_nodes_timeline_rows(pool: &PgPool) -> TestResult {
         ids(&timeline)
     );
     assert!(store.list_monitor_timeline("nope").await?.is_empty());
+    Ok(())
+}
+
+/// A monitor's page asks for this. Each event keeps the check that made it, so those of a year are
+/// far more than the page needs.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_monitor_takes_the_status_of_its_open_event_without_reading_every_check() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    node_project(&pool).await?;
+    node_status(&pool, UP, PROJECT, true).await?;
+    node_status(&pool, DOWN, PROJECT, false).await?;
+    node_monitor(&pool, API_MONITOR, PROJECT, "Checkout API", "API").await?;
+    let add_events = |count: i32, ends_at: Option<DateTime<Utc>>| {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline" ("projectId", "monitorId", "monitorStatusId",
+               "version", "startsAt", "endsAt", "statusChangeLog", "rootCause")
+               SELECT $1, $2, $3, 1, now(), $4,
+                      jsonb_build_object('body', (SELECT string_agg(md5(r::text || n::text), '')
+                                                  FROM generate_series(1, 6400) r)),
+                      'It answers again.'
+               FROM generate_series(1, $5) n"#,
+        )
+        .bind(id(PROJECT).unwrap_or_default())
+        .bind(id(API_MONITOR).unwrap_or_default())
+        .bind(id(DOWN).unwrap_or_default())
+        .bind(ends_at)
+        .bind(count)
+        .execute(&pool)
+    };
+    let current = || {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(id(API_MONITOR).unwrap_or_default())
+        .fetch_one(&pool)
+    };
+    let store = PgCoreStore::new(pool.clone());
+    // None is open: nothing tells which status it has.
+    add_events(250, Some(Utc::now())).await?;
+    refresh_monitor_current_status(&store, API_MONITOR).await?;
+    assert_eq!(current().await?, Some(id(UP)?));
+
+    add_events(1, None).await?;
+    ou_testkit::forget_most_memory()?;
+    let before = ou_testkit::most_memory_kb()?;
+    refresh_monitor_current_status(&store, API_MONITOR).await?;
+    let grown = ou_testkit::most_memory_kb()? - before;
+    assert_eq!(current().await?, Some(id(DOWN)?));
+    assert!(grown < 20_000, "{grown} kB");
+
+    // Two are open: nor does this.
+    sqlx::query(r#"UPDATE "Monitor" SET "currentMonitorStatusId" = $1"#)
+        .bind(id(UP)?)
+        .execute(&pool)
+        .await?;
+    add_events(1, None).await?;
+    refresh_monitor_current_status(&store, API_MONITOR).await?;
+    assert_eq!(current().await?, Some(id(UP)?));
     Ok(())
 }
 

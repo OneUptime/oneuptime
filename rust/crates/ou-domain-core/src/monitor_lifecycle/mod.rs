@@ -2,9 +2,8 @@
 //! and MonitorTemplateChangeAPI (`#14075`, `#13942`, `#13889`).
 
 pub(super) use crate::state::{
-    CoreStore, MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
-    MonitorTemplateChangeSettings, MonitorTemplateRecord, MonitorTemplateSyncSettings,
-    ProbeNotifier,
+    CoreStore, MonitorRecord, MonitorTemplateChangeRecord, MonitorTemplateChangeSettings,
+    MonitorTemplateRecord, MonitorTemplateSyncSettings, ProbeNotifier,
 };
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;

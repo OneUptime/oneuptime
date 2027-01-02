@@ -1,5 +1,6 @@
 use super::left_open::{LeftOpen, LeftRecords};
 use super::*;
+use crate::pg_store::failed;
 use ou_db_pg::{relation_id, StepsLeft};
 use ou_model_hooks::monitor_of_template::{
     intervals_differ, keep_targets, steps_differ, StepsDoNotMatch, Targets,
@@ -569,23 +570,42 @@ pub async fn refresh_monitor_current_status(
     let Some(monitor) = store.get_monitor(monitor_id).await? else {
         return Ok(());
     };
-    let rows = store.list_monitor_timeline(monitor_id).await?;
-    let mut open: Vec<&MonitorStatusTimelineRow> =
-        rows.iter().filter(|r| r.ends_at_ms.is_none()).collect();
-    open.sort_by_key(|a| std::cmp::Reverse(a.starts_at_ms));
-    if open.len() == 1
-        && !open[0]
-            .monitor_status_id
-            .eq_ignore_ascii_case(&monitor.current_monitor_status_id)
-    {
-        store
-            .set_current_monitor_status(monitor_id, &open[0].monitor_status_id)
-            .await?;
+    // Several are as good as none: nothing tells which of them is current.
+    let open = statuses_of_open_events(store, monitor_id).await?;
+    let current = &monitor.current_monitor_status_id;
+    if let [status] = open.as_slice() {
+        if status.eq_ignore_ascii_case(current) {
+            return Ok(());
+        }
+        store.set_current_monitor_status(monitor_id, status).await?;
         if let (Some(pool), Ok(monitor)) = (store.pg_pool(), Uuid::parse_str(monitor_id)) {
             follow_monitor_status(pool, &[monitor]).await;
         }
     }
     Ok(())
+}
+
+/// The statuses of a monitor's events that have not ended, two at most. In PostgreSQL only these are
+/// read: each event keeps the check that made it, and a monitor may have thousands.
+async fn statuses_of_open_events(
+    store: &dyn CoreStore,
+    monitor_id: &str,
+) -> Result<Vec<String>, DomainError> {
+    let (Some(pool), Ok(monitor)) = (store.pg_pool(), Uuid::parse_str(monitor_id)) else {
+        let rows = store.list_monitor_timeline(monitor_id).await?;
+        let open = rows.into_iter().filter(|row| row.ends_at_ms.is_none());
+        return Ok(open.map(|row| row.monitor_status_id).take(2).collect());
+    };
+    let open: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "monitorStatusId" FROM "MonitorStatusTimeline"
+           WHERE "monitorId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL
+           LIMIT 2"#,
+    )
+    .bind(monitor)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    Ok(open.iter().map(Uuid::to_string).collect())
 }
 
 /// Formats `SeriesOpenRecords` request validation errors matching Node's `MonitorSeriesOpenRecords.ts`.

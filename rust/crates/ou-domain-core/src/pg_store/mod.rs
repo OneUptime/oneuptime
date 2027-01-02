@@ -355,7 +355,7 @@ fn required_column(err: &sqlx::Error) -> Option<String> {
 /// A statement that failed, as the caller hears of it: translates PostgreSQL constraint,
 /// invalid-input, length, and query-timeout SQLSTATEs into actionable errors; anything else
 /// reports that the database could not be reached right now.
-fn failed(err: sqlx::Error) -> DomainError {
+pub(crate) fn failed(err: sqlx::Error) -> DomainError {
     if err
         .as_database_error()
         .and_then(|e| e.code())
