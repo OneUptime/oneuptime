@@ -121,7 +121,7 @@ Le installazioni autonome possono cambiare questi valori. Tutti e cinque sono no
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-`maxMapsPerRelease` è quello da alzare se la vostra build supera il valore predefinito; è solo un limite sulla forma dell'archiviazione, perché la risoluzione è limitata da `maxBytesPerResolve` e non dal numero di map di una release. `maxFilesPerRequest` e `maxFileSizeBytes` si possono solo **ridurre**: il corpo multipart viene analizzato prima che la richiesta sia autenticata, quindi i tetti condivisi al di sopra di essi sono quelli applicati a qualsiasi chiamante non autenticato, e un valore più grande viene ridotto invece di essere applicato.
+`maxMapsPerRelease` è quello da alzare se la vostra build supera il valore predefinito; è solo un limite sulla forma dell'archiviazione, perché la risoluzione è limitata da `maxBytesPerResolve` e non dal numero di map di una release. `maxFilesPerRequest` e `maxFileSizeBytes` si possono solo **ridurre**: un caricamento resta in memoria mentre viene letto, quindi i tetti condivisi al di sopra di essi valgono per qualsiasi chiamante, e un valore più grande viene ridotto invece di essere applicato.
 
 ## Visualizzare gli stack trace risolti
 

@@ -121,7 +121,7 @@ done
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-빌드가 기본값을 넘어서면 올릴 값은 `maxMapsPerRelease` 입니다. 이 값은 저장 형태에 대한 한도일 뿐입니다. 해석의 부담을 제한하는 것은 릴리스에 맵이 몇 개 있는지가 아니라 `maxBytesPerResolve` 이기 때문입니다. `maxFilesPerRequest` 와 `maxFileSizeBytes` 는 **낮추는** 것만 가능합니다. multipart 본문은 요청이 인증되기 전에 파싱되므로, 인증되지 않은 호출자에게는 그 위의 공통 상한이 적용되며, 더 큰 값은 적용되지 않고 상한으로 좁혀집니다.
+빌드가 기본값을 넘어서면 올릴 값은 `maxMapsPerRelease` 입니다. 이 값은 저장 형태에 대한 한도일 뿐입니다. 해석의 부담을 제한하는 것은 릴리스에 맵이 몇 개 있는지가 아니라 `maxBytesPerResolve` 이기 때문입니다. `maxFilesPerRequest` 와 `maxFileSizeBytes` 는 **낮추는** 것만 가능합니다. 업로드는 읽는 동안 메모리에 유지되므로, 모든 호출자에게 그 위의 공통 상한이 적용되며, 더 큰 값은 적용되지 않고 상한으로 좁혀집니다.
 
 ## 해석된 스택 트레이스 보기
 

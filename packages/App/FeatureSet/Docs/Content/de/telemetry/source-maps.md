@@ -121,7 +121,7 @@ Selbst gehostete Installationen können diese Werte ändern. Alle fünf sind gew
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-`maxMapsPerRelease` ist der Wert, den Sie erhöhen, wenn Ihr Build über den Standard hinauswächst; er begrenzt nur die Form der Speicherung, denn die Auflösung wird durch `maxBytesPerResolve` begrenzt und nicht durch die Anzahl der Maps eines Releases. `maxFilesPerRequest` und `maxFileSizeBytes` lassen sich nur **senken** – der Multipart-Body wird geparst, bevor die Anfrage authentifiziert ist, die gemeinsamen Obergrenzen darüber gelten also für jeden nicht authentifizierten Aufrufer, und ein größerer Wert wird verkleinert statt angewendet.
+`maxMapsPerRelease` ist der Wert, den Sie erhöhen, wenn Ihr Build über den Standard hinauswächst; er begrenzt nur die Form der Speicherung, denn die Auflösung wird durch `maxBytesPerResolve` begrenzt und nicht durch die Anzahl der Maps eines Releases. `maxFilesPerRequest` und `maxFileSizeBytes` lassen sich nur **senken** – ein Upload liegt im Arbeitsspeicher, während er gelesen wird, die gemeinsamen Obergrenzen darüber gelten also für jeden Aufrufer, und ein größerer Wert wird verkleinert statt angewendet.
 
 ## Aufgelöste Stacktraces ansehen
 

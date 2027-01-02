@@ -121,7 +121,7 @@ done
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-如果你的构建超出默认值，需要调高的是 `maxMapsPerRelease`；它只是对存储形态的限制，因为解析的开销由 `maxBytesPerResolve` 限定，而不是由一个版本保存了多少映射决定。`maxFilesPerRequest` 和 `maxFileSizeBytes` 只能 **调低**：multipart 正文在请求认证之前就会被解析，因此未认证的调用方受其上方的共享上限约束，更大的值会被收窄到上限，而不会被采用。
+如果你的构建超出默认值，需要调高的是 `maxMapsPerRelease`；它只是对存储形态的限制，因为解析的开销由 `maxBytesPerResolve` 限定，而不是由一个版本保存了多少映射决定。`maxFilesPerRequest` 和 `maxFileSizeBytes` 只能 **调低**：上传的内容在读取期间保存在内存中，因此所有调用方都受其上方的共享上限约束，更大的值会被收窄到上限，而不会被采用。
 
 ## 查看解析后的堆栈追踪
 

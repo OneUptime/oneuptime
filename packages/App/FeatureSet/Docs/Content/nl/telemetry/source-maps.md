@@ -121,7 +121,7 @@ Zelf gehoste installaties kunnen deze waarden wijzigen. Alle vijf zijn gewone om
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-`maxMapsPerRelease` is degene die u verhoogt als uw build boven de standaard uitkomt; het is alleen een limiet op de vorm van de opslag, omdat het oplossen wordt begrensd door `maxBytesPerResolve` en niet door het aantal maps van een release. `maxFilesPerRequest` en `maxFileSizeBytes` kunnen alleen worden **verlaagd**: de multipart-body wordt geparst voordat het verzoek is geauthenticeerd, dus de gedeelde plafonds daarboven gelden voor elke niet-geauthenticeerde aanroeper, en een grotere waarde wordt verkleind in plaats van toegepast.
+`maxMapsPerRelease` is degene die u verhoogt als uw build boven de standaard uitkomt; het is alleen een limiet op de vorm van de opslag, omdat het oplossen wordt begrensd door `maxBytesPerResolve` en niet door het aantal maps van een release. `maxFilesPerRequest` en `maxFileSizeBytes` kunnen alleen worden **verlaagd**: een upload blijft in het geheugen terwijl hij wordt gelezen, dus de gedeelde plafonds daarboven gelden voor elke aanroeper, en een grotere waarde wordt verkleind in plaats van toegepast.
 
 ## Opgeloste stacktraces bekijken
 

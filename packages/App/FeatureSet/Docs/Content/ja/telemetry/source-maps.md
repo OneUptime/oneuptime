@@ -121,7 +121,7 @@ done
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-ビルドが既定値を超える場合に引き上げるのは `maxMapsPerRelease` です。これは保存の形に関する上限にすぎません。解決にかかる負荷を制限するのはリリースのマップ数ではなく `maxBytesPerResolve` だからです。`maxFilesPerRequest` と `maxFileSizeBytes` は **下げる** ことしかできません。multipart の本文はリクエストの認証前に解析されるため、認証されていない呼び出し元にはその上にある共通の上限が適用され、より大きな値を指定しても適用されずに上限まで切り下げられます。
+ビルドが既定値を超える場合に引き上げるのは `maxMapsPerRelease` です。これは保存の形に関する上限にすぎません。解決にかかる負荷を制限するのはリリースのマップ数ではなく `maxBytesPerResolve` だからです。`maxFilesPerRequest` と `maxFileSizeBytes` は **下げる** ことしかできません。アップロードは読み取りの間メモリに保持されるため、どの呼び出し元にもその上にある共通の上限が適用され、より大きな値を指定しても適用されずに上限まで切り下げられます。
 
 ## 解決済みのスタックトレースを見る
 

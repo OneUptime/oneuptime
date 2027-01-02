@@ -121,7 +121,7 @@ Installationer i egen drift kan ändra dessa. Alla fem är vanliga miljövariabl
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-`maxMapsPerRelease` är den du höjer om ditt bygge växer förbi standardvärdet; den begränsar bara lagringens form, eftersom upplösningen begränsas av `maxBytesPerResolve` och inte av hur många maps en version har. `maxFilesPerRequest` och `maxFileSizeBytes` kan bara **sänkas**: multipart-kroppen tolkas innan begäran är autentiserad, så de gemensamma taken ovanför dem är det som gäller för en oautentiserad anropare, och ett större värde snävas in i stället för att tillämpas.
+`maxMapsPerRelease` är den du höjer om ditt bygge växer förbi standardvärdet; den begränsar bara lagringens form, eftersom upplösningen begränsas av `maxBytesPerResolve` och inte av hur många maps en version har. `maxFilesPerRequest` och `maxFileSizeBytes` kan bara **sänkas**: en uppladdning hålls i minnet medan den läses, så de gemensamma taken ovanför dem gäller för alla anropare, och ett större värde snävas in i stället för att tillämpas.
 
 ## Visa upplösta stackspår
 

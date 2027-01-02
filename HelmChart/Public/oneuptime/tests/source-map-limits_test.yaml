@@ -10,9 +10,9 @@
 #     not having raised it at all, so the operator blames the app.
 #   - SOURCE_MAP_MAX_FILES_PER_REQUEST and SOURCE_MAP_MAX_FILE_SIZE_BYTES only
 #     ever get LOWERED (both are clamped app-side to the chart default, since
-#     the multipart body is parsed before authentication). A lowering that
-#     never lands leaves an unauthenticated route wider open than the operator
-#     believes it is -- the dangerous direction to fail in.
+#     an upload is held in memory while it is read). A lowering that never
+#     lands leaves the route wider open than the operator believes it is --
+#     the dangerous direction to fail in.
 #   - SOURCE_MAP_MAX_BYTES_PER_RESOLVE is what bounds resolver memory now that
 #     the map COUNT no longer does. If it never arrives, raising the map count
 #     is the unsafe change it was specifically made safe by.

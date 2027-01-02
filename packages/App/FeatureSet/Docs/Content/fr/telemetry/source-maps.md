@@ -121,7 +121,7 @@ Les installations auto-hébergées peuvent changer ces valeurs. Les cinq sont de
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-`maxMapsPerRelease` est celle à relever si votre build dépasse la valeur par défaut ; c'est une limite de forme du stockage et rien de plus, car la résolution est bornée par `maxBytesPerResolve` et non par le nombre de maps d'une version. `maxFilesPerRequest` et `maxFileSizeBytes` ne peuvent qu'être **abaissées** : le corps multipart est analysé avant que la requête soit authentifiée, les plafonds partagés au-dessus d'elles s'appliquent donc à tout appelant non authentifié, et une valeur plus grande est réduite au lieu d'être appliquée.
+`maxMapsPerRelease` est celle à relever si votre build dépasse la valeur par défaut ; c'est une limite de forme du stockage et rien de plus, car la résolution est bornée par `maxBytesPerResolve` et non par le nombre de maps d'une version. `maxFilesPerRequest` et `maxFileSizeBytes` ne peuvent qu'être **abaissées** : un envoi reste en mémoire pendant sa lecture, les plafonds partagés au-dessus d'elles s'appliquent donc à tout appelant, et une valeur plus grande est réduite au lieu d'être appliquée.
 
 ## Consulter les traces de pile résolues
 

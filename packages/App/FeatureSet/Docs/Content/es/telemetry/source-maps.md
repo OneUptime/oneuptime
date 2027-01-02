@@ -121,7 +121,7 @@ Las instalaciones autoalojadas pueden cambiar estos valores. Los cinco son varia
 | `sourceMaps.maxBytesPerResolve` | `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` | `536870912` |
 | `sourceMaps.retentionDays` | `SOURCE_MAP_RETENTION_DAYS` | `90` |
 
-`maxMapsPerRelease` es el que conviene subir si su build supera el valor predeterminado; es solo un límite de forma del almacenamiento, porque la resolución está acotada por `maxBytesPerResolve` y no por la cantidad de maps de una versión. `maxFilesPerRequest` y `maxFileSizeBytes` solo se pueden **reducir**: el cuerpo multipart se analiza antes de autenticar la petición, así que los topes compartidos por encima de ellos son los que se aplican a cualquier llamante no autenticado, y un valor mayor se reduce en lugar de aplicarse.
+`maxMapsPerRelease` es el que conviene subir si su build supera el valor predeterminado; es solo un límite de forma del almacenamiento, porque la resolución está acotada por `maxBytesPerResolve` y no por la cantidad de maps de una versión. `maxFilesPerRequest` y `maxFileSizeBytes` solo se pueden **reducir**: una subida se mantiene en memoria mientras se lee, así que los topes compartidos por encima de ellos se aplican a cualquier llamante, y un valor mayor se reduce en lugar de aplicarse.
 
 ## Ver trazas de pila resueltas
 
