@@ -193,77 +193,108 @@ pub(crate) fn is_held_to_its_own_read(column: &PgColumnDescriptor) -> bool {
     column.can_read_on_relation_query && column.relation_readers == Some("column-readers")
 }
 
-/// Where `props` read `column` of `related`'s records, by the column's own read (Node's
-/// `RelatedRecordReach.getReach`): the conditions such a record meets, all of them; none when
-/// they read it on every one.
+/// Where a caller who holds `held` reads `column` of `related`'s records, by the column's own read
+/// (Node's `RelatedRecordReach.getReach`): the conditions such a record meets, all of them; none
+/// when they read it on every one.
 pub(crate) fn related_reach(
     related: &PgTableDescriptor,
     column: &PgColumnDescriptor,
     props: &InteractionProps,
+    held: &HeldPermissions,
 ) -> Vec<ScopePredicate> {
-    let accepted = effective_column_permissions(related, column, DatabaseRequestType::Read);
-    related_reach_for_permissions(
-        related,
-        accepted,
-        column.has_declared_access_control(),
-        props,
-    )
+    RelatedReach::new(related, props, held)
+        .of_column(column)
+        .to_vec()
 }
 
-/// Where `props` read `relation` of `related`'s records when traversing a nested relation filter
-/// (`RelatedRecordReach.getReach` on a relation column).
-pub(crate) fn related_reach_for_relation(
-    related: &PgTableDescriptor,
-    relation: &PgRelationDescriptor,
-    props: &InteractionProps,
-) -> Vec<ScopePredicate> {
-    let accepted = effective_relation_permissions(related, relation, DatabaseRequestType::Read);
-    related_reach_for_permissions(
-        related,
-        accepted,
-        relation.has_declared_access_control(),
-        props,
-    )
+/// Where a caller reads each column and relation of one related table (Node's
+/// `RelatedRecordReach.getReach`). They may hold very much, and most columns of a table have the
+/// same readers: what the read of the table leaves of its records is worked out once, and what the
+/// read of its columns does once for each list of readers.
+struct RelatedReach<'a> {
+    related: &'a PgTableDescriptor,
+    props: &'a InteractionProps,
+    held: &'a HeldPermissions,
+    /// What the table's own read leaves of its records, and what that of the record they are read
+    /// through does. `None` where either leaves none.
+    of_the_table: Option<(Vec<ScopePredicate>, Vec<ScopePredicate>)>,
+    by_readers: HashMap<Vec<&'static str>, Vec<ScopePredicate>>,
 }
 
-fn related_reach_for_permissions(
-    related: &PgTableDescriptor,
-    mut accepted: Vec<&'static str>,
-    has_declared_access_control: bool,
-    props: &InteractionProps,
-) -> Vec<ScopePredicate> {
-    if props.is_root || props.is_master_admin {
-        return Vec::new();
-    }
-    let read = DatabaseRequestType::Read;
-    let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-    if held
-        .find_table_wide_block(related.read_permissions())
-        .is_some()
-    {
-        return vec![ScopePredicate::False];
-    }
-    let Some(through_parent) = parent_reach(related, props, &held) else {
-        return vec![ScopePredicate::False];
-    };
-    // The table's read and the column/relation's own: a record is read by both, and by neither
-    // where the column/relation's is not held.
-    if accepted.is_empty() && !has_declared_access_control {
-        accepted = related.read_permissions().to_vec();
-    }
-    let wildcard = column_wildcard_for(related, read, &accepted);
-    if !held.is_granted_any(&accepted, wildcard) {
-        return vec![ScopePredicate::False];
-    }
-    let mut reach = RbacEngine::own_record_scope_predicates(related, props, read, &held);
-    let by_column =
-        RbacEngine::record_scope_predicates_by(related, props, read, &held, (&accepted, wildcard));
-    for condition in by_column.into_iter().chain(through_parent) {
-        if !reach.contains(&condition) {
-            reach.push(condition);
+impl<'a> RelatedReach<'a> {
+    fn new(
+        related: &'a PgTableDescriptor,
+        props: &'a InteractionProps,
+        held: &'a HeldPermissions,
+    ) -> Self {
+        let readers = related.read_permissions();
+        let is_blocked = held.find_table_wide_block(readers).is_some();
+        let through_parent = (!is_blocked)
+            .then(|| parent_reach(related, props, held))
+            .flatten();
+        let of_the_table = through_parent.map(|through_parent| {
+            let read = DatabaseRequestType::Read;
+            let own = RbacEngine::own_record_scope_predicates(related, props, read, held);
+            (own, through_parent)
+        });
+        Self {
+            related,
+            props,
+            held,
+            of_the_table,
+            by_readers: HashMap::new(),
         }
     }
-    reach
+
+    fn of_column(&mut self, column: &PgColumnDescriptor) -> &[ScopePredicate] {
+        let readers = effective_column_permissions(self.related, column, DatabaseRequestType::Read);
+        self.of_readers(readers, column.has_declared_access_control())
+    }
+
+    /// The same of a relation of the related records, which a filter follows further.
+    fn of_relation(&mut self, relation: &PgRelationDescriptor) -> &[ScopePredicate] {
+        let readers =
+            effective_relation_permissions(self.related, relation, DatabaseRequestType::Read);
+        self.of_readers(readers, relation.has_declared_access_control())
+    }
+
+    fn of_readers(
+        &mut self,
+        mut readers: Vec<&'static str>,
+        has_declared_access_control: bool,
+    ) -> &[ScopePredicate] {
+        if self.props.is_root || self.props.is_master_admin {
+            return &[];
+        }
+        // The table's read and the column/relation's own: a record is read by both, and by neither
+        // where the column/relation's is not held.
+        if readers.is_empty() && !has_declared_access_control {
+            readers = self.related.read_permissions().to_vec();
+        }
+        let (related, props, held) = (self.related, self.props, self.held);
+        let of_the_table = self.of_the_table.as_ref();
+        self.by_readers
+            .entry(readers)
+            .or_insert_with_key(|readers| {
+                let read = DatabaseRequestType::Read;
+                let wildcard = column_wildcard_for(related, read, readers);
+                let Some((own, through_parent)) =
+                    of_the_table.filter(|_| held.is_granted_any(readers, wildcard))
+                else {
+                    return vec![ScopePredicate::False];
+                };
+                let by = (readers.as_slice(), wildcard);
+                let by_column =
+                    RbacEngine::record_scope_predicates_by(related, props, read, held, by);
+                let mut reach = own.clone();
+                for condition in by_column.iter().chain(through_parent) {
+                    if !reach.contains(condition) {
+                        reach.push(condition.clone());
+                    }
+                }
+                reach
+            })
+    }
 }
 
 /// What the read of the record `related`'s rows are read through leaves of them (Node's
@@ -327,21 +358,20 @@ pub(crate) fn needs_filter_conditions(
 
 /// What a filter through a relation to `related` adds beside the caller's own conditions there
 /// (Node's `RelatedRecordReach.addToRelationFilters`): for each column or relation it compares
-/// that is no label of the relation's, the related records the caller reads it on - by their
-/// grants in `project`, when the read is one of several projects. Those grants reach the records
-/// of their project: of any other, only what a read through the relation shows is compared.
+/// that is no label of the relation's, the related records the caller reads it on, by their grants
+/// in the project of `props`. Those reach the records of their project: of any other, only what a
+/// read through the relation shows is compared.
 pub(crate) fn filter_conditions(
     related: &PgTableDescriptor,
     filter: &Map<String, Value>,
     props: &InteractionProps,
-    project: Option<Uuid>,
 ) -> Vec<ScopePredicate> {
-    if props.is_root || props.is_master_admin {
+    if !needs_filter_conditions(related, filter, props) {
         return Vec::new();
     }
-    let in_project = project.map(|project| props.pinned_to_tenant(&project.to_string()));
-    let props = in_project.as_ref().unwrap_or(props);
     let project = props.normalized_tenant_id();
+    let held = RbacEngine::held_permissions_for(props, project.as_deref());
+    let mut reach = RelatedReach::new(related, props, &held);
     let of_the_project = related
         .tenant_column
         .zip(project.and_then(|id| Uuid::parse_str(&id).ok()))
@@ -357,22 +387,19 @@ pub(crate) fn filter_conditions(
             {
                 continue;
             }
-            (
-                is_held_to_its_own_read(column),
-                related_reach(related, column, props),
-            )
+            (is_held_to_its_own_read(column), reach.of_column(column))
         } else if let Some(relation) = find_relation(related, name) {
             if is_excluded_for_read_with_props(relation.property_name, props) {
                 continue;
             }
-            (false, related_reach_for_relation(related, relation, props))
+            (false, reach.of_relation(relation))
         } else {
             continue;
         };
-        let of_the_project = of_the_project.clone().filter(|_| !is_shown);
+        let of_the_project = of_the_project.as_ref().filter(|_| !is_shown);
         for condition in of_the_project.into_iter().chain(reached) {
-            if !conditions.contains(&condition) {
-                conditions.push(condition);
+            if !conditions.contains(condition) {
+                conditions.push(condition.clone());
             }
         }
     }
@@ -380,20 +407,14 @@ pub(crate) fn filter_conditions(
 }
 
 /// Which rows of `owners`, the owner table of a kind of record, a filter by owners finds such
-/// records by: those `props` read, by their grants in `project` when the read is one of several
-/// projects. A match says who owns the record, which a list of the owner rows says of these alone.
-/// What their read of the record leaves of them holds already, for that is the record filtered.
-pub(crate) fn owner_rows_read(
-    owners: &str,
-    props: &InteractionProps,
-    project: Option<Uuid>,
-) -> Vec<ScopePredicate> {
+/// records by: those `props` read in their project. A match says who owns the record, which a list
+/// of the owner rows says of these alone. What their read of the record leaves of them holds
+/// already, for that is the record filtered.
+pub(crate) fn owner_rows_read(owners: &str, props: &InteractionProps) -> Vec<ScopePredicate> {
     let Some(owners) = find_table(owners).filter(|_| !props.is_root && !props.is_master_admin)
     else {
         return Vec::new();
     };
-    let in_project = project.map(|project| props.pinned_to_tenant(&project.to_string()));
-    let props = in_project.as_ref().unwrap_or(props);
     let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
     RbacEngine::own_record_scope_predicates(owners, props, DatabaseRequestType::Read, &held)
 }
@@ -406,10 +427,14 @@ pub(crate) fn reads_every_record(
     props: &InteractionProps,
     project: Uuid,
 ) -> bool {
-    let props = props.pinned_to_tenant(&project.to_string());
+    let project = project.to_string();
+    let pinned = (props.normalized_tenant_id().as_deref() != Some(project.as_str()))
+        .then(|| props.pinned_to_tenant(&project));
+    let props = pinned.as_ref().unwrap_or(props);
+    let held = RbacEngine::held_permissions_for(props, Some(&project));
+    let mut reach = RelatedReach::new(related, props, &held);
     filter.keys().all(|name| {
-        find_column(related, name)
-            .is_some_and(|column| related_reach(related, column, &props).is_empty())
+        find_column(related, name).is_some_and(|column| reach.of_column(column).is_empty())
     })
 }
 
@@ -430,6 +455,7 @@ fn kept_columns(
     props: &InteractionProps,
 ) -> Vec<KeptColumns> {
     let mut relations = Vec::new();
+    let mut held = None;
     for (name, nested) in select {
         let Some((relation, nested)) = find_relation(table, name).zip(nested.as_object()) else {
             continue;
@@ -437,20 +463,28 @@ fn kept_columns(
         let Some(related) = target_table_of(relation) else {
             continue;
         };
+        let held_to_their_own_read: Vec<&PgColumnDescriptor> = nested
+            .iter()
+            .filter(|(_, selected)| is_selected(selected))
+            .filter_map(|(column, _)| find_column(related, column))
+            .filter(|column| is_held_to_its_own_read(column))
+            .collect();
+        if held_to_their_own_read.is_empty() {
+            continue;
+        }
+        let held = held.get_or_insert_with(|| {
+            RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref())
+        });
+        let mut reach = RelatedReach::new(related, props, held);
         let mut kept: Vec<(Vec<ScopePredicate>, Vec<&'static str>)> = Vec::new();
-        for (column, selected) in nested {
-            let column = find_column(related, column)
-                .filter(|column| is_selected(selected) && is_held_to_its_own_read(column));
-            let Some(column) = column else {
-                continue;
-            };
-            let reach = related_reach(related, column, props);
+        for column in held_to_their_own_read {
+            let reach = reach.of_column(column);
             if reach.is_empty() {
                 continue;
             }
             match kept.iter_mut().find(|(known, _)| *known == reach) {
                 Some((_, columns)) => columns.push(column.name),
-                None => kept.push((reach, vec![column.name])),
+                None => kept.push((reach.to_vec(), vec![column.name])),
             }
         }
         if !kept.is_empty() {
@@ -514,10 +548,12 @@ impl PgService {
                 .map(|id| id.trim().to_ascii_lowercase());
             by_project.entry(project).or_default().push(row);
         }
+        let mut pinned = props.clone();
         for (project, rows) in by_project {
             match project {
                 Some(project) => {
-                    let kept = kept_columns(table, select, &props.pinned_to_tenant(&project));
+                    pinned.pin_to_tenant(&project, props);
+                    let kept = kept_columns(table, select, &pinned);
                     self.withhold_kept_columns(&kept, rows.into_iter()).await?;
                 }
                 None => leave_out_every_held_column(table, select, rows),
@@ -688,40 +724,35 @@ mod tests {
         let acc_col = find_column(cloud_account, "accountId").ok_or("accountId")?;
 
         // Root has empty reach; ungranted / blocked reader gets ScopePredicate::False.
-        assert!(related_reach(cloud_account, acc_col, &InteractionProps::root()).is_empty());
+        let reach = |props: &InteractionProps| {
+            let held = RbacEngine::held_permissions_for(props, Some(P1));
+            related_reach(cloud_account, acc_col, props, &held)
+        };
+        assert!(reach(&InteractionProps::root()).is_empty());
         let empty_user = user_props(Vec::new());
-        assert_eq!(
-            related_reach(cloud_account, acc_col, &empty_user),
-            vec![ScopePredicate::False]
-        );
+        assert_eq!(reach(&empty_user), vec![ScopePredicate::False]);
         let blocked = user_props(vec![
             UserPermission::allow("ProjectOwner"),
             UserPermission::block("ProjectOwner"),
         ]);
-        assert_eq!(
-            related_reach(cloud_account, acc_col, &blocked),
-            vec![ScopePredicate::False]
-        );
+        assert_eq!(reach(&blocked), vec![ScopePredicate::False]);
 
         // Labelled CloudAccount reader gets narrow reach & filter_conditions.
         let labelled = user_props(vec![UserPermission {
             scope: Some(PermissionScope::Labels),
             ..UserPermission::allow("ProjectMember").with_labels([L1])
         }]);
-        let reach = related_reach(cloud_account, acc_col, &labelled);
-        assert!(!reach.is_empty());
+        assert!(!reach(&labelled).is_empty());
         assert!(filter_conditions(
             cloud_account,
             &obj(json!({ "accountId": "123" })),
-            &InteractionProps::root(),
-            None
+            &InteractionProps::root()
         )
         .is_empty());
         let conds = filter_conditions(
             cloud_account,
             &obj(json!({ "_id": U1, "accountId": "123", "unknownCol": "x" })),
             &labelled,
-            Uuid::parse_str(P1).ok(),
         );
         assert!(!conds.is_empty());
 

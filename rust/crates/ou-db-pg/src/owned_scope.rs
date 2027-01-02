@@ -22,7 +22,7 @@ use crate::metadata::{
 use crate::project_references::{resolve_reference_id, resolve_reference_ids};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{OwnerTables, ScopePredicate};
-use crate::rbac::RbacEngine;
+use crate::rbac::{HeldPermissions, RbacEngine};
 use crate::service::PgService;
 use ou_config::each_once;
 use ou_schema_ir::PgTableDescriptor;
@@ -1141,10 +1141,41 @@ pub fn owned_only_team_ids_for_permissions(
     op: DatabaseRequestType,
     accepted: &[&str],
 ) -> Option<Vec<Uuid>> {
-    if props.is_root || props.is_master_admin || !narrows_records(table, op) {
+    if !is_narrowed(table, props, op) {
         return None;
     }
     let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+    owned_only_teams(table, op, accepted, &held)
+}
+
+/// [`owned_only_team_ids`], by what the caller is known to hold.
+pub(crate) fn owned_only_team_ids_held(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+    held: &HeldPermissions,
+) -> Option<Vec<Uuid>> {
+    if !is_narrowed(table, props, op) {
+        return None;
+    }
+    owned_only_teams(table, op, RbacEngine::table_permissions(table, op), held)
+}
+
+/// Whether the Owned scope narrows what `op` by `props` reaches of `table`'s records at all.
+fn is_narrowed(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+) -> bool {
+    !props.is_root && !props.is_master_admin && narrows_records(table, op)
+}
+
+fn owned_only_teams(
+    table: &PgTableDescriptor,
+    op: DatabaseRequestType,
+    accepted: &[&str],
+    held: &HeldPermissions,
+) -> Option<Vec<Uuid>> {
     let wildcard = crate::rbac::column_wildcard_for(table, op, accepted);
     let rows = held.matching_allow_rows(accepted, wildcard);
     let usable_wildcard = wildcard.filter(|wildcard| !held.blocked.contains(*wildcard));

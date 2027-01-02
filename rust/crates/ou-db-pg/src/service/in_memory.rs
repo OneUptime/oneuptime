@@ -906,7 +906,7 @@ pub(super) fn eval_field_cond(
                     }
                 }
                 let named_in = |owners: &str, column: &str| -> Vec<Uuid> {
-                    let read = owner_rows_read(owners, props, None);
+                    let read = owner_rows_read(owners, props);
                     owner_rows(state, owners, entry.fk_column, row)
                         .filter(|owner| {
                             read.iter()
@@ -1048,7 +1048,7 @@ pub(super) fn eval_field_cond(
             }
             if let (Some(target), Some(nested)) = (target_table_of(rel), cond.as_object()) {
                 let mut seen = relation_conditions(table, key, props, true);
-                seen.extend(filter_conditions(target, nested, props, None));
+                seen.extend(filter_conditions(target, nested, props));
                 let mut deeper = props.clone();
                 deeper.ignore_hooks = false;
                 return state.tables.get(target.table_name).is_some_and(|trows| {
@@ -1111,7 +1111,7 @@ fn eval_m2o_nested_relation(
     // deeper is no filter of the request's own, whatever its hooks.
     let mut seen = relation_conditions(table, key, props, true);
     // And where they read what it compares (`related_columns::filter_conditions`).
-    seen.extend(filter_conditions(target, nested, props, None));
+    seen.extend(filter_conditions(target, nested, props));
     let pending_reader = if target.table_name == pending_invitee_profiles::USER_TABLE_NAME
         && !pending_invitee_profiles::sees_every_profile(props)
     {
@@ -1382,7 +1382,7 @@ fn sort_value<'a>(
         let read = item.relations.get(at + 1).unwrap_or(&item.column);
         let read = Map::from_iter([(read.clone(), Value::Bool(true))]);
         let mut asked = relation_conditions(table, name, props, true);
-        asked.extend(filter_conditions(target, &read, props, None));
+        asked.extend(filter_conditions(target, &read, props));
         let is_joined = leads_to((table, row), (target, related))
             && asked
                 .iter()

@@ -1080,7 +1080,7 @@ fn sort_relation_conditions(
         }
     } else {
         held.extend(crate::related_columns::filter_conditions(
-            target, &read, props, None,
+            target, &read, props,
         ));
     }
     for condition in &held {
@@ -1224,7 +1224,7 @@ fn multi_tenant_related_sort_condition(
         table.tenant_column.map(|tc| (alias, tc))
     };
     let Some((tenant_alias, tenant_col)) = tenant_ref else {
-        let preds = crate::related_columns::filter_conditions(target, read, props, None);
+        let preds = crate::related_columns::filter_conditions(target, read, props);
         if preds.is_empty() {
             return Ok(None);
         }
@@ -1242,8 +1242,10 @@ fn multi_tenant_related_sort_condition(
         .filter_map(|(id, _)| Uuid::parse_str(id.trim()).ok())
         .collect();
     let mut branches = Vec::new();
+    let mut in_project = props.clone();
     for pid in project_ids {
-        let preds = crate::related_columns::filter_conditions(target, read, props, Some(pid));
+        in_project.pin_to_tenant(&pid.to_string(), props);
+        let preds = crate::related_columns::filter_conditions(target, read, &in_project);
         if preds.contains(&ScopePredicate::False) {
             continue;
         }
@@ -3289,7 +3291,7 @@ mod tests {
         let mut b = ParamBinder::new();
         let twice = json!({"me": true, "userIds": [U1], "myTeams": true, "teamIds": [U3]});
         let twice = twice.as_object().ok_or("owners")?;
-        let compiled = compile_owned_by(incident, "t0", twice, (&props, None), &mut b);
+        let compiled = compile_owned_by(incident, "t0", twice, (&props, &props), &mut b);
         assert!(compiled.is_ok(), "{compiled:?}");
         let params = b.into_params();
         assert_eq!(params[0], SqlParam::UuidArray(vec![validate_uuid(U1)?]));

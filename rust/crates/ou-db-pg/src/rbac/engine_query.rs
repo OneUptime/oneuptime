@@ -294,7 +294,7 @@ impl RbacEngine {
             .map(|t| t.permissions.clone())
             .unwrap_or_default();
 
-        HeldPermissions::from_rows(&rows, &globals)
+        HeldPermissions::of_rows(rows, &globals)
     }
 
     /// Checks table-level Allow permission (`TablePermission.checkTableLevelPermissions`).
@@ -607,6 +607,7 @@ impl RbacEngine {
         let mut branches = Vec::new();
         let mut withholding = ColumnWithholdingPlan::default();
         let mut last_refusal = None;
+        let mut pinned = props.clone();
         for tid in projects {
             // Skip projects awaiting SSO sign-in or missing resolved tenant standing (blocked
             // or unverified projects fail closed), except on the Project table itself so UI can
@@ -625,7 +626,7 @@ impl RbacEngine {
                 last_refusal = Some(DbError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
                 continue;
             }
-            let pinned = props.pinned_to_tenant(tid);
+            pinned.pin_to_tenant(tid, props);
             match self.check_single_tenant_query(SingleTenantQueryCheck {
                 table,
                 raw_query: &asked.query,

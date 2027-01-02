@@ -1,6 +1,8 @@
 //! Multi-tenant RBAC, column ACLs, label & owned record scoping, per-record column
 //! withholding, billing/edition gates, and sort/query/create/update permission checks.
 
+#[cfg(test)]
+mod copied_permissions_tests;
 mod engine_columns_write;
 mod engine_privileged_reads;
 mod engine_query;
@@ -986,17 +988,19 @@ pub struct HeldPermissions {
 impl HeldPermissions {
     /// Builds `HeldPermissions` from tenant rows and optional global permissions.
     pub fn from_rows(rows: &[UserPermission], global_permissions: &[String]) -> Self {
-        let mut held = Self {
-            rows: rows.to_vec(),
-            ..Self::default()
-        };
+        Self::of_rows(rows.to_vec(), global_permissions)
+    }
+
+    /// [`Self::from_rows`], of rows copied already.
+    pub(crate) fn of_rows(rows: Vec<UserPermission>, global_permissions: &[String]) -> Self {
+        let mut held = Self::default();
 
         for gp in global_permissions {
             held.allowed.insert(gp.clone());
             held.allowed_project_wide.insert(gp.clone());
         }
 
-        for row in rows {
+        for row in &rows {
             if row.permission.is_empty() {
                 continue;
             }
@@ -1028,6 +1032,7 @@ impl HeldPermissions {
             }
         }
 
+        held.rows = rows;
         held
     }
 

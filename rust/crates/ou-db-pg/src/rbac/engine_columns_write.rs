@@ -1240,7 +1240,7 @@ impl RbacEngine {
                     ),
                 ));
             }
-            if relation_path.contains('.') && !related_reach(target, col, props).is_empty() {
+            if relation_path.contains('.') && !related_reach(target, col, props, held).is_empty() {
                 return Err(self.deny(
                     props,
                     deep_relation_sort_outside_reach_refusal(

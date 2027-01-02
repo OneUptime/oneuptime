@@ -1418,28 +1418,27 @@ pub(super) fn apply_kept_columns_to_count_by_group_branches(
 ) -> Result<Vec<ScopedQueryBranch>, DbError> {
     let mut branches = Vec::with_capacity(raw_branches.len());
     let mut last_refusal: Option<String> = None;
+    let mut across_projects = props.is_multi_tenant_request.then(|| props.clone());
     for mut branch in raw_branches {
-        let branch_props = if props.is_multi_tenant_request {
-            if let Some(tid) = table
-                .tenant_column
-                .and_then(|tc| branch.query.get(tc))
-                .and_then(Value::as_str)
-            {
-                props.pinned_to_tenant(tid)
-            } else {
-                props.clone()
+        let project = table
+            .tenant_column
+            .and_then(|tc| branch.query.get(tc))
+            .and_then(Value::as_str);
+        let branch_props = match across_projects.as_mut().zip(project) {
+            Some((caller, project)) => {
+                caller.pin_to_tenant(project, props);
+                &*caller
             }
-        } else {
-            props.clone()
+            None => props,
         };
         let branch_held = RbacEngine::held_permissions_for(
-            &branch_props,
+            branch_props,
             branch_props.normalized_tenant_id().as_deref(),
         );
         if let Some(refusal) = crate::kept_columns::group_refusal(
             table,
             grouped.iter().copied(),
-            &branch_props,
+            branch_props,
             &branch_held,
         ) {
             last_refusal = Some(refusal);
@@ -1449,7 +1448,7 @@ pub(super) fn apply_kept_columns_to_count_by_group_branches(
         branch_narrow.extend(crate::kept_columns::query_narrowing(
             table,
             pseudo_select,
-            &branch_props,
+            branch_props,
             &branch_held,
             DatabaseRequestType::Read,
         ));

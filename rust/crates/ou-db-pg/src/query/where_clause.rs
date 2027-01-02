@@ -43,7 +43,7 @@ const MAX_FILTER_RELATION_SUBQUERIES: usize = 64;
 
 /// Options governing `WHERE` compilation.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct WhereOptions {
+pub struct WhereOptions<'a> {
     /// When `false` (default), appends `alias."deletedAt" IS NULL` if the table has `deletedAt`.
     pub include_deleted: bool,
     /// Internal guard forbidding `MultiSearch` inside nested relation filters.
@@ -52,9 +52,18 @@ pub struct WhereOptions {
     pub relation_depth: usize,
     /// Internal guard restricting `FilterGroups` to scalar-only filters.
     pub scalar_only: bool,
-    /// In a read across projects, the project of the branch: whose grants say which related
-    /// records a filter through a relation may compare (`related_columns::filter_conditions`).
-    pub project: Option<Uuid>,
+    /// In a read across projects, the caller in that of the branch: their grants there say which
+    /// related records a filter through a relation may compare
+    /// (`related_columns::filter_conditions`).
+    pub in_project: Option<&'a InteractionProps>,
+}
+
+impl WhereOptions<'_> {
+    /// In a read across projects, that of the branch.
+    fn project(&self) -> Option<Uuid> {
+        let project = self.in_project?.tenant_id.as_deref()?;
+        Uuid::parse_str(project).ok()
+    }
 }
 
 /// Rejects any bound WHERE parameter that contains a `U+0000` byte with `400 BadData` (#21751).
@@ -88,27 +97,32 @@ pub fn compile_branches_where(
         return Ok("FALSE".to_string());
     }
     let start = binder.params().len();
-    let opts = |branch: &ScopedQueryBranch| WhereOptions {
-        include_deleted,
-        project: table
+    let mut across_projects = props.is_multi_tenant_request.then(|| props.clone());
+    let mut compiled = Vec::with_capacity(branches.len());
+    for branch in branches {
+        let project = table
             .tenant_column
-            .filter(|_| props.is_multi_tenant_request)
             .and_then(|column| branch.query.get(column))
-            .and_then(|project| extract_uuid(project).ok()),
-        ..WhereOptions::default()
-    };
-    let sql = if let [only] = branches {
-        compile_single_branch_where(table, alias, only, props, opts(only), None, binder)?
-    } else {
-        let mut compiled = Vec::with_capacity(branches.len());
-        for branch in branches {
-            let opts = opts(branch);
+            .and_then(|project| extract_uuid(project).ok());
+        let in_project = across_projects.as_mut().zip(project);
+        let opts = WhereOptions {
+            include_deleted,
+            in_project: in_project.map(|(caller, project)| {
+                caller.pin_to_tenant(&project.to_string(), props);
+                &*caller
+            }),
+            ..WhereOptions::default()
+        };
+        if branches.len() > 1 {
             binder.start_project_part(branches.len());
-            let frag =
-                compile_single_branch_where(table, alias, branch, props, opts, None, binder)?;
-            compiled.push(format!("({frag})"));
         }
-        format!("({})", compiled.join(" OR "))
+        compiled.push(compile_single_branch_where(
+            table, alias, branch, props, opts, None, binder,
+        )?);
+    }
+    let sql = match compiled.as_slice() {
+        [only] => only.clone(),
+        several => format!("(({}))", several.join(") OR (")),
     };
     reject_nul_in_bound_filters(&binder.params()[start..])?;
     Ok(sql)
@@ -558,7 +572,8 @@ fn compile_field_predicate(
                         "OwnedBy filter is only permitted at the top level of a query.".to_string(),
                     ));
                 }
-                return compile_owned_by(table, alias, map, (props, opts.project), binder);
+                let reader = opts.in_project.unwrap_or(props);
+                return compile_owned_by(table, alias, map, (props, reader), binder);
             }
             Some(ObjectType::LinkedTo) => {
                 composite_key(key, LINKED_TO_QUERY_KEY, "A filter by linked records")?;
@@ -620,11 +635,11 @@ fn compile_field_predicate(
         && !val.is_null()
         && !crate::pending_invitee_profiles::sees_every_profile(props)
     {
-        if let Some(reader) =
-            crate::pending_invitee_profiles::profile_reader(props, opts.project, None)
+        let project = opts.project();
+        if let Some(reader) = crate::pending_invitee_profiles::profile_reader(props, project, None)
         {
             let preferred_project_id =
-                crate::pending_invitee_profiles::reader_project_id(props, opts.project, None);
+                crate::pending_invitee_profiles::reader_project_id(props, project, None);
             let shown_expr = crate::pending_invitee_profiles::shown_address_sql(
                 alias,
                 reader,
@@ -795,8 +810,9 @@ fn compile_held_relation_filter(
         let link = format!("{sub_alias}.\"_id\" = {alias}.{qfk}");
         let nested_branch = related_branch(table, (rel, opts), target, nested_map, props);
         let found_first = binder.project_of(alias).filter(|project| {
+            let reader = opts.in_project.unwrap_or(props);
             reach.is_some_and(|reach| !reach.is_empty())
-                && is_found_first(target, &nested_branch, props, *project)
+                && is_found_first(target, &nested_branch, reader, *project)
         });
         let reached = match (found_first, target.tenant_column) {
             (Some(project), Some(column)) => {
@@ -821,7 +837,7 @@ fn compile_held_relation_filter(
             WhereOptions {
                 in_nested_relation: true,
                 relation_depth: next_depth,
-                project: opts.project,
+                in_project: opts.in_project,
                 ..WhereOptions::default()
             },
             Some(reached),
@@ -996,7 +1012,7 @@ fn compile_held_relation_filter(
                 WhereOptions {
                     in_nested_relation: true,
                     relation_depth: next_depth,
-                    project: opts.project,
+                    in_project: opts.in_project,
                     ..WhereOptions::default()
                 },
                 Some(Reached {
@@ -1090,15 +1106,14 @@ fn related_branch(
     scope_predicates.extend(crate::related_columns::filter_conditions(
         target,
         filter,
-        props,
-        opts.project,
+        opts.in_project.unwrap_or(props),
     ));
     if target.table_name == crate::pending_invitee_profiles::USER_TABLE_NAME
         && !crate::pending_invitee_profiles::sees_every_profile(props)
         && crate::pending_invitee_profiles::filter_targets_profile_columns(filter)
     {
         if let Some(reader) =
-            crate::pending_invitee_profiles::profile_reader(props, opts.project, None)
+            crate::pending_invitee_profiles::profile_reader(props, opts.project(), None)
         {
             scope_predicates.push(ScopePredicate::NotPendingInvitee(reader));
         }
@@ -1109,13 +1124,13 @@ fn related_branch(
     }
 }
 
-/// The rows of `table` that the filter by owners `map` finds, for the one who asks in a read of
-/// `project` among several, or of theirs.
+/// The rows of `table` that the filter by owners `map` finds, for who asks with `props`, by the
+/// owners that they read as `reader`: in the one project of several that this is a part for.
 pub(super) fn compile_owned_by(
     table: &PgTableDescriptor,
     alias: &str,
     map: &Map<String, Value>,
-    (props, project): (&InteractionProps, Option<Uuid>),
+    (props, reader): (&InteractionProps, &InteractionProps),
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let entry = OwnerTableRegistry::get(table.table_name).ok_or_else(|| {
@@ -1132,7 +1147,7 @@ pub(super) fn compile_owned_by(
     let q_fk = quote_ident(entry.fk_column)?;
     // Of the owner rows `row`, only those the one who asks reads.
     let read = |owners: &str, row: &str, binder: &mut ParamBinder| {
-        let conditions = crate::related_columns::owner_rows_read(owners, props, project);
+        let conditions = crate::related_columns::owner_rows_read(owners, reader);
         let mut read = String::new();
         for condition in conditions {
             read.push_str(&format!(" AND {}", condition.compile(row, binder)?));

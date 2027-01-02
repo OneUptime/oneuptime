@@ -26,7 +26,7 @@
 
 use crate::metadata::{find_column, find_relation, operational_wildcard_for};
 use crate::owned_scope::{
-    has_owners, narrows_records, owned_only_team_ids, owned_records_condition,
+    has_owners, narrows_records, owned_only_team_ids_held, owned_records_condition,
 };
 use crate::props::{DatabaseRequestType, InteractionProps, UserPermission};
 use crate::query::ScopePredicate;
@@ -224,8 +224,9 @@ fn reads_past_owners(
     table: &PgTableDescriptor,
     teams: &BTreeSet<Uuid>,
     props: &InteractionProps,
+    held: &HeldPermissions,
 ) -> bool {
-    match owned_only_team_ids(table, props, DatabaseRequestType::Read) {
+    match owned_only_team_ids_held(table, props, DatabaseRequestType::Read, held) {
         // The read reaches records nobody owning them gave the caller.
         None => true,
         // A read held to what the caller owns, by rows of no team: kept to nobody's.
@@ -265,7 +266,7 @@ fn kept_to_owners_for_permissions(
         return None;
     }
     let teams = owned_only_teams(readers, held)?;
-    reads_past_owners(table, &teams, props).then_some(teams)
+    reads_past_owners(table, &teams, props, held).then_some(teams)
 }
 
 /// The teams whose records, beside their own, a row handed to the caller holds a column or
@@ -282,7 +283,7 @@ fn read_where_owned_for_permissions(
     }
     let wildcard = column_wildcard_for(table, DatabaseRequestType::Read, readers);
     let teams = owned_only_teams(&granting_permissions(readers, wildcard, held), held)?;
-    reads_past_owners(table, &teams, props).then_some(teams)
+    reads_past_owners(table, &teams, props, held).then_some(teams)
 }
 
 /// The teams whose records, beside their own, a row handed to the caller holds `column` on, when

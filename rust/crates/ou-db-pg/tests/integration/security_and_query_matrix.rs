@@ -3942,19 +3942,23 @@ fn rbac_select_permission_edges() -> Result<(), Box<dyn std::error::Error>> {
         refused.to_string(),
         "You do not have permissions to select on - aiInvestigationDecision. No permission allows it: the column is not readable through the API."
     );
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
     let owned = |team: Option<&str>| {
-        let row = UserPermission::allow("ReadProjectIncident").with_scope(PermissionScope::Owned);
+        let row = UserPermission::allow("EditProjectMonitor").with_scope(PermissionScope::Owned);
         match team {
             Some(team) => row.with_team(team, None::<String>),
             None => row,
         }
     };
-    let held = HeldPermissions::from_rows(&[owned(Some("not-a-team")), owned(None)], &[]);
-    let plan =
-        rbac.check_select_permission(incident, &object(json!({"title": true})), &owner, &held)?;
+    let viewer = UserPermission::allow("Viewer");
+    let rows = vec![viewer, owned(Some("not-a-team")), owned(None)];
+    let editor = tenant_user(U1, P1, rows);
+    let held = RbacEngine::held_permissions_for(&editor, Some(P1));
+    let address = object(json!({EMAIL_ADDRESS: true}));
+    let plan = rbac.check_select_permission(monitor, &address, &editor, &held)?;
     let owners = plan
         .columns_kept_to_owners
-        .get("title")
+        .get(EMAIL_ADDRESS)
         .ok_or("kept to owners")?;
     assert_eq!(owners, &(Some(Uuid::parse_str(U1)?), Vec::new()));
     Ok(())

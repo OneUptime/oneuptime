@@ -119,7 +119,8 @@ impl PlanType {
 }
 
 /// Single allow or block permission row granted on a team or API key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(not(test), derive(Clone))]
 #[serde(rename_all = "camelCase")]
 pub struct UserPermission {
     /// OneUptime `Permission` enum name (e.g. `"ReadIncident"`, `"ProjectAdmin"`).
@@ -139,6 +140,28 @@ pub struct UserPermission {
     /// Human-readable team name for refusal messages when blocked.
     #[serde(default)]
     pub team_name: Option<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many permission rows this thread copied. Somebody may hold very many.
+    pub(crate) static ROWS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// As derived, and counted in this crate's own tests.
+#[cfg(test)]
+impl Clone for UserPermission {
+    fn clone(&self) -> Self {
+        ROWS_COPIED.set(ROWS_COPIED.get() + 1);
+        Self {
+            permission: self.permission.clone(),
+            label_ids: self.label_ids.clone(),
+            is_block_permission: self.is_block_permission,
+            scope: self.scope,
+            team_id: self.team_id.clone(),
+            team_name: self.team_name.clone(),
+        }
+    }
 }
 
 impl UserPermission {
@@ -671,15 +694,21 @@ impl InteractionProps {
     /// Returns a cloned `InteractionProps` pinned to a single tenant (for multi-tenant fan-out),
     /// on that tenant's plan where it is known (`project_plans`).
     pub fn pinned_to_tenant(&self, tenant_id: &str) -> Self {
-        let tenant_id = tenant_id.trim().to_ascii_lowercase();
         let mut copy = self.clone();
-        copy.is_multi_tenant_request = false;
-        if let Some(on) = self.project_plans.get(&tenant_id) {
-            copy.current_plan = Some(on.plan);
-            copy.is_subscription_unpaid = on.is_subscription_unpaid;
-        }
-        copy.tenant_id = Some(tenant_id);
+        copy.pin_to_tenant(tenant_id, self);
         copy
+    }
+
+    /// Makes `self`, a copy of `of`, [`Self::pinned_to_tenant`] of `of`. Who goes through many
+    /// projects copies what is held in all of them once, and pins that copy to each.
+    pub(crate) fn pin_to_tenant(&mut self, tenant_id: &str, of: &Self) {
+        let tenant_id = tenant_id.trim().to_ascii_lowercase();
+        let on = of.project_plans.get(&tenant_id);
+        self.current_plan = on.map_or(of.current_plan, |on| Some(on.plan));
+        self.is_subscription_unpaid =
+            on.map_or(of.is_subscription_unpaid, |on| on.is_subscription_unpaid);
+        self.is_multi_tenant_request = false;
+        self.tenant_id = Some(tenant_id);
     }
 
     /// Node's `OnBehalfOfProps.get`: a write OneUptime makes because `self` asked for it, recorded
