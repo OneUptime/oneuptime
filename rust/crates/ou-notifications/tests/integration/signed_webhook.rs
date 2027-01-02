@@ -162,7 +162,8 @@ async fn a_webhook_goes_to_the_next_address_when_one_does_not_answer() -> TestRe
     let silent = SilentAddress::on(port).await?;
     let addresses = vec![silent.address().ip(), LOCALHOST];
     let mut policy = local_policy();
-    policy.allowlist.extend(AllowlistEntry::parse("127.0.0.2"));
+    let silent_ip = silent.address().ip().to_string();
+    policy.allowlist.extend(AllowlistEntry::parse(&silent_ip));
     let url = format!("http://hooks.oneuptime-test.invalid:{port}/in");
     let delivery =
         send_signed_webhook(&policy, &url, addresses, None, None, &json!({}), SLOW).await?;

@@ -9,6 +9,7 @@ import {
 import { PluralTemplate } from "Common/Types/Translator";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { APP_API_URL } from "Common/UI/Config";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -85,40 +86,31 @@ const RulesLeftOutNotice: FunctionComponent<{
     },
   );
 
-  useEffect(() => {
-    let isCurrent: boolean = true;
+  const read: () => Promise<void> = async (): Promise<void> => {
+    await Promise.all(
+      props.lists.map(async (list: RuleList): Promise<void> => {
+        const count: number = await readLeftOut(list.table).catch(
+          (): number => {
+            return 0;
+          },
+        );
 
-    const readList: (list: RuleList) => Promise<void> = async (
-      list: RuleList,
-    ): Promise<void> => {
-      const count: number = await readLeftOut(list.table).catch((): number => {
-        return 0;
-      });
-
-      if (isCurrent) {
         setLeftOut((counts: Record<string, number>) => {
           return counts[list.table] === count
             ? counts
             : { ...counts, [list.table]: count };
         });
-      }
-    };
-    const read: () => void = (): void => {
-      for (const list of props.lists) {
-        void readList(list);
-      }
-    };
+      }),
+    );
+  };
 
-    read();
-    const timer: ReturnType<typeof setInterval> | undefined = isAnyLeftOut
-      ? setInterval(read, READ_AGAIN_MS)
-      : undefined;
+  useEffect(() => {
+    void read();
+  }, [props.lists, pathname]);
 
-    return () => {
-      isCurrent = false;
-      clearInterval(timer);
-    };
-  }, [props.lists, pathname, isAnyLeftOut]);
+  useVisibilityAwareInterval(read, isAnyLeftOut ? READ_AGAIN_MS : null, {
+    jitterRatio: 0,
+  });
 
   return (
     <>
