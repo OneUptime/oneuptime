@@ -1586,7 +1586,7 @@ async fn passwordless_sign_in_again_and_language_password_validation_live() -> T
     let (link_session, link_token) = world.session_of(&uid, false).await?;
     sqlx::query(
         r#"UPDATE "UserSession"
-           SET "additionalInfo" = '{"signInMethod":"SignInLink"}'::jsonb
+           SET "additionalInfo" = '{"signInMethod":"Sign-in link"}'::jsonb
            WHERE "_id" = $1::uuid"#,
     )
     .bind(&link_session)
@@ -1734,7 +1734,7 @@ async fn passwordless_sign_in_again_and_language_password_validation_live() -> T
     let (del_session, del_token) = world.session_of(&del_uid, false).await?;
     sqlx::query(
         r#"UPDATE "UserSession"
-           SET "additionalInfo" = '{"signInMethod":"SignInLink"}'::jsonb
+           SET "additionalInfo" = '{"signInMethod":"Sign-in link"}'::jsonb
            WHERE "_id" = $1::uuid"#,
     )
     .bind(&del_session)

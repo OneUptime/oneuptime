@@ -10,6 +10,11 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+/// How a session that an emailed link signed in to says it signed in
+/// (`UserSession.additionalInfo.signInMethod`, `SignInMethod.SignInLink`), for whoever writes it
+/// and whoever reads it.
+pub const SIGN_IN_LINK_METHOD: &str = "Sign-in link";
+
 /// What happened to a session (`SessionEventAuditLogAction`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionAuditAction {

@@ -7,6 +7,7 @@ use crate::crypto_tokens::TokenSigningKey;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use ou_config::EnvSource;
+use ou_db_pg::session_audit::SIGN_IN_LINK_METHOD;
 pub use ou_db_pg::RequestOrigin;
 use ou_i18n::countries::country_name_in_english;
 use ou_i18n::node_dates::date_for_reader;
@@ -954,7 +955,7 @@ impl SignInMethod {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Password => "Password",
-            Self::SignInLink => "Sign-in link",
+            Self::SignInLink => SIGN_IN_LINK_METHOD,
             Self::Passkey => "Passkey",
             Self::Google => "Google",
             Self::Microsoft => "Microsoft",
@@ -968,7 +969,7 @@ impl SignInMethod {
     pub fn from_wire(value: &str) -> Option<Self> {
         match value {
             "Password" => Some(Self::Password),
-            "Sign-in link" => Some(Self::SignInLink),
+            SIGN_IN_LINK_METHOD => Some(Self::SignInLink),
             "Passkey" => Some(Self::Passkey),
             "Google" => Some(Self::Google),
             "Microsoft" => Some(Self::Microsoft),
