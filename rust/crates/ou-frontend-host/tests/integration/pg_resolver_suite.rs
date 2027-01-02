@@ -920,11 +920,12 @@ async fn a_pages_own_code_is_served_only_on_its_verified_domain() -> TestResult 
     Ok(())
 }
 
-/// The headers of a request carrying `token` in the `user-token` cookie.
+/// A browser holding `token`, and a cookie that another app on the same domain set in another
+/// language.
 fn with_token(token: &str) -> Result<HeaderMap, Box<dyn std::error::Error>> {
     let mut headers = HeaderMap::new();
-    let cookie = format!("user-token={token}");
-    headers.insert(header::COOKIE, HeaderValue::from_str(&cookie)?);
+    let cookies = format!("greeting=Gr\u{fc}\u{df}e; user-token={token}");
+    headers.insert(header::COOKIE, HeaderValue::from_bytes(cookies.as_bytes())?);
     Ok(headers)
 }
 

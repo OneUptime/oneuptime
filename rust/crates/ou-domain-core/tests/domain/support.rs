@@ -536,7 +536,7 @@ impl<'a> Call<'a> {
     pub async fn send(self) -> Res<Reply> {
         let mut builder = Request::builder().method(self.method).uri(self.uri);
         for (name, value) in &self.headers {
-            builder = builder.header(name.as_str(), value.as_str());
+            builder = builder.header(name.as_str(), value.as_bytes());
         }
         let mut request = builder.body(Body::from(self.body))?;
         if let Some(peer) = self.peer {

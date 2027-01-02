@@ -17,8 +17,8 @@ mod routing;
 #[cfg(any(test, feature = "testing"))]
 pub use branding_and_resolver::StaticProductBrandingProvider;
 pub use branding_and_resolver::{
-    apply_product_branding_to_manifest, replace_product_name_words, request_access_token,
-    CustomDomainKind, DefaultProductBrandingProvider, FrontendDomainResolver, ProductBranding,
+    apply_product_branding_to_manifest, replace_product_name_words, CustomDomainKind,
+    DefaultProductBrandingProvider, FrontendDomainResolver, ProductBranding,
     ProductBrandingProvider, PublicDashboardDocumentMeta, RequestSession, SessionReadError,
     StatusPageDocumentMeta, DEFAULT_PRODUCT_NAME, NOT_A_MASTER_ADMIN_MESSAGE,
 };

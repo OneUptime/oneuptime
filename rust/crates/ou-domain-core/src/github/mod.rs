@@ -25,7 +25,7 @@ pub use oauth_routes::{
     handle_auth_callback, handle_connect_existing_url, handle_install_url,
     handle_installation_choices,
 };
-pub use oauth_state::{generate_oauth_token, get_cookie, is_well_formed_token, sha256_hex};
+pub use oauth_state::{generate_oauth_token, is_well_formed_token, sha256_hex};
 pub use ou_code_host::github::oauth::GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE;
 
 use crate::state::GitHubUserInstallation;

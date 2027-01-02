@@ -3425,13 +3425,14 @@ async fn githubs_sign_in_callback_spends_its_state_and_binds_to_browser_cookie()
         "http://localhost/dashboard/connect-return?provider=github&error=link-invalid"
     );
 
-    // Valid browser cookie + state + verified OAuth code connects the installation & redirects.
+    // Valid browser cookie + state + verified OAuth code connects the installation & redirects,
+    // beside a cookie that another app on the same domain set in another language.
     let (state, cookie) = start_github_install(&fx).await?;
     let ok_reply = fx
         .get(&format!(
             "{GITHUB_CALLBACK}?installation_id=10042&code=gh-code&state={state}"
         ))
-        .header("cookie", &cookie)
+        .header("cookie", &format!("greeting=Gr\u{fc}\u{df}e; {cookie}"))
         .send()
         .await?;
     assert_eq!(

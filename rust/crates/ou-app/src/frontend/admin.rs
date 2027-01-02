@@ -18,8 +18,9 @@ use ou_auth::crypto_tokens::{DecodeOptions, JsonWebToken, JsonWebTokenPurpose, T
 use ou_auth::session_length::{SessionLengthSource, SessionLengths};
 use ou_auth::store::IdentityStore;
 use ou_auth::AuthError;
+use ou_base_api::extract_user_access_token;
 use ou_base_api::session_length::session_end_reached_by;
-use ou_frontend_host::spa::{request_access_token, RequestSession, NOT_A_MASTER_ADMIN_MESSAGE};
+use ou_frontend_host::spa::{RequestSession, NOT_A_MASTER_ADMIN_MESSAGE};
 use serde_json::Value;
 
 /// Reads a request's session on the identity store, its token signed with
@@ -70,12 +71,12 @@ impl AdminPageAccess {
     /// account still is one. A blocked person's is what its token says, as
     /// Node answers it.
     pub async fn read_session(&self, headers: &HeaderMap) -> Result<RequestSession, AuthError> {
-        let Some(token) = request_access_token(headers) else {
+        let Some(token) = extract_user_access_token(headers) else {
             return Ok(RequestSession::None);
         };
         let (key, purpose) = (&self.signing_key, JsonWebTokenPurpose::UserSession);
         let decoded =
-            JsonWebToken::verify_for_purpose(key, token, purpose, DecodeOptions::default());
+            JsonWebToken::verify_for_purpose(key, &token, purpose, DecodeOptions::default());
         let Ok(decoded) = decoded else {
             return Ok(RequestSession::Invalid);
         };

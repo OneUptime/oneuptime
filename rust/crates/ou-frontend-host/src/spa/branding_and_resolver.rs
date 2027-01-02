@@ -2,7 +2,7 @@
 
 use crate::feeds::{StatusPageMaintenanceFeedData, StatusPageRssFeedData};
 use async_trait::async_trait;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use ou_config::js;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -507,25 +507,4 @@ pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
     ) -> Option<StatusPageMaintenanceFeedData> {
         None
     }
-}
-
-/// The access token a request carries, where Node's
-/// `getAccessTokenFromExpressRequest` looks: the `user-token` cookie, then
-/// an `Authorization: Bearer` header.
-pub fn request_access_token(headers: &HeaderMap) -> Option<&str> {
-    let from_cookie = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|cookies| cookies.split(';'))
-        .filter_map(|cookie| cookie.trim().split_once('='))
-        .find(|(name, value)| *name == "user-token" && !value.is_empty())
-        .map(|(_, value)| value);
-    let from_bearer = || {
-        let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-        value
-            .strip_prefix("Bearer ")
-            .filter(|token| !token.is_empty())
-    };
-    from_cookie.or_else(from_bearer)
 }

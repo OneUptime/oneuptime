@@ -71,10 +71,12 @@ fn token(
     )?)
 }
 
+/// A browser holding `token`, and a cookie that another app on the same domain set in another
+/// language.
 fn cookie(token: &str) -> TestResult<HeaderMap> {
     let mut headers = HeaderMap::new();
-    let value = format!("theme=dark; user-token={token}");
-    headers.insert("cookie", HeaderValue::from_str(&value)?);
+    let value = format!("greeting=Gr\u{fc}\u{df}e; user-token={token}");
+    headers.insert("cookie", HeaderValue::from_bytes(value.as_bytes())?);
     Ok(headers)
 }
 

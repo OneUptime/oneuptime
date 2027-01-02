@@ -157,10 +157,10 @@ impl FrontendDomainResolver for PgFrontendResolver {
     }
 
     async fn read_session(&self, headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
-        let Some(token) = request_access_token(headers) else {
+        let Some(token) = extract_user_access_token(headers) else {
             return Ok(RequestSession::None);
         };
-        let claims = match self.auth.resolve_user_session(token).await {
+        let claims = match self.auth.resolve_user_session(&token).await {
             Ok(claims) => claims,
             Err(DbError::NotAuthenticated(message)) if message == INVALID_TOKEN_MESSAGE => {
                 return Ok(RequestSession::Invalid);
@@ -173,7 +173,7 @@ impl FrontendDomainResolver for PgFrontendResolver {
         let is_blocked = self.auth.is_user_blocked(&claims.user_id).await;
         let is_master_admin = if matches!(is_blocked, Ok(true)) {
             let now_ms = chrono::Utc::now().timestamp_millis();
-            decode_session_token(token, self.auth.signing_key(), now_ms)
+            decode_session_token(&token, self.auth.signing_key(), now_ms)
                 .map_or(claims.is_master_admin, |token| token.is_master_admin)
         } else {
             claims.is_master_admin
@@ -225,20 +225,6 @@ impl FrontendDomainResolver for PgFrontendResolver {
             }
         }
     }
-}
-
-/// Extracts and percent-decodes the named cookie value from `Cookie` headers.
-fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
-    let raw = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|cookies| cookies.split(';'))
-        .filter_map(|cookie| cookie.trim().split_once('='))
-        .find(|(name, value)| *name == cookie_name && !value.is_empty())
-        .map(|(_, value)| value)?;
-    let decoded = percent_decode_str(raw).decode_utf8_lossy().into_owned();
-    (!decoded.is_empty()).then_some(decoded)
 }
 
 /// Verifies a status page private user / SSO session cookie (`user-token-{statusPageId}`),
@@ -323,7 +309,7 @@ pub fn is_ip_in_whitelist(client_ip: IpAddr, whitelist_raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderValue;
+    use axum::http::{header, HeaderValue};
     use ou_base_api::session_token::sign_ordered;
     use serde_json::json;
 
@@ -338,13 +324,12 @@ mod tests {
         let now_ms = 1_700_000_000_000_i64;
         let exp = (now_ms / 1000) + 3600;
 
+        // Each beside a cookie that another app on the same domain set, in another language.
         let make_headers =
             |cookie_name: &str, token: &str| -> Result<HeaderMap, Box<dyn std::error::Error>> {
                 let mut h = HeaderMap::new();
-                h.insert(
-                    header::COOKIE,
-                    HeaderValue::from_str(&format!("{cookie_name}={token}"))?,
-                );
+                let cookies = format!("greeting=Gr\u{fc}\u{df}e; {cookie_name}={token}");
+                h.insert(header::COOKIE, HeaderValue::from_bytes(cookies.as_bytes())?);
                 Ok(h)
             };
 

@@ -26,17 +26,16 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_admin::certificates::CustomDomainKind as DomainKind;
 use ou_admin::custom_domain_allowed::{CustomDomainRow, PgCustomDomainLookup};
 use ou_auth::account_links::js_trim;
 use ou_base_api::session_token::{decode_session_token, object_id_text, verify_claims};
-use ou_base_api::{AuthResolver, PgAuthResolver};
+use ou_base_api::{extract_cookie_value, extract_user_access_token, AuthResolver, PgAuthResolver};
 use ou_db_pg::{DbError, PlanType};
 use ou_http_kit::request_host::normalize_request_host;
 use ou_security::ip_allowlist_allows;
-use percent_encoding::percent_decode_str;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -58,8 +57,8 @@ use crate::public_pages::{
     DEFAULT_STATUS_PAGE_DESCRIPTION, DEFAULT_STATUS_PAGE_TITLE,
 };
 use crate::spa::{
-    request_access_token, CustomDomainKind, FrontendDomainResolver, PublicDashboardDocumentMeta,
-    RequestSession, SessionReadError, StatusPageDocumentMeta,
+    CustomDomainKind, FrontendDomainResolver, PublicDashboardDocumentMeta, RequestSession,
+    SessionReadError, StatusPageDocumentMeta,
 };
 
 impl PgFrontendResolver {
