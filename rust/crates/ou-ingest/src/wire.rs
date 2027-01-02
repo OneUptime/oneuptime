@@ -21,6 +21,7 @@ use brotli::Decompressor as BrotliDecompressor;
 use flate2::read::ZlibDecoder;
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
+use memchr::{memchr_iter, memmem};
 use ou_config::js_json;
 use ou_db_ch::insert_partitions::day_column;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
@@ -1066,7 +1067,7 @@ pub(crate) fn multipart_parts<'a>(
     let delimiter = format!("--{boundary}").into_bytes();
     let mut parts = Vec::new();
     let (mut files, mut fields) = (0, 0);
-    let mut pos = find_subsequence(body, &delimiter, 0).ok_or_else(|| {
+    let mut pos = memmem::find(body, &delimiter).ok_or_else(|| {
         WireCodecError::InvalidMultipart("opening boundary not found".to_string())
     })?;
 
@@ -1091,9 +1092,9 @@ pub(crate) fn multipart_parts<'a>(
             })?;
 
         let part = &body[pos..part_end];
-        let (header_bytes, payload) = if let Some(sep) = find_subsequence(part, b"\r\n\r\n", 0) {
+        let (header_bytes, payload) = if let Some(sep) = memmem::find(part, b"\r\n\r\n") {
             (&part[..sep], &part[sep + 4..])
-        } else if let Some(sep) = find_subsequence(part, b"\n\n", 0) {
+        } else if let Some(sep) = memmem::find(part, b"\n\n") {
             (&part[..sep], &part[sep + 2..])
         } else {
             return Err(WireCodecError::InvalidMultipart(
@@ -1136,30 +1137,12 @@ pub(crate) fn multipart_parts<'a>(
 /// the previous boundary's line break leaves an empty part: that line break
 /// is the boundary's, so the part never ends before it starts.
 fn next_line_delimiter(body: &[u8], delimiter: &[u8], part_start: usize) -> Option<(usize, usize)> {
-    let mut from = part_start;
-    loop {
-        let at = find_subsequence(body, delimiter, from)?;
-        let before = &body[..at];
-        let line_break = if before.ends_with(b"\r\n") {
-            2
-        } else {
-            usize::from(before.ends_with(b"\n"))
-        };
-        if line_break > 0 {
-            return Some((at, (at - line_break).max(part_start)));
-        }
-        from = at + 1;
-    }
-}
-
-fn find_subsequence(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
-    if needle.is_empty() || start >= haystack.len() {
-        return None;
-    }
-    haystack[start..]
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .map(|idx| start + idx)
+    let line_breaks = memchr_iter(b'\n', &body[part_start..]);
+    let at = std::iter::once(part_start)
+        .chain(line_breaks.map(|line_break| part_start + line_break + 1))
+        .find(|line| body[*line..].starts_with(delimiter))?;
+    let line_break = if body[..at].ends_with(b"\r\n") { 2 } else { 1 };
+    Some((at, (at - line_break).max(part_start)))
 }
 
 /// The name of a part's field, and of its file when it is one.

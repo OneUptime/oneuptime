@@ -27,7 +27,7 @@ use ou_telemetry::auth::{
 };
 use serde_json::{json, Value};
 use std::io::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -753,6 +753,34 @@ fn a_boundary_inside_a_line_is_part_of_the_content() -> TestResult {
         Err(WireCodecError::InvalidMultipart(msg)) => assert_eq!(msg, "closing boundary not found"),
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
+    Ok(())
+}
+
+#[test]
+fn a_form_is_read_in_a_time_that_grows_with_its_length() -> TestResult {
+    let long = "-".repeat(64 * 1024);
+    let ct = format!("multipart/form-data; boundary={long}b");
+    let started = Instant::now();
+    let one_line = long.repeat(512);
+    let lines = format!("{long}\n").repeat(512);
+    for content in [&one_line, &lines] {
+        let form = format!(
+            "--{long}b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\n{content}\r\n--{long}b--\r\n"
+        );
+        let parsed = parse_multipart_form(&ct, form.as_bytes(), 1)?;
+        assert!(parsed.files[0].bytes == content.as_bytes());
+        match parse_multipart_form(&ct, content.as_bytes(), 1) {
+            Err(WireCodecError::InvalidMultipart(msg)) => {
+                assert_eq!(msg, "opening boundary not found");
+            }
+            _ => return Err("it was read".into()),
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
     Ok(())
 }
 
