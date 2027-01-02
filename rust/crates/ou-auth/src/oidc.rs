@@ -1305,6 +1305,64 @@ mod tests {
         Ok(())
     }
 
+    /// Each key that an ID token is checked against costs a reading of the whole token, so it is
+    /// checked against no more than a few, and only against keys that its algorithm signs with. One
+    /// that names its key is checked against that one, wherever the provider lists it.
+    #[test]
+    fn an_id_token_is_checked_against_a_few_keys_at_most() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let key = || EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING);
+        let (signer, other) = (key()?, key()?);
+        let p384 = EcdsaKeyPair::generate(&ECDSA_P384_SHA384_FIXED_SIGNING)?;
+        let own = ec_jwk("P-256", "own", signer.public_key().as_ref());
+        let another = ec_jwk("P-256", "another", other.public_key().as_ref());
+        let of_its_name = Jwk {
+            kid: own.kid.clone(),
+            ..another.clone()
+        };
+        let of_another_kind = ec_jwk("P-384", "p384", p384.public_key().as_ref());
+
+        let claims = json!({
+            "iss": "https://idp.example.com",
+            "aud": "client-1",
+            "exp": Utc::now().timestamp() + 300,
+        });
+        let signed = |header: Value| -> Result<String, Box<dyn std::error::Error>> {
+            let part = |part: &Value| serde_json::to_vec(part).map(|p| URL_SAFE_NO_PAD.encode(p));
+            let input = format!("{}.{}", part(&header)?, part(&claims)?);
+            let signature = signer.sign(&SystemRandom::new(), input.as_bytes())?;
+            Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)))
+        };
+        let naming_no_key = signed(json!({ "alg": "ES256" }))?;
+        let naming_its_own = signed(json!({ "alg": "ES256", "kid": "own" }))?;
+        for (token, before, count, is_taken) in [
+            (&naming_no_key, &another, 15, true),
+            (&naming_no_key, &another, 16, false),
+            (&naming_no_key, &of_another_kind, 500, true),
+            (&naming_its_own, &another, 500, true),
+            (&naming_its_own, &of_its_name, 15, true),
+            (&naming_its_own, &of_its_name, 16, false),
+        ] {
+            let mut keys = vec![before.clone(); count];
+            keys.push(own.clone());
+            let read = verify_asymmetric_id_token(
+                token,
+                &JwkSet { keys },
+                &IdTokenValidation {
+                    allowed_algs: &["ES256".to_string()],
+                    expected_issuers: &["https://idp.example.com"],
+                    expected_audience: "client-1",
+                    expected_nonce: None,
+                    clock_tolerance_seconds: ID_TOKEN_CLOCK_TOLERANCE_SECONDS,
+                    now: None,
+                },
+            );
+            let case = format!("{count} keys {:?} before its own", before.kid);
+            assert_eq!(read.is_ok(), is_taken, "{case}: {read:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn email_verification_gate_google_microsoft_and_provider_gate(
     ) -> Result<(), Box<dyn std::error::Error>> {

@@ -259,6 +259,11 @@ pub struct IdTokenValidation<'a> {
     pub now: Option<DateTime<Utc>>,
 }
 
+/// The most keys of a provider that one ID token is checked against. Each of them costs a reading
+/// of the whole token. A provider signs with a key or two at a time, and its tokens name theirs
+/// once it lists more (OpenID Connect Core §10.1).
+const MAX_ID_TOKEN_CANDIDATE_KEYS: usize = 16;
+
 /// Strictly verifies an asymmetric JWS ID token against `jwks` using `aws-lc-rs`.
 ///
 /// Explicitly rejects `alg == "none"`, `HS256`/`HS384`/`HS512`, or any algorithm not in
@@ -331,7 +336,7 @@ fn verify_id_token_and_alg(
         .map_err(|_| AuthError::BadData("Invalid ID token signature encoding.".to_string()))?;
     let signing_input = format!("{header_b64}.{payload_b64}");
 
-    let candidates: Vec<&Jwk> = jwks
+    let mut candidates = jwks
         .keys
         .iter()
         .filter(|k| {
@@ -339,26 +344,32 @@ fn verify_id_token_and_alg(
             k.key_use.as_deref().is_none_or(|u| u == "sig")
                 && k.alg.as_deref().is_none_or(|own| own == alg)
                 && kid.is_none_or(|wanted| k.kid.as_deref() == Some(wanted))
+                && is_kind_of_key_for(alg, k)
         })
-        .collect();
+        .peekable();
 
-    if candidates.is_empty() {
+    if candidates.peek().is_none() {
         return Err(AuthError::BadData(
             "No matching public signing key found in JWKS.".to_string(),
         ));
     }
 
-    let mut verified = false;
-    for jwk in candidates {
-        if verify_jws_with_jwk(alg, jwk, signing_input.as_bytes(), &signature_bytes) {
-            verified = true;
-            break;
-        }
-    }
-    if !verified {
-        return Err(AuthError::BadData(
-            "ID token cryptographic signature verification failed.".to_string(),
-        ));
+    let is_verified = candidates
+        .by_ref()
+        .take(MAX_ID_TOKEN_CANDIDATE_KEYS)
+        .any(|jwk| verify_jws_with_jwk(alg, jwk, signing_input.as_bytes(), &signature_bytes));
+    if !is_verified {
+        let refusal = if candidates.peek().is_some() {
+            format!(
+                "The ID token was signed with none of the first {MAX_ID_TOKEN_CANDIDATE_KEYS} keys \
+                 of the provider that it may be signed with. A provider that lists more has to name \
+                 the one it signed with in the token's \"kid\", and give each key a \"kid\" of its \
+                 own."
+            )
+        } else {
+            "ID token cryptographic signature verification failed.".to_string()
+        };
+        return Err(AuthError::BadData(refusal));
     }
 
     let payload_bytes = URL_SAFE_NO_PAD
@@ -539,6 +550,19 @@ fn numeric_claim(claims: &Map<String, Value>, name: &str) -> Result<Option<f64>,
         None => Err(AuthError::BadData(format!(
             "JWT {name} claim must be a JSON numeric value"
         ))),
+    }
+}
+
+/// Whether `jwk` is of the kind, and on the curve, that `alg` signs with: no other key of a
+/// provider can have signed a token that says `alg`.
+fn is_kind_of_key_for(alg: &str, jwk: &Jwk) -> bool {
+    let curve = jwk.crv.as_deref();
+    match alg {
+        "ES256" => jwk.kty == "EC" && curve == Some("P-256"),
+        "ES384" => jwk.kty == "EC" && curve == Some("P-384"),
+        "ES512" => jwk.kty == "EC" && curve == Some("P-521"),
+        "EdDSA" => jwk.kty == "OKP" && curve == Some("Ed25519"),
+        _ => jwk.kty == "RSA",
     }
 }
 
