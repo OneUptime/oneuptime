@@ -7,6 +7,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import * as React from "react";
@@ -665,11 +666,13 @@ describe("the last second step stays while two-factor authentication is on", () 
   test("its delete is locked, with what to do, on both lists of the page", async () => {
     statusAnswers = [status(TwoFactorAuthStatus.EnabledConfigured, 1)];
     renderPage();
-    await screen.findByTestId("two-factor-status");
 
-    expect(mockTotpTableProps!.getDeleteDisabledReason!(verified)).toBe(
-      LAST_SECOND_STEP_DELETE_REASON,
-    );
+    // The lists hear of it from the card, which shows it a moment before.
+    await waitFor(() => {
+      expect(mockTotpTableProps!.getDeleteDisabledReason!(verified)).toBe(
+        LAST_SECOND_STEP_DELETE_REASON,
+      );
+    });
     expect(mockKeyTableProps!.getDeleteDisabledReason!(key)).toBe(
       LAST_SECOND_STEP_DELETE_REASON,
     );
