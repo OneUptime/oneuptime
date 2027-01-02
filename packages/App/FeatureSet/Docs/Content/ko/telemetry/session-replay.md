@@ -335,6 +335,8 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 | Mask inputs only | 녹화됨 | 마스킹됨 | 마스킹됨 |
 | Mask all text | 마스킹됨 | 마스킹됨 | 마스킹됨 |
 
+방문자가 편집기에 쓴 내용도, 그 편집기가 `contenteditable`이 있는 요소라면 입력 값으로 취급됩니다. CodeMirror 5, Monaco, Ace처럼 텍스트를 직접 그리는 편집기는 페이지 텍스트로 취급됩니다. 개인적인 내용이 들어갈 수 있다면 `oneuptime-mask`로 감싸세요. 체크박스나 라디오 버튼이 선택되었다는 사실은 모든 모드에서 녹화됩니다. 답을 녹화하면 안 되는 질문은 `oneuptime-ignore`로 감싸세요.
+
 _Mask all text_ 모드에서 리플레이는 와이어프레임입니다. 텍스트 노드, 레코더가 클릭에 붙이는 레이블, `identify()`의 특성, `track()`의 속성은 업로드 전에 마스킹되며, 플레이어는 페이지의 이미지도 웹 글꼴도 그 주소에서 로드하지 않습니다. 녹화는 여전히 그 주소를 보관하며, 이 모드로 녹화된 세션은 그것들 없이 재생됩니다. 예외가 하나 있습니다. 페이지가 `data:` URL로 가지고 있던 이미지는 녹화 자체에 들어 있으므로 여전히 표시됩니다. 사용자가 업로드하는 문서의 미리 보기처럼, 이런 식으로 개인적인 이미지를 보여 줄 수 있는 요소는 차단하세요. 스타일시트는 여전히 로드되므로 레이아웃의 모양은 유지됩니다([재생 중 이미지, 스타일, 글꼴](#재생-중-이미지-스타일-글꼴) 참고). 쓰인 그대로 남는 이벤트 속성 값은 한 가지뿐이며, [읽을 수 있는 이벤트 속성](#읽을-수-있는-이벤트-속성)에 넣은 키의 짧은 코드입니다.
 
 페이지가 개인 데이터를 보여 준다면 모드를 올리거나, 해당 요소에 마스킹 또는 차단 선택자를 추가하세요. [자신의 콘텐츠 표시하기](#자신의-콘텐츠-표시하기)를 참고하세요. 민감한 영역이 몇 군데뿐이라면 선택자가 알맞은 도구이고, 그런 영역을 나열할 수 없다면 더 엄격한 모드가 알맞은 도구입니다.
@@ -376,10 +378,10 @@ _Mask all text_ 모드에서 리플레이는 와이어프레임입니다. 텍스
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

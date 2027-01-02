@@ -335,6 +335,8 @@ Les trois modes, du moins au plus confidentiel :
 | Mask inputs only | enregistré | masquées | masqués |
 | Mask all text | masqué | masquées | masqués |
 
+Ce qu'un visiteur écrit dans un éditeur compte aussi comme une valeur de saisie, lorsque l'éditeur est un élément avec `contenteditable`. Les éditeurs qui dessinent eux-mêmes le texte, comme CodeMirror 5, Monaco et Ace, comptent comme du texte de la page : placez `oneuptime-mask` autour de l'un d'eux s'il peut contenir quelque chose de privé. Qu'une case ou un bouton radio soit coché est enregistré dans tous les modes : placez `oneuptime-ignore` autour d'une question dont la réponse ne doit pas l'être.
+
 Sous _Mask all text_, la relecture est une maquette : les nœuds de texte, les libellés que l'enregistreur attache aux clics, les attributs de `identify()` et les propriétés de `track()` sont tous masqués avant l'envoi, et le lecteur ne charge aucune des images ni des polices web de la page depuis leurs adresses. L'enregistrement contient toujours ces adresses, et une session enregistrée dans ce mode se lit sans elles, à une exception près : une image que la page détenait sous forme d'URL `data:` fait partie de l'enregistrement lui-même, et s'affiche quand même. Bloquez les éléments qui peuvent afficher ainsi une image personnelle, comme l'aperçu d'un document que l'utilisateur téléverse. Les feuilles de style se chargent toujours, si bien que la mise en page garde sa forme (voir [Images, styles et polices pendant la lecture](#images-styles-et-polices-pendant-la-lecture)). Un seul type de valeur de propriété d'événement est gardé tel qu'il est écrit : un code court sous une clé que vous listez dans [Propriétés d'événement lisibles](#propriétés-dévénement-lisibles).
 
 Si vos pages affichent des données personnelles, montez d'un mode ou ajoutez des sélecteurs de masquage ou de blocage pour les éléments précis : voir [Marquer votre propre contenu](#marquer-votre-propre-contenu). Les sélecteurs sont le bon outil quand seules quelques zones sont sensibles ; un mode plus strict est le bon outil quand vous ne pouvez pas les énumérer.
@@ -376,10 +378,10 @@ Les valeurs masquées ne conservent pas la longueur. Un champ masqué est un esp
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

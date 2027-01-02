@@ -335,6 +335,8 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 | Mask inputs only | 录制 | 遮盖 | 遮盖 |
 | Mask all text | 遮盖 | 遮盖 | 遮盖 |
 
+访客在编辑器中写的内容也算作输入值，前提是该编辑器是带有 `contenteditable` 的元素。自行绘制文本的编辑器，例如 CodeMirror 5、Monaco 和 Ace，算作页面文本：如果其中可能有隐私内容，请在它外面加上 `oneuptime-mask`。复选框或单选按钮被选中这件事在每种模式下都会录制：对于不应录制答案的问题，请在它外面加上 `oneuptime-ignore`。
+
 在 _Mask all text_ 下，回放是一个线框：文本节点、录制器附加到点击上的标签、来自 `identify()` 的特征以及来自 `track()` 的属性都会在上传前被遮盖，播放器也不会从地址加载页面的任何图片或 Web 字体。录制仍保存着这些地址，以这种模式录制的会话在没有它们的情况下播放，只有一个例外：页面以 `data:` URL 形式持有的图片包含在录制本身中，仍会显示。请阻止可能以这种方式显示个人图片的元素，例如用户上传的文档的预览。样式表仍会加载，因此布局保持其形状（参见 [回放中的图片、样式和字体](#回放中的图片样式和字体) ）。只有一种事件属性值会按原样保留：列在 [可读的事件属性](#可读的事件属性) 中的键下的短代码。
 
 如果你的页面会显示个人数据，请提高模式，或为特定元素添加遮盖或阻止选择器：参见 [标记你自己的内容](#标记你自己的内容) 。当只有少数几个区域敏感时，选择器是合适的工具；当你无法逐一列出它们时，更严格的模式才是合适的工具。
@@ -376,10 +378,10 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

@@ -335,6 +335,8 @@ De tre lägena, från minst till mest privat:
 | Mask inputs only | inspelad | maskerade | maskerade |
 | Mask all text | maskerad | maskerade | maskerade |
 
+Det en besökare skriver i en redigerare räknas också som ett inmatningsvärde när redigeraren är ett element med `contenteditable`. Redigerare som ritar texten själva, som CodeMirror 5, Monaco och Ace, räknas som sidans text: sätt `oneuptime-mask` runt en sådan om den kan innehålla något privat. Att en kryssruta eller en alternativknapp är markerad spelas in i alla lägen: sätt `oneuptime-ignore` runt en fråga vars svar inte ska spelas in.
+
 Under _Mask all text_ är uppspelningen en trådmodell: textnoder, de etiketter som inspelaren kopplar till klick, egenskaper från `identify()` och egenskaper från `track()` maskeras före uppladdning, och spelaren laddar inga av sidans bilder eller webbtypsnitt från deras adresser. Inspelningen behåller fortfarande de adresserna, och en session som spelats in i det här läget spelas upp utan dem, med ett undantag: en bild som sidan hade som `data:`-URL ingår i själva inspelningen och visas fortfarande. Blockera element som på det sättet kan visa en personlig bild, som förhandsvisningen av ett dokument som användaren laddar upp. Formatmallar laddas fortfarande, så layouten behåller sin form (se [Bilder, stilar och typsnitt under uppspelning](#bilder-stilar-och-typsnitt-under-uppspelning)). Bara en sorts värde av en händelseegenskap behålls som det är skrivet: en kort kod under en nyckel du anger i [Läsbara händelseegenskaper](#läsbara-händelseegenskaper).
 
 Om dina sidor visar personuppgifter höjer du läget eller lägger till maskerings- eller blockeringsväljare för de specifika elementen: se [Markera ditt eget innehåll](#markera-ditt-eget-innehåll). Väljare är rätt verktyg när bara några få områden är känsliga; ett striktare läge är rätt verktyg när du inte kan räkna upp dem.
@@ -376,10 +378,10 @@ Maskerade värden bevarar inte längden. Ett maskerat fält är en platshållare
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

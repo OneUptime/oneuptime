@@ -335,6 +335,8 @@ Die drei Modi, vom wenigsten zum meisten Datenschutz:
 | Mask inputs only | aufgezeichnet | maskiert | maskiert |
 | Mask all text | maskiert | maskiert | maskiert |
 
+Auch was ein Besucher in einen Editor schreibt, gilt als Eingabewert, wenn der Editor ein Element mit `contenteditable` ist. Editoren, die den Text selbst zeichnen, etwa CodeMirror 5, Monaco und Ace, gelten als Seitentext: Setzen Sie `oneuptime-mask` um einen solchen Editor, wenn darin etwas Privates stehen kann. Dass ein Kontrollkästchen oder ein Optionsfeld ausgewählt ist, wird in jedem Modus aufgezeichnet: Setzen Sie `oneuptime-ignore` um eine Frage, deren Antwort nicht aufgezeichnet werden soll.
+
 Unter _Mask all text_ ist die Wiedergabe ein Drahtgitter: Textknoten, die Beschriftungen, die der Recorder an Klicks hängt, Merkmale aus `identify()` und Eigenschaften aus `track()` werden alle vor dem Upload maskiert, und der Player lädt keine Bilder oder Web-Schriften der Seite von ihren Adressen. Die Aufzeichnung enthält diese Adressen weiterhin, und eine in diesem Modus aufgezeichnete Sitzung wird ohne sie abgespielt, mit einer Ausnahme: Ein Bild, das die Seite als `data:` URL hielt, ist Teil der Aufzeichnung selbst und wird trotzdem angezeigt. Blockieren Sie Elemente, die auf diese Weise ein persönliches Bild zeigen können, etwa die Vorschau eines Dokuments, das der Benutzer hochlädt. Stylesheets werden weiterhin geladen, sodass das Layout seine Form behält (siehe [Bilder, Stile und Schriften bei der Wiedergabe](#bilder-stile-und-schriften-bei-der-wiedergabe)). Nur eine Art von Ereigniseigenschaftswert bleibt so, wie er geschrieben ist: ein kurzer Code unter einem Schlüssel, den Sie in [Lesbare Ereigniseigenschaften](#lesbare-ereigniseigenschaften) eintragen.
 
 Stellen Ihre Seiten personenbezogene Daten dar, gehen Sie entweder einen Modus höher oder fügen Sie Masken- oder Block-Selektoren für die betreffenden Elemente hinzu: siehe [Eigene Inhalte kennzeichnen](#eigene-inhalte-kennzeichnen). Selektoren sind das richtige Werkzeug, wenn nur wenige Bereiche sensibel sind; ein strengerer Modus ist das richtige Werkzeug, wenn Sie sie nicht aufzählen können.
@@ -376,10 +378,10 @@ Maskierte Werte erhalten die Länge nicht. Ein maskiertes Feld ist ein Platzhalt
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

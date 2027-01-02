@@ -335,6 +335,8 @@ De drie modi, van minst naar meest privé:
 | Mask inputs only | opgenomen | gemaskeerd | gemaskeerd |
 | Mask all text | gemaskeerd | gemaskeerd | gemaskeerd |
 
+Wat een bezoeker in een editor schrijft, telt ook als invoerwaarde, als de editor een element met `contenteditable` is. Editors die de tekst zelf tekenen, zoals CodeMirror 5, Monaco en Ace, tellen als paginatekst: zet `oneuptime-mask` om zo'n editor als er iets persoonlijks in kan staan. Dat een selectievakje of keuzerondje is aangevinkt, wordt in elke modus opgenomen: zet `oneuptime-ignore` om een vraag waarvan het antwoord niet opgenomen mag worden.
+
 Onder _Mask all text_ is de herhaling een wireframe: tekstknooppunten, de labels die de recorder aan klikken koppelt, kenmerken van `identify()` en eigenschappen van `track()` worden vóór het uploaden gemaskeerd, en de speler laadt geen van de afbeeldingen of weblettertypen van de pagina vanaf hun adressen. De opname bewaart die adressen wel, en een sessie die in deze modus is opgenomen speelt zonder ze af, met één uitzondering: een afbeelding die de pagina als `data:`-URL had, hoort bij de opname zelf en wordt nog steeds getoond. Blokkeer elementen die op die manier een persoonlijke afbeelding kunnen tonen, zoals het voorbeeld van een document dat de gebruiker uploadt. Stylesheets laden nog wel, dus de lay-out behoudt haar vorm (zie [Afbeeldingen, stijlen en lettertypen tijdens het afspelen](#afbeeldingen-stijlen-en-lettertypen-tijdens-het-afspelen)). Maar één soort waarde van een gebeurteniseigenschap blijft zoals ze geschreven is: een korte code onder een sleutel die je in [Leesbare gebeurteniseigenschappen](#leesbare-gebeurteniseigenschappen) opgeeft.
 
 Als je pagina's persoonsgegevens tonen, verhoog dan de modus of voeg maskerings- of blokkeerselectors toe voor de specifieke elementen: zie [Je eigen inhoud markeren](#je-eigen-inhoud-markeren). Selectors zijn het juiste middel als maar een paar gebieden gevoelig zijn; een strengere modus is het juiste middel als je ze niet kunt opsommen.
@@ -376,10 +378,10 @@ Gemaskeerde waarden behouden hun lengte niet. Een gemaskeerd veld is een plaatsh
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

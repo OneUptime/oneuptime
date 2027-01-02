@@ -335,6 +335,8 @@ Los tres modos, de menos a más privado:
 | Mask inputs only | se graba | enmascarados | enmascarados |
 | Mask all text | enmascarado | enmascarados | enmascarados |
 
+Lo que un visitante escribe en un editor también cuenta como valor de entrada, cuando el editor es un elemento con `contenteditable`. Los editores que dibujan el texto por su cuenta, como CodeMirror 5, Monaco y Ace, cuentan como texto de la página: pon `oneuptime-mask` alrededor de uno si puede contener algo privado. Que una casilla o un botón de opción está marcado se graba en todos los modos: pon `oneuptime-ignore` alrededor de una pregunta cuya respuesta no deba grabarse.
+
 Con _Mask all text_ la reproducción es una estructura de alambre: los nodos de texto, las etiquetas que el grabador adjunta a los clics, los atributos de `identify()` y las propiedades de `track()` se enmascaran antes de subirse, y el reproductor no carga ninguna de las imágenes ni de las fuentes web de la página desde sus direcciones. La grabación sigue guardando esas direcciones, y una sesión grabada en este modo se reproduce sin ellas, con una excepción: una imagen que la página tenía como URL `data:` forma parte de la propia grabación, y se sigue mostrando. Bloquea los elementos que puedan mostrar así una imagen personal, como la vista previa de un documento que sube el usuario. Las hojas de estilos se siguen cargando, así que el diseño conserva su forma (consulta [Imágenes, estilos y fuentes durante la reproducción](#imágenes-estilos-y-fuentes-durante-la-reproducción)). Solo un tipo de valor de propiedad de evento se conserva tal como se escribió: un código corto bajo una clave que indiques en [Propiedades de evento legibles](#propiedades-de-evento-legibles).
 
 Si tus páginas muestran datos personales, sube un modo o añade selectores de enmascaramiento o de bloqueo para los elementos concretos: consulta [Marcar tu propio contenido](#marcar-tu-propio-contenido). Los selectores son la herramienta adecuada cuando solo unas pocas zonas son sensibles; un modo más estricto es la herramienta adecuada cuando no puedes enumerarlas.
@@ -376,10 +378,10 @@ Los valores enmascarados no conservan la longitud. Un campo enmascarado es un ma
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

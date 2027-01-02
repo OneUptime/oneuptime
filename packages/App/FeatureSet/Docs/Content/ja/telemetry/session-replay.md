@@ -335,6 +335,8 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 | Mask inputs only | 録画される | マスクされる | マスクされる |
 | Mask all text | マスクされる | マスクされる | マスクされる |
 
+訪問者がエディターに書いた内容も、そのエディターが `contenteditable` を持つ要素であれば入力値として扱われます。CodeMirror 5、Monaco、Ace のようにテキストを自分で描画するエディターは、ページのテキストとして扱われます。個人的な内容が入りうる場合は `oneuptime-mask` で囲んでください。チェックボックスやラジオボタンが選択されていることは、どのモードでも録画されます。回答を録画したくない質問は `oneuptime-ignore` で囲んでください。
+
 _Mask all text_ では、リプレイはワイヤーフレームです。テキストノード、レコーダーがクリックに付けるラベル、 `identify()` の特性、 `track()` のプロパティはアップロード前にマスクされ、プレーヤーはページの画像も Web フォントもそのアドレスから読み込みません。録画はそれらのアドレスを保持しますが、このモードで録画したセッションはそれらなしで再生されます。例外が 1 つあり、ページが `data:` URL として持っていた画像は録画自体の一部なので、引き続き表示されます。ユーザーがアップロードする文書のプレビューのように、この方法で個人的な画像を表示しうる要素はブロックしてください。スタイルシートは引き続き読み込まれるため、レイアウトの形は保たれます ( [再生中の画像、スタイル、フォント](#再生中の画像スタイルフォント) を参照)。書かれたとおりに残るイベントプロパティの値は一種類だけで、 [読み取れるイベントプロパティ](#読み取れるイベントプロパティ) に挙げたキーの短いコードです。
 
 ページに個人データが表示される場合は、モードを上げるか、該当する要素にマスクまたはブロックのセレクターを追加してください。 [独自のコンテンツに印を付ける](#独自のコンテンツに印を付ける) を参照してください。機密の領域がいくつかしかない場合はセレクターが適切で、それらを列挙できない場合はより厳格なモードが適切です。
@@ -376,10 +378,10 @@ _Mask all text_ では、リプレイはワイヤーフレームです。テキ�
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

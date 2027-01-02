@@ -335,6 +335,8 @@ Os três modos, do menos ao mais privado:
 | Mask inputs only | gravado | mascarados | mascarados |
 | Mask all text | mascarado | mascarados | mascarados |
 
+O que um visitante escreve em um editor também conta como valor de entrada, quando o editor é um elemento com `contenteditable`. Editores que desenham o texto por conta própria, como CodeMirror 5, Monaco e Ace, contam como texto da página: coloque `oneuptime-mask` em volta de um deles se ele puder conter algo privado. Que uma caixa de seleção ou um botão de opção está marcado é gravado em todos os modos: coloque `oneuptime-ignore` em volta de uma pergunta cuja resposta não deve ser gravada.
+
 Com _Mask all text_ a reprodução é um wireframe: os nós de texto, os rótulos que o gravador associa aos cliques, os atributos de `identify()` e as propriedades de `track()` são mascarados antes do envio, e o reprodutor não carrega nenhuma das imagens nem das fontes web da página a partir dos endereços delas. A gravação ainda guarda esses endereços, e uma sessão gravada nesse modo toca sem eles, com uma exceção: uma imagem que a página tinha como URL `data:` faz parte da própria gravação, e continua aparecendo. Bloqueie os elementos que possam mostrar uma imagem pessoal desse jeito, como a pré-visualização de um documento que o usuário envia. As folhas de estilos continuam carregando, então o layout mantém a forma (consulte [Imagens, estilos e fontes durante a reprodução](#imagens-estilos-e-fontes-durante-a-reprodução)). Só um tipo de valor de propriedade de evento é mantido como foi escrito: um código curto sob uma chave que você lista em [Propriedades de evento legíveis](#propriedades-de-evento-legíveis).
 
 Se as suas páginas mostram dados pessoais, suba um modo ou adicione seletores de mascaramento ou de bloqueio para os elementos específicos: consulte [Marcar o seu próprio conteúdo](#marcar-o-seu-próprio-conteúdo). Os seletores são a ferramenta certa quando só poucas áreas são sensíveis; um modo mais rígido é a ferramenta certa quando você não consegue enumerá-las.
@@ -376,10 +378,10 @@ Os valores mascarados não preservam o comprimento. Um campo mascarado é um mar
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->

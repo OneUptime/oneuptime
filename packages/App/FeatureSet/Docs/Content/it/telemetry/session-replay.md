@@ -335,6 +335,8 @@ Le tre modalità, dalla meno alla più privata:
 | Mask inputs only | registrato | mascherati | mascherati |
 | Mask all text | mascherato | mascherati | mascherati |
 
+Anche quello che un visitatore scrive in un editor conta come valore di input, quando l'editor è un elemento con `contenteditable`. Gli editor che disegnano il testo da soli, come CodeMirror 5, Monaco e Ace, contano come testo della pagina: metti `oneuptime-mask` attorno a uno di questi se può contenere qualcosa di privato. Che una casella o un pulsante di opzione sia selezionato viene registrato in ogni modalità: metti `oneuptime-ignore` attorno a una domanda la cui risposta non deve essere registrata.
+
 Con _Mask all text_ la riproduzione è un wireframe: i nodi di testo, le etichette che il registratore associa ai clic, gli attributi di `identify()` e le proprietà di `track()` vengono mascherati prima dell'invio, e il lettore non carica nessuna delle immagini né dei font web della pagina dai loro indirizzi. La registrazione conserva comunque quegli indirizzi, e una sessione registrata in questa modalità si riproduce senza di essi, con un'eccezione: un'immagine che la pagina conteneva come URL `data:` fa parte della registrazione stessa, e viene comunque mostrata. Blocca gli elementi che possono mostrare così un'immagine personale, come l'anteprima di un documento caricato dall'utente. I fogli di stile si caricano comunque, quindi il layout mantiene la sua forma (vedi [Immagini, stili e font durante la riproduzione](#immagini-stili-e-font-durante-la-riproduzione)). Solo un tipo di valore delle proprietà degli eventi resta così come è scritto: un codice breve sotto una chiave che elenchi in [Proprietà degli eventi leggibili](#proprietà-degli-eventi-leggibili).
 
 Se le tue pagine mostrano dati personali, alza la modalità o aggiungi selettori di mascheramento o di blocco per gli elementi specifici: vedi [Contrassegnare i tuoi contenuti](#contrassegnare-i-tuoi-contenuti). I selettori sono lo strumento giusto quando solo poche zone sono sensibili; una modalità più rigida è lo strumento giusto quando non puoi elencarle.
@@ -376,10 +378,10 @@ I valori mascherati non conservano la lunghezza. Un campo mascherato è un segna
 <!-- Not recorded at all: the element and its subtree are omitted. -->
 <div class="oneuptime-block">...</div>
 
-<!-- Recorded, but all text inside is masked. -->
+<!-- Recorded, but every text and every field value inside is masked. -->
 <div class="oneuptime-mask">...</div>
 
-<!-- Recorded, but input events inside are dropped. -->
+<!-- Recorded, but what is entered inside is not. -->
 <div class="oneuptime-ignore">...</div>
 
 <!-- Under Mask all text, the text inside is recorded as written. -->
