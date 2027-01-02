@@ -5,7 +5,7 @@ use crate::host_readings::batch_arrival_time;
 use crate::inventory::openstack::notifications::Importance;
 use crate::kept_names::kept_name;
 use crate::kept_times::{is_point_left_out, kept_unix_nano, say_left_out};
-use crate::long_readings::{times_read_by, RulesTurn, TO_COMPILE};
+use crate::long_readings::{times_of_mappings, times_read_by, RulesTurn, TO_COMPILE};
 use crate::named_logs::complete_network_event;
 use crate::otlp_codec::{retention_date, LogItemV3};
 use crate::pipelines::{bytes_of_attributes, bytes_of_log, bytes_of_span};
@@ -374,7 +374,7 @@ impl OtlpIngestService {
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
-        let cfg = self
+        let mut cfg = self
             .pipeline_config
             .get_project_config(project_id, BudgetSignal::Logs)
             .await?;
@@ -398,14 +398,16 @@ impl OtlpIngestService {
         let times = times_read_by(&cfg.log_drop_filters)
             + times_read_by(&scrub_rules)
             + times_read_by(&cfg.log_pipelines);
-        let turn = RulesTurn::at(project_id, "logs", times, TO_COMPILE).await?;
+        let to_compile = times + times_of_mappings(&cfg.log_pipelines);
+        let turn = RulesTurn::at(project_id, "logs", to_compile, TO_COMPILE).await?;
         // The rules as they read before #11030, for the exceptions they split then.
         let earlier_rules = turn.read(|| with_own_phone_and_ssn_patterns(&scrub_rules));
         let drop_filters = turn.read(|| {
             let filters = cfg.log_drop_filters.clone();
             LogDropFilterService::compile(filters, cfg.security_events_reads_logs)
         });
-        let pipelines = turn.read(|| LogPipelineService::compile(cfg.log_pipelines.clone()));
+        let pipelines = std::mem::take(&mut cfg.log_pipelines);
+        let pipelines = turn.read(|| LogPipelineService::compile(pipelines));
         drop(turn);
         let extract_exceptions = is_log_exception_extraction_enabled();
         let mut snapshots = k8s_snapshot_dedup_cache().of_a_request();
@@ -684,7 +686,7 @@ impl OtlpIngestService {
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
-        let cfg = self
+        let mut cfg = self
             .pipeline_config
             .get_project_config(project_id, BudgetSignal::Traces)
             .await?;
@@ -708,10 +710,12 @@ impl OtlpIngestService {
         let times = times_read_by(&cfg.trace_drop_filters)
             + times_read_by(&scrub_rules)
             + times_read_by(&cfg.trace_pipelines);
-        let turn = RulesTurn::at(project_id, "traces", times, TO_COMPILE).await?;
+        let to_compile = times + times_of_mappings(&cfg.trace_pipelines);
+        let turn = RulesTurn::at(project_id, "traces", to_compile, TO_COMPILE).await?;
         let drop_filters =
             turn.read(|| TraceDropFilterService::compile(cfg.trace_drop_filters.clone()));
-        let pipelines = turn.read(|| TracePipelineService::compile(cfg.trace_pipelines.clone()));
+        let pipelines = std::mem::take(&mut cfg.trace_pipelines);
+        let pipelines = turn.read(|| TracePipelineService::compile(pipelines));
         drop(turn);
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);

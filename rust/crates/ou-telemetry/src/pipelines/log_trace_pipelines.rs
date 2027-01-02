@@ -132,13 +132,44 @@ pub(super) fn compiled_filter_cached(query: &str) -> Arc<CompiledFilter> {
 pub struct CompiledPipeline<P> {
     pipeline: P,
     filter: Arc<CompiledFilter>,
-    /// Those of the categories of each of its processors.
-    categories: Vec<Vec<Arc<CompiledFilter>>>,
+    /// What each of its processors has ready.
+    ready: Vec<Ready>,
 }
 
-fn filters_of(categories: &[CategoryRule]) -> Vec<Arc<CompiledFilter>> {
-    let queries = categories.iter().map(|category| &category.filter_query);
-    queries.map(|query| compiled_filter_cached(query)).collect()
+/// What of a processor is made ready for a batch, so that no record waits for it.
+#[derive(Debug, Default)]
+struct Ready {
+    /// The conditions of its categories.
+    filters: Vec<Arc<CompiledFilter>>,
+    /// Where among its mappings the one of each value is.
+    places: HashMap<String, usize>,
+}
+
+impl Ready {
+    fn with_filters_of(categories: &[CategoryRule]) -> Self {
+        let queries = categories.iter().map(|category| &category.filter_query);
+        Self {
+            filters: queries.map(|query| compiled_filter_cached(query)).collect(),
+            places: HashMap::new(),
+        }
+    }
+
+    /// With the places of the mappings of `values`; of those of one value, the first counts.
+    fn with_places_of(values: impl ExactSizeIterator<Item = String>) -> Self {
+        let mut places = HashMap::with_capacity(values.len());
+        for (place, value) in values.enumerate() {
+            places.entry(value).or_insert(place);
+        }
+        Self {
+            filters: Vec::new(),
+            places,
+        }
+    }
+
+    /// Which of `mappings` is that of `value`.
+    fn mapping_of<'a, M>(&self, mappings: &'a [M], value: &str) -> Option<&'a M> {
+        mappings.get(*self.places.get(value)?)
+    }
 }
 
 /// The first of a processor's categories that takes `row`.
@@ -170,15 +201,19 @@ impl LogPipelineService {
     pub fn compile(mut pipelines: Vec<LogPipeline>) -> Vec<CompiledPipeline<LogPipeline>> {
         pipelines.sort_by_key(|p| p.sort_order);
         let compiled = pipelines.into_iter().map(|pipeline| {
-            let categories = pipeline.processors.iter().map(|processor| match processor {
+            let ready = pipeline.processors.iter().map(|processor| match processor {
                 LogPipelineProcessor::CategoryProcessor { categories, .. } => {
-                    filters_of(categories)
+                    Ready::with_filters_of(categories)
                 }
-                _ => Vec::new(),
+                // Whatever their case.
+                LogPipelineProcessor::SeverityRemapper { mappings, .. } => {
+                    Ready::with_places_of(mappings.iter().map(|m| m.match_value.to_lowercase()))
+                }
+                _ => Ready::default(),
             });
             CompiledPipeline {
                 filter: compiled_filter_cached(&pipeline.filter_query),
-                categories: categories.collect(),
+                ready: ready.collect(),
                 pipeline,
             }
         });
@@ -206,16 +241,11 @@ impl LogPipelineService {
             if !room.takes(&compiled.filter, log) {
                 continue;
             }
-            for (proc, filters) in compiled
-                .pipeline
-                .processors
-                .iter()
-                .zip(&compiled.categories)
-            {
+            for (proc, ready) in compiled.pipeline.processors.iter().zip(&compiled.ready) {
                 if !room.has_time() {
                     break;
                 }
-                Self::apply_processor(log, proc, filters, &mut room);
+                Self::apply_processor(log, proc, ready, &mut room);
             }
         }
         room.say(&log.project_id);
@@ -224,7 +254,7 @@ impl LogPipelineService {
     fn apply_processor(
         log: &mut LogItemV3,
         proc: &LogPipelineProcessor,
-        filters: &[Arc<CompiledFilter>],
+        ready: &Ready,
         room: &mut RoomForRules,
     ) {
         match proc {
@@ -249,11 +279,7 @@ impl LogPipelineService {
                 let Some((_, source)) = attribute_named(&log.attributes, source_key) else {
                     return;
                 };
-                let source = source.to_lowercase();
-                let Some(mapping) = mappings
-                    .iter()
-                    .find(|mapping| mapping.match_value.to_lowercase() == source)
-                else {
+                let Some(mapping) = ready.mapping_of(mappings, &source.to_lowercase()) else {
                     return;
                 };
                 // A severity no log has changes nothing.
@@ -266,7 +292,7 @@ impl LogPipelineService {
                 target_key,
                 categories,
             } => {
-                if let Some(name) = category_of(log, categories, filters, room) {
+                if let Some(name) = category_of(log, categories, &ready.filters, room) {
                     room.write(&mut log.attributes, &[target_key], name, true);
                 }
             }
@@ -585,15 +611,24 @@ impl TracePipelineService {
     pub fn compile(mut pipelines: Vec<TracePipeline>) -> Vec<CompiledPipeline<TracePipeline>> {
         pipelines.sort_by_key(|p| p.sort_order);
         let compiled = pipelines.into_iter().map(|pipeline| {
-            let categories = pipeline.processors.iter().map(|processor| match processor {
+            let ready = pipeline.processors.iter().map(|processor| match processor {
                 TracePipelineProcessor::CategoryProcessor { categories, .. } => {
-                    filters_of(categories)
+                    Ready::with_filters_of(categories)
                 }
-                _ => Vec::new(),
+                TracePipelineProcessor::SpanNameRemapper { mappings, .. } => {
+                    Ready::with_places_of(mappings.iter().map(|m| m.match_value.clone()))
+                }
+                TracePipelineProcessor::StatusRemapper { mappings, .. } => {
+                    Ready::with_places_of(mappings.iter().map(|m| m.match_value.clone()))
+                }
+                TracePipelineProcessor::SpanKindRemapper { mappings, .. } => {
+                    Ready::with_places_of(mappings.iter().map(|m| m.match_value.clone()))
+                }
+                TracePipelineProcessor::AttributeRemapper { .. } => Ready::default(),
             });
             CompiledPipeline {
                 filter: compiled_filter_cached(&pipeline.filter_query),
-                categories: categories.collect(),
+                ready: ready.collect(),
                 pipeline,
             }
         });
@@ -632,16 +667,11 @@ impl TracePipelineService {
             if !room.takes(&compiled.filter, span) {
                 continue;
             }
-            for (proc, filters) in compiled
-                .pipeline
-                .processors
-                .iter()
-                .zip(&compiled.categories)
-            {
+            for (proc, ready) in compiled.pipeline.processors.iter().zip(&compiled.ready) {
                 if !room.has_time() {
                     break;
                 }
-                Self::apply_processor(span, proc, filters, &mut room);
+                Self::apply_processor(span, proc, ready, &mut room);
             }
         }
         room.say(&span.project_id);
@@ -660,7 +690,7 @@ impl TracePipelineService {
     fn apply_processor(
         span: &mut SpanItemV3,
         proc: &TracePipelineProcessor,
-        filters: &[Arc<CompiledFilter>],
+        ready: &Ready,
         room: &mut RoomForRules,
     ) {
         match proc {
@@ -690,7 +720,7 @@ impl TracePipelineService {
                 let Some(src) = src else {
                     return;
                 };
-                let mapping = mappings.iter().find(|m| m.match_value == *src);
+                let mapping = ready.mapping_of(mappings, src);
                 if let Some(name) = mapping.and_then(|m| room.copy(&m.new_name)) {
                     span.name = Some(name);
                 }
@@ -702,7 +732,7 @@ impl TracePipelineService {
                 let Some((_, src)) = attribute_named(&span.attributes, source_key) else {
                     return;
                 };
-                if let Some(mapping) = mappings.iter().find(|m| m.match_value == *src) {
+                if let Some(mapping) = ready.mapping_of(mappings, src) {
                     span.status_code = Some(mapping.status_code);
                     let message = mapping.status_message.as_deref();
                     if let Some(message) = message.and_then(|message| room.copy(message)) {
@@ -723,7 +753,7 @@ impl TracePipelineService {
                 let Some(src) = src else {
                     return;
                 };
-                let mapping = mappings.iter().find(|m| m.match_value == *src);
+                let mapping = ready.mapping_of(mappings, src);
                 if let Some(kind) = mapping.and_then(|m| room.copy(&m.kind)) {
                     span.kind = Some(kind);
                 }
@@ -732,7 +762,7 @@ impl TracePipelineService {
                 target_key,
                 categories,
             } => {
-                if let Some(name) = category_of(span, categories, filters, room) {
+                if let Some(name) = category_of(span, categories, &ready.filters, room) {
                     room.write(&mut span.attributes, &[target_key], name, true);
                 }
             }

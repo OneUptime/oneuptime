@@ -9,7 +9,7 @@ use crate::auth::BudgetSignal;
 use crate::correlation::{entity_key, EntityType};
 use crate::drop_filter_drops::DropFilterSignal;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
-use crate::long_readings::{read_now, times_read_by, RulesTurn, TO_COMPILE};
+use crate::long_readings::{read_now, times_of_mappings, times_read_by, RulesTurn, TO_COMPILE};
 use crate::otlp_codec::{
     format_retention_date, LogItemV3, ScalarEntityKeys, SecurityAddressVaultV1, SecurityUserVaultV1,
 };
@@ -189,19 +189,21 @@ impl NamedLogFiler {
     ) -> Result<NamedLogProcessing, IngestProcessError> {
         let scrub_rules =
             LogScrubRuleService::load_compiled(self.scrub_rules.as_ref(), project_id).await?;
-        let config = self
+        let mut config = self
             .projects
             .get_project_config(project_id, BudgetSignal::Logs)
             .await?;
         let times = times_read_by(&config.log_drop_filters)
             + times_read_by(&scrub_rules)
             + times_read_by(&config.log_pipelines);
-        let turn = RulesTurn::at(project_id, "logs", times, TO_COMPILE).await?;
+        let to_compile = times + times_of_mappings(&config.log_pipelines);
+        let turn = RulesTurn::at(project_id, "logs", to_compile, TO_COMPILE).await?;
         let drop_filters = turn.read(|| {
             let filters = config.log_drop_filters.clone();
             LogDropFilterService::compile(filters, config.security_events_reads_logs)
         });
-        let pipelines = turn.read(|| LogPipelineService::compile(config.log_pipelines.clone()));
+        let pipelines = std::mem::take(&mut config.log_pipelines);
+        let pipelines = turn.read(|| LogPipelineService::compile(pipelines));
         drop(turn);
         let (capture_addresses, capture_users) = vault_capture_flags(
             self.services.pg_pool(),

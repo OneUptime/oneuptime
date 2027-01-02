@@ -36,6 +36,9 @@ const BYTES_OF_A_COMPARISON: usize = 16;
 /// character: these come on top.
 const TIMES_OF_A_PATTERN: usize = 30;
 
+/// How many mappings are taken up in the time that any other rule is compiled in.
+const MAPPINGS_AT_A_TIME: usize = 2;
+
 /// What it takes to tell how large a pattern is, as the bytes that could be read meanwhile.
 const TO_WEIGH_A_PATTERN: usize = 400_000;
 
@@ -73,6 +76,11 @@ pub(crate) trait ReadsRecords {
     fn patterns(&self) -> usize {
         0
     }
+
+    /// How many values it puts others in the place of.
+    fn mappings(&self) -> usize {
+        0
+    }
 }
 
 /// About how many times `rules` go over the texts of a record.
@@ -81,6 +89,13 @@ pub(crate) fn times_read_by<R: ReadsRecords>(rules: &[R]) -> usize {
     read_now(patterns, TO_WEIGH_A_PATTERN, || {
         rules.iter().map(R::times).sum()
     })
+}
+
+/// About how many times more it takes to compile `rules` for a batch than they go over a record:
+/// each value they put another in the place of is taken up once for the batch, and is found in a
+/// record however many there are.
+pub(crate) fn times_of_mappings<R: ReadsRecords>(rules: &[R]) -> usize {
+    rules.iter().map(R::mappings).sum::<usize>() / MAPPINGS_AT_A_TIME
 }
 
 /// A pattern of so many steps does so many times.
@@ -129,6 +144,14 @@ impl ReadsRecords for LogPipeline {
         let groks = processors.filter(|one| matches!(one, LogPipelineProcessor::GrokParser { .. }));
         groks.count()
     }
+
+    fn mappings(&self) -> usize {
+        let of_each = self.processors.iter().map(|processor| match processor {
+            LogPipelineProcessor::SeverityRemapper { mappings, .. } => mappings.len(),
+            _ => 0,
+        });
+        of_each.sum()
+    }
 }
 
 impl ReadsRecords for TracePipeline {
@@ -140,6 +163,16 @@ impl ReadsRecords for TracePipeline {
             _ => 1,
         });
         times_of_filter(&self.filter_query) + processors.sum::<usize>()
+    }
+
+    fn mappings(&self) -> usize {
+        let of_each = self.processors.iter().map(|processor| match processor {
+            TracePipelineProcessor::SpanNameRemapper { mappings, .. } => mappings.len(),
+            TracePipelineProcessor::StatusRemapper { mappings, .. } => mappings.len(),
+            TracePipelineProcessor::SpanKindRemapper { mappings, .. } => mappings.len(),
+            _ => 0,
+        });
+        of_each.sum()
     }
 }
 
@@ -292,7 +325,8 @@ mod tests {
     use super::*;
     use crate::pipelines::{
         compile_scrub_rules, DropFilterAction, ScrubActionType, ScrubFieldsTarget,
-        ScrubPatternType, ScrubRule,
+        ScrubPatternType, ScrubRule, SeverityMapping, SpanKindMapping, SpanNameMapping,
+        SpanStatusMapping,
     };
     use serde_json::json;
 
@@ -372,6 +406,79 @@ mod tests {
             assert!(is_long(times, 1_000), "{times}");
         }
         Ok(())
+    }
+
+    fn log_pipeline_of(mappings: usize) -> LogPipeline {
+        let mapping = SeverityMapping {
+            match_value: "warn".to_string(),
+            severity_text: "Warning".to_string(),
+        };
+        LogPipeline {
+            id: "pipeline".to_string(),
+            name: "Pipeline".to_string(),
+            filter_query: String::new(),
+            sort_order: 0,
+            processors: vec![LogPipelineProcessor::SeverityRemapper {
+                source_key: "level".to_string(),
+                mappings: vec![mapping; mappings],
+            }],
+        }
+    }
+
+    /// With a third of them for each that a span has mapped.
+    fn trace_pipeline_of(mappings: usize) -> TracePipeline {
+        let (source_key, match_value) = (|| "from".to_string(), || "a".to_string());
+        let name = SpanNameMapping {
+            match_value: match_value(),
+            new_name: "b".to_string(),
+        };
+        let status = SpanStatusMapping {
+            match_value: match_value(),
+            status_code: 2,
+            status_message: None,
+        };
+        let kind = SpanKindMapping {
+            match_value: match_value(),
+            kind: "SPAN_KIND_SERVER".to_string(),
+        };
+        let of_each = mappings / 3;
+        TracePipeline {
+            id: "pipeline".to_string(),
+            name: "Pipeline".to_string(),
+            filter_query: String::new(),
+            sort_order: 0,
+            processors: vec![
+                TracePipelineProcessor::SpanNameRemapper {
+                    source_key: source_key(),
+                    mappings: vec![name; of_each],
+                },
+                TracePipelineProcessor::StatusRemapper {
+                    source_key: source_key(),
+                    mappings: vec![status; of_each],
+                },
+                TracePipelineProcessor::SpanKindRemapper {
+                    source_key: source_key(),
+                    mappings: vec![kind; of_each],
+                },
+            ],
+        }
+    }
+
+    /// Many mappings are taken up once for a batch, which then waits for its turn. A record does
+    /// not: it has its value looked up.
+    #[test]
+    fn a_batch_waits_for_its_many_mappings_and_a_record_does_not() {
+        for (mappings, takes_long) in [(300, false), (90_000, true)] {
+            let of_logs = vec![log_pipeline_of(mappings)];
+            let of_spans = vec![trace_pipeline_of(mappings)];
+            for (times, more) in [
+                (times_read_by(&of_logs), times_of_mappings(&of_logs)),
+                (times_read_by(&of_spans), times_of_mappings(&of_spans)),
+            ] {
+                assert_eq!(is_long(times + more, TO_COMPILE), takes_long, "{mappings}");
+                assert!(!is_long(times, 1_000_000), "{mappings}: {times}");
+            }
+        }
     }
 
     fn email_rule() -> ScrubRule {

@@ -4,6 +4,7 @@
 //! fixture (tests/fixtures/node_key_values_and_severities.json).
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use ou_telemetry::otlp_codec::{
     LogItemV3, MetricItemV3, ScalarEntityKeys, SentAttributes, SpanItemV3,
@@ -1134,4 +1135,141 @@ fn what_pipelines_and_metric_rules_add_is_in_proportion_to_the_record() -> TestR
     assert!(kept.attributes.contains_key("team.0"));
     assert_eq!(kept.attributes["own"], "1");
     Ok(())
+}
+
+fn severity(match_value: &str, severity_text: &str) -> SeverityMapping {
+    SeverityMapping {
+        match_value: match_value.to_string(),
+        severity_text: severity_text.to_string(),
+    }
+}
+
+fn span_name(match_value: &str, new_name: &str) -> SpanNameMapping {
+    SpanNameMapping {
+        match_value: match_value.to_string(),
+        new_name: new_name.to_string(),
+    }
+}
+
+fn span_status(match_value: &str, status_code: i32) -> SpanStatusMapping {
+    SpanStatusMapping {
+        match_value: match_value.to_string(),
+        status_code,
+        status_message: None,
+    }
+}
+
+fn span_kind(match_value: &str, kind: &str) -> SpanKindMapping {
+    SpanKindMapping {
+        match_value: match_value.to_string(),
+        kind: kind.to_string(),
+    }
+}
+
+/// The processors that map an attribute `from` of a log, and one of a span.
+fn remappers(
+    severities: Vec<SeverityMapping>,
+    names: Vec<SpanNameMapping>,
+    statuses: Vec<SpanStatusMapping>,
+    kinds: Vec<SpanKindMapping>,
+) -> (Vec<LogPipeline>, Vec<TracePipeline>) {
+    let source_key = || "from".to_string();
+    let of_logs = log_pipeline(vec![LogPipelineProcessor::SeverityRemapper {
+        source_key: source_key(),
+        mappings: severities,
+    }]);
+    let of_spans = trace_pipeline(vec![
+        TracePipelineProcessor::SpanNameRemapper {
+            source_key: source_key(),
+            mappings: names,
+        },
+        TracePipelineProcessor::StatusRemapper {
+            source_key: source_key(),
+            mappings: statuses,
+        },
+        TracePipelineProcessor::SpanKindRemapper {
+            source_key: source_key(),
+            mappings: kinds,
+        },
+    ]);
+    (of_logs, of_spans)
+}
+
+/// Two mappings may name one value, those of a severity in two spellings.
+#[test]
+fn of_the_mappings_of_one_value_the_first_counts() {
+    let mapped = |severities: Vec<SeverityMapping>| {
+        let (of_logs, _) = remappers(severities, Vec::new(), Vec::new(), Vec::new());
+        let mut record = log("x", &[("from", "a")]);
+        LogPipelineService::process_log(&mut record, &of_logs);
+        record.severity_number
+    };
+    assert_eq!(
+        mapped(vec![severity("A", "warn"), severity("a", "fatal")]),
+        13
+    );
+    // One with a severity that no log has changes nothing, and leaves the value to no other.
+    assert_eq!(
+        mapped(vec![severity("a", "none"), severity("A", "fatal")]),
+        9
+    );
+
+    let (_, of_spans) = remappers(
+        Vec::new(),
+        vec![span_name("a", "first"), span_name("a", "second")],
+        vec![span_status("a", 1), span_status("a", 2)],
+        vec![
+            span_kind("a", "SPAN_KIND_CLIENT"),
+            span_kind("a", "SPAN_KIND_SERVER"),
+        ],
+    );
+    let mut record = span(Some("GET /"), None, &[("from", "a")]);
+    TracePipelineService::process_span(&mut record, &of_spans, &[]);
+    assert_eq!(record.name.as_deref(), Some("first"));
+    assert_eq!(record.status_code, Some(1));
+    assert_eq!(record.kind.as_deref(), Some("SPAN_KIND_CLIENT"));
+
+    // Of a span, a value in another spelling is another value.
+    let mut record = span(Some("GET /"), None, &[("from", "A")]);
+    TracePipelineService::process_span(&mut record, &of_spans, &[]);
+    assert_eq!(record.name.as_deref(), Some("GET /"));
+}
+
+/// A record's value is looked up among a remapper's mappings, however many it has: to compare it
+/// with each would take minutes here.
+#[test]
+fn a_remapper_of_many_mappings_reads_a_record_as_fast_as_one_of_few() {
+    const MAPPINGS: usize = 100_000;
+    const RECORDS: usize = 20_000;
+    let values = || (0..MAPPINGS).map(|at| format!("Value-{at:06}"));
+    let (of_logs, of_spans) = remappers(
+        values().map(|value| severity(&value, "warn")).collect(),
+        values().map(|value| span_name(&value, "mapped")).collect(),
+        values().map(|value| span_status(&value, 2)).collect(),
+        values()
+            .map(|value| span_kind(&value, "SPAN_KIND_SERVER"))
+            .collect(),
+    );
+    let last = values().next_back().unwrap_or_default();
+
+    let began = Instant::now();
+    let of_logs = LogPipelineService::compile(of_logs);
+    let of_spans = TracePipelineService::compile(of_spans);
+    let (mut a_log, mut a_span) = (
+        log("x", &[("from", &last)]),
+        span(None, None, &[("from", &last)]),
+    );
+    for _ in 0..RECORDS {
+        (a_log.severity_number, a_span.name, a_span.kind) = (0, None, None);
+        LogPipelineService::process(&mut a_log, &of_logs);
+        TracePipelineService::process(&mut a_span, &of_spans, &[]);
+        assert_eq!(a_log.severity_number, 13);
+        assert_eq!(a_span.name.as_deref(), Some("mapped"));
+        assert_eq!(a_span.kind.as_deref(), Some("SPAN_KIND_SERVER"));
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        began.elapsed()
+    );
 }
