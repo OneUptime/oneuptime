@@ -396,6 +396,23 @@ fn finds_paths_as_node_finds_them() {
     assert_eq!(deep_find(&map, ".a"), None);
 }
 
+/// A loop may ask for the same long path as often as it has items, and then there is no room left.
+#[test]
+fn a_path_is_split_once_and_only_when_there_is_room_to_read_it() {
+    let map = Json::from(&json!({ "a": { "b": 1 } }));
+    let path = ValuePath::from("a.b");
+    assert_eq!(path.value_in(&map, &TextRoom::of_megabytes(0)), None);
+    assert!(path.parts.get().is_none());
+
+    let room = TextRoom::of_megabytes(1);
+    let found = path.value_in(&map, &room).map(Cow::into_owned);
+    assert_eq!(found, Some(Json::Number(1.0)));
+    let parts = path.parts.get().map(Vec::as_ptr);
+    assert!(parts.is_some());
+    assert!(path.value_in(&map, &room).is_some());
+    assert_eq!(path.parts.get().map(Vec::as_ptr), parts);
+}
+
 /// What is read to find the names counts like the text, whether they name something or not.
 #[test]
 fn the_names_of_a_text_are_looked_up_within_its_room() {

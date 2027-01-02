@@ -25,6 +25,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
 use serde_json::Value;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -341,12 +342,13 @@ pub fn value_named<'a>(map: &'a Json, path: &str, room: &TextRoom) -> Option<Cow
 #[derive(Debug)]
 pub struct ValuePath<'p> {
     text: &'p str,
-    parts: Vec<&'p str>,
+    /// Split the first time that there is room to read it.
+    parts: OnceCell<Vec<&'p str>>,
 }
 
 impl<'p> From<&'p str> for ValuePath<'p> {
     fn from(text: &'p str) -> Self {
-        let parts = text.split('.').collect();
+        let parts = OnceCell::new();
         Self { text, parts }
     }
 }
@@ -408,9 +410,10 @@ fn value_at<'a>(
     room: &TextRoom,
 ) -> Option<Cow<'a, Json>> {
     room.look_through(path.text.len()).ok()?;
+    let parts = path.parts.get_or_init(|| path.text.split('.').collect());
     let mut within = Within::Layers(layers);
     let mut next = 0;
-    while let Some(key) = path.parts.get(next).copied() {
+    while let Some(key) = parts.get(next).copied() {
         if key.is_empty() {
             return None;
         }
@@ -430,7 +433,7 @@ fn value_at<'a>(
             next += 1;
         } else {
             let look_up = |key: &str| within.look_up(key, room);
-            let (value, after) = find_dotted_key(&path.parts, next, look_up)?;
+            let (value, after) = find_dotted_key(parts, next, look_up)?;
             within = Within::Value(value);
             next = after;
         }
