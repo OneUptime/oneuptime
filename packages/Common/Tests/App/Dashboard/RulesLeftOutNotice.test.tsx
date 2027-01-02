@@ -20,6 +20,11 @@ import LogsSettingsLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/L
 import MetricsSettingsLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Metrics/Settings/Layout";
 import TracesSettingsLayout from "../../../../App/FeatureSet/Dashboard/src/Pages/Traces/Settings/Layout";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
+import {
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * A project with more rules on than OneUptime reads has its newest left
@@ -111,6 +116,8 @@ async function wait(milliseconds: number): Promise<void> {
 describe("Rules that are on and left out", () => {
   beforeEach(() => {
     jest.useFakeTimers();
+    // Every half minute exactly: the hook's spread of up to 10% pinned.
+    tickOnTheInterval();
     leftOut = {};
     post = getJestSpyOn(API, "post").mockImplementation(
       async (...args: Array<any>): Promise<any> => {
@@ -129,8 +136,9 @@ describe("Rules that are on and left out", () => {
 
   afterEach(() => {
     cleanup();
-    post.mockRestore();
+    jest.restoreAllMocks();
     jest.useRealTimers();
+    resetTabVisibility();
   });
 
   test("are counted above the lists of a signal, until they are off", async () => {
@@ -154,6 +162,25 @@ describe("Rules that are on and left out", () => {
     expect(
       screen.getByTestId("rules-left-out-LogDropFilter"),
     ).toBeInTheDocument();
+  });
+
+  test("are not read again while the tab is hidden, and once on coming back", async () => {
+    leftOut = { MetricPipelineRule: 12 };
+    show(<MetricsSettingsLayout />, "/metrics/settings/pipeline-rules");
+    await wait(0);
+    await setTabVisibility("hidden");
+    await wait(10 * 60 * 1000);
+
+    expect(post).toHaveBeenCalledTimes(1);
+
+    leftOut = { MetricPipelineRule: 0 };
+    await setTabVisibility("visible");
+    await wait(0);
+
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(
+      screen.queryByTestId("rules-left-out-MetricPipelineRule"),
+    ).toBeNull();
   });
 
   test("are counted for traces as for logs", async () => {
