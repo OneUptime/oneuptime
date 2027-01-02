@@ -744,6 +744,25 @@ fn integer_parsing_choices_formatting_and_retention_validation_cover_edges() {
     assert!(validate_choice_log_retentions(&mut row_bad).is_err());
 }
 
+/// Past a number of days there is no date left to delete a row on, so the server's own rows are
+/// kept for ten years at the most.
+#[test]
+fn the_days_the_server_keeps_its_own_rows_have_a_limit() {
+    for column in DAYS_KEPT_COLUMNS {
+        let saved = |days: &Value| validate_days_kept(&map_of(json!({ (*column): days })));
+        for days in [json!(1), json!(3650), json!("30"), Value::Null] {
+            assert!(saved(&days).is_ok(), "{column}: {days}");
+        }
+        let refusal = format!("{column} must be a whole number between 1 and 3650.");
+        for days in [json!(0), json!(-1), json!(3651), json!("100000000")] {
+            assert!(
+                matches!(saved(&days), Err(DbError::BadData(why)) if why == refusal),
+                "{column}: {days}"
+            );
+        }
+    }
+}
+
 #[test]
 fn global_config_gateway_telegram_budget_and_retention_validators_cover_edges() {
     assert!(format!(

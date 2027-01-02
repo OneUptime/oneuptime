@@ -4135,7 +4135,7 @@ async fn audit_batch7_slo_owner_rules_cloud_pass_global_config_and_feeds() -> Te
     .await?;
     assert_eq!(cloud_pass.resources_evaluated, 1);
 
-    // 3. GlobalConfig remaining lines: POSITIVE_RETENTION_COLUMNS, stored Twilio account error,
+    // 3. GlobalConfig remaining lines: DAYS_KEPT_COLUMNS, stored Twilio account error,
     //    partial pruning threshold update, and requireTwoFactorAuthForMasterAdmins with no offending master admin
     let gc_tbl = find_table("GlobalConfig").ok_or("GlobalConfig")?;
     let gc_id: Uuid = sqlx::query_scalar(r#"SELECT "_id" FROM "GlobalConfig" LIMIT 1"#)

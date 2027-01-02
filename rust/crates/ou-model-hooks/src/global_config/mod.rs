@@ -202,7 +202,8 @@ const NOTIFICATION_CONFIG_COLUMNS: &[&str] = &[
     "telegramPollForUpdates",
 ];
 
-const POSITIVE_RETENTION_COLUMNS: &[&str] = &[
+/// Each a number of days, empty for the default.
+const DAYS_KEPT_COLUMNS: &[&str] = &[
     "monitorLogRetentionInDays",
     "monitorMetricRetentionInDays",
     "telemetryUsageRetentionInDays",

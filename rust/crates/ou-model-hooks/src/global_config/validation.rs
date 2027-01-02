@@ -876,6 +876,23 @@ pub(super) fn validate_retention_pair(
     Ok(())
 }
 
+/// The days the server keeps its own monitor logs, monitor metrics and usage rows: ten years at
+/// the most, as telemetry is kept. Each of their rows carries the date it is deleted on, and past
+/// some number of days there is no such date.
+pub(super) fn validate_days_kept(data: &PgRow) -> Result<(), DbError> {
+    for col in DAYS_KEPT_COLUMNS {
+        let Some(val) = data.get(*col).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        if !(1..=MAX_TELEMETRY_RETENTION_DAYS).contains(&parse_integer_value(col, val)?) {
+            return Err(DbError::BadData(format!(
+                "{col} must be a whole number between 1 and {MAX_TELEMETRY_RETENTION_DAYS}."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Validates `GlobalConfig.smtpPort`: must be a whole number from 0 to 65535
 /// (matching Node's `Port` transformer and `ProjectSMTPConfig` `check_mail_server`, `#21688`).
 pub(super) fn validate_smtp_port(data: &mut PgRow) -> Result<(), DbError> {
@@ -959,16 +976,7 @@ pub(super) async fn validate_config_write(
         }
     }
 
-    for col in POSITIVE_RETENTION_COLUMNS {
-        if let Some(val) = data.get(*col).filter(|v| !v.is_null()) {
-            let days = parse_integer_value(col, val)?;
-            if days < 1 {
-                return Err(DbError::BadData(format!(
-                    "{col} must be a positive whole number."
-                )));
-            }
-        }
-    }
+    validate_days_kept(data)?;
 
     if let Some(val) = data
         .get("clickhouseCapacityNotificationThresholdPercent")
