@@ -595,8 +595,20 @@ async fn public_dashboard_stored_in_another_shape_strips_external_data_source_an
                         }
                     }
                 },
+                {
+                    "componentType": "LogChart",
+                    "arguments": { "title": "Errors", "bodyContains": "WHAT_THE_TEAM_SEARCHES_FOR" }
+                },
                 "junk-non-widget-string"
             ],
+            "versionHistory": [{
+                "config": {
+                    "components": [{
+                        "componentType": "Text",
+                        "arguments": { "text": "TEXT_OF_AN_EARLIER_VERSION" }
+                    }]
+                }
+            }],
             "variables": [
                 {
                     "id": "v-1",
@@ -653,11 +665,14 @@ async fn public_dashboard_stored_in_another_shape_strips_external_data_source_an
     assert!(!serialized.contains("host.cpu.secret"));
     assert!(!serialized.contains("secret_internal_counter"));
     assert!(!serialized.contains("clickhouse_table"));
+    assert!(!serialized.contains("WHAT_THE_TEAM_SEARCHES_FOR"));
+    assert!(!serialized.contains("TEXT_OF_AN_EARLIER_VERSION"));
+    assert!(!serialized.contains("versionHistory"));
 
     let comps = body["dashboardViewConfig"]["components"]
         .as_array()
         .ok_or("expected components array")?;
-    assert_eq!(comps.len(), 3);
+    assert_eq!(comps.len(), 4);
 
     let text_widget = comps
         .iter()
@@ -680,6 +695,29 @@ async fn public_dashboard_stored_in_another_shape_strips_external_data_source_an
         "oneuptime-metrics"
     );
     assert!(prom_widget["arguments"]["query"].get("query").is_none());
+
+    // /overview names the widgets, and says no more of them.
+    let overview = send(
+        &router,
+        Method::GET,
+        &format!("/api/dashboard/overview/{dash_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(overview.status, StatusCode::OK);
+    let overview = overview.text()?;
+    assert!(overview.contains(text_body), "{overview}");
+    for withheld in [
+        sql_secret,
+        "DO_NOT_LEAK_UNKNOWN_ARGS",
+        "secret_internal_counter",
+        "clickhouse_table",
+        "WHAT_THE_TEAM_SEARCHES_FOR",
+        "TEXT_OF_AN_EARLIER_VERSION",
+    ] {
+        assert!(!overview.contains(withheld), "{withheld}: {overview}");
+    }
 
     Ok(())
 }
