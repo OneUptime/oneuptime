@@ -14,15 +14,25 @@ const PROBE: ModelPermissions = ModelPermissions::from_ir(ou_schema_ir::table_pe
 // MonitorGroupAPI Handlers
 // ============================================================================
 
-/// The monitors of the project's monitor group `group_id`, the group read
+/// What a group goes by of one of its monitors.
+pub(super) struct GroupMonitor {
+    id: String,
+    current_monitor_status_id: String,
+    is_monitoring_off: bool,
+}
+
+/// The monitors of the project's monitor group `group_id` that are not archived, the group read
 /// with `props` via `PgService` (evaluating label AND `Owned` scopes, `#16555`).
 /// A group the caller does not reach is refused with 400 `"Monitor group not found."` (`#14075`).
+///
+/// A group may list a monitor more than once: it counts once. What the monitors check can be
+/// long, and none of it is kept.
 pub(super) async fn require_monitor_group_monitors(
     state: &CoreDomainState,
     props: &InteractionProps,
     project_id: &str,
     group_id: &str,
-) -> Result<Vec<MonitorRecord>, DomainError> {
+) -> Result<Vec<GroupMonitor>, DomainError> {
     let read = DatabaseRequestType::Read;
     check_model_permissions(&MONITOR_GROUP, props, read)?;
     let Some(group) = state
@@ -50,10 +60,18 @@ pub(super) async fn require_monitor_group_monitors(
         return Err(DomainError::BadData("Monitor group not found.".to_string()));
     }
     let mut out = Vec::new();
+    let mut listed = HashSet::new();
     for mid in &group.monitor_ids {
+        if !listed.insert(mid.to_ascii_lowercase()) {
+            continue;
+        }
         if let Some(m) = state.store.get_monitor(mid).await? {
-            if m.project_id.eq_ignore_ascii_case(project_id) {
-                out.push(m);
+            if m.project_id.eq_ignore_ascii_case(project_id) && !m.is_archived {
+                out.push(GroupMonitor {
+                    id: m.id,
+                    current_monitor_status_id: m.current_monitor_status_id,
+                    is_monitoring_off: m.is_monitoring_off,
+                });
             }
         }
     }
@@ -70,12 +88,7 @@ pub(super) async fn monitor_group_current_status(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors: Vec<MonitorRecord> =
-        require_monitor_group_monitors(&state, &props, &project_id, &gid)
-            .await?
-            .into_iter()
-            .filter(|m| !m.is_archived)
-            .collect();
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let statuses = state.store.list_monitor_statuses(&project_id).await?;
     let by_id: HashMap<String, &MonitorStatusRecord> = statuses
         .iter()
@@ -91,7 +104,7 @@ pub(super) async fn monitor_group_current_status(
         // Frozen monitors (archived or active monitoring switched off) are excluded from group
         // status roll-up (`MonitorGroupService.getCurrentStatus` / `FrozenMonitorResources.withoutFrozenMonitors`).
         // Monitors temporarily paused by a manual incident or scheduled maintenance stay included.
-        if m.is_archived || m.is_monitoring_off {
+        if m.is_monitoring_off {
             continue;
         }
         if let Some(st) = by_id.get(&m.current_monitor_status_id.to_ascii_lowercase()) {
@@ -126,12 +139,7 @@ pub(super) async fn monitor_group_timeline(
     let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), Some(payload)).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors: Vec<MonitorRecord> =
-        require_monitor_group_monitors(&state, &props, &project_id, &gid)
-            .await?
-            .into_iter()
-            .filter(|m| !m.is_archived)
-            .collect();
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     // The events are read as OneUptime, so the caller's right to read them is asked here.
     assert_can_operate_on_table(
         &MONITOR_STATUS_TIMELINE,
@@ -155,7 +163,7 @@ pub(super) async fn monitor_group_timeline(
 async fn status_events(
     state: &CoreDomainState,
     project_id: &str,
-    monitors: &[MonitorRecord],
+    monitors: &[GroupMonitor],
 ) -> Result<Vec<Value>, DomainError> {
     let table = find_table("MonitorStatusTimeline").ok_or_else(|| {
         DomainError::Internal("MonitorStatusTimeline table missing from schema.".to_string())
@@ -212,7 +220,7 @@ async fn status_events(
 async fn status_events_in_memory(
     state: &CoreDomainState,
     project_id: &str,
-    monitors: &[MonitorRecord],
+    monitors: &[GroupMonitor],
     from: DateTime<Utc>,
 ) -> Result<Vec<Map<String, Value>>, DomainError> {
     let statuses = state.store.list_monitor_statuses(project_id).await?;
@@ -265,12 +273,7 @@ pub(super) async fn monitor_group_monitoring_summary(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors: Vec<MonitorRecord> =
-        require_monitor_group_monitors(&state, &props, &project_id, &gid)
-            .await?
-            .into_iter()
-            .filter(|m| !m.is_archived)
-            .collect();
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let off_count = monitors.iter().filter(|m| m.is_monitoring_off).count();
     Ok(Json(json!({
         "monitorCount": monitors.len(),
@@ -291,21 +294,17 @@ pub(super) async fn monitor_group_switch_monitoring(
     assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors: Vec<MonitorRecord> =
-        require_monitor_group_monitors(&state, &props, &project_id, &gid)
-            .await?
-            .into_iter()
-            .filter(|m| !m.is_archived)
-            .collect();
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let total_count = monitors.len();
     let initial_off_count = monitors.iter().filter(|m| m.is_monitoring_off).count();
     let now_ms = state.now_ms();
     // Node switches them with `MonitorService.updateBy` made with the caller's props:
     // the Monitor table's hooks, RBAC, and `isArchived: false` filter run on PG.
     let update = DatabaseRequestType::Update;
-    let to_switch: Vec<MonitorRecord> = monitors
+    let to_switch: Vec<String> = monitors
         .into_iter()
         .filter(|m| m.is_monitoring_off != turn_off)
+        .map(|m| m.id)
         .collect();
     if !to_switch.is_empty() {
         check_model_permissions(&MONITOR, &props, update)?;
@@ -316,7 +315,6 @@ pub(super) async fn monitor_group_switch_monitoring(
     {
         let mut changed_count = 0usize;
         if !to_switch.is_empty() {
-            let to_switch_ids: Vec<String> = to_switch.iter().map(|m| m.id.clone()).collect();
             let switched_by = super::global_probe_follow_up::switched_by_markdown(
                 &state,
                 props.user_id.as_deref(),
@@ -327,7 +325,7 @@ pub(super) async fn monitor_group_switch_monitoring(
             let mut query = Map::new();
             query.insert(
                 "_id".to_string(),
-                json!({ "_type": "Includes", "value": to_switch_ids }),
+                json!({ "_type": "Includes", "value": to_switch }),
             );
             query.insert("projectId".to_string(), Value::String(project_id.clone()));
             query.insert("isArchived".to_string(), Value::Bool(false));
@@ -355,7 +353,7 @@ pub(super) async fn monitor_group_switch_monitoring(
                 let after = require_monitor_group_monitors(&state, &props, &project_id, &gid)
                     .await?
                     .into_iter()
-                    .filter(|m| !m.is_archived && m.is_monitoring_off == turn_off);
+                    .filter(|m| m.is_monitoring_off == turn_off);
                 for m in after {
                     if let Some(latest) = state
                         .store
@@ -384,12 +382,8 @@ pub(super) async fn monitor_group_switch_monitoring(
             }
         }
 
-        let after_monitors: Vec<MonitorRecord> =
-            require_monitor_group_monitors(&state, &props, &project_id, &gid)
-                .await?
-                .into_iter()
-                .filter(|m| !m.is_archived)
-                .collect();
+        let after_monitors =
+            require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
         let after_off_count = after_monitors
             .iter()
             .filter(|m| m.is_monitoring_off)
@@ -412,7 +406,6 @@ pub(super) async fn monitor_group_switch_monitoring(
     } else {
         ou_markdown::MarkdownText::default()
     };
-    let to_switch_ids: Vec<String> = to_switch.iter().map(|m| m.id.clone()).collect();
     let reachable_updates = if to_switch.is_empty() {
         ReachableIds::All
     } else {
@@ -422,17 +415,18 @@ pub(super) async fn monitor_group_switch_monitoring(
             &project_id,
             "Monitor",
             update,
-            Some(&to_switch_ids),
+            Some(&to_switch),
         )
         .await?
     };
     let switch_root_cause = monitoring_switch_root_cause_for(turn_off, switched_by.as_str());
-    for mut m in to_switch
-        .into_iter()
-        .filter(|m| reachable_updates.allows_monitor(m, &props, update))
-    {
+    for monitor_id in to_switch {
+        let Some(mut m) = (state.store.get_monitor(&monitor_id).await?)
+            .filter(|m| reachable_updates.allows_monitor(m, &props, update))
+        else {
+            continue;
+        };
         m.is_monitoring_off = turn_off;
-        let monitor_id = m.id.clone();
         state.store.upsert_monitor(m).await?;
         if let Some(latest) = state
             .store
@@ -542,7 +536,6 @@ async fn uptime_summary_of_group(
     let monitors: Vec<String> = require_monitor_group_monitors(&state, &props, &project_id, &gid)
         .await?
         .into_iter()
-        .filter(|m| !m.is_archived)
         .map(|m| m.id)
         .collect();
     let history = Span::history(state.now_ms(), zone);

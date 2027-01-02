@@ -2357,6 +2357,37 @@ async fn a_groups_monitoring_summary_counts_monitors_on_and_off() -> TestResult 
     assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
 }
 
+/// A monitor that a group lists more than once is one monitor of it, in what the group says of its
+/// monitors and in how many it turns off.
+#[tokio::test]
+async fn a_monitor_listed_more_than_once_counts_once() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let listed = [MONITOR, SECOND_MONITOR, MONITOR, MONITOR];
+    fx.store
+        .insert_monitor_group(group(GROUP, PROJECT, &listed));
+    let began = fx.now_ms() - DAY;
+    fx.store
+        .save_monitor_timeline(MONITOR, vec![event("m1", OPERATIONAL, true, began, None)])
+        .await?;
+    let ask = |route: &str| {
+        fx.post(&format!("/api/monitor-group/{route}/{GROUP}"))
+            .by_member()
+    };
+    let summary = ask("monitoring-summary").send().await?;
+    assert_eq!(
+        summary.json,
+        json!({ "monitorCount": 2, "monitoringOffCount": 1 })
+    );
+    assert_eq!(ask("timeline").send().await?.json["count"], 1);
+    let turned_off = ask("turn-monitoring-off").send().await?;
+    assert_eq!(
+        turned_off.json,
+        json!({ "monitorCount": 2, "monitoringOffCount": 2, "changedCount": 1 })
+    );
+    Ok(())
+}
+
 /// A group is in the worst status of its monitors, over the last 90 days of an IANA time zone
 /// (`#14075`): of two outages at the same time one counts, and time with monitoring off none.
 #[tokio::test]
