@@ -1025,6 +1025,7 @@ async fn pg_slos_burn_rate_rules_and_policy_tiers() -> TestResult {
 
     let all_slos = store.list_slos(&project.to_string()).await?;
     assert_eq!(all_slos.len(), 2);
+    assert!(all_slos.iter().all(|slo| slo.monitor_timelines.is_empty()));
     let read_metric = all_slos
         .iter()
         .find(|s| s.id == metric_slo.to_string())
