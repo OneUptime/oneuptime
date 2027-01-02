@@ -379,6 +379,15 @@ export default class PlaywrightCapabilityBroker {
 
   public async dispatch(value: unknown): Promise<PlaywrightRpcResponse> {
     let requestId: string = "invalid";
+    if (
+      isRecord(value) &&
+      value["executionId"] === this.executionId &&
+      typeof value["requestId"] === "string" &&
+      value["requestId"].length >= 1 &&
+      value["requestId"].length <= 200
+    ) {
+      requestId = value["requestId"];
+    }
     let invokedCapabilityId: string | undefined;
 
     try {

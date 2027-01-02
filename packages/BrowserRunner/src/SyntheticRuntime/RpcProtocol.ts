@@ -14,7 +14,7 @@ export const MAX_SCREENSHOT_BYTES: number = 10_000_000;
 export const MAX_TOTAL_SCREENSHOT_BYTES: number = 50_000_000;
 
 const BIGINT_VALUE_PATTERN: RegExp = /^-?(?:0|[1-9][0-9]*)$/;
-const RPC_METHOD_PATTERN: RegExp = /^[A-Za-z][A-Za-z0-9]*$/;
+const RPC_METHOD_PATTERN: RegExp = /^(?:[A-Za-z][A-Za-z0-9]*|\$\$?(?:eval)?)$/;
 
 export type PlaywrightCapabilityType =
   | "browser-context"
@@ -273,13 +273,18 @@ export function validateRpcRequest(
     throw new Error("Sandbox RPC capability identifier is invalid.");
   }
 
+  const method: unknown = value["method"];
   if (
-    typeof value["method"] !== "string" ||
-    value["method"].length < 1 ||
-    value["method"].length > 100 ||
-    !RPC_METHOD_PATTERN.test(value["method"])
+    typeof method !== "string" ||
+    method.length < 1 ||
+    method.length > 100 ||
+    !RPC_METHOD_PATTERN.test(method)
   ) {
-    throw new Error("Sandbox RPC method is invalid.");
+    throw new Error(
+      typeof method === "string"
+        ? `Sandbox RPC method '${method.slice(0, 100)}' is invalid.`
+        : "Sandbox RPC method is invalid.",
+    );
   }
 
   if (!Array.isArray(value["args"])) {

@@ -53,12 +53,8 @@ function entriesOf(
 ): Array<Entry> {
   return Object.entries(tables).flatMap(
     ([kind, table]: [string, MethodTable]): Array<Entry> => {
-      return Object.entries(table)
-        .filter(([method]: [string, MethodArguments]): boolean => {
-          // A request's method is letters and digits, so none of these gets here.
-          return !method.startsWith("$");
-        })
-        .map(([method, accepted]: [string, MethodArguments]): Entry => {
+      return Object.entries(table).map(
+        ([method, accepted]: [string, MethodArguments]): Entry => {
           return {
             callee: `${kind}.${method}${isChained ? " in a chain" : ""}`,
             kind,
@@ -66,7 +62,8 @@ function entriesOf(
             method,
             accepted,
           };
-        });
+        },
+      );
     },
   );
 }
@@ -164,6 +161,9 @@ function validArguments(entry: Entry): Array<unknown> {
   };
 
   switch (entry.method) {
+    case "$eval":
+    case "$$eval":
+      return ["div", { __oneuptimeFunction: true, source: "() => 1" }, 1];
     case "addInitScript":
     case "evaluate":
     case "evaluateAll":
@@ -197,6 +197,8 @@ function argumentAt(
 ): unknown {
   const value: unknown = args[index];
   return entry.method.startsWith("evaluate") ||
+    entry.method === "$eval" ||
+    entry.method === "$$eval" ||
     entry.method === "waitForFunction"
     ? (value as { argument?: unknown } | undefined)?.argument
     : value;
@@ -233,7 +235,11 @@ describe("The arguments PlaywrightCapabilityBroker passes to Playwright", () => 
           return [
             ...validArguments(entry),
             offered,
-            ...(entry.method.startsWith("evaluate") ? [] : ["surplus"]),
+            ...(entry.method.startsWith("evaluate") ||
+            entry.method === "$eval" ||
+            entry.method === "$$eval"
+              ? []
+              : ["surplus"]),
           ];
         },
       );
@@ -375,5 +381,35 @@ describe("The arguments PlaywrightCapabilityBroker passes to Playwright", () => 
         );
       }
     }
+  });
+
+  test("answers an invalid RPC method with the caller's requestId and names the method", async () => {
+    const broker: PlaywrightCapabilityBroker = new PlaywrightCapabilityBroker({
+      executionId: EXECUTION_ID,
+      page: {} as Page,
+      browserContext: {
+        on: jest.fn(),
+        pages: (): Array<Page> => {
+          return [];
+        },
+      } as unknown as BrowserContext,
+      controllerPage: {} as Page,
+      signal: new AbortController().signal,
+      onRuntimeReady: jest.fn(),
+      egress: new SyntheticEgressProxy(),
+    });
+
+    const response: PlaywrightRpcResponse = await broker.dispatch({
+      version: SYNTHETIC_RUNTIME_PROTOCOL_VERSION,
+      executionId: EXECUTION_ID,
+      requestId: "req-42",
+      capabilityId: "cap-1",
+      method: "$notAllowed",
+      args: [],
+    });
+
+    expect(response.ok).toBe(false);
+    expect(response.requestId).toBe("req-42");
+    expect(response.error).toContain("$notAllowed");
   });
 });
