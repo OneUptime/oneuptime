@@ -217,6 +217,17 @@ pub struct SecretPolicy {
     pub secrets: Vec<PolicySecret>,
 }
 
+impl SecretPolicy {
+    /// Has the values of those of its secrets that are for `monitor` come before the others, each
+    /// group in its order. Only these are accepted, and a large body is not tried with them all.
+    pub fn put_first_for(&self, monitor: &PolicyMonitor, values: &mut [SigningSecret]) {
+        let covers = |secret: &&PolicySecret| covers_monitor(secret, monitor);
+        let for_it = self.secrets.iter().filter(covers);
+        let for_it: HashSet<&str> = for_it.map(|secret| secret.secret_id.as_str()).collect();
+        values.sort_by_key(|value| !for_it.contains(value.secret_id.as_str()));
+    }
+}
+
 /// One of a project's secrets, by its hash (`IncomingRequestSecretOfPolicy`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -6,7 +6,8 @@
 //!
 //! A signature is an HMAC-SHA256 of the body as it came, and of the time
 //! for a scheme that has one, made with the secret. A signature is tried
-//! with one secret after the other and every digest compared in constant
+//! with one secret after the other, as many as
+//! [`HASHED_FOR_A_SIGNATURE`] allows, and every digest compared in constant
 //! time. One with a time is checked only within
 //! [`SIGNATURE_TOLERANCE_SECONDS`] of the clock, whichever header it comes
 //! in, and only exact shapes are read: a header that is not one is no
@@ -25,6 +26,12 @@ pub const UNTIMED_SIGNATURE_MEMORY: Duration = Duration::from_secs(24 * 60 * 60)
 /// At most this many signatures are read from one header
 /// (`MAX_DIGESTS_PER_SIGNATURE`).
 pub const MAX_DIGESTS_PER_SIGNATURE: usize = 5;
+/// How many bytes are hashed to find the secret that made a signature. Each secret takes the whole
+/// body, and a project may have any number of them: this does for ten with the largest body, and
+/// for five hundred with one of 1 MB.
+const HASHED_FOR_A_SIGNATURE: usize = 512 * 1024 * 1024;
+/// What a secret takes beside the body.
+const HASHED_BESIDE_THE_BODY: usize = 256;
 /// Where an accepted signature is remembered (`SEEN_NAMESPACE`).
 pub const SEEN_NAMESPACE: &str = "incoming-request-signature-seen";
 
@@ -123,6 +130,8 @@ pub enum SignatureProblem {
     Expired,
     /// No secret of the project made it.
     NoMatch,
+    /// None of those made it that were tried, and the body is too large to try the rest.
+    TooMuchToTry,
 }
 
 /// The signature a secret made: what is remembered of it once accepted.
@@ -257,10 +266,39 @@ fn hmac_sha256_hex(key: &str, payload: &[u8]) -> String {
     ou_crypto::hmac_sha256_hex(key.as_bytes(), payload)
 }
 
+/// How many bytes [`verify`] goes over at most.
+pub fn bytes_to_verify(
+    signatures: &[PresentedSignature],
+    body: &[u8],
+    secrets: &[SigningSecret],
+) -> usize {
+    let of_one = body.len().saturating_mul(secrets.len());
+    of_one
+        .min(HASHED_FOR_A_SIGNATURE)
+        .saturating_mul(signatures.len())
+}
+
 /// Which of the secrets made one of the presented signatures (`verify`),
 /// at `now_seconds`. Every signature is tried, whatever matched first, with
 /// the secrets in their order, and every digest compared in constant time.
 pub fn verify(
+    signatures: &[PresentedSignature],
+    body: &[u8],
+    secrets: &[SigningSecret],
+    now_seconds: i64,
+) -> SignatureVerification {
+    verify_within(
+        HASHED_FOR_A_SIGNATURE,
+        signatures,
+        body,
+        secrets,
+        now_seconds,
+    )
+}
+
+/// [`verify`], with at most `most_hashed` bytes hashed for each signature.
+fn verify_within(
+    most_hashed: usize,
     signatures: &[PresentedSignature],
     body: &[u8],
     secrets: &[SigningSecret],
@@ -277,10 +315,11 @@ pub fn verify(
         if has_timestamp && !is_in_time {
             continue;
         }
-        problem = Some(SignatureProblem::NoMatch);
         let payload = signed_payload(signature.scheme, signature.timestamp_seconds, body);
+        let for_a_secret = payload.len() + HASHED_BESIDE_THE_BODY;
+        let mut secrets = secrets.iter().filter(|secret| !secret.value.is_empty());
         let mut unknown: Vec<&String> = signature.digests.iter().collect();
-        for secret in secrets.iter().filter(|secret| !secret.value.is_empty()) {
+        for secret in secrets.by_ref().take(most_hashed / for_a_secret) {
             if unknown.is_empty() {
                 break;
             }
@@ -298,6 +337,13 @@ pub fn verify(
                 }
                 !is_made_with_it
             });
+        }
+        if secrets.next().is_some() && !unknown.is_empty() {
+            problem = Some(SignatureProblem::TooMuchToTry);
+            continue;
+        }
+        if problem == Some(SignatureProblem::Expired) {
+            problem = Some(SignatureProblem::NoMatch);
         }
         wrong_digests.extend(unknown.into_iter().cloned());
     }
@@ -409,5 +455,29 @@ mod tests {
         ] {
             assert_eq!(made_as(body), (SignatureScheme::GitHub, None), "{body:?}");
         }
+    }
+
+    #[test]
+    fn a_body_is_tried_with_as_many_secrets_as_its_length_allows() {
+        let secrets: Vec<SigningSecret> = (0..6)
+            .map(|number| SigningSecret {
+                secret_id: number.to_string(),
+                value: format!("secret-{number}"),
+            })
+            .collect();
+        let body = [b'x'; 1_000 - HASHED_BESIDE_THE_BODY];
+        let tried = |thousands: usize, made_with: &str| {
+            let signatures = in_githubs_header(hmac_sha256_hex(made_with, &body));
+            let found = verify_within(thousands * 1_000, &signatures, &body, &secrets, NOW);
+            let wrong = found.wrong_digests.len();
+            (found.matched_secret_id, found.problem, wrong)
+        };
+        assert_eq!(tried(3, "secret-2"), (Some("2".to_string()), None, 0));
+        // It may be one of those that were not tried: nobody is told that it is wrong.
+        let not_tried = (None, Some(SignatureProblem::TooMuchToTry), 0);
+        assert_eq!(tried(2, "secret-2"), not_tried);
+        assert_eq!(tried(5, "secret-9"), not_tried);
+        let wrong = (None, Some(SignatureProblem::NoMatch), 1);
+        assert_eq!(tried(6, "secret-9"), wrong);
     }
 }

@@ -2,15 +2,17 @@
 //! Stripe, Slack and a project's own senders sign, each once, and at the time it was signed when
 //! its signature tells that.
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use ou_ingest::auth::MemoryJobEnqueuer;
 use ou_ingest::monitor_ingest::{
     self, IncomingRequestMonitorPolicy, MonitorIngestState,
-    INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE, INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE,
+    INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE, INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE,
+    INCOMING_REQUEST_SIGNATURE_NOT_CHECKED_MESSAGE, INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE,
 };
 use ou_monitor::incoming_signature::{sign, signed_payload, SignatureScheme};
+use ou_runtime::testing::OtherWork;
 use serde_json::{json, Value};
 use std::error::Error;
 use std::sync::Arc;
@@ -245,5 +247,56 @@ async fn a_request_that_is_signed_in_several_ways_is_taken() -> TestResult {
         assert_eq!(answer(&app, &headers, "{}").await?, taken(), "{time}");
     }
     assert_eq!(jobs.snapshot().len(), 3);
+    Ok(())
+}
+
+fn many_secrets(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|number| format!("secret-{number}"))
+        .collect()
+}
+
+/// The whole request is gone over with each secret, which takes too long for all of many.
+#[tokio::test]
+async fn a_large_request_is_tried_with_the_first_of_many_secrets() -> TestResult {
+    let (app, jobs) = endpoint(many_secrets(40));
+    let body = Bytes::from(vec![b'x'; 16 * 1024 * 1024]);
+    let signed = |secret: &str| {
+        let signature = sign(SignatureScheme::GitHub, secret, &body, None);
+        [("x-hub-signature-256", signature)]
+    };
+    let first = answer(&app, &signed("secret-20"), body.clone()).await?;
+    assert_eq!(first, taken());
+    let last = answer(&app, &signed("secret-39"), body.clone()).await?;
+    let why = INCOMING_REQUEST_SIGNATURE_NOT_CHECKED_MESSAGE;
+    assert_eq!(last, refused(why));
+    // As it says, the secret itself is taken.
+    let secret = [("x-oneuptime-secret", "secret-39".to_string())];
+    assert_eq!(answer(&app, &secret, body).await?, taken());
+    assert_eq!(jobs.snapshot().len(), 2);
+    Ok(())
+}
+
+/// A health check, and a page that somebody opens, share a thread with the requests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn others_go_on_while_a_signature_is_tried_with_many_secrets() -> TestResult {
+    let goes_on = tokio::spawn(async move {
+        let others = OtherWork::begin();
+        // A longer body is read beside the others, and what follows would be done there as well.
+        let (app, _jobs) = endpoint(many_secrets(5_000));
+        let body = Bytes::from(vec![b'x'; 60_000]);
+        let header = [("x-hub-signature-256", format!("sha256={}", "0".repeat(64)))];
+        // What is done besides is done once without a signature to try, as long as it takes.
+        let _ = answer(&app, &[], body.clone()).await?;
+        tokio::task::yield_now().await;
+        others.longest_wait();
+        let wrong = answer(&app, &header, body).await?;
+        tokio::task::yield_now().await;
+        let why = INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE;
+        assert_eq!(wrong, refused(why));
+        Ok::<_, Box<dyn Error + Send + Sync>>(others.longest_wait())
+    });
+    let waited = goes_on.await??;
+    assert!(waited.as_millis() < 100, "{waited:?}");
     Ok(())
 }

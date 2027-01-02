@@ -46,8 +46,8 @@ use ou_monitor::incoming_secrets::{hash_secret, monitor_access, PolicySecret};
 #[cfg(any(test, feature = "testkit"))]
 use ou_monitor::incoming_signature::seen_key;
 use ou_monitor::incoming_signature::{
-    read_presented_signatures, verify, MatchedSignature, PresentedSignature, SignatureProblem,
-    SigningSecret,
+    bytes_to_verify, read_presented_signatures, verify, MatchedSignature, PresentedSignature,
+    SignatureProblem, SigningSecret,
 };
 use ou_monitor::ingest_jobs::{incoming_request_pending_job, ingest_job, jobs};
 use ou_monitor::json::canonical_id;
@@ -129,6 +129,10 @@ pub const INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE: &str = "This request's sig
 /// Node's refusal of a signed request sent again
 /// (INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE).
 pub const INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE: &str = "A request with this signature was already received, so this one is refused: a signed request is accepted once. Sign each request again when you send it.";
+
+/// What a project that requires a secret answers a request that is signed and too large to try all
+/// of its secrets with it.
+pub const INCOMING_REQUEST_SIGNATURE_NOT_CHECKED_MESSAGE: &str = "This request is too large to check its signature with every incoming request secret of this project, so it is refused. Send less at once, or send the secret itself in the X-OneUptime-Secret header. Whoever manages the secrets can also limit each to the monitors it is for, under Monitors > Settings > Inbound Webhook Secrets.";
 
 /// Node's refusal of a client that sent a monitor too many different wrong
 /// secrets (WRONG_INCOMING_REQUEST_SECRETS_MESSAGE).
@@ -1710,7 +1714,7 @@ pub fn refusal_message(verdict: SecretVerdict, problem: Option<SecretProblem>) -
 /// (`toSecretProblem`).
 fn to_secret_problem(problem: Option<SignatureProblem>) -> Option<SecretProblem> {
     problem.map(|problem| match problem {
-        SignatureProblem::NoMatch => SecretProblem::WrongSecret,
+        SignatureProblem::NoMatch | SignatureProblem::TooMuchToTry => SecretProblem::WrongSecret,
         SignatureProblem::Expired => SecretProblem::ExpiredSignature,
     })
 }
@@ -1770,15 +1774,14 @@ async fn decide_at_edge(
     let verification = if signatures.is_empty() || policy.secrets.is_empty() {
         None
     } else {
-        match state.keys.signing_secrets(&monitor).await {
-            Ok(secrets) => Some(verify(
-                &signatures,
-                request.body,
-                &secrets,
-                request.now_seconds,
-            )),
+        let mut secrets = match state.keys.signing_secrets(&monitor).await {
+            Ok(secrets) => secrets,
             Err(error) => return Ok(could_not_decide(&error, &signatures)),
-        }
+        };
+        policy.put_first_for(&monitor.monitor, &mut secrets);
+        let bytes = bytes_to_verify(&signatures, request.body, &secrets);
+        let verify = || verify(&signatures, request.body, &secrets, request.now_seconds);
+        Some(out_of_the_way(bytes, verify).await)
     };
     let matched_secret = verification
         .as_ref()
@@ -1786,11 +1789,8 @@ async fn decide_at_edge(
     let signed_with_secret_hash = matched_secret
         .and_then(|id| policy.secrets.iter().find(|secret| secret.secret_id == id))
         .map(|secret| secret.secret_hash.clone());
-    let signature_problem = to_secret_problem(
-        verification
-            .as_ref()
-            .and_then(|verification| verification.problem),
-    );
+    let problem = verification.as_ref().and_then(|one| one.problem);
+    let signature_problem = to_secret_problem(problem);
     let mut presented = request.presented.to_vec();
     presented.extend(signed_with_secret_hash.clone());
     let decision = decide(policy, &presented, &monitor.monitor, signature_problem);
@@ -1843,10 +1843,13 @@ async fn decide_at_edge(
         }
         // It never reaches the worker: the monitor learns of it here.
         state.keys.record_refusal(&monitor, &decision).await;
-        return Err(EdgeRefusal::NotAuthenticated(refusal_message(
-            decision.verdict,
-            decision.problem,
-        )));
+        let message = match problem {
+            Some(SignatureProblem::TooMuchToTry) if presented.is_empty() => {
+                INCOMING_REQUEST_SIGNATURE_NOT_CHECKED_MESSAGE
+            }
+            _ => refusal_message(decision.verdict, decision.problem),
+        };
+        return Err(EdgeRefusal::NotAuthenticated(message));
     }
 
     Ok(EdgeDecision {

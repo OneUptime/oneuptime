@@ -23,8 +23,8 @@ use ou_monitor::edge::{
 };
 use ou_monitor::incoming_request::INCOMING_REQUEST;
 use ou_monitor::incoming_secrets::{
-    hash_secret, monitor_access, PolicySecret, SecretDecision, SecretPolicy, SecretProblem,
-    SecretVerdict,
+    hash_secret, monitor_access, PolicyMonitor, PolicySecret, SecretDecision, SecretPolicy,
+    SecretProblem, SecretVerdict,
 };
 use ou_monitor::incoming_signature::{
     read_presented_signatures, seen_for, seen_key, sign, verify, MatchedSignature,
@@ -216,6 +216,7 @@ fn verification_json(verification: &SignatureVerification) -> Value {
         "problem": verification.problem.map(|problem| match problem {
             SignatureProblem::Expired => "Expired",
             SignatureProblem::NoMatch => "NoMatch",
+            SignatureProblem::TooMuchToTry => "TooMuchToTry",
         }),
         "wrongDigests": verification.wrong_digests,
     })
@@ -269,6 +270,37 @@ fn checks_signatures_as_node_does() -> TestResult {
         );
     }
     Ok(())
+}
+
+/// A large body is tried with some of a project's secrets only: with those that may be accepted.
+#[test]
+fn the_secrets_that_are_for_a_monitor_are_tried_first() {
+    let secret = |secret_id: &str, access: &str, monitor: &str| PolicySecret {
+        secret_id: secret_id.to_string(),
+        secret_hash: hash_secret(secret_id),
+        monitor_access: access.to_string(),
+        monitor_ids: vec![monitor.to_string()],
+        label_ids: Vec::new(),
+    };
+    let policy = SecretPolicy {
+        is_required: true,
+        secrets: vec![
+            secret("of others", monitor_access::SPECIFIC_MONITORS, "shop"),
+            secret("of all", monitor_access::ALL_MONITORS, ""),
+            secret("of this one", monitor_access::SPECIFIC_MONITORS, "disk"),
+        ],
+    };
+    let monitor = PolicyMonitor {
+        monitor_id: Some("disk".to_string()),
+        label_ids: Vec::new(),
+    };
+    let mut values = ["unknown", "of this one", "of others", "of all"].map(|id| SigningSecret {
+        secret_id: id.to_string(),
+        value: format!("value {id}"),
+    });
+    policy.put_first_for(&monitor, &mut values);
+    let order = values.map(|one| one.secret_id);
+    assert_eq!(order, ["of this one", "of all", "unknown", "of others"]);
 }
 
 #[test]
