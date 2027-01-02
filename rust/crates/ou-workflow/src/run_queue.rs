@@ -55,6 +55,10 @@ pub const SUBSCRIPTION_UNPAID_REFUSAL: &str = "Workflow cannot run because subsc
 /// (`MAX_TRIGGER_VALUES_LENGTH`, in UTF-16 units).
 pub const MAX_TRIGGER_VALUES_LENGTH: usize = 1024 * 1024;
 
+/// The most that the runs of one change which their project's plan refuses keep of its values
+/// together, in UTF-16 units. A project that starts no run needs no more copies of one record.
+pub const MAX_REFUSED_VALUES_LENGTH: usize = 16 * MAX_TRIGGER_VALUES_LENGTH;
+
 /// `WorkflowStatus.Scheduled`.
 pub const STATUS_SCHEDULED: &str = "Scheduled";
 
@@ -322,7 +326,8 @@ impl PgRunQueue {
     /// there, archived or turned off, nor of a blocked project; one its project's plan refuses
     /// is written down as refused; any other is written down as `Scheduled` and queued.
     pub async fn add_workflow_to_queue(&self, run: RunRequest) -> Result<QueuedRun, RunQueueError> {
-        let let_in = self.let_in(&run, None).await?;
+        let mut room = RefusedValuesRoom::default();
+        let let_in = self.let_in(&run, None, &mut room).await?;
         self.queue_job_of(&run, let_in).await
     }
 
@@ -335,13 +340,25 @@ impl PgRunQueue {
         run_id: &str,
         run: RunRequest,
     ) -> Result<QueuedRun, RunQueueError> {
+        let mut room = RefusedValuesRoom::default();
+        self.add_run_of_change_to_queue(run_id, run, &mut room)
+            .await
+    }
+
+    /// [`Self::add_run_to_queue`], for one of the runs that one change starts, which share `room`.
+    pub(crate) async fn add_run_of_change_to_queue(
+        &self,
+        run_id: &str,
+        run: RunRequest,
+        room: &mut RefusedValuesRoom,
+    ) -> Result<QueuedRun, RunQueueError> {
         let let_in_before = QueuedRun::Scheduled {
             workflow_log_id: run_id.to_string(),
         };
         let let_in = if self.has_log_row(run_id).await? {
             let_in_before
         } else {
-            match self.let_in(&run, Some(run_id)).await {
+            match self.let_in(&run, Some(run_id), room).await {
                 // Somebody asks for it at the same time, and was faster.
                 Err(RunQueueError::Store(DbError::ValueTaken { .. })) => let_in_before,
                 let_in => let_in?,
@@ -357,11 +374,13 @@ impl PgRunQueue {
             .await
     }
 
-    /// Lets `run` in, or refuses it, and writes its log row, of the id `run_id` if it has one.
+    /// Lets `run` in, or refuses it, and writes its log row, of the id `run_id` if it has one. One
+    /// that its plan refuses keeps its values where `room` has room for them.
     async fn let_in(
         &self,
         run: &RunRequest,
         run_id: Option<&str>,
+        room: &mut RefusedValuesRoom,
     ) -> Result<QueuedRun, RunQueueError> {
         let workflow: Option<(Option<bool>, Option<bool>, String)> = sqlx::query_as(
             "SELECT \"isEnabled\", \"isArchived\", \"projectId\"::text FROM \"Workflow\" \
@@ -383,8 +402,10 @@ impl PgRunQueue {
         }
         let ids = (run_id, project_id.as_str());
         if let Some(refusal) = self.plan_refusal(&project_id).await? {
+            let values = room.keep(&run.return_values);
+            let status = STATUS_WORKFLOW_COUNT_EXCEEDED;
             let workflow_log_id = self
-                .write_run_log(run, ids, STATUS_WORKFLOW_COUNT_EXCEEDED, &refusal)
+                .write_run_log(run, ids, (status, &refusal), values)
                 .await?;
             return Ok(QueuedRun::RefusedByPlan {
                 workflow_log_id,
@@ -392,8 +413,9 @@ impl PgRunQueue {
             });
         }
         let scheduled = format!("Workflow {} Scheduled.", run.workflow_id);
+        let values = run_again_values(&run.return_values);
         let workflow_log_id = self
-            .write_run_log(run, ids, STATUS_SCHEDULED, &scheduled)
+            .write_run_log(run, ids, (STATUS_SCHEDULED, &scheduled), values)
             .await?;
         if let Some(cache) = &self.quota_cache {
             cache.increment(&project_id).await;
@@ -447,13 +469,13 @@ impl PgRunQueue {
     }
 
     /// The run's log row (`newRunLog`): who it is of, whether it can be run again and with
-    /// what, and `line` at the time it is written.
+    /// what, which are its `trigger_values`, and `line` at the time it is written.
     async fn write_run_log(
         &self,
         run: &RunRequest,
         (run_id, project_id): (Option<&str>, &str),
-        status: &str,
-        line: &str,
+        (status, line): (&str, &str),
+        trigger_values: Option<String>,
     ) -> Result<String, RunQueueError> {
         let mut row = Map::new();
         if let Some(run_id) = run_id {
@@ -462,7 +484,6 @@ impl PgRunQueue {
         row.insert("workflowId".into(), Value::from(run.workflow_id.as_str()));
         row.insert("projectId".into(), Value::from(project_id));
         row.insert("isTestRun".into(), Value::Bool(false));
-        let trigger_values = run_again_values(&run.return_values);
         row.insert("canRunAgain".into(), Value::Bool(trigger_values.is_some()));
         if let Some(trigger_values) = trigger_values {
             row.insert("triggerValues".into(), Value::String(trigger_values));
@@ -502,6 +523,36 @@ pub fn runs_allowed(plan: PlanType) -> i64 {
 pub fn run_again_values(return_values: &impl Serialize) -> Option<String> {
     let text = serde_json::to_string(return_values).ok()?;
     (crate::js::utf16_len(&text) <= MAX_TRIGGER_VALUES_LENGTH).then_some(text)
+}
+
+/// How much the runs of one change that their project's plan refuses may still keep of its values.
+#[derive(Debug)]
+pub(crate) struct RefusedValuesRoom {
+    left: usize,
+}
+
+impl Default for RefusedValuesRoom {
+    fn default() -> Self {
+        Self {
+            left: MAX_REFUSED_VALUES_LENGTH,
+        }
+    }
+}
+
+impl RefusedValuesRoom {
+    /// The [`run_again_values`] of the next one, where there is room for them. Nothing is left once
+    /// there is not: the others start with the same values, which are not written out for each.
+    fn keep(&mut self, return_values: &impl Serialize) -> Option<String> {
+        if self.left == 0 {
+            return None;
+        }
+        let text = run_again_values(return_values);
+        let left = text
+            .as_deref()
+            .and_then(|text| self.left.checked_sub(crate::js::utf16_len(text)));
+        self.left = left.unwrap_or(0);
+        text.filter(|_| left.is_some())
+    }
 }
 
 /// The time a run's log writes before each of its lines, as Node's server writes it

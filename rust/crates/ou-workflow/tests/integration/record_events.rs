@@ -33,9 +33,10 @@ use ou_workflow::private_records::{
     PRIVATE_RECORD_KINDS, READ_THROUGH,
 };
 use ou_workflow::run_queue::{
-    run_again_values, run_log_time, runs_allowed, workflow_run_job, MAX_TRIGGER_VALUES_LENGTH,
-    PROJECT_BLOCKED_MESSAGE, STATUS_SCHEDULED, STATUS_WORKFLOW_COUNT_EXCEEDED,
-    SUBSCRIPTION_UNPAID_REFUSAL, WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
+    run_again_values, run_log_time, runs_allowed, workflow_run_job, MAX_REFUSED_VALUES_LENGTH,
+    MAX_TRIGGER_VALUES_LENGTH, PROJECT_BLOCKED_MESSAGE, STATUS_SCHEDULED,
+    STATUS_WORKFLOW_COUNT_EXCEEDED, SUBSCRIPTION_UNPAID_REFUSAL,
+    WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
 };
 use ou_workflow::{
     PgRunQueue, PgWorkflowTriggerEmitter, QueuedRun, RunQueueError, RunRequest,
@@ -1452,6 +1453,45 @@ async fn a_run_too_large_to_keep_cannot_be_run_again() -> TestResult {
     assert_eq!(log.can_run_again, Some(false));
     assert_eq!(log.trigger_values, None);
     assert_queued(job_of(&jobs(pool).await?, log)?, log, &values)?;
+    Ok(())
+}
+
+/// One write may reach very many workflows of a project whose plan runs none of them: each refused
+/// run has its log row, and as many keep what they would have started with as
+/// [`MAX_REFUSED_VALUES_LENGTH`] has room for.
+#[tokio::test]
+async fn the_refused_runs_of_one_write_keep_so_much_together() -> TestResult {
+    let Some(app) = App::start(billing()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, Some("free-monthly"), None, false).await?;
+    let have_room = MAX_REFUSED_VALUES_LENGTH / MAX_TRIGGER_VALUES_LENGTH;
+    let listening = have_room + 2;
+    for _ in 0..listening {
+        seed_workflow(pool, &project, "label-on-update", None, ON).await?;
+    }
+    let description = "x".repeat(MAX_TRIGGER_VALUES_LENGTH - 1_000);
+    let event = WorkflowTriggerEvent {
+        trigger: "on-update".to_string(),
+        data: row(json!({ "description": description })),
+        ..created("Label", Uuid::new_v4(), &project)
+    };
+    // The next write has room of its own.
+    for written in 1..=2 {
+        let refused = app.emitter.start_runs(&event).await?;
+        assert_eq!(refused.len(), listening);
+        let (rows, can_run_again, kept): (i64, i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE \"canRunAgain\"), COUNT(\"triggerValues\") \
+             FROM \"WorkflowLog\" WHERE \"workflowStatus\" = $1",
+        )
+        .bind(STATUS_WORKFLOW_COUNT_EXCEEDED)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(rows, (written * listening) as i64);
+        assert_eq!(kept, (written * have_room) as i64);
+        assert_eq!(can_run_again, kept);
+    }
     Ok(())
 }
 

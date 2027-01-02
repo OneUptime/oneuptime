@@ -48,7 +48,9 @@ use sqlx::PgPool;
 use crate::components::pascal_case_to_dashes;
 use crate::private_records::{is_about_private_record, private_record_columns};
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
-use crate::run_queue::{run_id_of, PgRunQueue, QueuedRun, RunQueueError, RunRequest};
+use crate::run_queue::{
+    run_id_of, PgRunQueue, QueuedRun, RefusedValuesRoom, RunQueueError, RunRequest,
+};
 #[cfg(any(test, feature = "testkit"))]
 use uuid::Uuid;
 
@@ -182,6 +184,7 @@ impl PgWorkflowTriggerEmitter {
             return Ok(Vec::new());
         }
         let data = request_data(table, event);
+        let mut room = RefusedValuesRoom::default();
         let mut runs = Vec::with_capacity(workflows.len());
         for workflow in workflows {
             if let Some(reason) = record_trigger_loop_refusal(&workflow.id, event) {
@@ -211,7 +214,10 @@ impl PgWorkflowTriggerEmitter {
             };
             let workflow_id = run.workflow_id.clone();
             let run_id = run_id_of(&[&event.trigger, &workflow_id, &change.id]);
-            let queued = self.runs.add_run_to_queue(&run_id, run).await;
+            let queued = self
+                .runs
+                .add_run_of_change_to_queue(&run_id, run, &mut room)
+                .await;
             if let Err(error) = &queued {
                 tracing::error!(%workflow_id, %error, "Could not start a workflow on a record's write");
             }
