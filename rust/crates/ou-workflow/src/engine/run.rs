@@ -416,7 +416,9 @@ impl<'a> WorkflowRunState<'a> {
         }
 
         let secrets = get_secret_workflow_variable_values(&variables);
-        let hidden = texts_to_hide(&secrets, &SensitiveValues::default());
+        let mut sensitive_values = SensitiveValues::new();
+        sensitive_values.carry_secrets(&secrets);
+        let hidden = texts_to_hide(&secrets, &sensitive_values);
         let log = RunLog::going_on(
             waited.map_or("", |l| l.logs.as_str()),
             engine.config.max_log_chars,
@@ -487,7 +489,7 @@ impl<'a> WorkflowRunState<'a> {
             variables,
             storage,
             secrets,
-            sensitive_values: SensitiveValues::new(),
+            sensitive_values,
             hidden,
             pending_stack: VecDeque::new(),
             executed_components: HashSet::new(),
@@ -771,6 +773,9 @@ impl<'a> WorkflowRunState<'a> {
     ) -> Result<(ComponentRunOutcome, JsValue), WorkflowError> {
         self.refresh_tokens(step, entry).await?;
         let settings = JsValue::from(self.settings_of(step, entry).await?);
+        if self.sensitive_values.carry_texts_of_secrets(&settings) {
+            self.hide_all_known();
+        }
         let shown = self.shown(&settings, &step.hidden_settings());
         self.say("Component Args:");
         self.say_values(&shown);
@@ -866,6 +871,7 @@ impl<'a> WorkflowRunState<'a> {
         )
         .await?;
         if !refreshed.new_secrets.is_empty() {
+            self.sensitive_values.carry_secrets(&refreshed.new_secrets);
             self.secrets.extend(refreshed.new_secrets);
             self.hide_all_known();
         }

@@ -34,10 +34,12 @@ impl WorkflowRunState<'_> {
         self.log.say_values(Utc::now(), shown);
     }
 
-    /// Hides from now on what `returned` holds that the component marks sensitive.
+    /// Hides from now on what `returned` holds that the component marks sensitive, or that is of a
+    /// secret.
     pub(super) fn carry_sensitive(&mut self, desc: &ComponentDescriptor, returned: &JsValue) {
         self.sensitive_values
             .carry(returned, &names(&desc.sensitive_return_value_ids));
+        self.sensitive_values.carry_texts_of_secrets(returned);
         self.hide_all_known();
     }
 

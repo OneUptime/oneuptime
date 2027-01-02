@@ -3,8 +3,10 @@
 //! `SensitiveValues.ts`, and `RunWorkflow.ts`.
 
 use crate::js::{self, JsonValue, View};
+use crate::secret_values::SecretValues;
 use crate::template::serialize_value_for_json_string;
 use crate::types::{WorkflowVariable, WorkflowVariableType};
+use ou_config::each_once;
 use ou_config::js_json::{self, JsObject, JsValue};
 use serde_json::{Map, Value};
 use std::cmp::Reverse;
@@ -230,6 +232,9 @@ pub trait WrittenValue: JsonValue + Clone + for<'a> From<&'a str> {
     /// This object with `[REDACTED]` in each field that `is_hidden` picks. A value that is not an
     /// object stays as it is.
     fn without_fields(&self, is_hidden: &dyn Fn(&str, &Self) -> bool) -> Self;
+
+    /// What `change` makes of this value.
+    fn changed(self, change: &dyn Fn(JsValue) -> JsValue) -> Self;
 }
 
 impl WrittenValue for Value {
@@ -259,6 +264,10 @@ impl WrittenValue for Value {
             });
         kept.collect::<Map<_, _>>().into()
     }
+
+    fn changed(self, change: &dyn Fn(JsValue) -> JsValue) -> Self {
+        change(self.into()).into()
+    }
 }
 
 impl WrittenValue for JsValue {
@@ -277,6 +286,10 @@ impl WrittenValue for JsValue {
                 false => (key, value.clone()),
             });
         kept.collect::<JsObject>().into()
+    }
+
+    fn changed(self, change: &dyn Fn(JsValue) -> JsValue) -> Self {
+        change(self)
     }
 }
 
@@ -316,44 +329,51 @@ impl fmt::Debug for CarriedValue {
 }
 
 /// `carryValue`: text of 8 or more characters, or an object or list holding
-/// text of 32 or more, counted in UTF-16 units as Node counts them. A whole
-/// object is looked for in both orders its keys can have here: the one they came
-/// in, and the sorted one, in which `serde_json`'s values are written.
+/// text of 32 or more, counted in UTF-16 units as Node counts them.
 fn carried_value(value: &JsValue) -> Option<CarriedValue> {
-    let sorted = Value::from(value.clone());
-    let json = [js_json::stringify(value), js::json_stringify(&sorted)];
     match value {
         JsValue::String(text) => {
+            let json = js_json::stringify(value);
             (js::utf16_len(text) >= MIN_CARRIED_STRING_LENGTH).then(|| CarriedValue {
-                json,
+                json: [json.clone(), json],
                 whole_forms: vec![text.clone()],
                 texts: vec![text.clone()],
             })
         }
         JsValue::Array(_) | JsValue::Object(_) => {
-            let mut found = Vec::new();
-            collect_json_strings(value, &mut found);
-            let mut pieces: Vec<String> = Vec::new();
-            for text in found {
-                if js::utf16_len(&text) >= MIN_CARRIED_PIECE_LENGTH && !pieces.contains(&text) {
-                    pieces.push(text);
-                }
-            }
+            let pieces = long_pieces(value);
             if pieces.is_empty() {
                 return None;
             }
-            let mut whole_forms = vec![json[0].clone(), js_json::stringify_indented(value)];
-            whole_forms.extend([json[1].clone(), format!("{sorted:#}")]);
-            let mut texts = whole_forms.clone();
-            texts.extend(pieces);
+            let whole_forms = json_forms(value);
             Some(CarriedValue {
-                json,
-                whole_forms,
-                texts,
+                json: [whole_forms[0].clone(), whole_forms[2].clone()],
+                whole_forms: whole_forms.to_vec(),
+                texts: whole_forms.into_iter().chain(pieces).collect(),
             })
         }
         _ => None,
     }
+}
+
+/// `value` as JSON writes it, on one line and indented, in both orders the keys of an object can
+/// have here: the one they came in, and the sorted one, in which `serde_json`'s values are written.
+pub(crate) fn json_forms(value: &JsValue) -> [String; 4] {
+    let sorted = Value::from(value.clone());
+    [
+        js_json::stringify(value),
+        js_json::stringify_indented(value),
+        js::json_stringify(&sorted),
+        format!("{sorted:#}"),
+    ]
+}
+
+/// Each text of 32 or more characters in `value`, once.
+pub(crate) fn long_pieces(value: &JsValue) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_json_strings(value, &mut found);
+    found.retain(|text| js::utf16_len(text) >= MIN_CARRIED_PIECE_LENGTH);
+    each_once(found)
 }
 
 /// Tracks sensitive outputs produced by upstream steps so downstream arguments,
@@ -364,6 +384,7 @@ pub struct SensitiveValues {
     carried: Vec<CarriedValue>,
     carried_json: BTreeSet<String>,
     whole_forms: BTreeSet<String>,
+    secrets: SecretValues,
 }
 
 impl fmt::Debug for SensitiveValues {
@@ -391,6 +412,18 @@ impl SensitiveValues {
         }
     }
 
+    /// Carries each of `secrets` that is JSON in itself, as the value it is. A setting in JSON takes
+    /// it so, anywhere in it, and then no text holds the secret as it was written.
+    pub(crate) fn carry_secrets(&mut self, secrets: &[String]) {
+        self.secrets.add(secrets);
+    }
+
+    /// Carries each text in the secrets that stand in `values`, which a step was given or gave back:
+    /// the steps after it can take one of them without the rest. Answers whether there is a new one.
+    pub(crate) fn carry_texts_of_secrets(&mut self, values: &JsValue) -> bool {
+        self.secrets.add_texts_in(values)
+    }
+
     /// Carries an individual JSON value if it contains redactable sensitive text.
     pub fn carry_value(&mut self, value: &JsValue) {
         let Some(entry) = carried_value(value) else {
@@ -410,12 +443,14 @@ impl SensitiveValues {
     }
 
     /// Returns all carried text fragments that should be scrubbed from
-    /// downstream logs/traces, in the order they were carried (`getTexts`).
+    /// downstream logs/traces, in the order they were carried (`getTexts`),
+    /// and after them those of the secrets that are JSON in themselves.
     pub fn texts(&self) -> Vec<String> {
         let mut seen = BTreeSet::new();
         self.carried
             .iter()
             .flat_map(|entry| entry.texts.iter())
+            .chain(self.secrets.texts())
             .filter(|text| seen.insert(text.as_str()))
             .cloned()
             .collect()
@@ -434,12 +469,17 @@ impl SensitiveValues {
 
     /// Replaces any top-level field of `values` that matches a carried sensitive value whole
     /// with `[REDACTED]`. Node's version takes only objects; a value that is
-    /// not an object is replaced whole when it is carried.
+    /// not an object is replaced whole when it is carried. A secret that is JSON in itself is
+    /// replaced anywhere in them.
     pub fn redact_carried_values<V: WrittenValue>(&self, values: &V) -> V {
         if !matches!(values.view(), View::Object) && self.is_carried(values) {
             return WORKFLOW_LOG_REDACTED_VALUE.into();
         }
-        values.without_fields(&|_, value| self.is_carried(value))
+        let less_carried = values.without_fields(&|_, value| self.is_carried(value));
+        if self.secrets.is_empty() {
+            return less_carried;
+        }
+        less_carried.changed(&|values| self.secrets.hidden_in(values))
     }
 }
 
@@ -464,7 +504,10 @@ fn collect_json_strings(value: &JsValue, into: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret_values::MAX_TEXTS_OF_SECRETS;
     use serde_json::json;
+    use std::iter::repeat_n;
+    use std::time::{Duration, Instant};
 
     fn owned(list: &[&str]) -> Vec<String> {
         list.iter().map(|text| text.to_string()).collect()
@@ -571,6 +614,126 @@ mod tests {
     fn secrets_are_sorted_longest_first_in_utf16_units_keeping_ties_in_order() {
         let sorted = get_secret_values_for_redaction(["xy", "ééé", "", "abcd", "ab", "xy", "😀"]);
         assert_eq!(sorted, ["abcd", "ééé", "xy", "ab", "😀"]);
+    }
+
+    #[test]
+    fn the_texts_of_a_secret_are_hidden_on_their_own_once_a_step_has_it() {
+        let account = json!({ "user": "svc", "password": "correct-horse", "port": 5432 });
+        let names = (0..2 * MAX_TEXTS_OF_SECRETS).map(|name| format!("name-{name:04}"));
+        let many = json!(names.collect::<Vec<_>>());
+        let mut sensitive = SensitiveValues::new();
+        sensitive.carry_secrets(&[account.to_string(), many.to_string()]);
+        let whole = sensitive.texts().len();
+
+        let other = json!({ "as": { "user": "svc", "password": "correct-horse" } });
+        assert!(!sensitive.carry_texts_of_secrets(&(&other).into()));
+        let given = json!({ "as": [account], "to": "production" });
+        assert!(sensitive.carry_texts_of_secrets(&(&given).into()));
+        assert!(!sensitive.carry_texts_of_secrets(&(&given).into()));
+        // What is short, or the name of a field, is in many a text.
+        assert_eq!(sensitive.texts()[whole..], ["correct-horse"]);
+
+        assert!(sensitive.carry_texts_of_secrets(&(&many).into()));
+        assert_eq!(sensitive.texts().len(), whole + MAX_TEXTS_OF_SECRETS);
+    }
+
+    #[test]
+    fn a_secret_that_is_json_is_found_by_what_it_is() {
+        let secrets = [
+            r#"{ "user": "svc", "ports": [1, 2, "3"], "on": true, "until": null }"#,
+            r#"[5, { "deep": [0] }, 5]"#,
+            "4711.0",
+            "-0",
+            "12e3456",
+            "true",
+            "null",
+            "[]",
+            "{}",
+        ];
+        let mut sensitive = SensitiveValues::new();
+        sensitive.carry_secrets(&owned(&secrets));
+        let hidden = "\"[REDACTED]\"";
+        for (value, shown) in [
+            // The fields of an object can be in any order, the items of a list can not.
+            (
+                r#"{"on":true,"until":null,"ports":[1,2,"3"],"user":"svc"}"#,
+                Some(hidden),
+            ),
+            (
+                r#"{"on":true,"until":null,"ports":[2,1,"3"],"user":"svc"}"#,
+                None,
+            ),
+            (r#"{"on":true,"until":null,"ports":[1,2,"3"]}"#, None),
+            (
+                r#"{"on":true,"until":null,"ports":[1,2,3],"user":"svc"}"#,
+                None,
+            ),
+            (
+                r#"{"on":true,"until":null,"ports":"svc","user":[1,2,"3"]}"#,
+                None,
+            ),
+            (r#"[5,{"deep":[0]},5]"#, Some(hidden)),
+            (r#"[5,[5,{"deep":[0]},5]]"#, Some(r#"[5,"[REDACTED]"]"#)),
+            (
+                r#"[4711,"4711",47110,[0]]"#,
+                Some(r#"["[REDACTED]","4711",47110,["[REDACTED]"]]"#),
+            ),
+            (r#"[true,null,[],{},{"a":false}]"#, None),
+        ] {
+            let values = js_json::parse(&format!(r#"{{"is":{value}}}"#)).unwrap_or_default();
+            let found = js_json::stringify(&sensitive.redact_carried_values(&values)["is"]);
+            assert_eq!(found, shown.unwrap_or(value));
+        }
+        assert!(!sensitive.texts().contains(&"null".to_string()));
+
+        // What a script hands on can nest deeper than JSON is read.
+        let inmost = JsValue::Number(4_711.0);
+        let deep = (0..3_000).fold(inmost, |value, _| {
+            JsValue::Array(vec![JsValue::Number(1.0), value])
+        });
+        let values = JsObject::from([("is", deep)]).into();
+        assert!(!sensitive.carry_texts_of_secrets(&values));
+        let shown = js_json::stringify(&sensitive.redact_carried_values(&values));
+        assert!(shown.contains(r#"[1,"[REDACTED]"]"#));
+    }
+
+    #[test]
+    fn secrets_are_found_in_time_in_line_with_what_they_are_in() {
+        // Very many that are alike but for their ends, and a value of as many that are like them.
+        let like = |end: usize| json!([0, 0, 0, end]);
+        let secrets: Vec<String> = (1..=10_000).map(|end| like(end).to_string()).collect();
+        let mut sensitive = SensitiveValues::new();
+        sensitive.carry_secrets(&secrets);
+        let many = 100_000;
+        let lists: Value = repeat_n(like(0), many).chain([like(7)]).collect();
+        let values = JsValue::from(json!({ "lists": lists }));
+
+        let started = Instant::now();
+        assert!(!sensitive.carry_texts_of_secrets(&values));
+        let shown = sensitive.redact_carried_values(&values);
+        let took = started.elapsed();
+        let others = (0..many).filter(|at| shown["lists"][*at] == like(0));
+        assert_eq!(others.count(), many);
+        assert_eq!(shown["lists"][many], "[REDACTED]");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
+    #[test]
+    fn a_secret_too_large_to_be_looked_for_as_a_value_is_hidden_as_the_text_it_is() {
+        // A list of numbers takes many times its text in memory.
+        let large = format!("[{}4711]", "0, ".repeat(100_000));
+        let secrets = [large.clone(), r#"{"pin": [1234]}"#.to_string()];
+        let mut sensitive = SensitiveValues::new();
+        sensitive.carry_secrets(&secrets);
+        let kept: usize = sensitive.texts().iter().map(String::len).sum();
+        assert!(kept < 1_000, "{kept}");
+
+        let written = format!(r#"{large} and {{"pin":[1234]}}"#);
+        let hidden = texts_to_hide(&secrets, &sensitive);
+        assert_eq!(
+            redact_secrets_from_string(&written, &hidden),
+            "[REDACTED] and [REDACTED]"
+        );
     }
 
     // A private key has line breaks, which JSON writes as `\n`.

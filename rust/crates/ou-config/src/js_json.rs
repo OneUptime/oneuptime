@@ -101,6 +101,17 @@ impl JsValue {
             }
         })
     }
+
+    /// This value with what `other` gives in place of each value in it, and of itself, that it gives
+    /// one for.
+    pub fn with_values(&self, other: impl Fn(&JsValue) -> Option<JsValue>) -> Self {
+        remade(self, |value| match (other(value), value) {
+            (Some(other), _) => Opened::Whole(other),
+            (None, JsValue::Array(items)) => Opened::List(items.iter()),
+            (None, JsValue::Object(object)) => Opened::Object(object.iter()),
+            (None, value) => Opened::Whole(value.clone()),
+        })
+    }
 }
 
 impl Made for JsValue {
@@ -1328,6 +1339,7 @@ mod tests {
                 assert_eq!(stringify(&(&Value::from(value.clone())).into()), text);
                 let louder = value.with_texts(str::to_uppercase);
                 assert_eq!(stringify(&louder), text.to_uppercase());
+                assert_eq!(stringify(&value.with_values(|_| None)), text);
                 assert_eq!(stringify_indented(&value).lines().count(), 6_001);
             }
         });
@@ -1366,6 +1378,25 @@ mod tests {
             stringify(&value.with_texts(|text| format!("{text}!"))),
             r#"{"2!":true,"a!":[],"b!":{},"c!":[1,{"d!":null,"e!":[[],"x!"]}]}"#
         );
+    }
+
+    #[test]
+    fn a_value_is_replaced_wherever_it_is() {
+        let value = parse(r#"{"a":[1,"1",{"b":1}],"c":{"b":1},"d":[]}"#).unwrap_or_default();
+        let without = |gone: &JsValue| {
+            stringify(&value.with_values(|value| (value == gone).then(|| "x".into())))
+        };
+        let one = JsValue::Number(1.0);
+        assert_eq!(
+            without(&one),
+            r#"{"a":["x","1",{"b":"x"}],"c":{"b":"x"},"d":[]}"#
+        );
+        assert_eq!(
+            without(&JsObject::from([("b", one)]).into()),
+            r#"{"a":[1,"1","x"],"c":"x","d":[]}"#
+        );
+        assert_eq!(without(&value), r#""x""#);
+        assert_eq!(without(&JsValue::Null), stringify(&value));
     }
 
     /// Whoever keeps the first bytes of a value laid out gets these bytes, and the writer stops

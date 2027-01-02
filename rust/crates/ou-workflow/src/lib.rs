@@ -51,6 +51,7 @@ pub mod run_memory;
 pub mod run_queue;
 pub mod run_records;
 pub mod scheduler;
+mod secret_values;
 mod send_email;
 mod slack_channel;
 mod sleep;

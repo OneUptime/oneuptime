@@ -174,6 +174,64 @@ async fn a_private_key_is_hidden_where_a_run_writes_json() -> TestResult {
     Ok(())
 }
 
+// A setting in JSON takes a secret that is JSON in itself as that JSON: no text then holds it whole,
+// and a later step can take a part of it. A secret that no step has hides none of its words.
+#[tokio::test]
+async fn a_secret_that_is_json_in_itself_is_hidden_as_the_value_it_is() -> TestResult {
+    let about = r#"{"title": "Renew production", "count": 2, "pin": {{local.variables.pin}}, "as": [{{local.variables.account}}]}"#;
+    let text = "{{local.components.text.returnValues.text}}";
+    let who = "{{local.components.read.returnValues.json.as}} {{local.components.read.returnValues.json.as[0].password}}";
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("start", "manual", json!({})),
+            node("text", "json-to-text", json!({ "json": about })),
+            node("read", "text-to-json", json!({ "text": text })),
+            node("say", "log", json!({ "value": who })),
+        ],
+        vec![
+            edge("start", "success", "text"),
+            edge("text", "success", "read"),
+            edge("read", "success", "say"),
+        ],
+    )]);
+    let account = r#"{ "user": "svc", "password": "correct-horse", "port": 5432 }"#;
+    let unused = r#"{ "stage": "production" }"#;
+    for (name, secret) in [("pin", "4711"), ("account", account), ("unused", unused)] {
+        let mut secret = text_variable(name, Some("wf"), secret);
+        secret.is_secret = true;
+        store.upsert_variable(secret);
+    }
+
+    let log = engine.execute(request("wf")).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);
+    let shown = json!({
+        "title": "Renew production", "count": 2, "pin": "[REDACTED]", "as": ["[REDACTED]"]
+    });
+    let steps = traced(&log);
+    assert_eq!(steps[1]["argumentValues"], json!({ "json": shown }));
+    assert_eq!(
+        steps[1]["returnValues"]["text"],
+        r#"{"title":"Renew production","count":2,"pin":[REDACTED],"as":[[REDACTED]]}"#
+    );
+    assert_eq!(steps[2]["returnValues"], json!({ "json": shown }));
+    let said = [
+        "[",
+        "  {",
+        r#"    "user": "svc","#,
+        r#"    "password": "[REDACTED]","#,
+        r#"    "port": 5432"#,
+        "  }",
+        "] [REDACTED]",
+    ];
+    assert_eq!(steps[3]["argumentValues"]["value"], said.join("\n"));
+    let written = format!("{}{}", log.logs, serialize_step_trace(&log));
+    for secret in ["4711", "correct-horse"] {
+        assert!(!written.contains(secret), "{written}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_trace_says_by_which_output_each_step_left_and_why() -> TestResult {
     let severity = "{{local.components.start.returnValues.value}}";
