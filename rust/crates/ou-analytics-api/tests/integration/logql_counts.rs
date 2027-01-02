@@ -487,6 +487,8 @@ async fn a_count_too_large_is_refused_not_cut() -> TestResult {
     ];
     add_logs(&clickhouse, 70, logs).await?;
     let router = router(&clickhouse);
+    let now = OPENED_MS + HOUR_MS;
+    let lines_too_long = "the logs this query reads are more than 64\u{a0}MB. Ask for fewer lines (a lower limit), a shorter time range, or add label matchers or line filters.\n";
 
     for (query, refusal) in [
         (
@@ -499,10 +501,9 @@ async fn a_count_too_large_is_refused_not_cut() -> TestResult {
         ),
         (
             r#"sum(count_over_time({app="long"} | app="long" [1h]))"#,
-            "the logs this query reads are more than 64\u{a0}MB. Ask for fewer lines (a lower limit), a shorter time range, or add label matchers or line filters.\n",
+            lines_too_long,
         ),
     ] {
-        let now = OPENED_MS + HOUR_MS;
         for times in [at(now), range(now, now + 10 * MINUTE_MS, MINUTE_MS)] {
             let (status, answer) = ask(&router, query, times).await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {answer}");
@@ -510,9 +511,16 @@ async fn a_count_too_large_is_refused_not_cut() -> TestResult {
         }
     }
 
+    // So are the lines themselves, when they are too long for one answer.
+    for times in [at(now), range(OPENED_MS, now, MINUTE_MS)] {
+        let (status, answer) = ask(&router, r#"{app="long"}"#, times).await?;
+        let refused = (StatusCode::BAD_REQUEST, lines_too_long);
+        assert_eq!((status, answer.as_str()), refused, "{answer:.200}");
+    }
+
     // Taken together where the logs are, it is no trouble.
     let query = r#"sum(count_over_time({app="bulk"} |= "500" [1h]))"#;
-    assert_eq!(value(&router, query, OPENED_MS + HOUR_MS).await?, 210_000.0);
+    assert_eq!(value(&router, query, now).await?, 210_000.0);
     Ok(())
 }
 

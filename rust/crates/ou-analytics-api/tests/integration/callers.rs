@@ -1038,6 +1038,74 @@ async fn json_columns_are_answered_as_json() -> TestResult {
     Ok(())
 }
 
+/// A project whose subscription is unpaid stores and reads no telemetry, whichever route it asks:
+/// each answers 402, and nothing is asked of ClickHouse.
+#[tokio::test]
+async fn a_project_that_has_not_paid_is_refused_by_every_kind_of_route() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"_id": "row-1"})]))).await?;
+    let resolver = resolver();
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: true,
+        requires_sso: false,
+    });
+    let bearer = member_session(&resolver, vec![grant("ProjectOwner", &[])])?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
+    let callers = Arc::new(AuthenticatedCallers::new(
+        resolver,
+        Arc::new(PgResourceScopeStore::new(no_database()?)),
+    ));
+    let state = AnalyticsApiState::new(client, callers).with_billing_enabled(true);
+    let router = analytics_router(Arc::new(state));
+    let person = [
+        ("authorization", bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+
+    let log = json!({ "data": { "body": "a line", "time": "2026-12-14T00:00:00.000Z" } });
+    let average = json!({ "aggregateBy": {
+        "query": { "name": "cpu" },
+        "aggregationType": "Avg",
+        "aggregateColumnName": "value",
+        "aggregationTimestampColumnName": "time",
+        "startTimestamp": "2026-12-14T00:00:00.000Z",
+        "endTimestamp": "2026-12-14T01:00:00.000Z",
+        "limit": 10,
+        "skip": 0,
+    } });
+    let any = || Some(json!({}));
+    for (method, path, body) in [
+        (Method::POST, "/logs", Some(log)),
+        (Method::POST, "/logs/get-list", any()),
+        (Method::POST, "/metrics/aggregate", Some(average)),
+        (Method::POST, "/telemetry/logs/export", any()),
+        (Method::POST, "/telemetry/traces/histogram", any()),
+        (Method::POST, "/telemetry/profiles/flamegraph", any()),
+        (Method::POST, "/telemetry/llm/usage", any()),
+        (Method::POST, "/telemetry/rum/session-replay/list", any()),
+        (
+            Method::POST,
+            "/telemetry/rum/product-analytics/event-names",
+            any(),
+        ),
+        (Method::POST, "/telemetry-exception/list-stats", any()),
+        (Method::POST, "/network-traffic/summary", any()),
+        (Method::GET, "/prometheus/api/v1/query?query=up", None),
+        (
+            Method::GET,
+            "/loki/loki/api/v1/query_range?query=%7Bapp%3D%22shop%22%7D",
+            None,
+        ),
+    ] {
+        let (status, answer) = send_json(&router, method, path, &person, body).await?;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{path}: {answer}");
+    }
+    assert_eq!(mock.request_count(), 0);
+    Ok(())
+}
+
 #[test]
 fn billing_check_fails_closed_when_plan_is_unknown_on_unpaid_locked_tables() -> TestResult {
     let logs = find_ch_table("LogItemV3").ok_or("LogItemV3 missing")?;
