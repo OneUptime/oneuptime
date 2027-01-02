@@ -374,9 +374,10 @@ const PostmortemActionItems: FunctionComponent<ComponentProps> = (
     ),
   );
 
-  const untracked: Array<PostmortemNoteActionItem> = items
-    ? getUntrackedNoteItems(props.postmortemNote, items)
-    : [];
+  // Read again only when the note or the items change, not at each key typed here.
+  const untracked: Array<PostmortemNoteActionItem> = useMemo(() => {
+    return items ? getUntrackedNoteItems(props.postmortemNote, items) : [];
+  }, [items, props.postmortemNote]);
 
   // A change to one item, then the list read again.
   const change: (

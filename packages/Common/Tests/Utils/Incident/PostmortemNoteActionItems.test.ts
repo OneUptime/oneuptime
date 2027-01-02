@@ -10,6 +10,7 @@ import {
   POSTMORTEM_TEMPLATES,
 } from "../../../UI/Components/AI/AITemplates";
 import PostmortemActionItemPriority from "../../../Types/Incident/PostmortemActionItemPriority";
+import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -569,6 +570,71 @@ describe("a table of action items", () => {
 | Still | not |`;
 
     expect(PostmortemNoteActionItems.read(note)).toEqual([]);
+  });
+});
+
+/*
+ * The page reads the note each time it is drawn, and whoever may edit the
+ * incident wrote it: a note of a few kilobytes stopped the page for everybody
+ * who opened it, when its parser read a run of spaces or brackets again from
+ * each of them.
+ */
+describe("a note is read in time in line with its length", () => {
+  const LENGTH: number = 400000;
+  const heading: string = "## Action Items\n";
+  const of: (unit: string) => string = (unit: string): string => {
+    return unit.repeat(LENGTH / unit.length);
+  };
+
+  test.each([
+    ["a table's separator with spaces", `${heading}|a|\n|-|${of(" ")}x|\n|b|`],
+    ["a heading's spaces", `# a${of(" ")}x`],
+    ["a heading's spaces and a line separator", `# ${of(" ")}\u2028`],
+    ["a bold heading's spaces", `**a**${of(" ")}x`],
+    ["a heading's accents", `# a${of("\u0315\u0300")}`],
+    ["many headings", of("# a\n")],
+    ["an item's spaces", `${heading}- ${of(" ")}\u2028`],
+    ["an item of brackets", `${heading}- ${of("(")}`],
+    ["an item of commas", `${heading}- a${of(",")}x`],
+    ["an item's due date with spaces", `${heading}- a (by${of("\u00a0")}x`],
+    ["images nothing closes", `${heading}- ${of("![")}`],
+    ["links nothing closes", `${heading}- ${of("[")}`],
+    ["links whose address nothing closes", `${heading}- ${of("[a](")}`],
+    ["tags nothing closes", `${heading}- ${of("<")}`],
+    ["emphasis nothing closes", `${heading}- ${of(" *a *b")}`],
+    ["underscores nothing closes", `${heading}- ${of(" _a")} ${of(" __a")}`],
+  ])("%s", (_label: string, note: string) => {
+    const timed: FastestRun<void> = fastestRun({
+      run: (): void => {
+        PostmortemNoteActionItems.read(note);
+      },
+      limitInMs: 2000,
+    });
+
+    expect(timed.inMs).toBeLessThan(2000);
+  });
+
+  test("a mark nothing closes stays as written, and those before it are taken off", () => {
+    expect(
+      titlesOf(
+        PostmortemNoteActionItems.read(
+          [
+            heading,
+            "- **Raise** the [limit](https://x.io) [of the pool",
+            "- Read ![the graph](https://x.io/a.png) ![and",
+            "- Alert on `a_b` *now* *and later",
+            "- See [this] and [that](https://x.io)",
+            "- Move <b>it</b> < 5 minutes",
+          ].join("\n"),
+        ),
+      ),
+    ).toEqual([
+      "Raise the limit [of the pool",
+      "Read the graph ![and",
+      "Alert on a_b now *and later",
+      "See [this] and that",
+      "Move it < 5 minutes",
+    ]);
   });
 });
 

@@ -203,6 +203,16 @@ export const getTimelineTable: (data: {
 };
 
 /*
+ * An image or a link, and what is passed over where nothing closes one: no
+ * later one is closed there either, so a line is read once, not once for
+ * each bracket in it.
+ */
+const IMAGE_OR_LINK_PATTERNS: ReadonlyArray<RegExp> = [
+  /!\[(?:([^\]]*)\]\([^)]*\)|[^\]]*(?:\](?:\([^)]*)?)?)/g,
+  /\[(?:([^\]]*)\]\([^)]*\)|[^\]]*(?:\](?:\([^)]*)?)?)/g,
+];
+
+/*
  * A note's first line, as a timeline row reads it: Markdown's marks taken
  * off, cut to a sentence's length.
  */
@@ -219,9 +229,17 @@ export const getNoteSummary: (markdown: string | null | undefined) => string = (
         return line !== "";
       }) || "";
 
-  const plain: string = firstLine
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+  const plain: string = IMAGE_OR_LINK_PATTERNS.reduce(
+    (line: string, pattern: RegExp): string => {
+      return line.replace(
+        pattern,
+        (whole: string, words: string | undefined): string => {
+          return words ?? whole;
+        },
+      );
+    },
+    firstLine,
+  )
     .replace(/^#{1,6}\s+/, "")
     .replace(/^[-*+]\s+|^\d+[.)]\s+|^>\s*/, "")
     .replace(/[*_~`]/g, "")

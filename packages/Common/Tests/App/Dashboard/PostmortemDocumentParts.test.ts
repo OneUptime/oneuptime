@@ -43,6 +43,7 @@ import {
   DocumentNode,
 } from "../../../Utils/CollaborativeDocument/DocumentJson";
 import { describe, expect, test } from "@jest/globals";
+import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 
 /*
  * The pure parts of the postmortem written together: comparing versions,
@@ -604,6 +605,22 @@ describe("what the editor puts into the postmortem", () => {
     expect(getNoteSummary("- [ ] item")).toBe("[ ] item");
     expect(getNoteSummary(null)).toBe("");
     expect(getNoteSummary("x".repeat(300)).length).toBe(160);
+    expect(getNoteSummary("![a](b) [c](d) [e] [f](g")).toBe("a c [e] [f](g");
+  });
+
+  test("a note's first line is read in time in line with its length", () => {
+    for (const unit of ["[", "![", "[a]("]) {
+      const note: string = unit.repeat(400000 / unit.length);
+      const timed: FastestRun<string> = fastestRun({
+        run: (): string => {
+          return getNoteSummary(note);
+        },
+        limitInMs: 2000,
+      });
+
+      expect(timed.inMs).toBeLessThan(2000);
+      expect(timed.result.startsWith(unit)).toBe(true);
+    }
   });
 });
 

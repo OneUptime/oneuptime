@@ -43,6 +43,7 @@
 import PostmortemActionItemPriority, {
   ALL_POSTMORTEM_ACTION_ITEM_PRIORITIES,
 } from "../../Types/Incident/PostmortemActionItemPriority";
+import { codesOf, withoutTrailingRun } from "../TrailingRuns";
 import moment from "moment-timezone";
 
 // One action item as a note lists it.
@@ -258,16 +259,25 @@ interface Heading {
   text: string;
 }
 
-const ATX_HEADING_REGEX: RegExp =
-  /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+/*
+ * These read a note each time its page is drawn, and whoever may edit the
+ * incident wrote it, so each reads a line once, however it is written: no
+ * two parts of a pattern share a run of spaces, and a pattern that starts
+ * with a run starts where the run does. With parts that did, a few thousand
+ * spaces in a table stopped the page for a minute. The server's patterns
+ * (ou-domain-incidents) find the same, and are linear as they are written.
+ */
+
+// Its text may end in the "#"s that close it: only its words are read.
+const ATX_HEADING_REGEX: RegExp = /^ {0,3}(#{1,6})(?:[ \t](.*))?$/;
 const BOLD_HEADING_REGEX: RegExp =
-  /^ {0,3}(?:\*\*|__)(.+?)(?:\*\*|__)[ \t]*:?[ \t]*$/;
+  /^ {0,3}(?:\*\*|__)(.+?)(?:\*\*|__)[ \t]*(?::[ \t]*)?$/;
 const FENCE_REGEX: RegExp = /^ {0,3}(```|~~~)/;
 const LIST_ITEM_REGEX: RegExp =
-  /^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[([ xX])\][ \t]+)?(.*)$/;
+  /^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+(?![ \t])(?:\[([ xX])\][ \t]+(?![ \t]))?(.*)$/;
 const TABLE_ROW_REGEX: RegExp = /^[ \t]*\|.*\|[ \t]*$/;
 const TABLE_SEPARATOR_REGEX: RegExp =
-  /^[ \t]*\|?(?:[ \t]*:?-{1,}:?[ \t]*\|)+[ \t]*:?-*:?[ \t]*\|?[ \t]*$/;
+  /^[ \t]*(?:\|[ \t]*)?(?::?-+:?[ \t]*\|[ \t]*)+(?:(?::-*:?|-+:?)[ \t]*)?(?:\|[ \t]*)?$/;
 const ISO_DATE_REGEX: RegExp = /\b(\d{4})-(\d{2})-(\d{2})\b/;
 /*
  * A digit as a Persian or an Arabic note may write one: "۲۰۲۶-۱۱-۲۰" is the
@@ -277,20 +287,67 @@ const NON_LATIN_DIGIT_REGEX: RegExp = /[٠-٩۰-۹]/g;
 const ARABIC_INDIC_ZERO: number = 0x0660;
 const PERSIAN_ZERO: number = 0x06f0;
 const INLINE_OWNER_REGEX: RegExp =
-  /[([,;\s-]+(?:owner|assignee|assigned to)[ \t]*[:=][ \t]*([^,;)\]]+)[)\]]?/i;
+  /(?<![([,;\s-])[([,;\s-]+(?:owner|assignee|assigned to)[ \t]*[:=][ \t]*([^,;)\]]+)[)\]]?/i;
 const INLINE_DUE_REGEX: RegExp =
-  /[([,;\s-]+(?:due(?: date)?|deadline|by)[ \t]*[:=]?[ \t]*([\d٠-٩۰-۹]{4}-[\d٠-٩۰-۹]{2}-[\d٠-٩۰-۹]{2})[)\]]?/i;
+  /(?<![([,;\s-])[([,;\s-]+(?:due(?: date)?|deadline|by)[ \t]*(?:[:=][ \t]*)?([\d٠-٩۰-۹]{4}-[\d٠-٩۰-۹]{2}-[\d٠-٩۰-۹]{2})[)\]]?/i;
 /*
  * A priority behind the action: "(Priority: High)", "- high priority". Only
  * behind a bracket, a comma or a dash, and with nothing but the next of them
  * after it: "a high priority alert" is what an item is about.
  */
 const INLINE_PRIORITY_REGEX: RegExp =
-  /[ \t]*[([,;–—-][ \t]*(?:priority[ \t]*[:=]?[ \t]*(high|medium|low)|(high|medium|low)[ \t]+priority)[ \t]*(?:[)\]]|(?=[,;])|$)/i;
+  /(?<![ \t])[ \t]*[([,;–—-][ \t]*(?:priority[ \t]*(?:[:=][ \t]*)?(high|medium|low)|(high|medium|low)[ \t]+priority)[ \t]*(?:[)\]]|(?=[,;])|$)/i;
 // A template's placeholder left as it was: the whole item in square brackets.
 const PLACEHOLDER_REGEX: RegExp = /^\[[^\]]*\]$/;
+// What is left at a title's end once its owner, priority and date are taken off.
+const TITLE_END_CODES: ReadonlySet<number> = codesOf(" \t,;-");
+
+/*
+ * Markdown's marks, in the order they are taken off. After "|", each has
+ * what it passes over where nothing closes a mark: no later mark of its kind
+ * is closed there either, so looking again from each of them finds nothing.
+ */
+const IMAGE_REGEX: RegExp =
+  /!\[(?:([^\]]*)\]\([^)]*\)|[^\]]*(?:\](?:\([^)]*)?)?)/g;
+const LINK_REGEX: RegExp =
+  /\[(?:([^\]]+)\]\([^)]*\)|[^\]]+(?:\](?:\([^)]*)?)?)/g;
+const TAG_REGEX: RegExp = /<[^>]+(>)?/g;
+const STRONG_UNDERSCORES_REGEX: RegExp =
+  /(^|[^\p{L}\p{N}_])__(?:(.+?)__(?![\p{L}\p{N}_])|.+)/gu;
+const EMPHASIS_STARS_REGEX: RegExp = /\*(?:(\S(?:.*?\S)?)\*|\S.*)/g;
+const EMPHASIS_UNDERSCORES_REGEX: RegExp =
+  /(^|[^\p{L}\p{N}_])_(?:(\S(?:.*?\S)?)_(?![\p{L}\p{N}_])|\S.*)/gu;
+
+// What a closed mark is replaced with; one that nothing closes stays as written.
+const wordsInMark: (whole: string, words: string | undefined) => string = (
+  whole: string,
+  words: string | undefined,
+): string => {
+  return words === undefined ? whole : words;
+};
+const wordsInUnderscores: (
+  whole: string,
+  before: string,
+  words: string | undefined,
+) => string = (
+  whole: string,
+  before: string,
+  words: string | undefined,
+): string => {
+  return words === undefined ? whole : `${before}${words}`;
+};
+
+/*
+ * As much of a heading or a cell as is compared with the words above, and
+ * more than any of them or a title has. Composing accents (NFC) takes time
+ * that grows with the square of a run of them.
+ */
+const MAX_COMPARED_LENGTH: number = 1000;
 
 export default class PostmortemNoteActionItems {
+  // ACTION_ITEM_HEADING_WORDS as words are compared, a space on either side.
+  private static headingPhrases: ReadonlyArray<string> | null = null;
+
   /*
    * The action items a note lists, in the order it lists them, at most
    * MAX_NOTE_ACTION_ITEMS. An empty note, or one with no action items
@@ -463,13 +520,21 @@ export default class PostmortemNoteActionItems {
 
     const padded: string = ` ${words} `;
 
-    for (const phrase of ACTION_ITEM_HEADING_WORDS) {
-      if (padded.includes(` ${PostmortemNoteActionItems.toWords(phrase)} `)) {
+    PostmortemNoteActionItems.headingPhrases ||= ACTION_ITEM_HEADING_WORDS.map(
+      (phrase: string): string => {
+        return ` ${PostmortemNoteActionItems.toWords(phrase)} `;
+      },
+    );
+
+    for (const phrase of PostmortemNoteActionItems.headingPhrases) {
+      if (padded.includes(phrase)) {
         return true;
       }
     }
 
-    const compact: string = headingText.normalize("NFC");
+    const compact: string = headingText
+      .slice(0, MAX_COMPARED_LENGTH)
+      .normalize("NFC");
 
     for (const phrase of ACTION_ITEM_HEADING_SUBSTRINGS) {
       if (compact.includes(phrase)) {
@@ -612,10 +677,12 @@ export default class PostmortemNoteActionItems {
       title = title.replace(inlinePriority[0], "").trim();
     }
 
-    title = title
-      .replace(/[ \t]*\(\s*\)$/, "")
-      .replace(/[ \t,;-]+$/, "")
-      .trim();
+    title = withoutTrailingRun(
+      title.replace(/[ \t]*\(\s*\)$/, ""),
+      (code: number): boolean => {
+        return TITLE_END_CODES.has(code);
+      },
+    ).trim();
 
     if (
       !title ||
@@ -722,13 +789,15 @@ export default class PostmortemNoteActionItems {
   private static toPlainText(markdown: string): string {
     return markdown
       .replace(/`([^`]*)`/g, "$1")
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-      .replace(/<[^>]+>/g, "")
+      .replace(IMAGE_REGEX, wordsInMark)
+      .replace(LINK_REGEX, wordsInMark)
+      .replace(TAG_REGEX, (whole: string, end: string | undefined): string => {
+        return end ? "" : whole;
+      })
       .replace(/\*\*(.+?)\*\*/g, "$1")
-      .replace(/(^|[^\p{L}\p{N}_])__(.+?)__(?![\p{L}\p{N}_])/gu, "$1$2")
-      .replace(/\*(\S(?:.*?\S)?)\*/g, "$1")
-      .replace(/(^|[^\p{L}\p{N}_])_(\S(?:.*?\S)?)_(?![\p{L}\p{N}_])/gu, "$1$2")
+      .replace(STRONG_UNDERSCORES_REGEX, wordsInUnderscores)
+      .replace(EMPHASIS_STARS_REGEX, wordsInMark)
+      .replace(EMPHASIS_UNDERSCORES_REGEX, wordsInUnderscores)
       .replace(/~~(.+?)~~/g, "$1")
       .replace(/[ \t]+/g, " ")
       .trim();
@@ -737,6 +806,7 @@ export default class PostmortemNoteActionItems {
   // Lowercased words: punctuation and marks become spaces, and runs of spaces one.
   private static toWords(text: string): string {
     return text
+      .slice(0, MAX_COMPARED_LENGTH)
       .normalize("NFC")
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
