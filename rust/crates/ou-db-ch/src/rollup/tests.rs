@@ -514,6 +514,44 @@ fn distribution_and_percentile_queries_propagate_group_by_attribute_keys(
     Ok(())
 }
 
+/// Every row of the answer repeats the names it is grouped by.
+#[test]
+fn an_attribute_to_group_by_has_a_name_of_at_most_256_characters(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let gen = StatementGenerator::new(schema_table("LogItemV3")?, "db");
+    let grouped_by = |keys: Vec<String>| {
+        let start = DateTime::UNIX_EPOCH;
+        gen.to_aggregate_statement(&AggregateRequest {
+            query: map(json!({"projectId": "p1"})),
+            start_timestamp: start,
+            end_timestamp: start + TimeDelta::hours(1),
+            aggregation_type: AggregationType::Count,
+            aggregate_column_name: "severityNumber".to_string(),
+            aggregation_timestamp_column_name: "time".to_string(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: vec![],
+            group_by_attribute_keys: keys,
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![],
+            limit: 10,
+            skip: 0,
+        })
+    };
+    // As Node counted them: an umlaut is one.
+    assert!(grouped_by(vec!["a".to_string(), "\u{fc}".repeat(256)]).is_ok());
+    let refused = grouped_by(vec!["a".to_string(), "b".repeat(257)]);
+    let message = refused.err().map(|error| error.to_string());
+    assert!(
+        message
+            .as_deref()
+            .is_some_and(|said| said.contains("256 characters")),
+        "{message:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn aggregate_and_rollup_entry_points_reject_sqli_and_unbounded_top_k() -> Result<(), ClickHouseError>
 {

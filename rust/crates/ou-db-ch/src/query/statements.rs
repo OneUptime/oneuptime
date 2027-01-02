@@ -881,6 +881,13 @@ impl<'a> StatementGenerator<'a> {
                     "groupByAttributeKeys supports at most {MAX_GROUP_BY_ATTRIBUTE_KEYS} keys."
                 )));
             }
+            let is_too_long =
+                |key: &String| key.chars().count() > MAX_GROUP_BY_ATTRIBUTE_KEY_LENGTH;
+            if req.group_by_attribute_keys.iter().any(is_too_long) {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "groupByAttributeKeys supports keys of at most {MAX_GROUP_BY_ATTRIBUTE_KEY_LENGTH} characters."
+                )));
+            }
         }
 
         if let Some(tk) = req.top_k {

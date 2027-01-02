@@ -44,6 +44,9 @@ pub const MAX_TOP_K_GROUPS: u32 = 10_000;
 /// (`MAX_GROUP_BY_ATTRIBUTE_KEYS`). OpenStack's capacity history is grouped by five
 /// (`OpenStack:RefreshCapacity`), the cloud costs by one of their tags.
 pub const MAX_GROUP_BY_ATTRIBUTE_KEYS: usize = 10;
+/// The longest name of such an attribute, in characters, as in Node
+/// (`MAX_GROUP_BY_ATTRIBUTE_KEY_LENGTH`): the answer repeats it in each of its rows.
+const MAX_GROUP_BY_ATTRIBUTE_KEY_LENGTH: usize = 256;
 
 const SORT_KEY_PAGE_BOUND_ALIAS: &str = "__sort_key_page_bound";
 const SORT_KEY_PAGE_VALUES_ALIAS: &str = "__sort_key_page_values";
