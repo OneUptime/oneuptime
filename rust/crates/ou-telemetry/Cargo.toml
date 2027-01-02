@@ -38,7 +38,7 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-kubernetes.workspace = true
 ou-markdown.workspace = true
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks" }
 ou-network-events.workspace = true
 ou-openstack.workspace = true
 # What a command OneUptime AI ran on an OpenStack cloud changed there.
@@ -69,14 +69,14 @@ ou-admin = { workspace = true, features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-data-classifier = { workspace = true, features = ["testkit"] }
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks", features = ["testing"] }
 # The Postgres-backed tests use the baseline fixtures, which only the feature builds.
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-telemetry = { path = ".", features = ["testkit"] }
 ou-testkit.workspace = true
-ou-workers = { version = "19.1.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.2.0", path = "../ou-workers", features = ["testkit"] }
 sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tower.workspace = true

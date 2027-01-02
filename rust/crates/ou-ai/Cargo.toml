@@ -38,13 +38,13 @@ ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
-ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.2.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 # The entry an incident's feed gets when a merged AI pull request did one of its postmortem's
 # action items.
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks" }
 # Slack and Microsoft Teams action handlers & modal/card types for AI remediation approvals (#15545).
-ou-notifications = { version = "19.1.0", path = "../ou-notifications" }
+ou-notifications = { version = "19.2.0", path = "../ou-notifications" }
 # What a resource AI agent will make of a command, judged before it is queued (Node's
 # chokepoint): the same pure policy the agent enforces.
 ou-resource-policy.workspace = true
@@ -60,10 +60,10 @@ ou-security-connectors.workspace = true
 ou-telemetry.workspace = true
 ou-wire.workspace = true
 # The jobs' rotation, by which a run of a job goes on where its last one stopped.
-ou-workers = { version = "19.1.0", path = "../ou-workers" }
+ou-workers = { version = "19.2.0", path = "../ou-workers" }
 # The Workflow Builder's components and checks, which Ask AI builds a workflow from a draft with
 # (`setup_actions::workflow`).
-ou-workflow = { version = "19.1.0", path = "../ou-workflow" }
+ou-workflow = { version = "19.2.0", path = "../ou-workflow" }
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
@@ -83,7 +83,7 @@ uuid.workspace = true
 [dev-dependencies]
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-cache = { workspace = true, features = ["testing"] }
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks", features = ["testing"] }
 # The tests' GitHub App signs with an RSA key made when they run: no key is committed.
 aws-lc-rs.workspace = true
 # A cluster's own agent runs what OneUptime AI hands it (tests only).
@@ -100,14 +100,14 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # The reads the tests ask as Ask AI and an investigation ask them (tests only).
 ou-mcp.workspace = true
-ou-notifications = { version = "19.1.0", path = "../ou-notifications", features = ["testkit"] }
+ou-notifications = { version = "19.2.0", path = "../ou-notifications", features = ["testkit"] }
 # Test connection of an AI provider account asks a fake provider (tests only).
 ou-security-connectors = { workspace = true, features = ["testing"] }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # The workers' jobs that tell a project's owners what they are owed (tests only).
-ou-workers = { version = "19.1.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.2.0", path = "../ou-workers", features = ["testkit"] }
 # A read of a company AI tool writes its conversations through a trace ingest whose WAL is kept
 # in a directory of the test's own (tests only).
 sqlx = { workspace = true, features = ["testkit"] }

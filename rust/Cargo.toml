@@ -95,7 +95,7 @@ members = [
 ]
 
 [workspace.package]
-version = "19.1.0"
+version = "19.2.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -210,7 +210,7 @@ scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 # JSON, with the key that serde_json keeps for itself read as any other (ou-serde-json). It alone
 # uses serde_json itself.
-serde_json = { package = "ou-serde-json", version = "19.1.0", path = "crates/ou-serde-json" }
+serde_json = { package = "ou-serde-json", version = "19.2.0", path = "crates/ou-serde-json" }
 # `float_roundtrip`: a number is read to its last digit, as JavaScript reads it. Without it, one
 # in ten of those with 15 digits or more is read as the number next to it.
 serde_json-itself = { package = "serde_json", version = "1", features = ["float_roundtrip", "raw_value", "unbounded_depth"] }
@@ -221,7 +221,7 @@ sha2 = "0.10"
 socket2 = "0.6"
 # PostgreSQL's driver, with a limit on how long PostgreSQL may stay silent (ou-sqlx). It alone
 # uses sqlx itself, as sqlx-driver, and what sqlx does not export of its transactions (sqlx-core).
-sqlx = { package = "ou-sqlx", version = "19.1.0", path = "crates/ou-sqlx" }
+sqlx = { package = "ou-sqlx", version = "19.2.0", path = "crates/ou-sqlx" }
 sqlx-core = { version = "0.9", default-features = false }
 # Its TLS is `native-tls`, which is ours: see `[patch.crates-io]`.
 sqlx-driver = { package = "sqlx", version = "0.9", default-features = false, features = ["runtime-tokio", "tls-native-tls", "postgres", "uuid", "chrono", "json"] }
@@ -263,70 +263,70 @@ wmi = { version = "0.18", default-features = false }
 yaml-rust2 = { version = "0.13", default-features = false }
 yrs = "0.28"
 
-ou-admin = { version = "19.1.0", path = "crates/ou-admin" }
-ou-agent = { version = "19.1.0", path = "crates/ou-agent" }
-ou-auth = { version = "19.1.0", path = "crates/ou-auth" }
-ou-base-api = { version = "19.1.0", path = "crates/ou-base-api" }
-ou-billing = { version = "19.1.0", path = "crates/ou-billing" }
-ou-blob = { version = "19.1.0", path = "crates/ou-blob" }
-ou-cache = { version = "19.1.0", path = "crates/ou-cache" }
-ou-cli = { version = "19.1.0", path = "crates/ou-cli" }
-ou-code-host = { version = "19.1.0", path = "crates/ou-code-host" }
-ou-codegen = { version = "19.1.0", path = "crates/ou-codegen" }
-ou-config = { version = "19.1.0", path = "crates/ou-config" }
-ou-connect = { version = "19.1.0", path = "crates/ou-connect" }
-ou-crypto = { version = "19.1.0", path = "crates/ou-crypto" }
-ou-data-classifier = { version = "19.1.0", path = "crates/ou-data-classifier" }
-ou-data-source-reader = { version = "19.1.0", path = "crates/ou-data-source-reader" }
-ou-db-ch = { version = "19.1.0", path = "crates/ou-db-ch" }
-ou-delivery-ledger = { version = "19.1.0", path = "crates/ou-delivery-ledger" }
-ou-database-agent = { version = "19.1.0", path = "crates/ou-database-agent" }
-ou-databases = { version = "19.1.0", path = "crates/ou-databases" }
-ou-message-queues = { version = "19.1.0", path = "crates/ou-message-queues" }
-ou-mongodb-relay = { version = "19.1.0", path = "crates/ou-mongodb-relay" }
-ou-oracle-reader = { version = "19.1.0", path = "crates/ou-oracle-reader" }
-ou-postgres-relay = { version = "19.1.0", path = "crates/ou-postgres-relay" }
-ou-openstack = { version = "19.1.0", path = "crates/ou-openstack" }
-ou-db-pg = { version = "19.1.0", path = "crates/ou-db-pg" }
-ou-dsym = { version = "19.1.0", path = "crates/ou-dsym" }
-ou-home = { version = "19.1.0", path = "crates/ou-home" }
-ou-http-kit = { version = "19.1.0", path = "crates/ou-http-kit" }
-ou-i18n = { version = "19.1.0", path = "crates/ou-i18n" }
-ou-ical = { version = "19.1.0", path = "crates/ou-ical" }
-ou-ingress = { version = "19.1.0", path = "crates/ou-ingress" }
-ou-intl = { version = "19.1.0", path = "crates/ou-intl" }
-ou-jobs = { version = "19.1.0", path = "crates/ou-jobs" }
-ou-js-engine = { version = "19.1.0", path = "crates/ou-js-engine" }
-ou-js-regexp = { version = "19.1.0", path = "crates/ou-js-regexp" }
-ou-js-values = { version = "19.1.0", path = "crates/ou-js-values" }
-ou-kubectl-policy = { version = "19.1.0", path = "crates/ou-kubectl-policy" }
-ou-resource-policy = { version = "19.1.0", path = "crates/ou-resource-policy" }
-ou-command-redaction = { version = "19.1.0", path = "crates/ou-command-redaction" }
-ou-kubernetes = { version = "19.1.0", path = "crates/ou-kubernetes" }
-ou-markdown = { version = "19.1.0", path = "crates/ou-markdown" }
-ou-monitor-text = { version = "19.1.0", path = "crates/ou-monitor-text" }
-ou-mcp = { version = "19.1.0", path = "crates/ou-mcp" }
-ou-monitor = { version = "19.1.0", path = "crates/ou-monitor" }
-ou-ops = { version = "19.1.0", path = "crates/ou-ops" }
-ou-probe = { version = "19.1.0", path = "crates/ou-probe" }
-ou-realtime = { version = "19.1.0", path = "crates/ou-realtime" }
-ou-runbook = { version = "19.1.0", path = "crates/ou-runbook" }
-ou-runtime = { version = "19.1.0", path = "crates/ou-runtime" }
-ou-rustls = { version = "19.1.0", path = "crates/ou-rustls" }
-ou-sandbox = { version = "19.1.0", path = "crates/ou-sandbox" }
-ou-js-step-sandbox = { version = "19.1.0", path = "crates/ou-js-step-sandbox" }
-ou-schema-ir = { version = "19.1.0", path = "crates/ou-schema-ir" }
-ou-security = { version = "19.1.0", path = "crates/ou-security" }
-ou-security-connectors = { version = "19.1.0", path = "crates/ou-security-connectors" }
-ou-security-rules = { version = "19.1.0", path = "crates/ou-security-rules" }
-ou-setup = { version = "19.1.0", path = "crates/ou-setup" }
-ou-sip-gateway = { version = "19.1.0", path = "crates/ou-sip-gateway" }
-ou-telemetry = { version = "19.1.0", path = "crates/ou-telemetry" }
-ou-tls = { version = "19.1.0", path = "crates/ou-tls" }
-ou-testkit = { version = "19.1.0", path = "crates/ou-testkit" }
-ou-tz = { version = "19.1.0", path = "crates/ou-tz" }
-ou-network-events = { version = "19.1.0", path = "crates/ou-network-events" }
-ou-wire = { version = "19.1.0", path = "crates/ou-wire" }
+ou-admin = { version = "19.2.0", path = "crates/ou-admin" }
+ou-agent = { version = "19.2.0", path = "crates/ou-agent" }
+ou-auth = { version = "19.2.0", path = "crates/ou-auth" }
+ou-base-api = { version = "19.2.0", path = "crates/ou-base-api" }
+ou-billing = { version = "19.2.0", path = "crates/ou-billing" }
+ou-blob = { version = "19.2.0", path = "crates/ou-blob" }
+ou-cache = { version = "19.2.0", path = "crates/ou-cache" }
+ou-cli = { version = "19.2.0", path = "crates/ou-cli" }
+ou-code-host = { version = "19.2.0", path = "crates/ou-code-host" }
+ou-codegen = { version = "19.2.0", path = "crates/ou-codegen" }
+ou-config = { version = "19.2.0", path = "crates/ou-config" }
+ou-connect = { version = "19.2.0", path = "crates/ou-connect" }
+ou-crypto = { version = "19.2.0", path = "crates/ou-crypto" }
+ou-data-classifier = { version = "19.2.0", path = "crates/ou-data-classifier" }
+ou-data-source-reader = { version = "19.2.0", path = "crates/ou-data-source-reader" }
+ou-db-ch = { version = "19.2.0", path = "crates/ou-db-ch" }
+ou-delivery-ledger = { version = "19.2.0", path = "crates/ou-delivery-ledger" }
+ou-database-agent = { version = "19.2.0", path = "crates/ou-database-agent" }
+ou-databases = { version = "19.2.0", path = "crates/ou-databases" }
+ou-message-queues = { version = "19.2.0", path = "crates/ou-message-queues" }
+ou-mongodb-relay = { version = "19.2.0", path = "crates/ou-mongodb-relay" }
+ou-oracle-reader = { version = "19.2.0", path = "crates/ou-oracle-reader" }
+ou-postgres-relay = { version = "19.2.0", path = "crates/ou-postgres-relay" }
+ou-openstack = { version = "19.2.0", path = "crates/ou-openstack" }
+ou-db-pg = { version = "19.2.0", path = "crates/ou-db-pg" }
+ou-dsym = { version = "19.2.0", path = "crates/ou-dsym" }
+ou-home = { version = "19.2.0", path = "crates/ou-home" }
+ou-http-kit = { version = "19.2.0", path = "crates/ou-http-kit" }
+ou-i18n = { version = "19.2.0", path = "crates/ou-i18n" }
+ou-ical = { version = "19.2.0", path = "crates/ou-ical" }
+ou-ingress = { version = "19.2.0", path = "crates/ou-ingress" }
+ou-intl = { version = "19.2.0", path = "crates/ou-intl" }
+ou-jobs = { version = "19.2.0", path = "crates/ou-jobs" }
+ou-js-engine = { version = "19.2.0", path = "crates/ou-js-engine" }
+ou-js-regexp = { version = "19.2.0", path = "crates/ou-js-regexp" }
+ou-js-values = { version = "19.2.0", path = "crates/ou-js-values" }
+ou-kubectl-policy = { version = "19.2.0", path = "crates/ou-kubectl-policy" }
+ou-resource-policy = { version = "19.2.0", path = "crates/ou-resource-policy" }
+ou-command-redaction = { version = "19.2.0", path = "crates/ou-command-redaction" }
+ou-kubernetes = { version = "19.2.0", path = "crates/ou-kubernetes" }
+ou-markdown = { version = "19.2.0", path = "crates/ou-markdown" }
+ou-monitor-text = { version = "19.2.0", path = "crates/ou-monitor-text" }
+ou-mcp = { version = "19.2.0", path = "crates/ou-mcp" }
+ou-monitor = { version = "19.2.0", path = "crates/ou-monitor" }
+ou-ops = { version = "19.2.0", path = "crates/ou-ops" }
+ou-probe = { version = "19.2.0", path = "crates/ou-probe" }
+ou-realtime = { version = "19.2.0", path = "crates/ou-realtime" }
+ou-runbook = { version = "19.2.0", path = "crates/ou-runbook" }
+ou-runtime = { version = "19.2.0", path = "crates/ou-runtime" }
+ou-rustls = { version = "19.2.0", path = "crates/ou-rustls" }
+ou-sandbox = { version = "19.2.0", path = "crates/ou-sandbox" }
+ou-js-step-sandbox = { version = "19.2.0", path = "crates/ou-js-step-sandbox" }
+ou-schema-ir = { version = "19.2.0", path = "crates/ou-schema-ir" }
+ou-security = { version = "19.2.0", path = "crates/ou-security" }
+ou-security-connectors = { version = "19.2.0", path = "crates/ou-security-connectors" }
+ou-security-rules = { version = "19.2.0", path = "crates/ou-security-rules" }
+ou-setup = { version = "19.2.0", path = "crates/ou-setup" }
+ou-sip-gateway = { version = "19.2.0", path = "crates/ou-sip-gateway" }
+ou-telemetry = { version = "19.2.0", path = "crates/ou-telemetry" }
+ou-tls = { version = "19.2.0", path = "crates/ou-tls" }
+ou-testkit = { version = "19.2.0", path = "crates/ou-testkit" }
+ou-tz = { version = "19.2.0", path = "crates/ou-tz" }
+ou-network-events = { version = "19.2.0", path = "crates/ou-network-events" }
+ou-wire = { version = "19.2.0", path = "crates/ou-wire" }
 
 [patch.crates-io]
 # reqwest, sqlx, fred and tiberius make their TLS connections through this crate. The workspace's
