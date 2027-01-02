@@ -450,6 +450,12 @@ describe("the names are the ones the code reads", () => {
     expect(rustMcpOAuth).toContain("pub cimd_enabled: bool,");
   });
 
+  test("the metadata document switch is read by the server, which turns the documents off", () => {
+    expect(rustFeatures.replace(/\s+/g, " ")).toContain(
+      `oauth_config.cimd_enabled = !env.parse_switch( "${METADATA_DOCUMENT_SWITCH}", false, false, &mut warnings, );`,
+    );
+  });
+
   test("what Helm renders is what the code compares with", () => {
     /*
      * `squote` turns the boolean into the quoted string 'true' / 'false',
