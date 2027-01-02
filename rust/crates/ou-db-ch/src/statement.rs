@@ -165,6 +165,13 @@ pub fn format_clickhouse_datetime64(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S.%9f").to_string()
 }
 
+/// Whether `at` is of a year written with four digits, as every time that somebody asks for is: a
+/// window around a time at the end of the years chrono holds is no window, and ClickHouse reads no
+/// longer year.
+pub fn has_year_of_four_digits(at: &DateTime<Utc>) -> bool {
+    (0..=9999).contains(&at.year())
+}
+
 /// Parses a wire JSON date value (RFC 3339 string, ClickHouse space-separated
 /// datetime, `{"_type":"DateTime","value":"..."}`, or epoch ms number) into UTC.
 pub fn parse_datetime_value(value: &Value) -> Result<DateTime<Utc>, ClickHouseError> {
@@ -178,12 +185,10 @@ pub fn parse_datetime_value(value: &Value) -> Result<DateTime<Utc>, ClickHouseEr
     if let Some(s) = value.as_str() {
         return parse_datetime_str(s);
     }
-    // Of a year written with four digits, as a text is: a window around a time at the end of the
-    // years chrono holds is no window.
     let at_ms = |ms: i64| {
         Utc.timestamp_millis_opt(ms)
             .single()
-            .filter(|at| (0..=9999).contains(&at.year()))
+            .filter(has_year_of_four_digits)
     };
     if let Some(ms) = value.as_i64() {
         return at_ms(ms)
@@ -213,11 +218,19 @@ pub fn parse_datetime_str(raw: &str) -> Result<DateTime<Utc>, ClickHouseError> {
             "date/time value cannot be empty".to_string(),
         ));
     }
+    read_datetime(trimmed)
+        .filter(has_year_of_four_digits)
+        .ok_or_else(|| ClickHouseError::BadQuery(format!("invalid date/time string: {trimmed:?}")))
+}
+
+/// The time `trimmed` says in one of the ways [`parse_datetime_str`] reads, of any year that
+/// chrono holds.
+fn read_datetime(trimmed: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Ok(dt.with_timezone(&Utc));
+        return Some(dt.with_timezone(&Utc));
     }
     if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
-        return Ok(dt.with_timezone(&Utc));
+        return Some(dt.with_timezone(&Utc));
     }
     for fmt in [
         "%Y-%m-%dT%H:%M:%S%.f%#z",
@@ -230,7 +243,7 @@ pub fn parse_datetime_str(raw: &str) -> Result<DateTime<Utc>, ClickHouseError> {
         "%Y/%m/%d %H:%M%#z",
     ] {
         if let Ok(dt) = DateTime::parse_from_str(trimmed, fmt) {
-            return Ok(dt.with_timezone(&Utc));
+            return Some(dt.with_timezone(&Utc));
         }
     }
     for fmt in [
@@ -248,17 +261,15 @@ pub fn parse_datetime_str(raw: &str) -> Result<DateTime<Utc>, ClickHouseError> {
         "%Y/%m/%dT%H:%M",
     ] {
         if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Ok(Utc.from_utc_datetime(&naive));
+            return Some(Utc.from_utc_datetime(&naive));
         }
     }
     for fmt in ["%Y-%m-%d", "%Y/%m/%d"] {
         if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, fmt) {
-            return Ok(Utc.from_utc_datetime(&date.and_time(NaiveTime::MIN)));
+            return Some(Utc.from_utc_datetime(&date.and_time(NaiveTime::MIN)));
         }
     }
-    Err(ClickHouseError::BadQuery(format!(
-        "invalid date/time string: {trimmed:?}"
-    )))
+    None
 }
 
 /// Formats an array of strings as ClickHouse array literal text (`['a','it\'s']`),
@@ -976,6 +987,33 @@ mod tests {
                 .as_deref(),
             Some("2026-12-17T09:33:20+00:00")
         );
+    }
+
+    /// So is one given as text, in each of the ways it may be written.
+    #[test]
+    fn a_time_in_text_is_of_a_year_with_four_digits() {
+        use super::parse_datetime_str;
+
+        for text in [
+            "-262143-01-01T00:00:00Z",
+            "-262143-01-01T00:00:00+0000",
+            "-262143-01-01 00:00",
+            "-262143/01/01",
+            "+262142-12-31T23:59:59",
+            "+262142-12-31",
+            "31 Dec 262142 23:59:59 +0000",
+            "9999-12-31T23:59:59-01:00",
+            "0000-01-01T00:00:00+01:00",
+        ] {
+            assert!(parse_datetime_str(text).is_err(), "{text}");
+        }
+        for text in [
+            "0000-01-01",
+            "9999-12-31T23:59:59.999Z",
+            "31 Dec 2026 23:59:59 +0000",
+        ] {
+            assert!(parse_datetime_str(text).is_ok(), "{text}");
+        }
     }
 
     #[test]

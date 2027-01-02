@@ -121,10 +121,10 @@ pub use settings::{
 pub use statement::{
     any_kept_out_of_plan, bare_identifier, escape_clickhouse_string, escape_ilike_pattern,
     format_clickhouse_datetime, format_clickhouse_datetime64, glob_to_like_pattern,
-    holds_scrub_hash_token, holds_security_scan_word, is_kept_out_of_plan, parse_datetime_str,
-    parse_datetime_value, quote_clickhouse_in_list, quote_clickhouse_string, to_array_text,
-    to_hex_pieces_with_limit, to_int32_array_text, ChParamType, ParamOptions, QualifiedColumn,
-    Statement, MAX_HEX_PARAMETER_LENGTH, MAX_WILDCARD_PATTERNS,
+    has_year_of_four_digits, holds_scrub_hash_token, holds_security_scan_word, is_kept_out_of_plan,
+    parse_datetime_str, parse_datetime_value, quote_clickhouse_in_list, quote_clickhouse_string,
+    to_array_text, to_hex_pieces_with_limit, to_int32_array_text, ChParamType, ParamOptions,
+    QualifiedColumn, Statement, MAX_HEX_PARAMETER_LENGTH, MAX_WILDCARD_PATTERNS,
 };
 pub use telemetry_writer::{
     TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED,

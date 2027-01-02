@@ -20,6 +20,7 @@ use super::platforms::{
 use super::reader::{project_cost_basis, Basis, CloudCostReader, CostScope};
 use crate::AnalyticsApiError;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_ch::has_year_of_four_digits;
 use ou_db_pg::InteractionProps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -611,7 +612,7 @@ pub fn read_body_date(
             .and_then(|text| parse_js_date(&text)),
         _ => None,
     };
-    date.ok_or_else(refused)
+    date.filter(has_year_of_four_digits).ok_or_else(refused)
 }
 
 /// `new Date(text)` for the dates a person sends: an ISO 8601 date or date
@@ -1225,6 +1226,28 @@ mod tests {
             refusal(json!({"format": "xml"})),
             "Send format as json or csv."
         );
+    }
+
+    /// Costs are compared with those of the days before, and read up to the day after: the first and
+    /// the last day that chrono holds have none.
+    #[test]
+    fn a_date_of_costs_is_of_a_year_with_four_digits() {
+        for date in [
+            json!("-262143-01-01"),
+            json!("+262142-12-31"),
+            json!({ "value": "+262142-12-31T23:59" }),
+            json!(DateTime::<Utc>::MIN_UTC.timestamp_millis()),
+            json!(DateTime::<Utc>::MAX_UTC.timestamp_millis()),
+        ] {
+            assert_eq!(
+                refusal(json!({ "startDate": date, "endDate": date })),
+                "Send startDate as a date, such as 2026-11-01.",
+                "{date}"
+            );
+        }
+        for date in ["0000-01-01", "9999-12-31"] {
+            assert!(read_body_date(Some(&json!(date)), "startDate").is_ok());
+        }
     }
 
     #[test]
