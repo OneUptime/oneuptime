@@ -140,6 +140,8 @@ interface HttpAnswer {
   status: number;
   headers: http.IncomingHttpHeaders;
   body: string;
+  // Whether it came on a connection an earlier request had been sent on.
+  onKeptConnection?: boolean;
 }
 
 /*
@@ -218,6 +220,7 @@ async function sendThroughProxy(
     method?: string;
     headers?: Record<string, string>;
     body?: string;
+    agent?: http.Agent;
   } = {},
 ): Promise<HttpAnswer> {
   return await new Promise<HttpAnswer>(
@@ -235,7 +238,7 @@ async function sendThroughProxy(
             Host: new URL(absoluteUrl).host,
             ...(options.headers || {}),
           },
-          agent: false,
+          agent: options.agent || false,
         },
         (response: IncomingMessage): void => {
           let body: string = "";
@@ -248,6 +251,7 @@ async function sendThroughProxy(
               status: response.statusCode || 0,
               headers: response.headers,
               body,
+              onKeptConnection: request.reusedSocket,
             });
           });
         },
@@ -1711,6 +1715,68 @@ describe("SyntheticEgressProxy", () => {
 
           expect(answer).toEqual({ status: 200, reason: "OK", body: "hi" });
         } finally {
+          await upstream.close();
+        }
+      },
+    );
+
+    /*
+     * A browser asks many hosts over one connection to its proxy, and not
+     * every browser reads what a target sends after its answer's head: what
+     * is left must not be read as the next host's answer.
+     */
+    test.each([
+      { status: 200, framing: "Content-Length: 2", content: "hi" },
+      { status: 205, framing: "Content-Length: 2", content: "hi" },
+      {
+        status: 205,
+        framing: "Transfer-Encoding: chunked",
+        content: "2\r\nhi\r\n0\r\n\r\n",
+      },
+    ])(
+      "is the last on its connection: a $status with $framing, whatever either side asked for",
+      async ({
+        status,
+        framing,
+        content,
+      }: {
+        status: number;
+        framing: string;
+        content: string;
+      }) => {
+        const upstream: { url: string; close: () => Promise<void> } =
+          await rawUpstream(
+            `HTTP/1.1 ${status} OK\r\nConnection: keep-alive\r\nProxy-Connection: keep-alive\r\n${framing}\r\n\r\n${content}`,
+          );
+        // Keeps its connection to the proxy for the next request, as a browser does.
+        const browser: http.Agent = new http.Agent({
+          keepAlive: true,
+          maxSockets: 1,
+        });
+
+        try {
+          const proxy: SyntheticEgressProxy = await proxyBehind(upstream.url);
+
+          const first: HttpAnswer = await sendThroughProxy(
+            proxy.getPort(),
+            `http://${PUBLIC_IPV4}/`,
+            { agent: browser },
+          );
+          const next: HttpAnswer = await sendThroughProxy(
+            proxy.getPort(),
+            `http://${SECOND_PUBLIC_IPV4}/`,
+            { agent: browser },
+          );
+
+          for (const answer of [first, next]) {
+            expect(answer.status).toBe(status);
+            expect(answer.body).toBe("hi");
+            expect(answer.headers["connection"]).toBe("close");
+            expect(answer.headers["proxy-connection"]).toBeUndefined();
+            expect(answer.onKeptConnection).toBe(false);
+          }
+        } finally {
+          browser.destroy();
           await upstream.close();
         }
       },

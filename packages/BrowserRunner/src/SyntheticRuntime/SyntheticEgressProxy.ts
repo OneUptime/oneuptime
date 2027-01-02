@@ -764,9 +764,9 @@ export default class SyntheticEgressProxy {
 
   /*
    * An absolute-form http request ("GET http://host/path"), which a browser
-   * sends a proxy for a plain-http URL. Each one is checked and sent on a
-   * connection of its own: a browser reuses one connection to its proxy for
-   * many hosts.
+   * sends a proxy for a plain-http URL. Each one is checked, sent on a
+   * connection of its own and answered as the last on the browser's: a
+   * browser would reuse one connection to its proxy for many hosts.
    */
   private async forwardRequest(
     request: IncomingMessage,
@@ -993,6 +993,14 @@ export default class SyntheticEgressProxy {
           incoming.rawHeaders,
           HOP_BY_HOP_HEADERS,
         );
+
+      /*
+       * The last answer on its connection, as a refusal is. The browser asks
+       * other hosts on a connection it keeps, and it may end this answer
+       * sooner than this proxy does (Firefox reads no content after a 205):
+       * what this target sends next would be another host's answer.
+       */
+      responseHeaders.push("Connection", "close");
 
       try {
         response.writeHead(
