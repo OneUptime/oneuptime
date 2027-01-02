@@ -183,12 +183,13 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * container_labels_to_resource_attributes (#13272). Then collector 0.167.0
  * started it again at the collector's (#14681), 0.167.1 puts a line that
  * Docker cut into parts together again and keeps its requests to the size
- * OneUptime takes (#20568), and 0.167.2 moves batching from the deprecated
- * batch processor into the exporter's sending_queue (#18802).
+ * OneUptime takes (#20568), 0.167.2 moves batching from the deprecated
+ * batch processor into the exporter's sending_queue (#18802), and 0.167.5
+ * sends each line of a container's log, whatever words are in it.
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.4";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.5";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every

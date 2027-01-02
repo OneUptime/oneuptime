@@ -573,6 +573,39 @@ function composeFiles() {
 }
 
 /*
+ * A container's log line is somebody else's text: dropping the lines that
+ * have a word in them (`otelcol`, `Error scraping metrics`) let any container
+ * keep its own lines out of OneUptime, and lost what a team's own collectors
+ * logged. The agent leaves its own container out by its log's path.
+ */
+describe.each(AGENTS)("%s: which container logs are sent", (agent) => {
+  const config = readConfig(agent);
+
+  test("the agent's own container is left out by the path of its log", () => {
+    expect(config.receivers.filelog.exclude).toEqual([
+      expect.stringMatching(/\/containers\/|\/overlay-containers\//),
+    ]);
+    expect(config.receivers.filelog.exclude[0]).toContain("${env:HOSTNAME}*");
+  });
+
+  test("no line is dropped for what it says", () => {
+    const processors = config.service.pipelines.logs.processors;
+
+    expect(processors.length).toBeGreaterThan(0);
+    expect(
+      processors.filter((name) => {
+        return /^(filter|tail_sampling|probabilistic_sampler)(\/|$)/.test(name);
+      }),
+    ).toEqual([]);
+    expect(
+      (config.receivers.filelog.operators || []).filter((operator) => {
+        return operator.type === "filter";
+      }),
+    ).toEqual([]);
+  });
+});
+
+/*
  * Compose merges an override's list into the file's, and before 5.6 refuses
  * the whole configuration when the same item is then in it twice. An override
  * commonly has "no-new-privileges:true", so no agent's file may (#22349).

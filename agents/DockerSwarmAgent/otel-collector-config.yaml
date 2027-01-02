@@ -730,11 +730,6 @@ processors:
     check_interval: 1s
     limit_mib: 512
     spike_limit_mib: 128
-  filter/drop_self_logs:
-    error_mode: ignore
-    logs:
-      log_record:
-        - 'IsMatch(body, ".*(otelcol|exporterhelper|scraperhelper|opentelemetry\\.io/collector|opentelemetry-collector-contrib|dockerstatsreceiver|Error scraping metrics).*")'
 
 exporters:
   otlphttp:
@@ -779,13 +774,7 @@ service:
       exporters: [otlphttp]
     logs:
       receivers: [filelog]
-      processors:
-        [
-          memory_limiter,
-          filter/drop_self_logs,
-          transform/swarm-node-name,
-          resource,
-        ]
+      processors: [memory_limiter, transform/swarm-node-name, resource]
       exporters: [otlphttp]
     logs/inventory:
       receivers: [filelog/inventory]

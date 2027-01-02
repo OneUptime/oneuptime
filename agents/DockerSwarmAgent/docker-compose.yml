@@ -68,14 +68,15 @@ services:
       # deprecated container_labels_to_metric_labels onto
       # container_labels_to_resource_attributes, #13272; collector 0.167.0
       # itself, #14681; 0.167.1: a line Docker cut into parts put together
-      # again, and requests kept to the size OneUptime takes, #20568; and
+      # again, and requests kept to the size OneUptime takes, #20568;
       # 0.167.2: batching moved from the deprecated batch processor into the
-      # exporter's sending_queue, #18802).
+      # exporter's sending_queue, #18802; and 0.167.5: each line of a
+      # container's log sent, whatever words are in it).
       # OneUptime shows a sign beside an agent that reports less. Raise it
       # with any change to this file, the collector config or
       # inventory-snapshot.sh, and set it back to the collector's version
       # when `image:` moves on.
-      - APP_VERSION=${APP_VERSION:-0.167.4}
+      - APP_VERSION=${APP_VERSION:-0.167.5}
       # Log operators of your own, for a format the agent does not read: one
       # collector (stanza) operator each, as JSON, which install.sh writes
       # into .env. Named without a value, each is passed only when set, as an

@@ -737,14 +737,6 @@ processors:
     check_interval: 1s
     limit_mib: 512
     spike_limit_mib: 128
-  # Drop noisy collector self-logs that slip through the filelog exclude
-  # (e.g. if DOCKER_AGENT_CONTAINER_ID is not set). Matches on the
-  # OTel Collector's characteristic error strings.
-  filter/drop_self_logs:
-    error_mode: ignore
-    logs:
-      log_record:
-        - 'IsMatch(body, ".*(otelcol|exporterhelper|scraperhelper|opentelemetry\\.io/collector|opentelemetry-collector-contrib|dockerstatsreceiver|Error scraping metrics).*")'
 
 exporters:
   otlphttp:
@@ -791,11 +783,5 @@ service:
       exporters: [otlphttp]
     logs:
       receivers: [filelog]
-      processors:
-        [
-          memory_limiter,
-          filter/drop_self_logs,
-          resourcedetection,
-          resource,
-        ]
+      processors: [memory_limiter, resourcedetection, resource]
       exporters: [otlphttp]
