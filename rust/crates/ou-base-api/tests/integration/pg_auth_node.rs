@@ -2814,19 +2814,38 @@ fn plan_refusal(answers: &Value, project: &str) -> Result<String, Box<dyn Error>
     Ok(text(&case["currentPlan"]["error"], "message")?.to_string())
 }
 
-/// A request held to its project's plan (billing on, in a project, neither OneUptime itself nor
-/// a server admin) is refused as Node's `CommonAPI` refuses it when the plan cannot be told
+/// A request held to its project's plan (billing on, made by one of the project's people, who is
+/// no server admin) is refused as Node's `CommonAPI` refuses it when the plan cannot be told
 /// (`CallerPlan.withPlan`): a project with no plan yet, or on a plan this server does not
-/// define, whoever asks. A server admin is held to no plan, nor is a request in no project, nor
-/// anyone where billing is off. A refusal is never kept: once the project has a plan, the next
-/// request is let in; a plan read is kept, as Node keeps it.
+/// define. Whoever is outside the project, signed in or not, is held to no plan of it, and so
+/// learns nothing of one. A server admin is held to no plan either, nor is a request in no
+/// project, nor anyone where billing is off. A refusal is never kept: once the project has a
+/// plan, the next request is let in; a plan read is kept, as Node keeps it.
 #[tokio::test]
 async fn a_request_held_to_a_plan_that_cannot_be_told_is_refused_as_node_refuses_it() -> TestResult
 {
     let answers = answers()?;
     let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    // Alice is in both projects; Erin is in neither.
+    for project in [NO_PLAN_PROJECT, UNKNOWN_PLAN_PROJECT] {
+        sqlx::query(
+            r#"WITH "team" AS (
+                INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+                VALUES (gen_random_uuid(), 1, $1::uuid, 'Everyone', $1)
+                RETURNING "_id"
+            )
+            INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                "hasAcceptedInvitation")
+            SELECT gen_random_uuid(), 1, $1::uuid, "_id", $2::uuid, true FROM "team""#,
+        )
+        .bind(project)
+        .bind(ALICE)
+        .execute(&pool)
+        .await?;
+    }
     let resolver = resolver_on(&pool, FixedClock::at(NOW_MS));
     let alice = session_for(ALICE, &session_id(1), false);
+    let erin = session_for(ERIN, &session_id(6), false);
     let refused = |answer: Result<InteractionProps, DbError>| match answer {
         Err(DbError::BadData(message)) => Ok(message),
         other => Err(format!("not refused as Node refuses it: {other:?}")),
@@ -2834,9 +2853,18 @@ async fn a_request_held_to_a_plan_that_cannot_be_told_is_refused_as_node_refuses
 
     for project in [NO_PLAN_PROJECT, UNKNOWN_PLAN_PROJECT] {
         let node = plan_refusal(&answers, project)?;
-        for token in [Some(alice.as_str()), None] {
-            let answer = authenticate_request(&resolver, &request_in(project, token)?).await;
-            assert_eq!(refused(answer)?, node, "{project} {token:?}");
+        let answer = authenticate_request(&resolver, &request_in(project, Some(&alice))?).await;
+        assert_eq!(refused(answer)?, node, "{project}");
+    }
+    for project in [NO_PLAN_PROJECT, UNKNOWN_PLAN_PROJECT, ACME, FREE_PROJECT] {
+        for token in [Some(erin.as_str()), None] {
+            let props = authenticate_request(&resolver, &request_in(project, token)?).await?;
+            assert_eq!(props.tenant_id.as_deref(), Some(project));
+            assert_eq!(
+                (props.current_plan, props.is_subscription_unpaid),
+                (None, false),
+                "{project} {token:?}"
+            );
         }
     }
 

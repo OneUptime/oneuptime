@@ -12,7 +12,8 @@
 //!
 //! Then `CommonAPI.getDatabaseCommonInteractionProps`: a request a middleware put in a project
 //! (a project API key's own) that still asks across projects with `is-multi-tenant-query` is
-//! refused (`400`), and the plan the request is held to is read.
+//! refused (`400`), and the plan the request is held to is read. Only its people, and its API
+//! keys, are held to a project's plan: whoever is outside it learns nothing of what it pays.
 //!
 //! Node answers a refusal in one of two ways ([`RefusedBy`]): `UserMiddleware` and
 //! `McpDelegationAuthorization` answer their own (`Response.sendErrorResponse`, `message`);
@@ -211,7 +212,7 @@ pub trait AuthResolver: Send + Sync {
     /// Fetches project existence, blocked state, billing plan, and SSO requirement (`None` -> `405`).
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError>;
     /// `CallerPlan.withPlan`, which `CommonAPI` asks of every request held to its project's plan
-    /// (in a project, neither OneUptime itself nor a server admin): the plan of `project_id`, as
+    /// (by someone with access in the project, who is no server admin): the plan of `project_id`, as
     /// `ProjectService.getCurrentPlan` reads it, which the request is held to; or what Node
     /// answers every such request with when it cannot be told: the project is gone, has no plan
     /// yet, or is on a plan this server does not define. `None` where billing holds no one to a
@@ -552,10 +553,12 @@ pub async fn resolve_caller(
         )));
     }
     // The plan the request is held to (`CommonAPI.getDatabaseCommonInteractionProps`): its
-    // project's, for everyone in a project but OneUptime itself and a server admin, whom no plan
-    // holds. One that cannot be told refuses the request; it never reads as every plan.
+    // project's, for everyone with access in it but OneUptime itself and a server admin, whom no
+    // plan holds. One that cannot be told refuses the request; it never reads as every plan.
+    // Whoever has no access in the project is answered by its permissions, and not told its plan.
     if !props.is_root && !props.is_master_admin {
-        if let Some(project_id) = props.tenant_id.clone() {
+        let held_in = props.tenant_id.clone();
+        if let Some(project_id) = held_in.filter(|id| props.tenant_access(id).is_some()) {
             if let Some(plan) = resolver
                 .get_current_plan(&project_id)
                 .await
@@ -826,8 +829,6 @@ async fn authenticate_anonymous(
             return Err(project_blocked());
         }
         props.tenant_id = Some(tid);
-        props.current_plan = project.current_plan;
-        props.is_subscription_unpaid = project.is_subscription_unpaid;
     }
     Ok(props)
 }
@@ -890,10 +891,10 @@ async fn authenticate_session(
         }
         if tenant_perms.is_some() || session.is_master_admin {
             resolver.project_is_active(tid);
+            props.current_plan = project.current_plan;
+            props.is_subscription_unpaid = project.is_subscription_unpaid;
         }
         props.tenant_id = Some(tid.clone());
-        props.current_plan = project.current_plan;
-        props.is_subscription_unpaid = project.is_subscription_unpaid;
         if let Some(tp) = tenant_perms {
             props
                 .user_tenant_access_permission

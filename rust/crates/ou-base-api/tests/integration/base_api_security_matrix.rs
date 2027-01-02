@@ -25,7 +25,7 @@ use ou_base_api::{
 use ou_cache::{CacheBackend as _, LocalCacheBackend};
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, HookContext, InMemoryPgExecutor, ModelHooks, OnCreate, OnDelete,
-    OnUpdate, PermissionScope, PgHookRegistry, PgServiceConfig, PlanType, UpdateBy,
+    OnUpdate, PermissionScope, PgHookRegistry, PgServiceConfig, PlanType, RbacEngine, UpdateBy,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use serde_json::{json, Map, Value};
@@ -2508,6 +2508,121 @@ async fn auth_returns_406_when_sso_awaited_and_200_once_satisfied(
 }
 
 #[tokio::test]
+async fn base_api_tells_nobody_outside_a_project_what_it_pays(
+) -> Result<(), Box<dyn std::error::Error>> {
+    nobody_outside_a_project_is_told_what_it_pays(&InMemory::new("harness-jwt-secret")).await
+}
+
+/// A project's plan, and whether its subscription is paid, are columns only its people read:
+/// whoever is outside it, signed in or not, gets one answer whatever the project pays. Its own
+/// people are still held to its plan, and told so.
+async fn nobody_outside_a_project_is_told_what_it_pays(
+    ids: &dyn Identities,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A server that bills its projects.
+    let app = BaseApiRouter::build(BaseApiConfig {
+        executor: Arc::new(InMemoryPgExecutor::new()),
+        auth_resolver: ids.resolver(true),
+        service_config: PgServiceConfig {
+            rbac: RbacEngine::new().with_billing_enabled(true),
+            ..PgServiceConfig::default()
+        },
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    });
+    let paying = [
+        (Some(PlanType::Enterprise), false),
+        (Some(PlanType::Scale), false),
+        (Some(PlanType::Growth), false),
+        (Some(PlanType::Free), false),
+        (Some(PlanType::Growth), true),
+        // No plan chosen yet.
+        (None, false),
+    ];
+    let mut projects = Vec::new();
+    for (current_plan, is_subscription_unpaid) in paying {
+        let project_id = Uuid::new_v4().to_string();
+        ids.add_project(ProjectAuthState {
+            project_id: project_id.clone(),
+            is_blocked: false,
+            current_plan,
+            is_subscription_unpaid,
+            requires_sso: false,
+        })
+        .await?;
+        projects.push(project_id);
+    }
+
+    let outsider = format!("Bearer {}", ids.session_token(U2, false).await?);
+    let (list, create) = (json!({}), json!({ "data": {} }));
+    for (is_signed_in, path, body) in [
+        // Tables a plan opens, one for each, and two that no plan does.
+        (true, "/api/api-key", &create),
+        (true, "/api/api-key/get-list", &list),
+        (true, "/api/project-sso", &create),
+        (true, "/api/project-sso/get-list", &list),
+        (true, "/api/project-scim", &create),
+        (true, "/api/project-scim/get-list", &list),
+        (true, "/api/workflow/get-list", &list),
+        (true, "/api/incident/get-list", &list),
+        (true, "/api/incident", &create),
+        // What is a person's own, and what is anybody's.
+        (true, "/api/team-member/get-list", &list),
+        (true, "/api/user-notification-log/get-list", &list),
+        (true, "/api/project-user-profile", &create),
+        (true, "/api/reseller/get-list", &list),
+        (false, "/api/reseller/get-list", &list),
+        (false, "/api/api-key/get-list", &list),
+        (false, "/api/incident", &create),
+    ] {
+        let mut answers = Vec::new();
+        for project in &projects {
+            let mut headers = vec![("tenantid", project.as_str())];
+            if is_signed_in {
+                headers.push(("authorization", outsider.as_str()));
+            }
+            let body = Some(body.clone());
+            answers.push(req_json(&app, Method::POST, path, &headers, body).await?);
+        }
+        for (answer, pays) in answers.iter().zip(paying) {
+            assert_eq!(answer, &answers[0], "{path} {is_signed_in} {pays:?}");
+        }
+        let words = answers[0].1.to_string().to_lowercase();
+        for told in ["unpaid", "upgrade", "growth", "scale", "enterprise"] {
+            assert!(!words.contains(told), "{path} {is_signed_in}: {words}");
+        }
+    }
+
+    // Its own people are held to what it pays, and told.
+    let member = format!("Bearer {}", ids.session_token(U1, false).await?);
+    for (project, pays) in projects.iter().zip(paying) {
+        let owner = vec![UserPermission::allow("ProjectOwner")];
+        ids.add_member(U1, project, &[], owner).await?;
+        let headers = [
+            ("tenantid", project.as_str()),
+            ("authorization", member.as_str()),
+        ];
+        let (status, told) = req_json(
+            &app,
+            Method::POST,
+            "/api/project-sso",
+            &headers,
+            Some(create.clone()),
+        )
+        .await?;
+        let words = told.to_string();
+        let is_told = match pays {
+            (Some(_), true) => words.contains("unpaid"),
+            (Some(PlanType::Free | PlanType::Growth), _) => words.contains("Scale plan"),
+            (Some(_), _) => !words.contains(" plan"),
+            (None, _) => words.contains(" plan"),
+        };
+        assert!(is_told, "{pays:?} {status} {words}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn base_api_move_in_list_endpoint_renumbers_siblings(
 ) -> Result<(), Box<dyn std::error::Error>> {
     move_in_list_endpoint_renumbers_siblings(&InMemory::new("harness-jwt-secret")).await
@@ -2742,6 +2857,7 @@ async fn the_router_scenarios_hold_over_pg_auth_resolver() -> Result<(), Box<dyn
         auth_rejects_tenant_plus_multi_tenant_header,
         auth_returns_405_unknown_tenant_and_403_blocked_project,
         auth_returns_406_when_sso_awaited_and_200_once_satisfied,
+        nobody_outside_a_project_is_told_what_it_pays,
         move_in_list_endpoint_renumbers_siblings,
         record_ownership_endpoint_masks_unreadable_records,
         unwritten_by_id_distinguishes_404_from_422,
