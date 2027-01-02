@@ -9,12 +9,15 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::nesting::with_few_levels;
+
 /// `Markdown.convertToPlainText`: `markdown`'s text without its markup (see the module).
 pub fn convert_to_plain_text(markdown: &str) -> String {
     if markdown.is_empty() {
         return String::new();
     }
     let text = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let text = with_few_levels(&text);
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut out = String::with_capacity(text.len());
@@ -69,7 +72,7 @@ pub fn first_paragraphs(markdown: &str, count: usize) -> Vec<String> {
         }
         paragraphs.len() >= count
     };
-    for event in Parser::new_ext(markdown, options) {
+    for event in Parser::new_ext(&with_few_levels(markdown), options) {
         let ends_line = match event {
             Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
                 passed_over += 1;

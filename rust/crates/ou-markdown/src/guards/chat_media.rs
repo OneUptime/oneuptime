@@ -456,12 +456,16 @@ impl ChatInlineImages {
                 image_line_idx: Some(idx),
             });
         }
+        // Where the text goes on after a block is looked for once, however many images it has.
+        let mut after_last: Option<(usize, usize)> = None;
         for &use_idx in &shown_after_block {
+            let block_end = found.uses[use_idx].top_level_block_end;
+            let (_, position) = after_last
+                .filter(|(end, _)| *end == block_end)
+                .unwrap_or_else(|| (block_end, get_next_line_with_text(markdown, block_end)));
+            after_last = Some((block_end, position));
             stops.push(SplitStop {
-                position: get_next_line_with_text(
-                    markdown,
-                    found.uses[use_idx].top_level_block_end,
-                ),
+                position,
                 image_line_idx: None,
             });
         }

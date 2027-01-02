@@ -9,6 +9,7 @@ use std::ops::Range;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::named_links::with_addresses_in_place;
+use crate::nesting::with_few_levels;
 use crate::plain::without_tags;
 
 /// How many characters the first lines of a text have at most, its marks not counted.
@@ -24,6 +25,7 @@ const MAX_WORD_LENGTH: usize = 30;
 /// The first lines of `markdown`, where there is more of it; `None` when they are all of it.
 pub fn first_lines(markdown: &str) -> Option<String> {
     let markdown = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let markdown = with_few_levels(&markdown);
     let markdown = with_addresses_in_place(&markdown);
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;

@@ -4,6 +4,7 @@ mod base64_data;
 mod chat_inline_images;
 mod coverage_saturation;
 mod cut_to_length;
+mod deep_nesting;
 mod email_carried_logos;
 mod email_inline_images;
 mod email_plain_text;

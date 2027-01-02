@@ -3,13 +3,15 @@
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::email::bare_addresses::{as_links, starts_with};
+use crate::nesting::with_few_levels;
 
 /// Where the first link to a web page in `markdown` leads: `[words](address)`, `<address>`, or an
 /// address by itself, which the Dashboard shows as a link too. A picture is no link, and code holds
 /// none.
 pub fn first_web_link(markdown: &str) -> Option<String> {
-    let events = Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH).into_offset_iter();
-    as_links(markdown, events).find_map(|event| match event {
+    let markdown = with_few_levels(markdown);
+    let events = Parser::new_ext(&markdown, Options::ENABLE_STRIKETHROUGH).into_offset_iter();
+    as_links(&markdown, events).find_map(|event| match event {
         Event::Start(Tag::Link { dest_url, .. })
             if starts_with(&dest_url, "https://") || starts_with(&dest_url, "http://") =>
         {

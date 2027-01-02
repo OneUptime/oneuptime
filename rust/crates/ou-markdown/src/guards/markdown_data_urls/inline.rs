@@ -23,6 +23,7 @@ pub(super) struct Atom {
     pub(super) end: usize,
     inner_start: usize,
     inner_end: usize,
+    /// Its address; nothing for that of a definition that is no `data:` URL.
     pub(super) url: String,
     plain_text: Option<String>,
 }
@@ -35,6 +36,8 @@ struct Opener {
 pub(super) struct InlineScanner<'a> {
     text: &'a str,
     definitions: &'a HashMap<String, Definition>,
+    /// What the `data:` URLs of definitions may still come to where they are used.
+    room: &'a mut usize,
     pub(super) atoms: Vec<Atom>,
     openers: Vec<Opener>,
     inactive_below: usize,
@@ -45,10 +48,15 @@ pub(super) struct InlineScanner<'a> {
 }
 
 impl<'a> InlineScanner<'a> {
-    pub(super) fn new(text: &'a str, definitions: &'a HashMap<String, Definition>) -> Self {
+    pub(super) fn new(
+        text: &'a str,
+        definitions: &'a HashMap<String, Definition>,
+        room: &'a mut usize,
+    ) -> Self {
         Self {
             text,
             definitions,
+            room,
             atoms: Vec::new(),
             openers: Vec::new(),
             inactive_below: 0,
@@ -309,7 +317,7 @@ impl<'a> InlineScanner<'a> {
             if is_ref && is_valid_label(self.text, label_start, label_end) {
                 let norm = normalize_label(&self.text[label_start..label_end]);
                 if let Some(def) = self.definitions.get(&norm) {
-                    resolved = Some((ref_end, def.url.clone()));
+                    resolved = self.url_of(def).map(|url| (ref_end, url));
                 }
             }
         }
@@ -338,6 +346,16 @@ impl<'a> InlineScanner<'a> {
             self.inactive_below = self.openers.len();
         }
         end
+    }
+
+    /// The address of a use of `definition`, if it is a `data:` URL: none where there is no more
+    /// room for it, and the use is text as of a label that nothing defines.
+    fn url_of(&mut self, definition: &Definition) -> Option<String> {
+        if !is_data_url(&definition.url) {
+            return Some(String::new());
+        }
+        *self.room = self.room.checked_sub(definition.url.len())?;
+        Some(definition.url.clone())
     }
 
     fn remove_top_opener(&mut self) {

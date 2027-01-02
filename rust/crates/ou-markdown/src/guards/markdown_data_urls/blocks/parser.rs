@@ -1,10 +1,10 @@
 //! CommonMark + GFM block parser for `MarkdownDataUrls`.
 
-use super::super::{is_data_url, LinkDefinition};
+use super::super::{contains_data_scheme, is_data_url, LinkDefinition};
 use super::scanners::parse_definition;
 use super::{
-    is_space_or_tab, normalize_label, split_lines, HtmlMatcher, LeafText, SourceLine, CODE_INDENT,
-    TAB_STOP,
+    is_space_or_tab, normalize_label, split_lines, HtmlMatcher, LeafText, SourceLine, TitleScanner,
+    CODE_INDENT, TAB_STOP,
 };
 use std::collections::HashMap;
 
@@ -45,8 +45,6 @@ struct Block {
     kind: BlockKind,
     parent: Option<usize>,
     top_level_id: usize,
-    is_open: bool,
-    last_child: Option<usize>,
     child_count: usize,
     list_marker: Option<ListMarker>,
     fence_char: u8,
@@ -62,6 +60,13 @@ pub(in super::super) struct InlineLeaf {
     pub(in super::super) top_level_id: usize,
     pub(in super::super) is_top_level_paragraph: bool,
     pub(in super::super) starts_with_task_marker: bool,
+}
+
+impl InlineLeaf {
+    pub(in super::super) fn has_data_scheme(&self, source: &str) -> bool {
+        let mut lines = self.lines.iter();
+        lines.any(|line| contains_data_scheme(&source[line.start..line.end]))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -305,6 +310,10 @@ pub(in super::super) struct BlockParser<'a> {
     pub(in super::super) data_definitions: Vec<DataDefinitionRecord>,
     pub(in super::super) other_definitions: Vec<LinkDefinition>,
 
+    /// The open blocks, each the parent of the next: the document first, the tip last.
+    open_blocks: Vec<usize>,
+    /// Where in `open_blocks` the blocks are that are no lists and no items of one.
+    open_besides_lists: Vec<usize>,
     tip: usize,
     old_tip: usize,
     last_matched_container: usize,
@@ -329,8 +338,6 @@ impl<'a> BlockParser<'a> {
             kind: BlockKind::Document,
             parent: None,
             top_level_id: 0,
-            is_open: true,
-            last_child: None,
             child_count: 0,
             list_marker: None,
             fence_char: 0,
@@ -348,6 +355,8 @@ impl<'a> BlockParser<'a> {
             definitions: HashMap::new(),
             data_definitions: Vec::new(),
             other_definitions: Vec::new(),
+            open_blocks: vec![0],
+            open_besides_lists: vec![0],
             tip: 0,
             old_tip: 0,
             last_matched_container: 0,
@@ -390,12 +399,22 @@ impl<'a> BlockParser<'a> {
         self.old_tip = self.tip;
 
         let mut container = 0usize;
-        while let Some(last_child) = self.blocks[container].last_child {
-            if !self.blocks[last_child].is_open {
-                break;
-            }
-            container = last_child;
+        let mut depth = 1usize;
+        while let Some(&open) = self.open_blocks.get(depth) {
             self.find_next_nonspace();
+            let passed = if self.blank {
+                self.lists_from(depth)
+            } else {
+                0
+            };
+            if passed > 0 {
+                container = self.open_blocks[depth + passed - 1];
+                depth += passed;
+                self.advance_next_nonspace();
+                continue;
+            }
+            container = open;
+            depth += 1;
             match self.continue_block(container) {
                 0 => {}
                 1 => {
@@ -485,6 +504,20 @@ impl<'a> BlockParser<'a> {
             let tl = self.blocks[block_id].top_level_id;
             self.top_levels[tl] = self.line.end;
         }
+    }
+
+    /// How many lists, and items with something in them, the open blocks from `depth` on begin
+    /// with. A line with nothing more on it goes on in all of them: they are passed at once, as a
+    /// text can have as many such lines as it has levels.
+    fn lists_from(&self, depth: usize) -> usize {
+        let next = (self.open_besides_lists).partition_point(|&place| place < depth);
+        let open = self.open_blocks.len();
+        let end = self.open_besides_lists.get(next).copied().unwrap_or(open);
+        // Only the last open block can be an item with nothing in it.
+        let is_empty_item = end == open
+            && self.blocks[self.tip].kind == BlockKind::Item
+            && self.blocks[self.tip].child_count == 0;
+        (end - depth).saturating_sub(usize::from(is_empty_item))
     }
 
     fn continue_block(&mut self, block_id: usize) -> u8 {
@@ -975,8 +1008,6 @@ impl<'a> BlockParser<'a> {
             kind,
             parent: Some(parent),
             top_level_id,
-            is_open: true,
-            last_child: None,
             child_count: 0,
             list_marker: None,
             fence_char: 0,
@@ -986,8 +1017,11 @@ impl<'a> BlockParser<'a> {
             is_first_child_of_item,
             are_definitions_read: false,
         });
-        self.blocks[parent].last_child = Some(child_id);
         self.blocks[parent].child_count += 1;
+        if !matches!(kind, BlockKind::List | BlockKind::Item) {
+            self.open_besides_lists.push(self.open_blocks.len());
+        }
+        self.open_blocks.push(child_id);
         self.tip = child_id;
         child_id
     }
@@ -1006,7 +1040,6 @@ impl<'a> BlockParser<'a> {
     }
 
     fn finalize(&mut self, block_id: usize) {
-        self.blocks[block_id].is_open = false;
         if self.blocks[block_id].kind == BlockKind::Paragraph {
             self.read_definitions(block_id);
         }
@@ -1043,6 +1076,10 @@ impl<'a> BlockParser<'a> {
 
         if self.tip == block_id {
             self.tip = parent.unwrap_or(0);
+            self.open_blocks.pop();
+            if self.open_besides_lists.last() == Some(&self.open_blocks.len()) {
+                self.open_besides_lists.pop();
+            }
         }
     }
 
@@ -1062,10 +1099,11 @@ impl<'a> BlockParser<'a> {
 
         let content = LeafText::new(self.source, &self.blocks[paragraph].lines);
         let top_level_id = self.blocks[paragraph].top_level_id;
+        let mut titles = TitleScanner::new(&content.text);
         let mut pos = 0usize;
 
         while content.text.as_bytes().get(pos) == Some(&b'[') {
-            let Some(def) = parse_definition(&content.text, pos) else {
+            let Some(def) = parse_definition(&content.text, &mut titles, pos) else {
                 break;
             };
             let label = content.text[def.label_start..def.label_end].to_owned();
@@ -1106,6 +1144,12 @@ impl<'a> BlockParser<'a> {
     }
 
     fn find_next_nonspace(&mut self) {
+        // Found before on this line: each block that the line goes on in asks again.
+        if self.offset < self.next_nonspace {
+            self.indent = self.next_nonspace_column - self.column;
+            self.indented = self.indent >= CODE_INDENT;
+            return;
+        }
         let bytes = self.source.as_bytes();
         let mut idx = self.offset;
         let mut col = self.column;

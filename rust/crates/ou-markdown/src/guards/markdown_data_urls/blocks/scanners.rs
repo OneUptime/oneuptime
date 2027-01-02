@@ -234,7 +234,8 @@ pub(in super::super) fn scan_destination(text: &str, pos: usize) -> Option<Scann
 
 pub(in super::super) struct TitleScanner<'a> {
     text: &'a str,
-    closers: HashMap<usize, Option<usize>>,
+    /// Where each `"`, `'` or `)` is that no backslash escapes, once one is looked for.
+    closers: HashMap<u8, Vec<usize>>,
 }
 
 impl<'a> TitleScanner<'a> {
@@ -247,35 +248,40 @@ impl<'a> TitleScanner<'a> {
 
     pub(in super::super) fn scan(&mut self, pos: usize) -> Option<usize> {
         let bytes = self.text.as_bytes();
-        let opener = *bytes.get(pos)?;
-        if !matches!(opener, b'"' | b'\'' | b'(') {
-            return None;
-        }
-        if let Some(&remembered) = self.closers.get(&pos) {
-            return remembered;
-        }
-        let closer = if opener == b'(' { b')' } else { opener };
-        let mut end = None;
-        let mut idx = pos + 1;
-        while idx < bytes.len() {
-            let b = bytes[idx];
-            if b == b'\\' && idx + 1 < bytes.len() {
-                idx += if is_ascii_punctuation(bytes[idx + 1]) {
-                    2
-                } else {
-                    1
-                };
-                continue;
-            }
-            if b == closer {
-                end = Some(idx + 1);
-                break;
-            }
-            idx += 1;
-        }
-        self.closers.insert(pos, end);
-        end
+        let closer = match *bytes.get(pos)? {
+            quote @ (b'"' | b'\'') => quote,
+            b'(' => b')',
+            _ => return None,
+        };
+        let closers = self
+            .closers
+            .entry(closer)
+            .or_insert_with(|| unescaped(bytes, closer));
+        let next = closers.partition_point(|&place| place <= pos);
+        closers.get(next).map(|place| place + 1)
     }
+}
+
+/// Where each `byte` in `bytes` is that no backslash escapes.
+fn unescaped(bytes: &[u8], byte: u8) -> Vec<usize> {
+    let mut places = Vec::new();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'\\'
+            && bytes
+                .get(idx + 1)
+                .copied()
+                .is_some_and(is_ascii_punctuation)
+        {
+            idx += 2;
+            continue;
+        }
+        if bytes[idx] == byte {
+            places.push(idx);
+        }
+        idx += 1;
+    }
+    places
 }
 
 pub(super) struct ParsedDefinition {
@@ -288,7 +294,11 @@ pub(super) struct ParsedDefinition {
     pub(super) end: usize,
 }
 
-pub(super) fn parse_definition(text: &str, pos: usize) -> Option<ParsedDefinition> {
+pub(super) fn parse_definition(
+    text: &str,
+    titles: &mut TitleScanner<'_>,
+    pos: usize,
+) -> Option<ParsedDefinition> {
     let bytes = text.as_bytes();
     let label = scan_link_label(text, pos)?;
     if !is_valid_label(text, label.content_start, label.content_end)
@@ -308,7 +318,7 @@ pub(super) fn parse_definition(text: &str, pos: usize) -> Option<ParsedDefinitio
     let title_start = skip_spaces_tabs_and_one_lf(bytes, dest.end);
     let mut last_line_end = None;
     if title_start > dest.end {
-        if let Some(title_end) = TitleScanner::new(text).scan(title_start) {
+        if let Some(title_end) = titles.scan(title_start) {
             last_line_end = line_end_after(title_end);
         }
     }

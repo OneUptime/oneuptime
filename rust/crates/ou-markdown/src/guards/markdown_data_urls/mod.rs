@@ -12,6 +12,11 @@ use inline::{AtomKind, InlineScanner, PlainText};
 /// or link text (`MAX_DATA_URL_USE_TEXT_LENGTH` in Node).
 pub const MAX_DATA_URL_USE_TEXT_LENGTH: usize = 2_000;
 
+/// What the `data:` URLs of definitions may come to, in bytes, where the text uses them, beside the
+/// text's own length: each use has a copy, and a few letters are a use of an image of megabytes.
+/// Each image used once fits, and a message shows less than this of them.
+const MAX_REPEATED_DATA_URLS_LENGTH: usize = 16 * 1024 * 1024;
+
 /// Kind of Markdown construct using a `data:` URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataUrlUseKind {
@@ -131,13 +136,17 @@ impl MarkdownDataUrls {
         }
 
         let has_data_def = !parser.data_definitions.is_empty();
+        let mut room = markdown.len() + MAX_REPEATED_DATA_URLS_LENGTH;
         for leaf in &parser.leaves {
+            if !has_data_def && !leaf.has_data_scheme(markdown) {
+                continue;
+            }
             find_in_leaf(
                 markdown,
                 leaf,
                 parser.top_level_end(leaf.top_level_id),
                 &parser.definitions,
-                has_data_def,
+                &mut room,
                 &mut uses,
             );
         }
@@ -159,21 +168,11 @@ fn find_in_leaf(
     leaf: &InlineLeaf,
     top_level_end: usize,
     definitions: &std::collections::HashMap<String, blocks::Definition>,
-    has_data_def: bool,
+    room: &mut usize,
     uses: &mut Vec<DataUrlUse>,
 ) {
-    if !has_data_def {
-        let has_scheme = leaf
-            .lines
-            .iter()
-            .any(|line| contains_data_scheme(&source[line.start..line.end]));
-        if !has_scheme {
-            return;
-        }
-    }
-
     let content = LeafText::new(source, &leaf.lines);
-    let mut scanner = InlineScanner::new(&content.text, definitions);
+    let mut scanner = InlineScanner::new(&content.text, definitions, room);
     let start_offset = if leaf.starts_with_task_marker && starts_with_task_marker(&content.text) {
         3
     } else {
@@ -183,6 +182,8 @@ fn find_in_leaf(
 
     let mut plain_text = PlainText::new(&content.text, &mut scanner.atoms);
     let atom_count = plain_text.len();
+    // Many uses can be on one line: what the next one starts is looked at once.
+    let mut line_of_last: Option<(usize, ParagraphLine)> = None;
 
     for idx in 0..atom_count {
         let (kind, start, end, url) = plain_text.atom_summary(idx);
@@ -200,9 +201,15 @@ fn find_in_leaf(
         };
         let src_start = content.to_source(start);
         let src_end = content.to_source(end);
-        let paragraph_line = leaf
-            .is_top_level_paragraph
-            .then(|| get_paragraph_line(source, &leaf.lines, content.line_index_of(start)));
+        let paragraph_line = leaf.is_top_level_paragraph.then(|| {
+            let index = content.line_index_of(start);
+            let line = line_of_last.filter(|(last, _)| *last == index).map_or_else(
+                || get_paragraph_line(source, &leaf.lines, index),
+                |(_, line)| line,
+            );
+            line_of_last = Some((index, line));
+            line
+        });
 
         uses.push(DataUrlUse {
             kind: match kind {

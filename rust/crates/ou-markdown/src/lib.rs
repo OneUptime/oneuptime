@@ -12,6 +12,7 @@ mod first_web_link;
 pub mod fit;
 pub mod guards;
 mod named_links;
+mod nesting;
 pub mod plain;
 pub mod series_labels;
 mod unicode;

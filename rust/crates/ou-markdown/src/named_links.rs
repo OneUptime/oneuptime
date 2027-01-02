@@ -8,6 +8,7 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
 use crate::email::bare_addresses::starts_with;
 use crate::escape::encode_link_address;
+use crate::nesting::with_few_levels;
 
 /// `markdown` with the address of each link and image in its place, and without the lines that
 /// gave these addresses. What stands in code stays as it was typed, and so does a name whose
@@ -16,6 +17,11 @@ pub fn with_addresses_in_place(markdown: &str) -> Cow<'_, str> {
     if !markdown.contains("]:") {
         return Cow::Borrowed(markdown);
     }
+    addresses_in_place(&with_few_levels(markdown)).map_or(Cow::Borrowed(markdown), Cow::Owned)
+}
+
+/// `None` where no link in `markdown` names its address.
+fn addresses_in_place(markdown: &str) -> Option<String> {
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut events = Parser::new_ext(markdown, options).into_offset_iter();
@@ -39,7 +45,7 @@ pub fn with_addresses_in_place(markdown: &str) -> Cow<'_, str> {
         }
     }
     if edits.is_empty() {
-        return Cow::Borrowed(markdown);
+        return None;
     }
     edits.sort_by_key(|(at, _)| (at.start, at.end));
     let mut text = String::with_capacity(markdown.len());
@@ -64,7 +70,7 @@ pub fn with_addresses_in_place(markdown: &str) -> Cow<'_, str> {
         }
     }
     text.push_str(&markdown[from..]);
-    Cow::Owned(text)
+    Some(text)
 }
 
 /// Where the link at `at` names its address, behind its words: `[1]`, `[]`, or nothing where the

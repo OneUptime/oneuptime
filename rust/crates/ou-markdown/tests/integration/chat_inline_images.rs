@@ -4,6 +4,7 @@
 //! for the same input.
 
 use ou_markdown::{ChatInlineImages, ChatMarkdownPiece, ChatMarkdownSplit};
+use std::time::{Duration, Instant};
 
 const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
 const SVG: &str = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
@@ -317,4 +318,65 @@ fn closing_fence_may_have_trailing_spaces_but_no_text() {
     assert_eq!(to_text("```\n```  \n![a](PNG)"), "```\n```  \na");
     let unclosed = "```\n``` x\n![a](PNG)\n```";
     assert_eq!(to_text(unclosed), with_png(unclosed));
+}
+
+/// Whatever a text is made of, the time it takes grows with its length and not with the square of
+/// it: each of these took minutes to hours.
+#[test]
+fn a_text_of_any_shape_is_read_in_time_in_line_with_its_length() {
+    const HALF: usize = 1 << 19;
+    let half = |piece: &str| piece.repeat(HALF / piece.len());
+    let image = with_png("x ![a](PNG) ");
+    for (name, text) in [
+        ("lists, then blank lines", half("- ") + "x" + &half("\n")),
+        (
+            "lists in a quote, then lines of it with nothing",
+            "> ".to_owned() + &half("- ") + "x" + &half("\n>"),
+        ),
+        (
+            "lists, then blanks on one line",
+            half("- ") + "x\n" + &half(" ") + "x",
+        ),
+        ("titles without an end", half("[](a (").repeat(2)),
+        ("images, then blank lines", half(&image) + &half("\n") + "x"),
+    ] {
+        let text = with_png("![a](PNG)\n\n") + &text;
+        let started = Instant::now();
+        let (split, plain) = (
+            ChatInlineImages::split(&text),
+            ChatInlineImages::to_text(&text),
+        );
+        let took = started.elapsed();
+        assert!(
+            !split.pieces.is_empty() && plain.starts_with("a\n\n"),
+            "{name}"
+        );
+        assert!(took < Duration::from_secs(20), "{name}: {took:?}");
+    }
+}
+
+/// A few letters are enough to show an image again that takes megabytes, so what all of them come
+/// to has a limit, far above what a message shows. An image that is shown once is always there.
+#[test]
+fn an_image_shown_again_and_again_is_one_only_so_often() {
+    let image = |megabytes: usize| {
+        let data = "AAAA".repeat(megabytes << 18);
+        format!("data:image/png;base64,iVBORw0KGgoA{data}")
+    };
+    let images_of = |text: &str| {
+        let split = ChatInlineImages::split(text);
+        let pieces = split.pieces.iter();
+        pieces
+            .filter(|piece| matches!(piece, ChatMarkdownPiece::Image(_)))
+            .count()
+    };
+    let large = image(9);
+    let each_once = format!("![][a]\n\n![][b]\n\n[a]: {large}\n[b]: {large}");
+    assert_eq!(images_of(&each_once), 2);
+    let often = format!("[a]: {}\n\n{}", image(1), "![a] ".repeat(200));
+    let shown = images_of(&often);
+    assert!((10..20).contains(&shown), "{shown}");
+    // What is no image any more is the text it was.
+    let text = ChatInlineImages::to_text(&often);
+    assert_eq!(text.matches("![a] ").count(), 200 - shown);
 }
