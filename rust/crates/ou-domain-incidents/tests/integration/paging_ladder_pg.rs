@@ -374,6 +374,92 @@ async fn a_saved_ladder_writes_only_what_differs_pg() -> TestResult {
     Ok(())
 }
 
+/// A long ladder is written in a few statements, whatever a save adds, changes and deletes: it
+/// holds one of the connections that everybody waits for.
+#[tokio::test]
+async fn a_long_ladder_is_written_in_a_few_statements_pg() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world
+        .sql(
+            r#"CREATE TABLE "Statements" ("of" text NOT NULL);
+               CREATE FUNCTION count_statement() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ BEGIN INSERT INTO "Statements" VALUES (TG_OP); RETURN NULL; END $$;
+               CREATE TRIGGER count_statements AFTER INSERT OR UPDATE OR DELETE
+                 ON "UserNotificationRule" FOR EACH STATEMENT EXECUTE FUNCTION count_statement();"#
+                .to_string(),
+        )
+        .await?;
+    let emails = |waits: &[std::ops::Range<u32>]| -> Vec<(&str, Uuid, u32)> {
+        let waits = waits.iter().cloned().flatten();
+        waits.map(|wait| ("Email", BOB_EMAIL, wait)).collect()
+    };
+    let first = emails(&[0..10, 10..40]);
+    assert_eq!(world.save(BOB, BOB, &first, &[]).await?, [240, 0, 0, 0]);
+
+    // Of each card's 40 emails 30 stay, five come later and five go; a text message is new.
+    let mut then = emails(&[10..40, 50..55]);
+    then.push(("SMS", BOB_SMS, 3));
+    assert_eq!(world.save(BOB, BOB, &then, &[]).await?, [6, 30, 30, 180]);
+    let waits: BTreeSet<(Uuid, i32)> = then
+        .iter()
+        .map(|(_, method, wait)| (*method, *wait as i32))
+        .collect();
+    let rules = world.rules(BOB).await?;
+    assert_eq!(rules.len(), CARDS * waits.len());
+    for card in rules.chunk_by(|a, b| (&a.1, a.2) == (&b.1, b.2)) {
+        assert!(card.iter().all(|rule| waits.contains(&(rule.3, rule.4))));
+    }
+
+    let statements: Vec<String> = sqlx::query_scalar(r#"SELECT "of" FROM "Statements""#)
+        .fetch_all(&world.pool)
+        .await?;
+    assert!(statements.len() <= 6, "{} statements", statements.len());
+    Ok(())
+}
+
+/// A ladder of more rules than anybody is paged by is refused, and their rules stay. Whoever has
+/// as many already can still save them.
+#[tokio::test]
+async fn a_ladder_of_more_rules_than_anybody_is_paged_by_is_refused_pg() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world
+        .sql(format!(
+            r#"INSERT INTO "UserWebhook" ("version", "projectId", "userId", "name", "webhookUrl")
+               SELECT 1, '{PROJ}', '{BOB}', 'Pager ' || n, 'https://hooks.example.com/bob/' || n
+               FROM generate_series(1, 60) n"#
+        ))
+        .await?;
+    let email = [("Email", BOB_EMAIL, 0)];
+    assert_eq!(world.save(BOB, BOB, &email, &[]).await?, [6, 0, 0, 0]);
+
+    let steps: Vec<Value> = (0..30)
+        .map(|wait| json!({ "methodType": "Webhook", "notifyAfterMinutes": wait }))
+        .collect();
+    let ladder = json!({ "steps": steps });
+    let (status, answer) = world
+        .send(BOB, "/paging-ladder/apply", ladder.clone())
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let why = "This ladder comes to more than 10000 notification rules: one for each of its steps, on each notification method and for each severity. Take steps out of it, or remove notification methods that are not used, then save.";
+    assert_eq!(answer["message"], why, "{answer}");
+    assert_eq!(world.rules(BOB).await?.len(), CARDS);
+
+    world
+        .sql(format!(
+            r#"INSERT INTO "UserNotificationRule" ("version", "projectId", "userId", "ruleType",
+                   "incidentSeverityId", "alertSeverityId", "userWebhookId", "notifyAfterMinutes")
+               SELECT 1, card."projectId", card."userId", card."ruleType", card."incidentSeverityId",
+                   card."alertSeverityId", hook."_id", wait
+               FROM "UserNotificationRule" card, "UserWebhook" hook, generate_series(0, 29) wait
+               WHERE card."userId" = '{BOB}'"#
+        ))
+        .await?;
+    let answer = world.post(BOB, "/paging-ladder/apply", ladder).await?;
+    assert_eq!(answer["unchangedCount"], 61 * 30 * CARDS, "{answer}");
+    assert_eq!(answer["deletedCount"], CARDS, "{answer}");
+    Ok(())
+}
+
 /// The default was applied anew each time, its members told of a change that was none.
 #[tokio::test]
 async fn a_default_ladder_applied_again_changes_nothing_pg() -> TestResult {

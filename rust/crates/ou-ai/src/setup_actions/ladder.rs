@@ -3,7 +3,7 @@
 //! active severity for all four on-call rule kinds (incidents, incident episodes, alerts, alert
 //! episodes), keeping archived severities and custom channels intact.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use async_trait::async_trait;
 use ou_db_pg::server_products::ProductKey;
@@ -1125,7 +1125,11 @@ pub struct RuleToUpdate {
 /// What to write so that every live card holds `steps` and nothing else, in which a rule that
 /// already pages a step stays the same row (`planPagingLadderSave`).
 pub fn plan_save(cells: &[LadderCell], rules: &[RuleRow], steps: &[PagingLadderStep]) -> SavePlan {
-    let ladder = normalize_ladder_steps(steps);
+    // Each step after the keys it is found by.
+    let ladder: Vec<(String, String, PagingLadderStep)> = normalize_ladder_steps(steps)
+        .into_iter()
+        .map(|step| (step.step_key(), step.method_key(), step))
+        .collect();
     let mut plan = SavePlan::default();
     let mut rules_by_cell: HashMap<String, Vec<&RuleRow>> = HashMap::new();
     for rule in rules {
@@ -1138,65 +1142,74 @@ pub fn plan_save(cells: &[LadderCell], rules: &[RuleRow], steps: &[PagingLadderS
     }
 
     for cell in cells.iter().filter(|c| !c.is_archived) {
-        let mut remaining_rules: Vec<&RuleRow> =
-            rules_by_cell.get(&cell.key()).cloned().unwrap_or_default();
-        let mut remaining_steps: Vec<PagingLadderStep> = ladder.clone();
+        let cell_rules = rules_by_cell.get(&cell.key()).cloned().unwrap_or_default();
+        let paged: Vec<Option<PagingLadderStep>> = cell_rules.iter().map(|r| r.step()).collect();
+        let mut is_left = vec![true; cell_rules.len()];
 
-        // 1. Exact matches stay.
-        for i in (0..remaining_steps.len()).rev() {
-            let step_key = remaining_steps[i].step_key();
-            if let Some(idx) = remaining_rules
-                .iter()
-                .position(|r| r.step().is_some_and(|rs| rs.step_key() == step_key))
-            {
-                remaining_rules.remove(idx);
-                remaining_steps.remove(i);
+        // 1. Exact matches stay: of each step, which the ladder has once, the first rule.
+        let mut by_step: HashMap<String, usize> = HashMap::new();
+        for (idx, step) in paged.iter().enumerate() {
+            if let Some(step) = step {
+                by_step.entry(step.step_key()).or_insert(idx);
+            }
+        }
+        let mut missing = Vec::new();
+        for (step_key, method_key, step) in &ladder {
+            if let Some(&idx) = by_step.get(step_key) {
+                is_left[idx] = false;
                 plan.unchanged_count += 1;
+            } else {
+                missing.push((step, method_key));
             }
         }
 
         // 2. Same method at another wait or push settings is updated in place.
-        let mut i = 0;
-        while i < remaining_steps.len() {
-            let method_key = remaining_steps[i].method_key();
-            if let Some(idx) = remaining_rules
-                .iter()
-                .position(|r| r.step().is_some_and(|rs| rs.method_key() == method_key))
-            {
-                let rule = remaining_rules.remove(idx);
-                let step = remaining_steps.remove(i);
-                if let Some(rule_step) = rule.step() {
-                    let mut upd = RuleToUpdate {
-                        id: rule.id.clone(),
-                        notify_after_minutes: None,
-                        push_notification_level: None,
-                        repeat_every_minutes: None,
-                    };
-                    if rule_step.notify_after_minutes != step.notify_after_minutes {
-                        upd.notify_after_minutes = Some(step.notify_after_minutes);
-                    }
-                    if step.method_column == "userPushId" {
-                        if rule_step.push_notification_level != step.push_notification_level {
-                            upd.push_notification_level = step.push_notification_level;
-                        }
-                        if rule_step.repeat_every_minutes != step.repeat_every_minutes {
-                            upd.repeat_every_minutes = step.repeat_every_minutes;
-                        }
-                    }
-                    plan.update.push(upd);
-                }
-            } else {
-                i += 1;
+        let mut by_method: HashMap<String, VecDeque<(usize, &PagingLadderStep)>> = HashMap::new();
+        for (idx, step) in paged.iter().enumerate() {
+            if let Some(step) = step.as_ref().filter(|_| is_left[idx]) {
+                by_method
+                    .entry(step.method_key())
+                    .or_default()
+                    .push_back((idx, step));
             }
+        }
+        let mut to_create = Vec::new();
+        for (step, method_key) in missing {
+            let found = by_method.get_mut(method_key).and_then(VecDeque::pop_front);
+            let Some((idx, rule_step)) = found else {
+                to_create.push(step);
+                continue;
+            };
+            is_left[idx] = false;
+            let mut upd = RuleToUpdate {
+                id: cell_rules[idx].id.clone(),
+                notify_after_minutes: None,
+                push_notification_level: None,
+                repeat_every_minutes: None,
+            };
+            if rule_step.notify_after_minutes != step.notify_after_minutes {
+                upd.notify_after_minutes = Some(step.notify_after_minutes);
+            }
+            if step.method_column == "userPushId" {
+                if rule_step.push_notification_level != step.push_notification_level {
+                    upd.push_notification_level = step.push_notification_level.clone();
+                }
+                if rule_step.repeat_every_minutes != step.repeat_every_minutes {
+                    upd.repeat_every_minutes = step.repeat_every_minutes;
+                }
+            }
+            plan.update.push(upd);
         }
 
         // 3. Leftover rules are deleted.
-        for rule in remaining_rules {
-            plan.delete.push(rule.id.clone());
-        }
+        let left = cell_rules
+            .iter()
+            .zip(is_left)
+            .filter(|(_, is_left)| *is_left);
+        plan.delete.extend(left.map(|(rule, _)| rule.id.clone()));
 
         // 4. Missing steps are created.
-        for step in remaining_steps {
+        for step in to_create {
             let norm = step.normalized();
             plan.create.push(RuleToCreate {
                 rule_type: cell.rule_type,
@@ -1815,6 +1828,51 @@ mod tests {
         assert_eq!(plan.update[0].id, "rule-1");
         assert_eq!(plan.update[0].notify_after_minutes, Some(0));
         assert!(plan.delete.is_empty());
+    }
+
+    /// A plan looks at each step and each rule once, however many a person has.
+    #[test]
+    fn a_ladder_of_very_many_steps_is_planned_at_once() {
+        const MANY: i64 = 20_000;
+        let card = LadderCell {
+            rule_type: "When incident on-call policy is executed",
+            severity_column: "incidentSeverityId",
+            severity_id: "critical".to_string(),
+            is_archived: false,
+        };
+        let rules: Vec<RuleRow> = (0..MANY)
+            .map(|hook| RuleRow {
+                id: format!("rule-{hook}"),
+                rule_type: card.rule_type.to_string(),
+                incident_severity_id: Some(card.severity_id.clone()),
+                alert_severity_id: None,
+                notify_after_minutes: 1,
+                is_opt_out: false,
+                push_notification_level: None,
+                repeat_every_minutes: Some(0),
+                method_column: Some("userWebhookId"),
+                method_id: Some(format!("hook-{hook}")),
+            })
+            .collect();
+        // The first hook is not in the ladder any more, and one is new. Every other one is later.
+        let steps: Vec<PagingLadderStep> = (1..=MANY)
+            .map(|hook| PagingLadderStep {
+                method_column: "userWebhookId",
+                method_id: format!("hook-{hook}"),
+                notify_after_minutes: 1 + hook % 2,
+                push_notification_level: None,
+                repeat_every_minutes: None,
+            })
+            .collect();
+        let began = std::time::Instant::now();
+        let plan = plan_save(&[card], &rules, &steps);
+        let took = began.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        assert_eq!(plan.unchanged_count as i64, MANY / 2 - 1);
+        assert_eq!(plan.update.len() as i64, MANY / 2);
+        assert_eq!(plan.delete, ["rule-0"]);
+        assert_eq!(plan.create.len(), 1);
+        assert_eq!(plan.create[0].method_id, format!("hook-{MANY}"));
     }
 }
 

@@ -10,6 +10,15 @@ use ou_ai::setup_actions::ladder::{
 };
 use serde_json::Map;
 use sqlx::PgConnection;
+use tokio::sync::Semaphore;
+
+/// The most rules a save leaves somebody with: one for each step, on each of its methods, on each
+/// card. Whoever has more already may keep as many.
+const MAX_RULES: usize = 10_000;
+
+/// Whose turn it is to save a ladder. A save holds a database connection, also while it waits for
+/// another save of the same ladder, so a few at a time leave the others to everybody else.
+static TURNS: Semaphore = Semaphore::const_new(4);
 
 const METHOD_NOT_USABLE_MESSAGE: &str = "A step names a notification method that is not verified, or is not theirs in this project. Verify it in Notification Methods, or choose another method, then save.";
 
@@ -93,76 +102,111 @@ fn rule_row(rule: &Map<String, Value>) -> Option<RuleRow> {
     })
 }
 
-async fn create_rule(
+/// A wait or a repeat as its column keeps it.
+fn minutes(value: i64) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// Adds the rules that are missing, and answers their ids, in their order.
+async fn create_rules(
     conn: &mut PgConnection,
     project_id: Uuid,
     user_id: Uuid,
-    rule: &RuleToCreate,
-) -> Result<Uuid, DomainError> {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+    missing: &[RuleToCreate],
+) -> Result<Vec<Uuid>, DomainError> {
+    let mut ids = Vec::with_capacity(missing.len());
+    let mut rows = Vec::with_capacity(missing.len());
+    for rule in missing {
+        let id = Uuid::new_v4();
+        let mut row = json!({
+            "_id": id,
+            "ruleType": rule.rule_type,
+            "notifyAfterMinutes": minutes(rule.notify_after_minutes),
+            "pushNotificationLevel": rule.push_notification_level.as_deref().unwrap_or("Critical"),
+            "repeatEveryMinutes": minutes(rule.repeat_every_minutes),
+        });
+        row[rule.severity_column] = json!(id_to_write(&rule.severity_id)?);
+        row[rule.method_column] = json!(id_to_write(&rule.method_id)?);
+        ids.push(id);
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return Ok(ids);
+    }
+    let named = ["incidentSeverityId", "alertSeverityId"].into_iter();
+    let named = named.chain(METHOD_TABLES.iter().map(|table| table.column));
+    let (columns, types): (Vec<String>, Vec<String>) = named
+        .map(|column| (format!(r#""{column}""#), format!(r#""{column}" uuid"#)))
+        .unzip();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserNotificationRule" (
                "_id", "projectId", "userId", "ruleType", "notifyAfterMinutes",
-               "{severity}", "{method}", "pushNotificationLevel", "repeatEveryMinutes",
+               "pushNotificationLevel", "repeatEveryMinutes", {columns},
                "version", "createdByActorType", "createdAt", "updatedAt"
            )
-           VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, COALESCE($7, 'Critical'), $8,
-               1, '{SYSTEM_ACTOR}', now(), now())
-           RETURNING "_id""#,
-        severity = rule.severity_column,
-        method = rule.method_column,
+           SELECT "_id", $1, $2, "ruleType", "notifyAfterMinutes",
+               "pushNotificationLevel", "repeatEveryMinutes", {columns},
+               1, '{SYSTEM_ACTOR}', now(), now()
+           FROM jsonb_to_recordset($3::jsonb) AS rule(
+               "_id" uuid, "ruleType" text, "notifyAfterMinutes" integer,
+               "pushNotificationLevel" text, "repeatEveryMinutes" integer, {types}
+           )"#,
+        columns = columns.join(", "),
+        types = types.join(", "),
     )))
     .bind(project_id)
     .bind(user_id)
-    .bind(rule.rule_type)
-    .bind(i32::try_from(rule.notify_after_minutes).unwrap_or(i32::MAX))
-    .bind(id_to_write(&rule.severity_id)?)
-    .bind(id_to_write(&rule.method_id)?)
-    .bind(rule.push_notification_level.as_deref())
-    .bind(i32::try_from(rule.repeat_every_minutes).unwrap_or(i32::MAX))
-    .fetch_one(conn)
-    .await
-    .map_err(failed)
-}
-
-/// Changes a rule in place, and answers what was written.
-async fn update_rule(
-    conn: &mut PgConnection,
-    rule: &RuleToUpdate,
-) -> Result<Map<String, Value>, DomainError> {
-    let written = [
-        (
-            "notifyAfterMinutes",
-            rule.notify_after_minutes.map(Value::from),
-        ),
-        (
-            "pushNotificationLevel",
-            rule.push_notification_level.clone().map(Value::from),
-        ),
-        (
-            "repeatEveryMinutes",
-            rule.repeat_every_minutes.map(Value::from),
-        ),
-    ];
-    let minutes = |value: Option<i64>| value.map(|it| i32::try_from(it).unwrap_or(i32::MAX));
-    sqlx::query(
-        r#"UPDATE "UserNotificationRule"
-           SET "notifyAfterMinutes" = COALESCE($2, "notifyAfterMinutes"),
-               "pushNotificationLevel" = COALESCE($3, "pushNotificationLevel"),
-               "repeatEveryMinutes" = COALESCE($4, "repeatEveryMinutes"),
-               "version" = "version" + 1, "updatedAt" = now()
-           WHERE "_id" = $1"#,
-    )
-    .bind(id_to_write(&rule.id)?)
-    .bind(minutes(rule.notify_after_minutes))
-    .bind(rule.push_notification_level.as_deref())
-    .bind(minutes(rule.repeat_every_minutes))
+    .bind(Value::Array(rows))
     .execute(conn)
     .await
     .map_err(failed)?;
-    Ok(written
-        .into_iter()
-        .filter_map(|(column, value)| Some((column.to_string(), value?)))
-        .collect())
+    Ok(ids)
+}
+
+/// Changes rules in place, and answers what was written of each, in their order.
+async fn update_rules(
+    conn: &mut PgConnection,
+    changed: &[RuleToUpdate],
+) -> Result<Vec<Map<String, Value>>, DomainError> {
+    let mut written = Vec::with_capacity(changed.len());
+    let mut rows = Vec::with_capacity(changed.len());
+    for rule in changed {
+        let mut after = Map::new();
+        if let Some(wait) = rule.notify_after_minutes {
+            after.insert("notifyAfterMinutes".to_string(), json!(minutes(wait)));
+        }
+        if let Some(level) = &rule.push_notification_level {
+            after.insert("pushNotificationLevel".to_string(), json!(level));
+        }
+        if let Some(repeat) = rule.repeat_every_minutes {
+            after.insert("repeatEveryMinutes".to_string(), json!(minutes(repeat)));
+        }
+        let mut row = after.clone();
+        row.insert("_id".to_string(), json!(id_to_write(&rule.id)?));
+        written.push(after);
+        rows.push(Value::Object(row));
+    }
+    if rows.is_empty() {
+        return Ok(written);
+    }
+    sqlx::query(
+        r#"UPDATE "UserNotificationRule" r
+           SET "notifyAfterMinutes" = COALESCE(new."notifyAfterMinutes", r."notifyAfterMinutes"),
+               "pushNotificationLevel" =
+                   COALESCE(new."pushNotificationLevel", r."pushNotificationLevel"),
+               "repeatEveryMinutes" = COALESCE(new."repeatEveryMinutes", r."repeatEveryMinutes"),
+               "version" = r."version" + 1, "updatedAt" = now()
+           FROM jsonb_to_recordset($1::jsonb) AS new(
+               "_id" uuid, "notifyAfterMinutes" integer, "pushNotificationLevel" text,
+               "repeatEveryMinutes" integer
+           )
+           WHERE r."_id" = new."_id""#,
+    )
+    .bind(Value::Array(rows))
+    .execute(conn)
+    .await
+    .map_err(failed)?;
+    Ok(written)
 }
 
 impl PgOnCallStore {
@@ -240,13 +284,16 @@ impl PgOnCallStore {
     /// `steps` with the methods they page: one that names none pages each method of its channel
     /// the person may be paged on, and one of a channel they have none of is left out. Refused
     /// where a step names a method that is not theirs, or not verified (#16605), or a custom
-    /// channel that is off and not in their rules.
+    /// channel that is off and not in their rules, and where they come to more than `most` rules on
+    /// `cards`.
     async fn steps_by_method(
         &self,
         conn: &mut PgConnection,
         project_id: Uuid,
         user_id: Uuid,
         steps: &[PagingLadderSaveStep],
+        cards: &[LadderCell],
+        most: usize,
     ) -> Result<Vec<LadderStep>, DomainError> {
         // Whether this server pages numbers an admin added before they are verified (#12627). A
         // read that fails is a no: a number that might not be called is refused, not saved.
@@ -262,8 +309,10 @@ impl PgOnCallStore {
         .flatten()
         .unwrap_or(false);
         let custom_channels_active = custom_channels_are_active(self.enterprise_features.as_ref());
+        let not_usable = || DomainError::BadData(METHOD_NOT_USABLE_MESSAGE.to_string());
 
-        let mut ladder = Vec::new();
+        // Each step, its channel, and the method it names.
+        let mut asked = Vec::with_capacity(steps.len());
         for step in steps {
             let table = method_table(&step.method_type).ok_or_else(|| {
                 DomainError::BadData(format!(
@@ -271,25 +320,56 @@ impl PgOnCallStore {
                     step.method_type
                 ))
             })?;
-            let not_usable = || DomainError::BadData(METHOD_NOT_USABLE_MESSAGE.to_string());
             let named = step.method_id.as_deref();
-            let named = named.filter(|id| !id.trim().is_empty());
             let named = named
+                .filter(|id| !id.trim().is_empty())
                 .map(|id| uuid_of(id).ok_or_else(not_usable))
                 .transpose()?;
+            asked.push((step, table, named));
+        }
+
+        // What they page of each channel, read once however many steps are of it. More methods
+        // than there may be rules need not be told apart.
+        let mut usable: HashMap<&str, Vec<Uuid>> = HashMap::new();
+        for table in &METHOD_TABLES {
+            let of_channel = asked.iter().filter(|(_, of, _)| of.column == table.column);
+            let of_channel: Vec<Option<Uuid>> = of_channel.map(|(_, _, named)| *named).collect();
+            if of_channel.is_empty() {
+                continue;
+            }
+            let is_every = of_channel.contains(&None);
+            let named: Vec<Uuid> = of_channel.into_iter().flatten().collect();
             let methods: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT u.id::uuid FROM ({}) u WHERE $3::uuid IS NULL OR u.id::uuid = $3
-                   ORDER BY u.id"#,
+                r#"SELECT u.id::uuid FROM ({}) u WHERE $3 OR u.id::uuid = ANY($4)
+                   ORDER BY u.id LIMIT $5"#,
                 table.usable(allow_unverified_admin_phone, custom_channels_active)
             )))
             .bind(project_id)
             .bind(user_id)
-            .bind(named)
+            .bind(is_every)
+            .bind(&named)
+            .bind(is_every.then(|| i64::try_from(most).unwrap_or(i64::MAX).saturating_add(1)))
             .fetch_all(&mut *conn)
             .await
             .map_err(failed)?;
+            usable.insert(table.column, methods);
+        }
+
+        let mut ladder = Vec::new();
+        for (step, table, named) in &asked {
+            let of_channel = usable.get(table.column).map_or(&[][..], Vec::as_slice);
+            let methods = match named {
+                Some(named) if of_channel.contains(named) => std::slice::from_ref(named),
+                Some(_) => &[],
+                None => of_channel,
+            };
             if step.method_id.is_some() && methods.is_empty() {
                 return Err(not_usable());
+            }
+            if (ladder.len() + methods.len()) * cards.len().max(1) > most {
+                return Err(DomainError::BadData(format!(
+                    "This ladder comes to more than {most} notification rules: one for each of its steps, on each notification method and for each severity. Take steps out of it, or remove notification methods that are not used, then save."
+                )));
             }
             ladder.extend(methods.iter().map(|method| LadderStep {
                 method_column: table.column,
@@ -313,6 +393,7 @@ impl PgOnCallStore {
     ) -> Result<PagingLadderSaveResult, DomainError> {
         let project_id = id_to_write(project_id)?;
         let user_id = id_to_write(user_id)?;
+        let _turn = TURNS.acquire().await;
         let mut tx = self.begin().await?;
         // Two saves of one ladder at a time would both add what is missing.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -320,13 +401,6 @@ impl PgOnCallStore {
             .execute(&mut *tx)
             .await
             .map_err(failed)?;
-        let ladder = self
-            .steps_by_method(&mut tx, project_id, user_id, steps)
-            .await?;
-        // They have no method of any step. Saved, it would delete all of their rules.
-        if ladder.is_empty() && !steps.is_empty() {
-            return Err(DomainError::BadData(METHOD_NOT_USABLE_MESSAGE.to_string()));
-        }
         let mut cards = live_cards(&mut tx, project_id).await?;
         cards.retain(|card| {
             !keep_cards.iter().any(|kept| {
@@ -342,17 +416,25 @@ impl PgOnCallStore {
                 rows.push(row);
             }
         }
+        let most = MAX_RULES.max(rows.len());
+        let ladder = self
+            .steps_by_method(&mut tx, project_id, user_id, steps, &cards, most)
+            .await?;
+        // They have no method of any step. Saved, it would delete all of their rules.
+        if ladder.is_empty() && !steps.is_empty() {
+            return Err(DomainError::BadData(METHOD_NOT_USABLE_MESSAGE.to_string()));
+        }
 
         let plan = plan_save(&cards, &rows, &ladder);
-        let mut changes = Vec::new();
-        for rule in &plan.create {
-            let id = create_rule(&mut tx, project_id, user_id, rule).await?;
-            changes.push(PagingLadderRuleChange::Created {
+        let created = create_rules(&mut tx, project_id, user_id, &plan.create).await?;
+        let mut changes: Vec<PagingLadderRuleChange> = created
+            .into_iter()
+            .map(|id| PagingLadderRuleChange::Created {
                 rule_id: id.to_string(),
-            });
-        }
-        for rule in &plan.update {
-            let after = update_rule(&mut tx, rule).await?;
+            })
+            .collect();
+        let written = update_rules(&mut tx, &plan.update).await?;
+        for (rule, after) in plan.update.iter().zip(written) {
             let mut before = rules.remove(&rule.id).unwrap_or_default();
             before.retain(|column, _| after.contains_key(column));
             changes.push(PagingLadderRuleChange::Updated {
