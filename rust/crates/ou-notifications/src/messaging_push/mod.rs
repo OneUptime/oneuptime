@@ -1,5 +1,5 @@
 //! Telegram, WhatsApp Cloud API (`v23.0`), Discord, Expo Push (+ Relay +
-//! Receipts), Web Push (strict 5-host allowlist + VAPID ES256), UnifiedPush
+//! Receipts), Web Push (strict 6-host allowlist + VAPID ES256), UnifiedPush
 //! RFC 8291 + RFC 8188 `aes128gcm` encryption/decryption, and DNS-pinned
 //! Outgoing Signed Webhooks.
 
@@ -63,11 +63,12 @@ pub const WHATSAPP_GRAPH_API_VERSION: &str = "v23.0";
 pub const EXPO_PUSH_CHUNK_SIZE: usize = 100;
 /// Expo push receipt IDs polled per request (`300`).
 pub const EXPO_RECEIPT_CHUNK_SIZE: usize = 300;
-/// Strict 5-host WHATWG allowlist for browser Web Push services.
-pub const ALLOWED_WEB_PUSH_HOSTS: [&str; 5] = [
+/// Strict 6-host WHATWG allowlist for browser Web Push services.
+pub const ALLOWED_WEB_PUSH_HOSTS: [&str; 6] = [
     "push.services.mozilla.com",
     "fcm.googleapis.com",
     "android.googleapis.com",
+    "jmt17.google.com",
     "notify.windows.com",
     "push.apple.com",
 ];
