@@ -73,8 +73,26 @@ const HELD_CLOSE: string = "\uE006";
 const HELD_OPEN_CODE: number = 0xe005;
 const HELD_CLOSE_CODE: number = 0xe006;
 
-// Code longer than this is shown as it is: highlighting it took minutes.
-export const MAX_HIGHLIGHTED_CODE_LENGTH: number = OVER_LONG_LINE_LENGTH;
+/*
+ * Code longer than this is shown as it is. Prism colours code with patterns
+ * whose time grows with the square of the code's length for some texts - one
+ * long word is enough - and the page waits: a fifth of a second for this
+ * much, half a minute for 64 KB. No block of OneUptime's own guides that
+ * names a language is longer.
+ */
+export const MAX_HIGHLIGHTED_CODE_LENGTH: number = 4096;
+
+/*
+ * What the code blocks of one text may take together, counted as their time
+ * grows, in squares of their lengths: as much as four of the longest do,
+ * which is sixty-seven blocks of a thousand characters. The blocks after
+ * that are shown as they are.
+ */
+export const MAX_HIGHLIGHTING_WORK: number =
+  4 * MAX_HIGHLIGHTED_CODE_LENGTH * MAX_HIGHLIGHTED_CODE_LENGTH;
+
+// A diagram longer than this is shown as its source.
+export const MAX_DRAWN_DIAGRAM_LENGTH: number = OVER_LONG_LINE_LENGTH;
 
 /*
  * The most Markdown the viewer hands react-markdown, once what is too long
@@ -528,6 +546,73 @@ export const rehypePutBackHeldText: (options: {
       }
 
       node.children = children;
+    }
+  };
+};
+
+// The attribute of a code block to show as it is, as react-markdown hands it over.
+export const SHOWN_AS_IT_IS_ATTRIBUTE: string = "data-shown-as-it-is";
+
+const textLengthOf: (node: HeldTextTreeNode) => number = (
+  node: HeldTextTreeNode,
+): number => {
+  let length: number = typeof node.value === "string" ? node.value.length : 0;
+
+  for (const child of node.children || []) {
+    length += textLengthOf(child);
+  }
+
+  return length;
+};
+
+// The classes of code that is never highlighted, and so takes no time.
+const CLASSES_WITHOUT_COLORS: ReadonlyArray<string> = [
+  "language-text",
+  "language-mermaid",
+];
+
+/*
+ * A rehype plugin: marks the code blocks of a text that are past what is
+ * highlighted of it (MAX_HIGHLIGHTING_WORK), in the order they are read.
+ * After rehypePutBackHeldText: a block's length is that of its code.
+ */
+export const rehypeLimitHighlighting: () => (
+  tree: HeldTextTreeNode,
+) => void = (): ((tree: HeldTextTreeNode) => void) => {
+  return (tree: HeldTextTreeNode): void => {
+    const stack: Array<HeldTextTreeNode> = [tree];
+    let work: number = 0;
+
+    while (stack.length > 0) {
+      const node: HeldTextTreeNode = stack.pop()!;
+      const className: string = [node.properties?.["className"]].join(" ");
+
+      if (node.tagName === "code" && className.startsWith("language-")) {
+        // The newline that ends the last line is not part of the code.
+        const length: number = Math.max(textLengthOf(node) - 1, 0);
+        const workWithIt: number = work + length * length;
+
+        if (CLASSES_WITHOUT_COLORS.includes(className)) {
+          continue;
+        }
+
+        if (
+          length > MAX_HIGHLIGHTED_CODE_LENGTH ||
+          workWithIt > MAX_HIGHLIGHTING_WORK
+        ) {
+          node.properties = {
+            ...node.properties,
+            [SHOWN_AS_IT_IS_ATTRIBUTE]: "true",
+          };
+        } else {
+          work = workWithIt;
+        }
+        continue;
+      }
+
+      for (let at: number = (node.children?.length || 0) - 1; at >= 0; at--) {
+        stack.push(node.children![at]!);
+      }
     }
   };
 };

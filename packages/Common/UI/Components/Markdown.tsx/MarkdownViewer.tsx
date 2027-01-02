@@ -102,8 +102,11 @@ import {
 } from "../../../Utils/Markdown/MarkdownVideo";
 import {
   HeldBackViewerText,
+  MAX_DRAWN_DIAGRAM_LENGTH,
   MAX_HIGHLIGHTED_CODE_LENGTH,
+  SHOWN_AS_IT_IS_ATTRIBUTE,
   holdBackForViewer,
+  rehypeLimitHighlighting,
   rehypePutBackHeldText,
   remarkPutBackHeldUrls,
 } from "./MarkdownViewerOverLongText";
@@ -460,6 +463,14 @@ const langDisplayNames: Record<string, string> = {
  */
 export const CODE_BLOCK_FONT_CLASS_NAME: string = "[&_*]:[font-family:inherit]";
 
+/*
+ * The highlighted code, made again only when the code or its language
+ * changes: not each time the note or the list it is in is drawn.
+ */
+const HighlightedCode: React.MemoExoticComponent<typeof SyntaxHighlighter> =
+  React.memo(SyntaxHighlighter);
+const CODE_TAG_PROPS: { className: string } = { className: "font-mono" };
+
 // Code block with copy button and language label
 const CodeBlock: FunctionComponent<{
   language: string;
@@ -608,23 +619,23 @@ const CodeBlock: FunctionComponent<{
        * font from the <code> instead (CODE_BLOCK_FONT_CLASS_NAME); a class
        * selector outranks `*`.
        */}
-      <SyntaxHighlighter
+      <HighlightedCode
         {...rest}
         PreTag="pre"
         data-markdown-code-block="true"
         data-language={language}
         // eslint-disable-next-line react/no-children-prop
         children={content}
-        /*
-         * Code too long to highlight - a response body or a log of
-         * megabytes took minutes - is shown as it is.
-         */
+        // Code too long to highlight in good time is shown as it is.
         language={
-          content.length > MAX_HIGHLIGHTED_CODE_LENGTH ? "text" : language
+          content.length > MAX_HIGHLIGHTED_CODE_LENGTH ||
+          rest[SHOWN_AS_IT_IS_ATTRIBUTE]
+            ? "text"
+            : language
         }
         style={vscDarkPlus}
         className={`!rounded-none !mt-0 !mb-0 !bg-gray-900 !pt-3 !pb-3 !px-4 text-sm !border-0 ${CODE_BLOCK_FONT_CLASS_NAME}`}
-        codeTagProps={{ className: "font-mono" }}
+        codeTagProps={CODE_TAG_PROPS}
       />
     </div>
   );
@@ -1310,7 +1321,7 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
            * (a zero-click exfil channel). Show the source as a plain,
            * non-executing code block instead.
            */
-          if (safeMode || content.length > MAX_HIGHLIGHTED_CODE_LENGTH) {
+          if (safeMode || content.length > MAX_DRAWN_DIAGRAM_LENGTH) {
             return (
               <CodeBlock language="mermaid" content={content} rest={rest} />
             );
@@ -1449,9 +1460,10 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
                   rehypePutBackHeldText,
                   { held: heldBack.held, heldLines: heldBack.heldLines },
                 ],
+                rehypeLimitHighlighting,
                 ...blockDirections,
               ]
-            : blockDirections
+            : [rehypeLimitHighlighting, ...blockDirections]
         }
       >
         {heldBack.markdown}

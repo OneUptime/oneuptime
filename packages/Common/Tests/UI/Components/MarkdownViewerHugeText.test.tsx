@@ -69,9 +69,12 @@ import MarkdownViewer from "../../../UI/Components/Markdown.tsx/MarkdownViewer";
 import { rehypeBlocksReadTheirOwnWay } from "../../../UI/Components/Markdown.tsx/MarkdownReadingDirection";
 import {
   HeldTextTreeNode,
+  MAX_DRAWN_DIAGRAM_LENGTH,
   MAX_HIGHLIGHTED_CODE_LENGTH,
   MAX_PARSED_MARKDOWN_LENGTH,
+  SHOWN_AS_IT_IS_ATTRIBUTE,
   holdBackForViewer,
+  rehypeLimitHighlighting,
 } from "../../../UI/Components/Markdown.tsx/MarkdownViewerOverLongText";
 import { OVER_LONG_LINE_LENGTH } from "../../../Utils/Markdown/OverLongText";
 
@@ -108,7 +111,8 @@ const MIB: number = 1024 * 1024;
 /*
  * The markdown and the rehype plugins the viewer handed react-markdown: the
  * plugin that puts held-back text back, when there is any, with its
- * options - and always, last, the one that lays each block out the way its
+ * options - and always, last, the one that limits what is highlighted
+ * (rehypeLimitHighlighting) and the one that lays each block out the way its
  * words read (rehypeBlocksReadTheirOwnWay), which must read the text put
  * back.
  */
@@ -119,11 +123,14 @@ function handedToParser(): {
   const props: Record<string, unknown> = mockMarkdownState.props!;
   const plugins: Array<unknown> = props["rehypePlugins"] as Array<unknown>;
 
-  expect(plugins[plugins.length - 1]).toBe(rehypeBlocksReadTheirOwnWay);
+  expect(plugins.slice(-2)).toEqual([
+    rehypeLimitHighlighting,
+    rehypeBlocksReadTheirOwnWay,
+  ]);
 
   return {
     markdown: props["children"] as string,
-    rehypePlugins: plugins.slice(0, -1) as Array<[TreePlugin, PutBackOptions]>,
+    rehypePlugins: plugins.slice(0, -2) as Array<[TreePlugin, PutBackOptions]>,
   };
 }
 
@@ -272,10 +279,102 @@ describe("MarkdownViewer - text too long for its parser", () => {
     );
   });
 
+  test("the longest code that is highlighted is as long as it may be, and no longer", () => {
+    for (const [length, highlightedAs] of [
+      [MAX_HIGHLIGHTED_CODE_LENGTH, "typescript"],
+      [MAX_HIGHLIGHTED_CODE_LENGTH + 1, "text"],
+    ] as Array<[number, string]>) {
+      mockMarkdownState.build = codeFence("typescript", "a".repeat(length));
+      render(<MarkdownViewer text="(stand-in)" />);
+
+      expect(screen.getByTestId("highlighted")).toHaveAttribute(
+        "data-highlighted-as",
+        highlightedAs,
+      );
+      cleanup();
+    }
+  });
+
+  /*
+   * The blocks of a text take their time one after another, so what they may
+   * take together is limited too. An ordinary guide's blocks never reach it.
+   */
+  test("a text's code blocks are highlighted in order, until they have taken what one text may", () => {
+    const shownAsItIs: (
+      lengths: Array<number>,
+      language?: string,
+    ) => Array<boolean> = (
+      lengths: Array<number>,
+      language: string = "ts",
+    ): Array<boolean> => {
+      const blocks: Array<HeldTextTreeNode> = lengths.map(
+        (length: number): HeldTextTreeNode => {
+          return {
+            type: "element",
+            tagName: "code",
+            properties: { className: [`language-${language}`] },
+            children: [
+              { type: "text", value: "a".repeat(length) },
+              { type: "text", value: "\n" },
+            ],
+          };
+        },
+      );
+
+      rehypeLimitHighlighting()({
+        type: "root",
+        children: blocks.map((block: HeldTextTreeNode): HeldTextTreeNode => {
+          return { type: "element", tagName: "pre", children: [block] };
+        }),
+      });
+
+      return blocks.map((block: HeldTextTreeNode): boolean => {
+        return block.properties![SHOWN_AS_IT_IS_ATTRIBUTE] === "true";
+      });
+    };
+    const most: number = MAX_HIGHLIGHTED_CODE_LENGTH;
+
+    expect(shownAsItIs([most, most, most, most, most, 100])).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+    ]);
+    // One too long is shown as it is, and takes nothing from the others.
+    expect(shownAsItIs([most + 1, most, 100])).toEqual([true, false, false]);
+    expect(shownAsItIs(Array<number>(60).fill(1000))).not.toContain(true);
+    // Plain text has no colors, and no limit.
+    expect(shownAsItIs(Array<number>(9).fill(most), "text")).not.toContain(
+      true,
+    );
+  });
+
+  test("a code block past that is shown as it is", () => {
+    mockMarkdownState.build = (
+      components: Record<string, React.ElementType>,
+    ): React.ReactElement => {
+      const Code: React.ElementType = components["code"] as React.ElementType;
+
+      return React.createElement(
+        Code,
+        { className: "language-ts", [SHOWN_AS_IT_IS_ATTRIBUTE]: "true" },
+        "const a = 1;",
+      );
+    };
+    render(<MarkdownViewer text="(stand-in)" />);
+
+    expect(screen.getByTestId("highlighted")).toHaveAttribute(
+      "data-highlighted-as",
+      "text",
+    );
+  });
+
   test("a diagram too long to draw is shown as its source", () => {
     const longChart: string = `graph TD\n${"A-->B\n".repeat(12000)}`;
 
-    expect(longChart.length).toBeGreaterThan(MAX_HIGHLIGHTED_CODE_LENGTH);
+    expect(longChart.length).toBeGreaterThan(MAX_DRAWN_DIAGRAM_LENGTH);
 
     mockMarkdownState.build = codeFence("mermaid", longChart);
     render(<MarkdownViewer text="(stand-in)" />);
@@ -284,6 +383,18 @@ describe("MarkdownViewer - text too long for its parser", () => {
       "data-highlighted-as",
       "text",
     );
+
+    cleanup();
+
+    // One longer than highlighted code may be is still drawn.
+    const chart: string = `graph TD\n${"A-->B\n".repeat(1000)}`;
+
+    expect(chart.length).toBeGreaterThan(MAX_HIGHLIGHTED_CODE_LENGTH);
+
+    mockMarkdownState.build = codeFence("mermaid", chart);
+    render(<MarkdownViewer text="(stand-in)" />);
+
+    expect(screen.queryByTestId("highlighted")).toBeNull();
   });
 });
 
