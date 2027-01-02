@@ -316,6 +316,83 @@ async fn a_run_creates_as_its_caller() -> TestResult {
     Ok(())
 }
 
+/// A run adds nothing to a private incident in whatever form a step names it: its id, an id with
+/// its type, or the incident itself. It adds to one that is not private in all of them.
+#[tokio::test]
+async fn a_run_adds_nothing_to_a_private_incident_however_it_names_it() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let (pool, project, run) = (&store.pool, store.project.as_str(), &store.run);
+    let policy = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"OnCallDutyPolicy\" (\"_id\", version, \"projectId\", name, slug) \
+         VALUES ($1::uuid, 1, $2::uuid, 'Payments', $3)",
+    )
+    .bind(&policy)
+    .bind(project)
+    .bind(format!("payments-{policy}"))
+    .execute(pool)
+    .await?;
+    let on_call_run = json!({
+        "onCallDutyPolicyId": policy,
+        "userNotificationEventType": "Incident Created",
+    });
+    let parts = [
+        // The hook that gives a run its status is no part of this store.
+        (
+            "OnCallDutyPolicyExecutionLog",
+            "triggeredByIncident",
+            on_call_run,
+            vec!["status is required"],
+        ),
+        (
+            "IncidentInternalNote",
+            "incident",
+            json!({ "note": "from a workflow" }),
+            vec![],
+        ),
+    ];
+    let of_a_private_one = vec!["is private", "not in this project"];
+    let open = seed_incident(pool, project, "open", false, false).await?;
+    let secret = seed_incident(pool, project, "secret", true, false).await?;
+    for (table, relation, part, lacks) in &parts {
+        let id_column = format!("{relation}Id");
+        for (incident, refusals) in [(&open, lacks), (&secret, &of_a_private_one)] {
+            for (column, named) in [
+                (id_column.as_str(), json!(incident)),
+                (
+                    &id_column,
+                    json!({ "_type": "ObjectID", "value": incident }),
+                ),
+                (relation, json!({ "_id": incident })),
+                (
+                    relation,
+                    json!({ "_id": { "_type": "ObjectID", "value": incident } }),
+                ),
+            ] {
+                let mut data = query(part.clone());
+                data.insert("projectId".to_string(), json!(project));
+                data.insert(column.to_string(), named.clone());
+                let created = store.store.create_one(table, run, data).await;
+                let told = created.err().map(|error| error.to_string());
+                let is_refused_so = told.as_ref().map_or(refusals.is_empty(), |told| {
+                    refusals.iter().any(|refusal| told.contains(refusal))
+                });
+                assert!(is_refused_so, "{table} {column}: {named}: {told:?}");
+            }
+        }
+        let on_secret: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM \"{table}\" WHERE \"{id_column}\" = $1::uuid"
+        )))
+        .bind(&secret)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(on_secret, 0, "{table}");
+    }
+    Ok(())
+}
+
 /// What a step made is kept in the workflow's log: nothing of it that nobody may read.
 #[tokio::test]
 async fn what_a_step_made_is_told_without_its_secrets() -> TestResult {
