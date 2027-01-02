@@ -5,7 +5,9 @@
 //! its every read ANDs in. Nor does it read the events of **Send a test attack**, which only the
 //! test itself judges ([`events_to_judge`]).
 
-use crate::security_value_match::{any_element, or_all, text_matches_value, WILDCARD};
+use crate::security_value_match::{
+    any_element, or_all, searched_column, text_matches_value, WILDCARD,
+};
 use chrono::{DateTime, Utc};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
 use ou_db_pg::query::escape_like_literal;
@@ -270,7 +272,11 @@ pub fn exception_match(exception: &DetectionRuleException) -> Option<Statement> 
             SigmaField::Number(name) => matches(&Statement::from_sql(format!("toString({name})"))),
             SigmaField::Array(name) => any_element(&Statement::from_sql(name), matches),
             SigmaField::Text(name) => {
-                let matched = matches(&Statement::from_sql(name));
+                let matched = if value.contains(WILDCARD) {
+                    matches(&searched_column(name))
+                } else {
+                    matches(&Statement::from_sql(name))
+                };
                 let principals = if name == "principalUser" {
                     api_key_principals_of(exception)
                 } else {

@@ -15,7 +15,7 @@ use fred::interfaces::KeysInterface;
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
 use ou_config::{ClickHouseReadEndpoint, EnvSource};
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig, Statement};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -226,6 +226,24 @@ fn recording_rule_concurrency_defaults_to_8_and_enforces_min_1() {
         let window = (Utc::now() - ChronoDuration::minutes(5), Utc::now());
         let read = minutes.of_metric("orders", aggregation, window, &[]).sql;
         assert!(read.contains(of_values), "{aggregation}: {read}");
+
+        // When a point was measured takes next to nothing to read, and its attributes the longest.
+        let conditions = ["projectId = 'p1'", "attributes['host'] = 'web-1'"];
+        let conditions = conditions.map(Statement::from_sql);
+        let read = minutes.of_metric("orders", aggregation, window, &conditions);
+        for asked in read.sql.split(" WHERE TRUE").skip(1) {
+            let places = [
+                "projectId = ",
+                "time >= ",
+                "aggregationTemporality",
+                "attributes[",
+            ]
+            .map(|part| asked.find(part));
+            assert!(
+                places.iter().all(Option::is_some) && places.is_sorted(),
+                "{places:?}: {asked}"
+            );
+        }
     }
     for agg in [
         "Count",

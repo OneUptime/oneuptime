@@ -5,6 +5,7 @@
 
 mod behind;
 mod deserializer;
+mod read_settings;
 mod shards;
 mod tables;
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod wal_flush;
 
 pub use behind::RowsLeft;
 pub use deserializer::*;
+pub use read_settings::READ_SETTINGS;
 pub use tables::ReleaseTables;
 pub use wal_flush::*;
 
@@ -1094,25 +1096,37 @@ impl ClickHouseClient {
         with_credentials(req, &self.config.username, &self.config.password)
     }
 
+    /// The read endpoint (`CLICKHOUSE_READ_HOST`), when there is one and it serves `sql`, which
+    /// then only reads, and reads no `system` table.
+    fn read_endpoint_for(&self, sql: &str) -> Option<&ClickHouseReadEndpoint> {
+        let read = self.config.read_endpoint.as_ref()?;
+        (is_read_statement(sql) && !reads_server_state(sql)).then_some(read)
+    }
+
     /// The request that sends the statement `sql`, as its user: to the read
-    /// endpoint when `sql` only reads, reads no `system` table, and there is
-    /// one (`CLICKHOUSE_READ_HOST`), which is then asked to read its own copy
+    /// endpoint when that serves it, which is then asked to read its own copy
     /// where it has one (`prefer_localhost_replica`, as Node asked), else to
-    /// the primary.
+    /// the primary. Whatever only reads goes with [`READ_SETTINGS`].
     pub(super) fn statement_post(&self, path: &str, sql: &str) -> reqwest::RequestBuilder {
-        match self
-            .config
-            .read_endpoint
-            .as_ref()
-            .filter(|_| is_read_statement(sql) && !reads_server_state(sql))
-        {
-            Some(read) => with_credentials(
-                self.http.post(format!("{}{path}", read.url)),
-                &read.username,
-                &read.password,
-            )
-            .query(&[("prefer_localhost_replica", "1")]),
-            None => self.apply_auth(self.http.post(format!("{}{path}", self.config.url))),
+        let (request, server) = match self.read_endpoint_for(sql) {
+            Some(read) => {
+                let request = with_credentials(
+                    self.http.post(format!("{}{path}", read.url)),
+                    &read.username,
+                    &read.password,
+                );
+                let own_copy = request.query(&[("prefer_localhost_replica", "1")]);
+                (own_copy, &read.url)
+            }
+            None => {
+                let request = self.http.post(format!("{}{path}", self.config.url));
+                (self.apply_auth(request), &self.config.url)
+            }
+        };
+        if is_read_statement(sql) {
+            request.query(&read_settings::of_server(server))
+        } else {
+            request
         }
     }
 
@@ -1259,14 +1273,14 @@ impl ClickHouseClient {
         let started = Instant::now();
         let result = async {
             let _turn = self.request_turn(sql).await?;
-            let mut req = self
-                .statement_post(path, sql)
-                .query(&self.config.statement_settings)
-                .query(&on_cluster);
-            if !extra_settings.is_empty() {
-                req = req.query(extra_settings);
-            }
-            let resp = req.body(sql.to_string()).send().outside().await?;
+            let request = || {
+                self.statement_post(path, sql)
+                    .query(&self.config.statement_settings)
+                    .query(&on_cluster)
+                    .query(extra_settings)
+                    .body(sql.to_string())
+            };
+            let resp = self.send(sql, request).await?;
             let status = resp.status();
             let (text, end) = body_of(resp).outside().await?;
             end?;
@@ -1451,23 +1465,24 @@ impl ClickHouseClient {
         statement: &Statement,
         settings: &QuerySettings,
     ) -> Result<JsonRowStream, ClickHouseError> {
-        let request = self.statement_request(statement, settings, Some("JSONEachRow"), &[]);
+        let request = || self.statement_request(statement, settings, Some("JSONEachRow"), &[]);
         let bounds = self.read_bounds(statement, settings);
         self.rows_as_sent(&statement.sql, request, bounds).await
     }
 
-    /// The rows that `request`, which asks `sql` within `bounds`, is answered with.
+    /// The rows that the request which `make` makes, and which asks `sql` within `bounds`, is
+    /// answered with.
     async fn rows_as_sent(
         &self,
         sql: &str,
-        request: reqwest::RequestBuilder,
+        make: impl Fn() -> reqwest::RequestBuilder,
         bounds: ReadBounds,
     ) -> Result<JsonRowStream, ClickHouseError> {
         let op = db_metrics::summarize_sql_operation(sql);
         let started = Instant::now();
         let result = async {
             let turn = self.request_turn(sql).await?;
-            let response = request.send().outside().await.map_err(no_answer)?;
+            let response = self.send(sql, make).await.map_err(no_answer)?;
             if !response.status().is_success() {
                 return Err(refusal_in(response).outside().await);
             }
@@ -1571,9 +1586,9 @@ impl ClickHouseClient {
         let started = Instant::now();
         let result = async {
             let _turn = self.request_turn(&statement.sql).await?;
-            let request = self.statement_request(statement, settings, format, extra_http_params);
-            let response = request.send().outside().await.map_err(no_answer)?;
-            whole_answer(response).outside().await
+            let request = || self.statement_request(statement, settings, format, extra_http_params);
+            let response = self.send(&statement.sql, request).await;
+            whole_answer(response.map_err(no_answer)?).outside().await
         }
         .await;
         self.measured(op, &statement.sql, started, &result);
@@ -1594,11 +1609,13 @@ impl ClickHouseClient {
     /// too large to hold.
     pub async fn stream_json_rows(&self, sql: &str) -> Result<JsonRowStream, ClickHouseError> {
         let query = format!("{sql} FORMAT JSONEachRow");
-        let request = self
-            .statement_post(&format!("/?database={}", self.config.database), &query)
-            .query(&self.config.statement_settings)
-            .query(&self.time_limit())
-            .body(query);
+        let path = format!("/?database={}", self.config.database);
+        let request = || {
+            self.statement_post(&path, &query)
+                .query(&self.config.statement_settings)
+                .query(&self.time_limit())
+                .body(query.clone())
+        };
         self.rows_as_sent(sql, request, ReadBounds::of(sql, &[]))
             .await
     }
@@ -1652,21 +1669,19 @@ impl ClickHouseClient {
         let started = Instant::now();
         let text_res = async {
             let _turn = self.request_turn(&query).await?;
-            let response = self
-                .statement_post("/", &query)
-                .query(&[
-                    ("database", self.config.database.as_str()),
-                    ("readonly", "1"),
-                    ("max_execution_time", timeout_str.as_str()),
-                ])
-                .query(&ceilings)
-                .query(settings)
-                .body(query)
-                .send()
-                .outside()
-                .await
-                .map_err(no_answer)?;
-            whole_answer(response).outside().await
+            let request = || {
+                self.statement_post("/", &query)
+                    .query(&[
+                        ("database", self.config.database.as_str()),
+                        ("readonly", "1"),
+                        ("max_execution_time", timeout_str.as_str()),
+                    ])
+                    .query(&ceilings)
+                    .query(settings)
+                    .body(query.clone())
+            };
+            let response = self.send(&query, request).await;
+            whole_answer(response.map_err(no_answer)?).outside().await
         }
         .await;
         self.measured(op, clean, started, &text_res);
@@ -1701,13 +1716,12 @@ impl ClickHouseClient {
         let started = Instant::now();
         let result = async {
             let _turn = self.request_turn(sql).await?;
-            let resp = self
-                .statement_post("/", sql)
-                .query(&pairs)
-                .body(sql.to_string())
-                .send()
-                .outside()
-                .await?;
+            let request = || {
+                self.statement_post("/", sql)
+                    .query(&pairs)
+                    .body(sql.to_string())
+            };
+            let resp = self.send(sql, request).await?;
             let status = resp.status();
             let (text, end) = body_of(resp).outside().await?;
             end?;

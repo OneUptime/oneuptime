@@ -1734,7 +1734,20 @@ async fn rum_ux_fix_covers_task_context_targets_statements_and_fallback_paths() 
         now,
         Some("1.2.3"),
     );
-    assert!(ws1.sql.contains("attributes['app.version']"));
+    // Its attributes are read of the points that are left by what takes less to read.
+    for asked in ws1.sql.split(" WHERE TRUE").skip(1) {
+        let in_turn = [
+            " AND projectId = ",
+            "time >= ",
+            "aggregationTemporality",
+            "attributes['app.version']",
+        ];
+        let places = in_turn.map(|part| asked.find(part));
+        assert!(
+            places.iter().all(Option::is_some) && places.is_sorted(),
+            "{places:?}: {asked}"
+        );
+    }
     let inf = inferred_funnel_measure_statement(
         env.project_id,
         app_id,

@@ -1264,13 +1264,13 @@ async fn read_changes(
             .push_sql(" AND time >= ")
             .push_param(ChParamType::DateTime64, format_clickhouse_datetime64(start))
             .push_sql(" AND time <= ")
-            .push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end))
-            .push_sql(" AND attributes['oneuptime.resource.id'] = ")
-            .push_param(ChParamType::String, cid);
+            .push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
         push_event_filter(&mut stmt, &filter);
-        stmt.push_sql(&format!(
-            " ORDER BY time DESC LIMIT {IMPACT_MAX_CHANGES_READ}"
-        ));
+        stmt.push_sql(" AND attributes['oneuptime.resource.id'] = ")
+            .push_param(ChParamType::String, cid)
+            .push_sql(&format!(
+                " ORDER BY time DESC LIMIT {IMPACT_MAX_CHANGES_READ}"
+            ));
         let rows = ch
             .query_readonly_statement_json_values(&stmt, &settings)
             .await
@@ -1504,16 +1504,15 @@ async fn read_flow_peers(
         .push_param(
             ChParamType::DateTime64,
             format_clickhouse_datetime64(scope.window.end),
-        )
-        .push_sql(" AND (srcIp IN ")
+        );
+    devices.append_to_statement(&mut stmt, "networkDeviceId");
+    stmt.push_sql(" AND (srcIp IN ")
         .push_hex_set_param(addresses)
         .push_sql(" OR dstIp IN ")
         .push_hex_set_param(addresses)
-        .push_sql(")");
-    devices.append_to_statement(&mut stmt, "networkDeviceId");
-    stmt.push_sql(&format!(
-        " GROUP BY caseAddress, peerAddress, direction ORDER BY bytes DESC LIMIT {SECURITY_CASE_IMPACT_MAX_FLOW_PEERS}"
-    ));
+        .push_sql(&format!(
+            ") GROUP BY caseAddress, peerAddress, direction ORDER BY bytes DESC LIMIT {SECURITY_CASE_IMPACT_MAX_FLOW_PEERS}"
+        ));
 
     let settings = QuerySettings {
         max_execution_time_secs: Some(CONTEXT_READ_TIMEOUT_SECS),
@@ -1585,16 +1584,15 @@ async fn read_reached_requests(
         .push_param(
             ChParamType::DateTime64,
             format_clickhouse_datetime64(scope.window.end),
-        )
-        .push_sql(" AND principalIp IN ")
+        );
+    push_event_filter(&mut stmt, &filter);
+    stmt.push_sql(" AND principalIp IN ")
         .push_hex_set_param(addresses)
         .push_sql(" AND requestOutcome IN (")
         .push_text_in_list(&outcomes, false)
-        .push_sql(")");
-    push_event_filter(&mut stmt, &filter);
-    stmt.push_sql(&format!(
-        " GROUP BY principalIp, requestOutcome ORDER BY firstSeen ASC LIMIT {IMPACT_MAX_REACHED_REQUESTS}"
-    ));
+        .push_sql(&format!(
+            ") GROUP BY principalIp, requestOutcome ORDER BY firstSeen ASC LIMIT {IMPACT_MAX_REACHED_REQUESTS}"
+        ));
 
     let settings = QuerySettings {
         max_execution_time_secs: Some(CONTEXT_READ_TIMEOUT_SECS),
@@ -1662,12 +1660,13 @@ async fn read_edge_activity(
         .push_param(
             ChParamType::DateTime64,
             format_clickhouse_datetime64(scope.window.end),
-        )
-        .push_sql(" AND principalIp IN ")
-        .push_hex_set_param(addresses)
-        .push_sql(&format!(" AND classUid = {HTTP_ACTIVITY_CLASS_UID}"));
+        );
     push_event_filter(&mut stmt, &filter);
     stmt.push_sql(&format!(
+        " AND classUid = {HTTP_ACTIVITY_CLASS_UID} AND principalIp IN "
+    ))
+    .push_hex_set_param(addresses)
+    .push_sql(&format!(
         " GROUP BY principalIp, vendorName, edgeAction, requestOutcome ORDER BY principalIp ASC LIMIT {IMPACT_MAX_EDGE_ROWS}"
     ));
 

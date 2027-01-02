@@ -3,6 +3,7 @@
 
 use crate::anomalies::Project;
 use chrono::Duration as ChronoDuration;
+use ou_db_ch::testing::logged_queries;
 use ou_monitor::criteria_types::monitor_type;
 use serde_json::json;
 use std::error::Error;
@@ -118,6 +119,22 @@ async fn a_share_is_of_the_unit_with_the_most_samples_whatever_is_read(
     for reason in reasons {
         assert!(reason.contains(found), "{reason}");
     }
+
+    // ClickHouse has an index on the types, those of every project. How much is read for a text
+    // does not tell whether one of them has it.
+    let logged = logged_queries(&project.clickhouse).await?;
+    let of_a_text = logged
+        .iter()
+        .map(|logged| &logged.query)
+        .find(|query| query.contains("'U'"))
+        .ok_or("no read for a text")?;
+    let mut to_read = Vec::new();
+    for query in [of_a_text, &of_a_text.replace("'U'", "'no such type'")] {
+        let asked = format!("EXPLAIN ESTIMATE {query}");
+        to_read.push(project.clickhouse.execute(&asked).await?);
+    }
+    assert!(to_read[0].contains(r#""rows":3"#), "{to_read:?}");
+    assert_eq!(to_read[0], to_read[1], "{of_a_text}");
     Ok(())
 }
 

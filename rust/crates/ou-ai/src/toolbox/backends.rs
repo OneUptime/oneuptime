@@ -10,8 +10,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfPolicy};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig, READ_SETTINGS};
+use ou_http_kit::{
+    send_pinned_request_direct, AllowlistEntry, BoundedResponse, RetryConfig, SsrfPolicy,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool, Row};
@@ -120,27 +122,24 @@ impl HttpClickHouseQueryClient {
         self.native = Some(client);
         self
     }
-}
 
-#[async_trait]
-impl ClickHouseQueryClient for HttpClickHouseQueryClient {
-    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
-        self.query_json_rows_with_settings(sql, &[]).await
-    }
-
-    fn native_client(&self) -> Option<&ClickHouseClient> {
-        self.native.as_ref()
-    }
-
-    /// The settings go with the request, beside `readonly=1`: ClickHouse refuses a query's own
-    /// `SETTINGS` in read-only mode, and takes the request's.
-    async fn query_json_rows_with_settings(
+    /// Sends the read `sql` with `settings` and those of every read ([`READ_SETTINGS`]). They go
+    /// with the request, beside `readonly=1`: ClickHouse refuses a query's own `SETTINGS` in
+    /// read-only mode, and takes the request's.
+    async fn send(
         &self,
         sql: &str,
         settings: &[(&'static str, String)],
-    ) -> Result<Vec<Value>, String> {
-        let extra: String = settings
+    ) -> Result<BoundedResponse, String> {
+        let of_reads = self.native.as_ref().map_or_else(
+            || READ_SETTINGS.to_vec(),
+            ClickHouseClient::primary_read_settings,
+        );
+        let settings = settings
             .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .chain(of_reads);
+        let extra: String = settings
             .map(|(name, value)| {
                 format!(
                     "&{name}={}",
@@ -186,7 +185,7 @@ impl ClickHouseQueryClient for HttpClickHouseQueryClient {
         if let Ok(v) = HeaderValue::from_str(&self.database) {
             headers.insert(HeaderName::from_static("x-clickhouse-database"), v);
         }
-        let resp = send_pinned_request_direct(
+        send_pinned_request_direct(
             &policy,
             &retry,
             Method::POST,
@@ -196,7 +195,31 @@ impl ClickHouseQueryClient for HttpClickHouseQueryClient {
             Some(Bytes::from(sql.to_string())),
         )
         .await
-        .map_err(|e| format!("ClickHouse query request failed: {e}"))?;
+        .map_err(|e| format!("ClickHouse query request failed: {e}"))
+    }
+}
+
+#[async_trait]
+impl ClickHouseQueryClient for HttpClickHouseQueryClient {
+    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        self.query_json_rows_with_settings(sql, &[]).await
+    }
+
+    fn native_client(&self) -> Option<&ClickHouseClient> {
+        self.native.as_ref()
+    }
+
+    async fn query_json_rows_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&'static str, String)],
+    ) -> Result<Vec<Value>, String> {
+        let mut resp = self.send(sql, settings).await?;
+        if let Some(native) = &self.native {
+            if native.primary_lacks_a_read_setting(&resp.headers).await {
+                resp = self.send(sql, settings).await?;
+            }
+        }
         let status = resp.status;
         let body = String::from_utf8_lossy(&resp.body);
         if !status.is_success() {
@@ -619,6 +642,70 @@ mod debug_redaction_tests {
         let rendered = format!("{client:?}");
         assert!(rendered.contains("password: \"[REDACTED]\""));
         assert!(!rendered.contains("clickhouse-super-secret-21434"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod read_settings_tests {
+    use super::{ClickHouseQueryClient as _, HttpClickHouseQueryClient};
+    use axum::extract::RawQuery;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse as _;
+    use axum::routing::post;
+    use axum::Router;
+    use parking_lot::Mutex;
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    const ORDER: &str = "allow_reorder_prewhere_conditions=0";
+    const OTHERS: [&str; 2] = ["enable_multiple_prewhere_read_steps=1", "allow_hyperscan=0"];
+
+    /// The tools read as every other read does, also from a ClickHouse that does not know all the
+    /// settings that go with one.
+    #[tokio::test]
+    async fn a_tool_reads_with_the_settings_that_its_clickhouse_knows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let notes = Arc::clone(&seen);
+        let clickhouse = move |RawQuery(query): RawQuery, sql: String| {
+            let query = query.unwrap_or_default();
+            let answer = if sql.contains("system.settings") {
+                "enable_multiple_prewhere_read_steps\nallow_hyperscan\n".into_response()
+            } else if query.contains(ORDER) {
+                let refusal =
+                    "Code: 115. DB::Exception: Setting allow_reorder_prewhere_conditions \
+                               is neither a builtin setting nor a custom one. (UNKNOWN_SETTING)";
+                let code = [("X-ClickHouse-Exception-Code", "115")];
+                (StatusCode::NOT_FOUND, code, refusal).into_response()
+            } else {
+                "{\"ok\":1}\n".into_response()
+            };
+            notes.lock().push(format!("{query} {sql}"));
+            async move { answer }
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let routes = Router::new().route("/", post(clickhouse));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+
+        let reads = HttpClickHouseQueryClient::new(url, "default", "", "oneuptime")?;
+        for _ in 0..2 {
+            let rows = reads.query_json_rows("SELECT 1 AS ok").await?;
+            assert_eq!(rows, [json!({ "ok": 1 })]);
+        }
+        server.abort();
+        let seen = seen.lock();
+        let [refused, asked, again, next] = seen.as_slice() else {
+            return Err(format!("not four requests: {seen:?}").into());
+        };
+        assert!(asked.contains("system.settings"), "{asked}");
+        for (read, knows_all) in [(refused, true), (again, false), (next, false)] {
+            assert_eq!(read.contains(ORDER), knows_all, "{read}");
+            assert!(OTHERS.iter().all(|one| read.contains(one)), "{read}");
+            assert!(read.contains("readonly=1"), "{read}");
+        }
         Ok(())
     }
 }

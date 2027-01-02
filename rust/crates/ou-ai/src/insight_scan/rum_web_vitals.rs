@@ -651,16 +651,18 @@ const POINT_APP_VERSION_SQL: &str = "multiIf(attributes['app.version'] != '', at
 const HAS_APP_VERSION_SQL: &str =
     "(attributes['app.version'] != '' OR attributes['service.version'] != '')";
 
-/// The points of web vitals that `taken_by` takes from `from` until before `to`, for every five
-/// minutes those of a page together. A page sends the histogram of a vital again and again for as
-/// long as it is open: each row holds what was measured in its minutes alone, on one side of `cut`.
+/// The points of web vitals that `whose` and `conditions` take ([`MeasuredPoints::between`]) from
+/// `from` until before `to`, for every five minutes those of a page together. A page sends the
+/// histogram of a vital again and again for as long as it is open: each row holds what was
+/// measured in its minutes alone, on one side of `cut`.
 pub(crate) fn measured_vitals(
-    taken_by: &Statement,
+    whose: &Statement,
+    conditions: Statement,
     (from, to): (DateTime<Utc>, DateTime<Utc>),
     cut: DateTime<Utc>,
 ) -> Statement {
     let table = Statement::from_sql("MetricItemV3");
-    let points = MeasuredPoints::between(table, taken_by, from, to);
+    let points = MeasuredPoints::between(table, whose, conditions, from, to);
     let start = "toDateTime64(toStartOfFiveMinutes(time), 9)";
     let cut = format!("toDateTime64('{}', 9, 'UTC')", clickhouse_time(cut));
     let step = Statement::from_sql(format!(
@@ -747,6 +749,7 @@ pub fn web_vitals_statement(
         .push_sql(" FROM ")
         .append(&measured_vitals(
             &of_apps,
+            Statement::new(),
             both_windows,
             windows.recent_start,
         ))

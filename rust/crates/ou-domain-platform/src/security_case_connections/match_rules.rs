@@ -1486,6 +1486,7 @@ pub fn build_security_telemetry_mentions_statement(
         ChParamType::DateTime64,
         format_clickhouse_datetime64(window.end),
     );
+    push_event_filter(&mut stmt, service_filter);
     stmt.push_sql(" AND (");
 
     if is_logs {
@@ -1505,11 +1506,8 @@ pub fn build_security_telemetry_mentions_statement(
             ParamOptions::read_by_index()
         },
     );
-    stmt.push_sql("))");
-
-    push_event_filter(&mut stmt, service_filter);
     stmt.push_sql(
-        " GROUP BY valueIndex, resourceType, resourceId) GROUP BY valueIndex ORDER BY valueIndex ASC",
+        ")) GROUP BY valueIndex, resourceType, resourceId) GROUP BY valueIndex ORDER BY valueIndex ASC",
     );
 
     Ok(Some(stmt))

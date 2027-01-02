@@ -179,7 +179,7 @@ pub(in crate::promql_loki) fn append_logql_matcher_sql(
             stmt.push_text_param(&matcher.value, ParamOptions::plain());
         } else {
             stmt.push_sql("match(v, ");
-            stmt.push_text_param(&anchor_promql_regex(&matcher.value), ParamOptions::plain());
+            stmt.push_regex_param(&anchor_promql_regex(&matcher.value), ParamOptions::plain());
             stmt.push_sql(")");
         }
         stmt.push_sql(&format!(" AND {} = ", label_of_key_sql("k")));

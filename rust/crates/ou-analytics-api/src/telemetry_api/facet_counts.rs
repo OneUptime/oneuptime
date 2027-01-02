@@ -9,7 +9,7 @@
 //! the others, and the answer names what was not counted.
 
 use super::*;
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{not_by_index, ClickHouseClient};
 use std::collections::BTreeSet;
 
 /// Maximum facet keys accepted in one `/telemetry/*/facets` request.
@@ -408,32 +408,41 @@ impl Sidebar<'_> {
     /// Keeps the rows of the request that have a value of each of `keys`, one that is searched.
     fn push_filters(&self, stmt: &mut Statement, keys: &[String]) -> Result<(), AnalyticsApiError> {
         let hashed = self.req.hashed_addresses.as_ref();
-        append_common_where(stmt, self.sig, self.req)?;
-        append_resource_dimension_filters(stmt, keys);
-        append_signal_filters(stmt, self.sig, &self.req.body, hashed)?;
-        append_originals_only(stmt, self.sig);
-        append_attribute_dimension_filters(stmt, self.sig, keys);
-        for key in keys {
-            self.push_search(stmt, key);
-        }
-        Ok(())
+        append_common_where(stmt, self.sig, self.req, |filters| {
+            append_resource_dimension_filters(&mut filters.values, keys);
+            append_originals_only(&mut filters.values, self.sig);
+            append_signal_filters(filters, self.sig, &self.req.body, hashed)?;
+            append_attribute_dimension_filters(&mut filters.attributes, self.sig, keys);
+            for key in keys {
+                self.push_search(filters, key);
+            }
+            Ok(())
+        })
     }
 
-    fn push_search(&self, stmt: &mut Statement, key: &str) {
+    fn push_search(&self, filters: &mut Filters, key: &str) {
         let Some(search) = self.asked.search(key) else {
             return;
         };
         let hashed = self.req.hashed_addresses.as_ref();
         let key = normalize_facet_key(key);
-        stmt.push_sql(" AND ");
         if resource_facet_service_type(key).is_some() {
+            let stmt = filters.searches_for(search);
+            stmt.push_sql(" AND ");
             append_ilike_with_hashed(stmt, "toString(primaryEntityId)", search, None);
         } else if self.is_column(key) {
             // A span's name may hold an address.
             let hashed = hashed.filter(|_| key == "name");
-            append_ilike_with_hashed(stmt, &format!("toString({key})"), search, hashed);
+            // Cast, as `text_of_row` does it: `toString` leaves a column of few values its list.
+            let text = format!("CAST({key}, 'Nullable(String)')");
+            let mut searched = Statement::new();
+            append_ilike_with_hashed(&mut searched, &text, search, hashed);
+            let stmt = filters.searches_for(search);
+            stmt.push_sql(" AND ");
+            stmt.append(&not_by_index(&searched, None));
         } else {
-            append_attr_ilike_with_hashed(stmt, key, search, hashed);
+            filters.searches.push_sql(" AND ");
+            append_attr_ilike_with_hashed(&mut filters.searches, key, search, hashed);
         }
     }
 
@@ -486,20 +495,21 @@ impl Sidebar<'_> {
         } else if name == RESOURCE {
             append_primary_entity_type_is_service(&mut stmt, true);
         }
-        if let Some(attributes) = self.req.body.get("attributes").and_then(Value::as_object) {
-            append_attribute_filters(&mut stmt, attributes, validate_attribute_key)?;
-        }
+        let mut filters = Filters::default();
+        filters.push_attributes(&self.req.body)?;
         if is_attribute {
-            stmt.push_sql(" AND ");
-            stmt.append(&has_attribute(name));
+            filters.attributes.push_sql(" AND ");
+            filters.attributes.append(&has_attribute(name));
         }
         if let Some(resources) = resources {
             // Searched already, by what people call them.
+            let stmt = &mut filters.values;
             stmt.push_sql(" AND primaryEntityId IN ");
             stmt.push_text_array_param(&ids_of(resources), ParamOptions::plain());
         } else {
-            self.push_search(&mut stmt, key);
+            self.push_search(&mut filters, key);
         }
+        filters.append_to(&mut stmt);
         self.push_values(&mut stmt);
         Ok(self.read_of(key, stmt))
     }

@@ -473,6 +473,7 @@ fn uncounted_statement(
         stmt.push_sql(&format!(" AND time {comparison} "));
         stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(at));
     }
+    push_event_filter(&mut stmt, filter);
     let any: Vec<String> = (0..rules.len()).map(|n| format!("__matches_{n}")).collect();
     stmt.push_sql(&format!(
         " AND ({}) AND retentionDate >= ",
@@ -480,7 +481,6 @@ fn uncounted_statement(
     ));
     push_second(&mut stmt, until);
     stmt.push_sql(" AND ").append(&is_no_test_event());
-    push_event_filter(&mut stmt, filter);
     stmt
 }
 
@@ -650,6 +650,7 @@ pub(crate) async fn post_uncounted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_ch::ClickHouseConfig;
 
     fn rule(values: usize) -> CountedRule {
         let mut condition = Statement::new();
@@ -673,6 +674,20 @@ mod tests {
         assert_eq!(sizes(&[rule(500), rule(400), rule(300)]), [1, 2]);
         assert_eq!(sizes(&[rule(5000), rule(1)]), [1, 1]);
         assert!(sizes(&[]).is_empty());
+    }
+
+    #[test]
+    fn rules_are_tried_on_the_events_that_one_may_read() -> Result<(), Box<dyn std::error::Error>> {
+        let client = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let filter = TelemetryServiceFilter {
+            service_ids: Some(vec!["s1".to_string()]),
+            ..TelemetryServiceFilter::default()
+        };
+        let statement = uncounted_statement(&client, Uuid::nil(), &[rule(1)], &filter);
+        let (_, asked) = statement.sql.split_once(" AND time < ").ok_or("no time")?;
+        let (before, _) = asked.split_once("__matches_0").ok_or("no rule")?;
+        assert!(before.contains(" AND primaryEntityId IN "), "{asked}");
+        Ok(())
     }
 
     #[test]

@@ -62,6 +62,7 @@ mod one_address_at_two_sites;
 mod openstack_machines;
 mod openstack_parents;
 mod optics;
+mod order_of_conditions;
 mod own_measurements;
 mod points_of_monitors;
 mod powerstore_recording;

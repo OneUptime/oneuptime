@@ -350,12 +350,12 @@ fn minutes_by_day(
     let mut table = Statement::new();
     table.push_identifier(database);
     table.push_sql(".MetricItemV3");
-    let mut taken = Statement::from_sql(" AND ");
-    push_metric(&mut taken, of);
-    taken.push_sql(&format!(
+    let mut of_metric = Statement::from_sql(" AND ");
+    push_metric(&mut of_metric, of);
+    let kept = Statement::from_sql(format!(
         " AND retentionDate >= now() AND {METRIC_ROW_HAS_RECORDED_VALUE_SQL}"
     ));
-    let points = MeasuredPoints::of_each_day(table, &taken, &starts, Duration::hours(1));
+    let points = MeasuredPoints::of_each_day(table, &of_metric, kept, &starts, Duration::hours(1));
 
     let minute = "toDateTime64(toStartOfMinute(time, 'UTC'), 9, 'UTC')";
     let average = distribution_aware_aggregation_expression(AggregationType::Avg, "value");

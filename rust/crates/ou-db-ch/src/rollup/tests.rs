@@ -171,10 +171,10 @@ fn an_entity_view_is_chosen_only_for_one_entity() {
     );
 }
 
-/// What `plan` asks beside the project and the time, with the values in place.
-fn asked_of_the_rollup(plan: &MetricAggregatePlan) -> Option<String> {
+/// What `plan` reads, with the values in place.
+fn with_its_values(plan: &MetricAggregatePlan) -> String {
     let statement = &plan.compiled.statement;
-    let sql = statement
+    statement
         .params
         .iter()
         .fold(statement.sql.clone(), |sql, (name, value)| {
@@ -183,9 +183,18 @@ fn asked_of_the_rollup(plan: &MetricAggregatePlan) -> Option<String> {
                 .fold(sql, |sql, kind| {
                     sql.replace(&format!("{{{name}:{kind}}}"), value)
                 })
-        });
-    let (_, conditions) = sql.split_once(" WHERE TRUE")?;
-    let (asked, _) = conditions.split_once(" AND projectId = p1 AND ")?;
+        })
+}
+
+/// What `plan` asks beside the project and the time, with the values in place.
+fn asked_of_the_rollup(plan: &MetricAggregatePlan) -> Option<String> {
+    let sql = with_its_values(plan);
+    let next = match plan.target {
+        MetricRouteTarget::EntityMv { key_column, .. } => key_column,
+        _ => "bucketTime",
+    };
+    let (_, conditions) = sql.split_once(" WHERE TRUE AND projectId = p1")?;
+    let (asked, _) = conditions.split_once(&format!(" AND {next} "))?;
     Some(asked.to_string())
 }
 
@@ -244,7 +253,7 @@ fn a_rollup_takes_the_filters_that_the_points_take() -> Result<(), Box<dyn std::
         ),
         (
             json!({"name": {"_type": "StartsWith", "value": "cpu"}}),
-            " AND name ILIKE cpu%",
+            " AND bitOr(name ILIKE cpu%, ignore(projectId))",
         ),
     ] {
         let plan = route(asked.clone())?;
@@ -309,7 +318,7 @@ fn a_rollup_takes_the_filters_that_the_points_take() -> Result<(), Box<dyn std::
         );
         assert_eq!(
             asked_of_the_rollup(&plan),
-            Some(format!(" AND name = cpu{condition}")),
+            Some(format!("{condition} AND name = cpu")),
             "{asked}"
         );
     }
@@ -327,6 +336,58 @@ fn percentile_fanout_uses_metric_item_v3_histogram_columns() {
     assert!(!fanout.contains("expHistScale"));
     assert!(!fanout.contains("expHistPositiveOffset"));
     assert!(!fanout.contains("expHistPositiveBucketCounts"));
+}
+
+/// When a point was measured and what kind it is of takes next to nothing to read. Its attributes
+/// take the longest, so only those of the points that are left are read.
+#[test]
+fn the_attributes_of_a_point_are_read_last() -> Result<(), Box<dyn std::error::Error>> {
+    let router = MetricRollupRouter::new("oneuptime");
+    let (from, to) = ("2026-05-01T10:00:00Z", "2026-05-01T11:00:00Z");
+    let request = AggregateRequest {
+        query: map(json!({
+            "attributes": { "http.route": "/pay" },
+            "name": "http.server.duration",
+            "projectId": "p1",
+            "time": { "_type": "InBetween", "startValue": from, "endValue": to },
+        })),
+        start_timestamp: from.parse()?,
+        end_timestamp: to.parse()?,
+        aggregation_type: AggregationType::Avg,
+        aggregate_column_name: "value".to_string(),
+        aggregation_timestamp_column_name: "time".to_string(),
+        aggregation_interval: Some(AggregationInterval::FiveMinutes),
+        timezone: None,
+        group_by: Vec::new(),
+        group_by_attribute_keys: Vec::new(),
+        include_sample_attributes: false,
+        top_k: None,
+        sort: Vec::new(),
+        limit: 1000,
+        skip: 0,
+    };
+    let hints = MetricRoutingHints {
+        holds_distributions: true,
+        ..MetricRoutingHints::default()
+    };
+    let read = with_its_values(&router.route_aggregate(&request, &hints)?);
+    let of_points: Vec<&str> = read.split(" WHERE TRUE").skip(1).collect();
+    // The points as they are, and those of running totals.
+    assert_eq!(of_points.len(), 2, "{read}");
+    for conditions in of_points {
+        let places = [
+            " AND projectId = p1",
+            " AND time >= ",
+            "aggregationTemporality",
+            "attributes",
+        ]
+        .map(|asked| conditions.find(asked));
+        assert!(
+            places.iter().all(Option::is_some) && places.is_sorted(),
+            "{places:?}: {conditions}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

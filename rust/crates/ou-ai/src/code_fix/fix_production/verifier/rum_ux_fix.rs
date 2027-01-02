@@ -990,8 +990,9 @@ pub(super) fn web_vitals_measure_statement(
         .push_param(ChParamType::String, app_id.to_string())
         .push_sql(" AND name IN ")
         .push_text_array_param(&names, ou_db_ch::ParamOptions::plain());
+    let mut of_page = Statement::new();
     if let Some(route) = route.filter(|route| !route.is_empty()) {
-        of_vital
+        of_page
             .push_sql(" AND multiIf(attributes[")
             .push_param(ChParamType::String, PRIMARY_ROUTE_ATTRIBUTE.to_string())
             .push_sql("] != '', attributes[")
@@ -1004,7 +1005,7 @@ pub(super) fn web_vitals_measure_statement(
             .push_param(ChParamType::String, route.to_string());
     }
     if let Some(version) = version {
-        of_vital
+        of_page
             .push_sql(" AND (attributes['app.version'] = ")
             .push_param(ChParamType::String, version.to_string())
             .push_sql(" OR attributes['service.version'] = ")
@@ -1015,7 +1016,7 @@ pub(super) fn web_vitals_measure_statement(
         "SELECT toFloat64(quantileExactWeightedIf(0.75)({MEASUREMENT_SQL}, {MEASUREMENTS_SQL}, \
          {MEASUREMENTS_SQL} > 0)) AS p75, toFloat64(sum({MEASUREMENTS_SQL})) AS sampleCount FROM "
     ));
-    statement.append(&measured_vitals(&of_vital, (from, to), from));
+    statement.append(&measured_vitals(&of_vital, of_page, (from, to), from));
     statement
 }
 

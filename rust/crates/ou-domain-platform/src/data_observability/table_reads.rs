@@ -236,9 +236,7 @@ fn error_logs_statement(
     statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(since));
     statement.push_sql(" AND severityNumber >= ");
     statement.push_param(ChParamType::Int64, ERROR_SEVERITY_NUMBER.to_string());
-    statement.push_sql(" AND positionCaseInsensitive(body, ");
-    statement.push_param(ChParamType::String, table.to_string());
-    statement.push_sql(") > 0 AND (");
+    statement.push_sql(" AND (");
     for (index, service) in services.iter().enumerate() {
         if index > 0 {
             statement.push_sql(" OR ");
@@ -246,7 +244,9 @@ fn error_logs_statement(
         statement.push_sql("primaryEntityId = ");
         statement.push_param(ChParamType::String, service.to_string());
     }
-    statement.push_sql(") ORDER BY time DESC LIMIT ");
+    statement.push_sql(") AND positionCaseInsensitive(body, ");
+    statement.push_param(ChParamType::String, table.to_string());
+    statement.push_sql(") > 0 ORDER BY time DESC LIMIT ");
     statement.push_param(ChParamType::Int64, MAX_LOGS.to_string());
     statement
 }
@@ -887,9 +887,18 @@ mod tests {
             DateTime::default(),
         );
         let sql = &statement.sql;
-        assert!(sql.contains("WHERE projectId = "), "{sql}");
-        assert!(sql.contains("primaryEntityId = "), "{sql}");
-        assert!(sql.contains(" OR "), "{sql}");
+        // The table is looked for in what those services wrote, and nowhere else.
+        let places = [
+            "WHERE projectId = ",
+            "primaryEntityId = ",
+            " OR ",
+            "positionCaseInsensitive(body, ",
+        ]
+        .map(|part| sql.find(part));
+        assert!(
+            places.iter().all(Option::is_some) && places.is_sorted(),
+            "{places:?}: {sql}"
+        );
         assert!(!sql.contains("orders"), "{sql}");
     }
 }

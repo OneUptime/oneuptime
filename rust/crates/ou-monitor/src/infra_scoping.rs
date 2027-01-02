@@ -1006,7 +1006,7 @@ pub(crate) async fn load_metric_catalog(
 pub struct MetricRows<'a> {
     /// The metric they are of: a percentile of a Prometheus histogram's buckets is told by it.
     pub metric_name: &'a str,
-    /// What they are taken by, but for their time.
+    /// What they are taken by, but for their time. Whose they are comes first.
     pub conditions: &'a [String],
     /// When the time they are from begins, on each of the days it is read of.
     pub starts: &'a [DateTime<Utc>],
@@ -1026,11 +1026,17 @@ impl MetricRows<'_> {
         kept: &[&str],
     ) -> String {
         let has_value = METRIC_ROW_HAS_VALUE_SQL.to_string();
-        let conditions = self.conditions.iter().chain([&has_value]);
-        let conditions: String = conditions.map(|one| format!(" AND {one}")).collect();
+        let asked = |conditions: &[String]| -> String {
+            let conditions = conditions.iter();
+            conditions.map(|one| format!(" AND {one}")).collect()
+        };
+        // The attributes of a point take the longest to read, and are among the others.
+        let (whose, others) = self.conditions.split_at(self.conditions.len().min(1));
+        let others = [others, &[has_value]].concat();
         let points = MeasuredPoints::of_each_day(
             Statement::from_sql(METRIC_ROWS),
-            &Statement::from_sql(conditions),
+            &Statement::from_sql(asked(whose)),
+            Statement::from_sql(asked(&others)),
             self.starts,
             self.lasting,
         );

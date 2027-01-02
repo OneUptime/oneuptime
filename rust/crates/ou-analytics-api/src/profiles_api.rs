@@ -31,8 +31,9 @@ use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use futures::{StreamExt, TryStreamExt};
 use ou_db_ch::{
-    append_attribute_filters, attribute_value, format_clickhouse_datetime, parse_datetime_value,
-    rows_with_attribute, ChParamType, ClickHouseClient, ParamOptions, QuerySettings, Statement,
+    attribute_value, format_clickhouse_datetime, not_by_index, parse_datetime_value,
+    rows_with_attribute, split_attribute_filters, ChParamType, ClickHouseClient, ParamOptions,
+    QuerySettings, Statement,
 };
 use ou_telemetry::profile_frames::ProfileFrame;
 use ou_telemetry::profile_functions::{
@@ -163,9 +164,9 @@ pub(crate) async fn time_of_profile(
     statement.push_identifier(client.database());
     statement.push_sql(".ProfileItemV3 WHERE projectId = ");
     statement.push_param(ChParamType::String, project_id);
+    services.append_to_statement(&mut statement, "primaryEntityId");
     statement.push_sql(" AND profileId = ");
     statement.push_text_param(id, ParamOptions::plain());
-    services.append_to_statement(&mut statement, "primaryEntityId");
     let rows = client
         .query_statement_json_values(&statement, &QuerySettings::interactive())
         .await?;
@@ -918,8 +919,11 @@ pub(crate) async fn profile_types_of(
 }
 
 /// The conditions of the filters on attributes that a Profile monitor is saved with, which its own
-/// check holds a profile to: a bare value is "is", and any other operator is an object.
-fn profile_attribute_conditions(body: &Map<String, Value>) -> Result<Statement, AnalyticsApiError> {
+/// check holds a profile to: a bare value is "is", and any other operator is an object. Those that
+/// compare a value, and those that search one.
+fn profile_attribute_conditions(
+    body: &Map<String, Value>,
+) -> Result<(Statement, Statement), AnalyticsApiError> {
     let asked = body.get("attributes").and_then(Value::as_object);
     let filters: Map<String, Value> = asked
         .into_iter()
@@ -927,9 +931,7 @@ fn profile_attribute_conditions(body: &Map<String, Value>) -> Result<Statement, 
         .filter(|(key, _)| !key.trim().is_empty())
         .map(|(key, filter)| (key.trim().to_string(), filter.clone()))
         .collect();
-    let mut conditions = Statement::new();
-    append_attribute_filters(&mut conditions, &filters, validate_attribute_key)?;
-    Ok(conditions)
+    Ok(split_attribute_filters(&filters, validate_attribute_key)?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -940,7 +942,7 @@ fn append_profile_monitor_where(
     end: DateTime<Utc>,
     service_filter: &TelemetryServiceFilter,
     entity_keys: &[String],
-    attribute_conditions: &Statement,
+    (attribute_values, attribute_searches): &(Statement, Statement),
     singular_profile_type: Option<&str>,
     profile_types: &[String],
 ) {
@@ -957,15 +959,18 @@ fn append_profile_monitor_where(
         stmt.push_text_array_param(entity_keys, ParamOptions::plain());
         stmt.push_sql(")");
     }
-    stmt.append(attribute_conditions);
+    stmt.append(attribute_values);
     if let Some(search_pt) = singular_profile_type {
-        stmt.push_sql(" AND positionCaseInsensitiveUTF8(profileType, ");
-        stmt.push_text_param(search_pt, ParamOptions::plain());
-        stmt.push_sql(") > 0");
+        let mut searched = Statement::from_sql("positionCaseInsensitiveUTF8(profileType, ");
+        searched.push_text_param(search_pt, ParamOptions::plain());
+        searched.push_sql(") > 0");
+        stmt.push_sql(" AND ");
+        stmt.append(&not_by_index(&searched, None));
     } else if !profile_types.is_empty() {
         stmt.push_sql(" AND profileType IN ");
         stmt.push_text_array_param(profile_types, ParamOptions::plain());
     }
+    stmt.append(attribute_searches);
 }
 
 /// `POST /telemetry/profiles/monitor-preview`
@@ -1196,11 +1201,10 @@ pub async fn profiles_trace_presence(
         stmt.push_identifier(st.client.database());
         stmt.push_sql(".ProfileSampleItemV3 WHERE projectId = ");
         stmt.push_param(ChParamType::String, project_id);
+        service_filter.append_to_statement(&mut stmt, "primaryEntityId");
         stmt.push_sql(" AND traceId IN ");
         stmt.push_text_array_param(&trace_ids, ParamOptions::plain());
-        stmt.push_sql(" AND retentionDate >= now()");
-        service_filter.append_to_statement(&mut stmt, "primaryEntityId");
-        stmt.push_sql(" GROUP BY traceId");
+        stmt.push_sql(" AND retentionDate >= now() GROUP BY traceId");
         let rows = st
             .client
             .query_statement_json_values(&stmt, &ProfileWindow::settings())
@@ -1224,12 +1228,6 @@ pub async fn profiles_trace_presence(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ProfileSampleItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
-    stmt.push_sql(" AND traceId = ");
-    stmt.push_text_param(&tid, ParamOptions::plain());
-    if !span_ids.is_empty() {
-        stmt.push_sql(" AND spanId IN ");
-        stmt.push_text_array_param(&span_ids, ParamOptions::plain());
-    }
     if let Some(s) = start {
         stmt.push_sql(" AND time >= ");
         stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(s));
@@ -1238,8 +1236,14 @@ pub async fn profiles_trace_presence(
         stmt.push_sql(" AND time <= ");
         stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(e));
     }
-    stmt.push_sql(" AND retentionDate >= now()");
     service_filter.append_to_statement(&mut stmt, "primaryEntityId");
+    stmt.push_sql(" AND traceId = ");
+    stmt.push_text_param(&tid, ParamOptions::plain());
+    if !span_ids.is_empty() {
+        stmt.push_sql(" AND spanId IN ");
+        stmt.push_text_array_param(&span_ids, ParamOptions::plain());
+    }
+    stmt.push_sql(" AND retentionDate >= now()");
 
     let rows = st
         .client

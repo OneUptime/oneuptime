@@ -1114,13 +1114,15 @@ async fn read_events(
         .push_param(
             ChParamType::DateTime64,
             format_clickhouse_datetime64(scope.window.end),
-        )
-        .push_sql(" AND hasAny(observables, ")
-        .push_text_array_param(&values, ParamOptions::read_by_index())
-        .push_sql(&format!(") AND classUid NOT IN ({})", excluded.join(", ")));
+        );
     push_event_filter(&mut stmt, &filter);
     stmt.push_sql(&format!(
-        " ORDER BY time ASC LIMIT {}",
+        " AND classUid NOT IN ({}) AND hasAny(observables, ",
+        excluded.join(", ")
+    ))
+    .push_text_array_param(&values, ParamOptions::read_by_index())
+    .push_sql(&format!(
+        ") ORDER BY time ASC LIMIT {}",
         SECURITY_CASE_STORY_MAX_EVENTS + 1
     ));
 

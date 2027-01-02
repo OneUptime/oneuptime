@@ -860,16 +860,6 @@ async fn read_events(
     stmt.push_identifier(clickhouse.database());
     stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
-    stmt.push_sql(" AND eventUid IN ");
-    stmt.push_param(
-        ChParamType::ArrayString,
-        ou_db_ch::to_array_text(
-            &events
-                .iter()
-                .map(|reference| reference.event_uid.clone())
-                .collect::<Vec<_>>(),
-        ),
-    );
     stmt.push_sql(" AND time >= ");
     stmt.push_param(
         ChParamType::DateTime64,
@@ -881,6 +871,16 @@ async fn read_events(
         format_clickhouse_datetime64(latest + slack),
     );
     services.append_to_statement(&mut stmt, "primaryEntityId");
+    stmt.push_sql(" AND eventUid IN ");
+    stmt.push_param(
+        ChParamType::ArrayString,
+        ou_db_ch::to_array_text(
+            &events
+                .iter()
+                .map(|reference| reference.event_uid.clone())
+                .collect::<Vec<_>>(),
+        ),
+    );
     stmt.push_sql(" ORDER BY time DESC LIMIT ");
     stmt.push_param(ChParamType::UInt64, (events.len() * 4).to_string());
     let rows = clickhouse

@@ -91,16 +91,17 @@ impl<'a> StatementGenerator<'a> {
         } else {
             ParamOptions::plain()
         };
-        stmt.push_sql(" AND (");
+        let mut any = Statement::new();
         for (idx, col) in resolved.iter().enumerate() {
             if idx > 0 {
-                stmt.push_sql(" OR ");
+                any.push_sql(" OR ");
             }
-            stmt.push_column_ref(col.key, table_alias);
-            stmt.push_sql(" ILIKE ");
-            stmt.push_text_param(&pattern, opts);
+            any.append(&text_of_row(col, table_alias));
+            any.push_sql(" ILIKE ");
+            any.push_text_param(&pattern, opts);
         }
-        stmt.push_sql(")");
+        stmt.push_sql(" AND ");
+        stmt.append(&not_by_index(&any, table_alias));
         Ok(())
     }
 

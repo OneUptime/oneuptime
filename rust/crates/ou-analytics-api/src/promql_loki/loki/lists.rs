@@ -8,7 +8,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::response::Response;
 use chrono::Utc;
-use ou_db_ch::{granules_with_any_attribute_key, ParamOptions, Statement};
+use ou_db_ch::{ParamOptions, Statement};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -203,11 +203,7 @@ impl<'a> Lists<'a> {
                     stmt.append(&values_of_keys(&keys, "attributes"));
                 }
                 stmt.push_sql(" AS val FROM ");
-                source.append_logs(stmt, &selector, range_of(part));
-                if !keys.is_empty() {
-                    stmt.push_sql(" AND ");
-                    stmt.append(&granules_with_any_attribute_key(&keys));
-                }
+                source.append_logs_with(stmt, &keys, &selector, range_of(part));
             });
             stmt.push_sql(&format!(" WHERE val != '' ORDER BY val LIMIT {LIST_LIMIT}"));
             stmt

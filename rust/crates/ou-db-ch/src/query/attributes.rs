@@ -240,12 +240,7 @@ pub fn append_attribute_operator_filter(
         }
         "Search" | "NotContains" | "StartsWith" | "EndsWith" => {
             let text = attribute_text(raw_value, attribute_key)?;
-            let escaped = escape_ilike_pattern(&text);
-            let pattern = match op_type {
-                "StartsWith" => format!("{escaped}%"),
-                "EndsWith" => format!("%{escaped}"),
-                _ => format!("%{escaped}%"),
-            };
+            let pattern = text_operator_pattern(op_type, &text)?;
             let opts = if is_kept_out_of_plan(&text) || is_kept_out_of_plan(&pattern) {
                 ParamOptions::keep_out_of_plan()
             } else {
@@ -270,21 +265,8 @@ pub fn append_attribute_operator_filter(
                     "The attribute filter for \"{attribute_key}\" has more than {MAX_WILDCARD_PATTERNS} patterns"
                 )));
             }
-            let keep = any_kept_out_of_plan(&globs);
-            let patterns: Vec<String> = globs.iter().map(|g| glob_to_like_pattern(g)).collect();
             let mut disj = Statement::from_sql("(");
-            for (idx, pat) in patterns.iter().enumerate() {
-                if idx > 0 {
-                    disj.push_sql(" OR ");
-                }
-                disj.push_sql("v ILIKE ");
-                let opts = if keep || is_kept_out_of_plan(pat) {
-                    ParamOptions::keep_out_of_plan()
-                } else {
-                    ParamOptions::plain()
-                };
-                disj.push_text_param(pat, opts);
-            }
+            append_is_like_any(&mut disj, &Statement::from_sql("v"), &globs)?;
             disj.push_sql(")");
             if op_type == "NotWildcard" {
                 statement.push_sql(" AND NOT ");
@@ -347,29 +329,51 @@ pub fn append_attribute_operator_filter(
 /// after validating every key with `validate_key`. A list of operators is several
 /// conditions on one attribute, such as a range, and a row has to meet each, as
 /// [`StatementGenerator`] reads one for a list of rows. Any other list holds the
-/// values the attribute may have.
+/// values the attribute may have. Searches come after all others, as there.
 pub fn append_attribute_filters<F>(
     statement: &mut Statement,
     attributes: &Map<String, Value>,
-    mut validate_key: F,
+    validate_key: F,
 ) -> Result<(), ClickHouseError>
 where
     F: FnMut(&str) -> Result<(), ClickHouseError>,
 {
+    let (values, searches) = split_attribute_filters(attributes, validate_key)?;
+    statement.append(&values);
+    statement.append(&searches);
+    Ok(())
+}
+
+/// What [`append_attribute_filters`] appends, in two parts: what compares an attribute's value, and
+/// what searches one or holds it to a pattern. Any other condition that compares a value has to
+/// stand between the two.
+pub fn split_attribute_filters<F>(
+    attributes: &Map<String, Value>,
+    mut validate_key: F,
+) -> Result<(Statement, Statement), ClickHouseError>
+where
+    F: FnMut(&str) -> Result<(), ClickHouseError>,
+{
+    let mut conditions: Vec<(&String, Value)> = Vec::new();
     for (key, value) in attributes {
         validate_key(key)?;
         match value.as_array() {
-            Some(conditions)
-                if !conditions.is_empty() && conditions.iter().all(is_query_operator) =>
-            {
-                for condition in conditions {
-                    append_attribute_operator_filter(statement, key, condition)?;
-                }
+            Some(list) if !list.is_empty() && list.iter().all(is_query_operator) => {
+                conditions.extend(list.iter().map(|condition| (key, condition.clone())));
             }
-            _ => append_attribute_operator_filter(statement, key, &to_attribute_operator(value))?,
+            _ => conditions.push((key, to_attribute_operator(value))),
         }
     }
-    Ok(())
+    let (mut values, mut searches) = (Statement::new(), Statement::new());
+    for (key, condition) in &conditions {
+        let part = if searches_a_text(condition) {
+            &mut searches
+        } else {
+            &mut values
+        };
+        append_attribute_operator_filter(part, key, condition)?;
+    }
+    Ok((values, searches))
 }
 
 /// The globs of a Wildcard filter on a column or a map key, as Node's

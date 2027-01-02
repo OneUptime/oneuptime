@@ -5,7 +5,6 @@ use ou_db_ch::Statement;
 use serde_json::Value;
 
 use super::parser::LogQLRangeAgg;
-use super::source::LogRange;
 use crate::promql_loki::PromEvalError;
 
 const NANOSECONDS_PER_MILLISECOND: i128 = 1_000_000;
@@ -56,9 +55,10 @@ impl Windows {
         })
     }
 
-    /// When the logs of all windows were written.
-    pub(super) fn logs(self) -> LogRange {
-        LogRange::Windows(nanoseconds(self.origin_ms), nanoseconds(self.end_ms))
+    /// The time the windows are in, in nanoseconds since 1970: after the first, up to and with the
+    /// second.
+    pub(super) fn bounds_ns(self) -> (i128, i128) {
+        (nanoseconds(self.origin_ms), nanoseconds(self.end_ms))
     }
 
     /// How long after the start of the first window a log was written, in SQL: 0 for the

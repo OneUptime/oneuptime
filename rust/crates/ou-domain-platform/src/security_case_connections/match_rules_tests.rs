@@ -715,6 +715,42 @@ fn telemetry_search_shapes_ipv6_re2_statements_and_row_parsing_cover_all_branche
         &TelemetryServiceFilter::default(),
     )
     .is_err());
+    // What is searched are the logs and the spans of the services that one may read.
+    let of_one_service = TelemetryServiceFilter {
+        service_ids: Some(vec!["s1".to_string()]),
+        ..TelemetryServiceFilter::default()
+    };
+    for (table, name, end, searched) in [
+        (
+            SecurityTelemetryTable::Logs,
+            "LogItemV3",
+            " AND time <= ",
+            "multiSearchAny",
+        ),
+        (
+            SecurityTelemetryTable::Spans,
+            "SpanItemV3",
+            " AND startTime <= ",
+            "hasAny",
+        ),
+    ] {
+        let statement = build_security_telemetry_mentions_statement(
+            table,
+            "default",
+            name,
+            Uuid::nil(),
+            window,
+            &search.values[..1],
+            &of_one_service,
+        );
+        let sql = statement.ok().flatten().map(|statement| statement.sql);
+        let asked = sql.as_deref().and_then(|sql| sql.split_once(end));
+        let before = asked.and_then(|(_, asked)| asked.split_once(searched));
+        assert!(
+            before.is_some_and(|(before, _)| before.contains(" AND primaryEntityId IN ")),
+            "{sql:?}"
+        );
+    }
     let span_stmt = build_security_telemetry_mentions_statement(
         SecurityTelemetryTable::Spans,
         "default",

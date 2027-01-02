@@ -177,10 +177,13 @@ impl RunningTotals {
 #[derive(Debug, Clone)]
 pub struct MeasuredPoints {
     table: Statement,
-    /// The conditions on the points of the time asked for, each after an ` AND `.
+    /// Whose points are read, and the time asked for: conditions, each after an ` AND `.
     asked: Statement,
     /// The same conditions, from [`RUNNING_TOTALS_LOOKBACK_MINUTES`] before that time.
     read: Statement,
+    /// What else is asked of a point, which may take longer to read than when it was measured and
+    /// of which kind it is.
+    conditions: Statement,
     /// The condition on the time alone.
     is_asked: Statement,
     /// When the time asked for begins.
@@ -193,21 +196,24 @@ pub struct MeasuredPoints {
 }
 
 impl MeasuredPoints {
-    /// The points of `table` from `from` until before `to` that meet `conditions`, each of which
-    /// follows an ` AND `.
+    /// The points of `table` from `from` until before `to` that meet the conditions `whose` and
+    /// `conditions`, each of which follows an ` AND `. Those of `whose` are asked first: the
+    /// project, and what else is read as fast.
     pub fn between(
         table: Statement,
-        conditions: &Statement,
+        whose: &Statement,
+        conditions: Statement,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Self {
-        Self::of_each_day(table, conditions, &[from], to - from)
+        Self::of_each_day(table, whose, conditions, &[from], to - from)
     }
 
     /// The same of the time `lasting` from each of `starts`, which are whole days apart.
     pub fn of_each_day(
         table: Statement,
-        conditions: &Statement,
+        whose: &Statement,
+        conditions: Statement,
         starts: &[DateTime<Utc>],
         lasting: Duration,
     ) -> Self {
@@ -226,7 +232,7 @@ impl MeasuredPoints {
             }
         };
         let with = |time: &str| {
-            let mut all = conditions.clone();
+            let mut all = whose.clone();
             all.push_sql(time);
             all
         };
@@ -236,6 +242,7 @@ impl MeasuredPoints {
             table,
             asked: with(&in_windows(Duration::zero())),
             read: with(&in_windows(lookback)),
+            conditions,
             is_asked: Statement::from_sql(in_windows(Duration::zero())),
             from,
             read_since: Some(from - lookback),
@@ -249,19 +256,20 @@ impl MeasuredPoints {
         req: &AggregateRequest,
         gen: &StatementGenerator<'_>,
     ) -> Result<Self, ClickHouseError> {
-        let read_filter = gen.read_filter_sql(None);
-        let rows_of = |query: &Map<String, Value>| {
-            gen.to_where_statement(query, None).map(|mut rows| {
-                rows.push_sql(&read_filter);
-                rows
-            })
-        };
-        let asked = rows_of(&req.query)?;
-        let Some(time) = req.query.get("time") else {
+        let (slow, fast): (Map<String, Value>, Map<String, Value>) = req
+            .query
+            .clone()
+            .into_iter()
+            .partition(|(key, value)| gen.is_read_slowly(key, value));
+        let mut conditions = gen.to_where_statement(&slow, None)?;
+        conditions.push_sql(&gen.read_filter_sql(None));
+        let asked = gen.to_where_statement(&fast, None)?;
+        let Some(time) = fast.get("time") else {
             return Ok(Self {
                 table,
                 read: asked.clone(),
                 asked,
+                conditions,
                 is_asked: Statement::new(),
                 from: req.start_timestamp,
                 read_since: None,
@@ -273,9 +281,9 @@ impl MeasuredPoints {
         // A time that names no beginning is read as it is asked for.
         let (read, read_since) = match beginning_earlier(time) {
             Some((earlier, since)) => {
-                let mut query = req.query.clone();
+                let mut query = fast.clone();
                 query.insert("time".to_string(), earlier);
-                (rows_of(&query)?, since)
+                (gen.to_where_statement(&query, None)?, since)
             }
             None => (asked.clone(), req.start_timestamp),
         };
@@ -283,6 +291,7 @@ impl MeasuredPoints {
             table,
             asked,
             read,
+            conditions,
             is_asked,
             from: req.start_timestamp,
             read_since: Some(read_since),
@@ -369,6 +378,7 @@ pub fn measured_rows(
     if figure != MeasuredFigure::Total {
         rows.push_sql(" AND ifNull(count, 1) != 0");
     }
+    rows.append(&points.conditions);
     for kind in running_totals {
         let grown = GrownRows {
             points,
@@ -552,10 +562,9 @@ impl GrownRows<'_> {
         } else {
             "isNotNull(count)"
         };
-        rows.push_sql(&format!(
-            " AND {} AND {holds} GROUP BY {keys}",
-            self.kind.condition()
-        ));
+        rows.push_sql(&format!(" AND {} AND {holds}", self.kind.condition()));
+        rows.append(&self.points.conditions);
+        rows.push_sql(&format!(" GROUP BY {keys}"));
         rows
     }
 

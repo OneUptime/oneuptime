@@ -239,6 +239,45 @@ async fn reads_go_to_clickhouse_read_host_and_everything_else_to_the_primary(
 }
 
 #[tokio::test]
+async fn a_statement_that_reads_keeps_to_the_order_of_its_conditions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let server = RecordingServer::start().await?;
+    let mut config = ClickHouseConfig::new(server.url.clone());
+    config.read_endpoint = Some(ClickHouseReadEndpoint {
+        url: server.url.clone(),
+        username: "reader".to_string(),
+        password: "r-key".to_string(),
+    });
+    let client = ClickHouseClient::new(config)?;
+    let statement = Statement::from_sql("SELECT 2");
+    client.execute("SELECT 1").await?;
+    client
+        .query_statement_json_values(&statement, &QuerySettings::interactive())
+        .await?;
+    client
+        .reading_from_primary()
+        .query_with_settings("SELECT 3", &[("max_threads", "1")])
+        .await?;
+    client.execute("ALTER TABLE t DELETE WHERE 1").await?;
+    client
+        .insert_json_each_row_bytes("t", b"{\"x\":1}\n")
+        .await?;
+
+    let seen = server.seen();
+    assert_eq!(seen.len(), 5);
+    for (place, sent) in seen.iter().enumerate() {
+        for setting in [
+            "allow_reorder_prewhere_conditions=0",
+            "enable_multiple_prewhere_read_steps=1",
+            "allow_hyperscan=0",
+        ] {
+            assert_eq!(sent.line.contains(setting), place < 3, "{}", sent.line);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn without_a_read_endpoint_every_statement_goes_to_the_primary(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let primary = RecordingServer::start().await?;

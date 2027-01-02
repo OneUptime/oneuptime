@@ -34,7 +34,8 @@ impl MinuteValues<'_> {
     }
 
     /// The aggregation a rule names, of the metric `name` in each minute from `from` until before
-    /// `to`. `conditions` take the data points at any time, by their metric's name too.
+    /// `to`. `conditions` take the data points at any time, by their metric's name too; the first
+    /// says whose they are.
     pub(super) fn of_metric(
         &self,
         name: impl AsRef<str>,
@@ -43,12 +44,18 @@ impl MinuteValues<'_> {
         conditions: &[Statement],
     ) -> Statement {
         let (name, aggregation) = (name.as_ref(), aggregation_of(aggregation));
-        let mut taken_by = Statement::new();
-        for condition in conditions {
-            taken_by.push_sql(" AND ");
-            taken_by.append(condition);
-        }
-        let points = MeasuredPoints::between(self.table("MetricItemV3"), &taken_by, from, to);
+        let taken_by = |conditions: &[Statement]| {
+            let mut taken_by = Statement::new();
+            for condition in conditions {
+                taken_by.push_sql(" AND ");
+                taken_by.append(condition);
+            }
+            taken_by
+        };
+        let (whose, others) = conditions.split_at(conditions.len().min(1));
+        let (whose, others) = (taken_by(whose), taken_by(others));
+        let table = self.table("MetricItemV3");
+        let points = MeasuredPoints::between(table, &whose, others, from, to);
         let minute = Statement::from_sql("toStartOfMinute(time)");
         let mut kept = vec!["metricPointType"];
         kept.extend(self.group_by.map(|_| "attributes"));

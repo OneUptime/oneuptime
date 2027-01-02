@@ -3,12 +3,12 @@
 //! parameter.
 
 use crate::security_value_match::{
-    any_element, canonicalize_cidr_range, ip_in_any_range, LIST_ELEMENT,
+    any_element, canonicalize_cidr_range, ip_in_any_range, searched_column, LIST_ELEMENT,
 };
 use ou_db_ch::value_match::{canonical_ip_literal, canonical_ip_or_lower_sql};
 use ou_db_ch::{
-    holds_security_scan_word, pattern_for_clickhouse, value_match, ChParamType, ParamOptions,
-    Statement,
+    check_pattern_length, holds_security_scan_word, pattern_for_clickhouse, value_match,
+    ChParamType, ParamOptions, Statement,
 };
 use ou_security::sigma::fields::{resolve_field, SigmaField};
 use ou_security::sigma::rule::matching_selections;
@@ -26,15 +26,19 @@ use regex_automata::meta::Regex as AutomataRegex;
 const SCRUB_REDACTED: &str = "[REDACTED]";
 const SCRUB_MASK: &str = "***";
 
-/// Binds a value; one that reads like an attack stays out of ClickHouse's plans, so its logs do
-/// not read as one.
-fn push_text(stmt: &mut Statement, value: &str) {
-    let options = if holds_security_scan_word(value) {
+/// How a value is bound: one that reads like an attack stays out of ClickHouse's plans, so its
+/// logs do not read as one.
+fn options_of(value: &str) -> ParamOptions {
+    if holds_security_scan_word(value) {
         ParamOptions::keep_out_of_plan()
     } else {
         ParamOptions::plain()
-    };
-    stmt.push_text_param(value, options);
+    }
+}
+
+/// Binds a value.
+fn push_text(stmt: &mut Statement, value: &str) {
+    stmt.push_text_param(value, options_of(value));
 }
 
 fn push_number(stmt: &mut Statement, value: f64) {
@@ -56,6 +60,18 @@ fn joined(parts: &[Statement], separator: &str) -> Statement {
         stmt.push_sql(")");
     }
     stmt
+}
+
+/// That each of `parts` holds, in the order ClickHouse is to hold an event to them, whatever the
+/// order the rule has them in. Those on its attributes come last, as they take the longest to read,
+/// and what searches a text comes after what compares one: for that ClickHouse may ask an index,
+/// and how long a search took would tell what it says of the events of others.
+fn in_turn(mut parts: Vec<Statement>) -> Statement {
+    parts.sort_by_key(|part| {
+        let searches = part.sql.contains("LIKE ") || part.sql.contains("match(");
+        (part.sql.contains("attributes"), searches)
+    });
+    joined(&parts, " AND ")
 }
 
 /// Unescapes Sigma wildcard escapes (`\*`, `\?`, `\\`) into the literal value compared when a
@@ -242,6 +258,14 @@ impl Compared {
         }
     }
 
+    /// The field's text, to search it or hold it to a pattern or a range.
+    fn searched(&self) -> Statement {
+        match &self.field {
+            SigmaField::Text(column) => searched_column(column),
+            _ => self.text.clone(),
+        }
+    }
+
     /// Whether any value of the list `column` is what a field of one text would have to be.
     fn any_value(
         &self,
@@ -335,9 +359,9 @@ impl Compared {
                 ));
             }
             let mut stmt = sql("match(");
-            stmt.append(&self.text);
+            stmt.append(&self.searched());
             stmt.push_sql(", ");
-            push_text(&mut stmt, &pattern);
+            stmt.push_regex_param(&pattern, options_of(&pattern));
             stmt.push_sql(")");
             return Ok(stmt);
         }
@@ -348,7 +372,7 @@ impl Compared {
                     requirement.field
                 ));
             };
-            return Ok(ip_in_any_range(&self.text, &[canonical_range]));
+            return Ok(ip_in_any_range(&self.searched(), &[canonical_range]));
         }
         let comparison = [("gt", ">"), ("gte", ">="), ("lt", "<"), ("lte", "<=")]
             .into_iter()
@@ -372,7 +396,7 @@ impl Compared {
                     // Wrap nullable toFloat64OrNull comparison so missing or non-numeric values
                     // evaluate to 0 (false) instead of NULL under `not` and `1 of`.
                     let mut stmt = sql("ifNull(toFloat64OrNull(");
-                    stmt.append(&self.text);
+                    stmt.append(&self.searched());
                     stmt.push_sql(&format!(") {operator} "));
                     push_number(&mut stmt, number);
                     stmt.push_sql(", 0)");
@@ -392,6 +416,11 @@ impl Compared {
         }
         let is_cased = requirement.has("cased");
         let (pattern, has_wildcard) = pattern_to_like(&text);
+        if has_wildcard || starts_with || ends_with {
+            check_pattern_length([text.as_str()]).map_err(|problem| {
+                format!("Sigma compiler: field \"{}\": {problem}", requirement.field)
+            })?;
+        }
         let pattern = if contains {
             format!("%{pattern}%")
         } else if starts_with {
@@ -419,7 +448,8 @@ impl Compared {
             push_text(&mut stmt, &literal.to_lowercase());
             return Ok(stmt);
         };
-        let mut stmt = Self::with(&self.text, if is_cased { " LIKE " } else { " ILIKE " });
+        let mut stmt = self.searched();
+        stmt.push_sql(if is_cased { " LIKE " } else { " ILIKE " });
         push_text(&mut stmt, &pattern);
         Ok(stmt)
     }
@@ -453,7 +483,7 @@ impl Compiler<'_> {
             SigmaField::Array(_) => {
                 any_element(&field.raw, |element| on_watchlist(element, watchlist))
             }
-            _ => on_watchlist(&field.text, watchlist),
+            _ => on_watchlist(&field.searched(), watchlist),
         })
     }
 
@@ -487,27 +517,29 @@ impl Compiler<'_> {
                 parts.push(joined(&variant_parts, " OR "));
             }
         }
-        Ok(joined(
-            &parts,
-            if requirement.has("all") {
-                " AND "
-            } else {
-                " OR "
-            },
-        ))
+        Ok(if requirement.has("all") {
+            in_turn(parts)
+        } else {
+            joined(&parts, " OR ")
+        })
     }
 
     fn selection(&self, selection: &SigmaSelection) -> Result<Statement, String> {
         if !selection.keywords.is_empty() {
-            let parts: Vec<Statement> = selection
+            let parts = selection
                 .keywords
                 .iter()
                 .map(|keyword| {
+                    let (pattern, has_wildcard) = pattern_to_like(keyword);
+                    if has_wildcard {
+                        check_pattern_length([keyword.as_str()])
+                            .map_err(|problem| format!("Sigma compiler: keywords: {problem}"))?;
+                    }
                     let mut stmt = sql("message ILIKE ");
-                    push_text(&mut stmt, &format!("%{}%", pattern_to_like(keyword).0));
-                    stmt
+                    push_text(&mut stmt, &format!("%{pattern}%"));
+                    Ok(stmt)
                 })
-                .collect();
+                .collect::<Result<Vec<_>, String>>()?;
             return Ok(joined(&parts, " OR "));
         }
         let parts = selection
@@ -518,7 +550,7 @@ impl Compiler<'_> {
                     .iter()
                     .map(|requirement| self.requirement(requirement))
                     .collect::<Result<Vec<_>, _>>()
-                    .map(|parts| joined(&parts, " AND "))
+                    .map(in_turn)
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(joined(&parts, " OR "))
@@ -529,12 +561,11 @@ impl Compiler<'_> {
     }
 
     fn node(&self, node: &SigmaConditionNode) -> Result<Statement, String> {
-        let all_of = |children: &[SigmaConditionNode], separator| {
+        let each_of = |children: &[SigmaConditionNode]| {
             children
                 .iter()
                 .map(|child| self.node(child))
                 .collect::<Result<Vec<_>, _>>()
-                .map(|parts| joined(&parts, separator))
         };
         match node {
             SigmaConditionNode::Selection(name) => self
@@ -543,8 +574,10 @@ impl Compiler<'_> {
                 .find(|selection| selection.name == *name)
                 .ok_or_else(|| format!("Sigma compiler: unknown selection \"{name}\"."))
                 .and_then(|selection| self.named(selection)),
-            SigmaConditionNode::And(children) => all_of(children, " AND "),
-            SigmaConditionNode::Or(children) => all_of(children, " OR "),
+            SigmaConditionNode::And(children) => each_of(children).map(in_turn),
+            SigmaConditionNode::Or(children) => {
+                each_of(children).map(|parts| joined(&parts, " OR "))
+            }
             SigmaConditionNode::Not(child) => {
                 let mut stmt = sql("NOT (");
                 stmt.append(&self.node(child)?);
@@ -566,7 +599,7 @@ impl Compiler<'_> {
                 }
                 Ok(match quantifier {
                     SigmaQuantifier::Any => joined(&parts, " OR "),
-                    SigmaQuantifier::All => joined(&parts, " AND "),
+                    SigmaQuantifier::All => in_turn(parts),
                     SigmaQuantifier::Count(count) => {
                         let mut stmt = sql("(");
                         for (index, part) in parts.iter().enumerate() {
@@ -604,6 +637,7 @@ pub fn compile(rule: &SigmaRule) -> Result<Statement, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_ch::MAX_PATTERN_CHARACTERS;
     use ou_security::sigma::parse_rule;
     use ou_security::sigma::watchlists::split_values;
 
@@ -696,7 +730,7 @@ mod tests {
             ),
             (
                 "observables|re: '^svc-'",
-                "arrayExists(__element -> match(__element, '^svc-'), observables",
+                "arrayExists(__element -> match(__element, if(match('', '^svc-'), '^svc-', '^svc-')), observables",
             ),
             (
                 "observables|gt: 5",
@@ -707,11 +741,24 @@ mod tests {
                 "observables|cidr: 10.20.0.0/16",
                 "arrayExists(__element -> ((isIPv4String(__element) OR isIPv6String(__element)) AND ((isIPAddressInRange(multiIf(isIPv6String(__element) AND IPv6CIDRToRange(toIPv6OrDefault(__element), 96).1 = toIPv6('::ffff:0.0.0.0'), substring(IPv6NumToString(toIPv6OrDefault(__element)), 8), (isIPv4String(__element) OR isIPv6String(__element)), __element, '::'), unhex(identity('31302e32302e302e302f3136')))))), observables",
             ),
-            ("message|re: '^a.*b$'", "match(message, '^a.*b$'"),
+            (
+                "message|re: '^a.*b$'",
+                "match(message, if(match('', '^a.*b$'), '^a.*b$', '^a.*b$'",
+            ),
             (
                 "message|re: '^caf\u{e9}?$'",
-                "match(message, '[^\\s\\S]|^caf\u{e9}?$'",
+                "match(message, if(match('', '[^\\s\\S]|^caf\u{e9}?$'), '[^\\s\\S]|^caf\u{e9}?$', '[^\\s\\S]|^caf\u{e9}?$'",
             ),
+            // Few vendors there are, and ClickHouse is not to search its list of them.
+            (
+                "vendorName|startswith: Forti",
+                "if(ignore(projectId), '', CAST({p0:Identifier}, 'String')) ILIKE 'Forti%'",
+            ),
+            (
+                "vendorName|re: '^Forti'",
+                "match(if(ignore(projectId), '', CAST({p0:Identifier}, 'String')), if(match('', '^Forti'), '^Forti', '^Forti'",
+            ),
+            ("vendorName: Fortinet", "lowerUTF8(vendorName) = 'fortinet'"),
             ("User: null", "principalUser = ''"),
             ("targetPort: null", "targetPort = 0"),
             ("observables: null", "empty(observables"),
@@ -724,6 +771,15 @@ mod tests {
             ("observables|exists: false", "empty(observables"),
         ] {
             assert_eq!(field(line), condition, "{line}");
+        }
+        // Nor for a range of addresses or of numbers.
+        for line in ["vendorName|cidr: 10.20.0.0/16", "vendorName|gt: 5"] {
+            let asked = field(line);
+            assert!(
+                asked.contains("if(ignore(projectId), '', CAST({p")
+                    && !asked.contains("vendorName"),
+                "{asked}"
+            );
         }
         let several = compiled("  s:\n    message|contains|all: [a, b]\n  condition: s");
         assert_eq!(
@@ -763,7 +819,7 @@ mod tests {
         let rule = "  a: [x]\n  b1: {user: y}\n  b2: {user: z}\n  condition: ";
         assert_eq!(
             compiled(&format!("{rule}a and not b1")),
-            "(((message ILIKE '%x%'))) AND (NOT (((((lowerUTF8(principalUser) = 'y'))))))"
+            "(NOT (((((lowerUTF8(principalUser) = 'y')))))) AND (((message ILIKE '%x%')))"
         );
         assert!(compiled(&format!("{rule}a or all of b*")).contains(") AND ("));
         let two = compiled(&format!("{rule}2 of them"));
@@ -833,6 +889,43 @@ mod tests {
         assert!(field("principalIp: '::ffff:45.62.9.9'").ends_with("= '45.62.9.9'"));
         assert!(field("principalIp: '45.62.9.9'").ends_with("= '45.62.9.9'"));
         Ok(())
+    }
+
+    #[test]
+    fn a_value_with_more_patterns_than_clickhouse_is_sure_to_read_is_refused() {
+        let long = "a".repeat(MAX_PATTERN_CHARACTERS);
+        for (line, named) in [
+            (format!("User: '{long}*'"), "field \"User\""),
+            (
+                format!("message|startswith: '{long}a'"),
+                "field \"message\"",
+            ),
+            (
+                format!("message|endswith: ['b', '{long}a']"),
+                "field \"message\"",
+            ),
+            (format!("message|contains: 'a?{long}'"), "field \"message\""),
+        ] {
+            let said = compiled(&format!("  s:\n    {line}\n  condition: s"));
+            let refused = format!(
+                "Sigma compiler: {named}: The patterns of one filter cannot have more than 20,000 \
+                 characters together. Use fewer or shorter ones."
+            );
+            assert_eq!(said, refused);
+        }
+        let of_keyword = |keyword: &str| compiled(&format!("  s: ['{keyword}']\n  condition: s"));
+        assert!(
+            of_keyword(&format!("*{long}")).starts_with("Sigma compiler: keywords: The patterns")
+        );
+        // A whole text is compared, and one that may stand anywhere is searched, at any length.
+        for taken in [
+            field(&format!("User: '{long}a'")),
+            field(&format!("message|contains: '{long}a'")),
+            field(&format!("message|startswith: '{long}'")),
+            of_keyword(&format!("{long}a")),
+        ] {
+            assert!(!taken.contains("Sigma compiler"), "{}", &taken[..200]);
+        }
     }
 
     #[test]

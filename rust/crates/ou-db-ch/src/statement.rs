@@ -717,6 +717,18 @@ impl Statement {
         self.push_param(ChParamType::String, value)
     }
 
+    /// Appends a regular expression that somebody wrote, as `match()` reads one.
+    ///
+    /// ClickHouse compiles it when it comes to the first row that is to match it, and some of those
+    /// that OneUptime can compile it cannot. An empty text is asked first, which it works out
+    /// before it reads a row: such a pattern is then refused whatever the rows hold.
+    pub fn push_regex_param(&mut self, pattern: &str, opts: ParamOptions) -> &mut Self {
+        let mut regex = Self::new();
+        regex.push_text_param(pattern, opts);
+        regex.sql = format!("if(match('', {0}), {0}, {0})", regex.sql);
+        self.append(&regex)
+    }
+
     /// Appends an `Array(String)` parameter, automatically applying hex array
     /// (`CAST(unhex(...), 'Array(String)')`) encoding when required. A list too long for one
     /// parameter is sent in several, which ClickHouse puts together before it reads a row.

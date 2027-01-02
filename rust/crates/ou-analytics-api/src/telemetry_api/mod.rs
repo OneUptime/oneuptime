@@ -81,10 +81,10 @@ pub(super) use axum::routing::{get, post};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
-    all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters,
-    append_attribute_operator_filter, attribute_keys, attribute_value, escape_ilike_pattern,
-    format_clickhouse_datetime, format_clickhouse_datetime64, has_attribute,
-    is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
+    all_mutable_metric_names, any_kept_out_of_plan, append_attribute_operator_filter,
+    attribute_keys, attribute_value, escape_ilike_pattern, format_clickhouse_datetime,
+    format_clickhouse_datetime64, has_attribute, is_found_fast, is_mutable_metric_name,
+    parse_datetime_value, rows_with_attribute, split_attribute_filters,
     validate_and_canonicalize_timezone, ChParamType, ExceptionSpanScope, FindRequest, ParamOptions,
     QueryGuardrailTier, QuerySettings, SortOrder, Statement, StatementGenerator,
     MAX_WILDCARD_PATTERNS,
@@ -1271,10 +1271,77 @@ pub(super) fn bucket_sql_expr(ts_col: &str, bucket_minutes: u64, tz: Option<&str
     format!("toStartOfInterval({ts_col}, INTERVAL {bucket_minutes} MINUTE)")
 }
 
+/// What a request asks of rows, in the order that ClickHouse is to hold a row to it.
+///
+/// For a value that is compared, ClickHouse asks its indexes, and those say what the rows of every
+/// project in a part of the table hold. What may take long on a single row comes after all of
+/// those: how long it took on the caller's own rows would tell whether that part was read. Of the
+/// rest, what is read fastest comes first.
+#[derive(Default, PartialEq)]
+pub(super) struct Filters {
+    /// What a column is compared with.
+    pub(super) values: Statement,
+    /// The texts that are looked for in a column, and found fast.
+    fast_searches: Statement,
+    /// What a row's attributes and its entities are compared with. They take the longest to read.
+    pub(super) attributes: Statement,
+    /// Every other search, and patterns.
+    pub(super) searches: Statement,
+}
+
+impl Filters {
+    /// Where a search of a column for `text` belongs.
+    pub(super) fn searches_for(&mut self, text: &str) -> &mut Statement {
+        if is_found_fast(text) {
+            &mut self.fast_searches
+        } else {
+            &mut self.searches
+        }
+    }
+
+    /// Adds the filters on attributes that `body` has.
+    pub(super) fn push_attributes(
+        &mut self,
+        body: &Map<String, Value>,
+    ) -> Result<(), AnalyticsApiError> {
+        if let Some(attributes) = body.get("attributes").and_then(Value::as_object) {
+            let (values, searches) = split_attribute_filters(attributes, validate_attribute_key)?;
+            self.attributes.append(&values);
+            self.searches.append(&searches);
+        }
+        Ok(())
+    }
+
+    fn in_order(&self) -> [&Statement; 4] {
+        [
+            &self.values,
+            &self.fast_searches,
+            &self.attributes,
+            &self.searches,
+        ]
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.in_order().iter().all(|part| part.is_empty())
+    }
+
+    pub(super) fn append_to(&self, stmt: &mut Statement) {
+        for part in self.in_order() {
+            stmt.append(part);
+        }
+    }
+}
+
+/// Keeps the rows that the caller may read, and of those the ones that the request is of: by what
+/// `push_own` adds, the filters that this signal has, and by those that any may have.
+///
+/// ClickHouse works a condition out on the rows that those before it leave, so the ones that say
+/// what the caller may read come first.
 pub(super) fn append_common_where(
     stmt: &mut Statement,
     sig: SignalSpec,
     req: &ScopedSignalRequest,
+    push_own: impl FnOnce(&mut Filters) -> Result<(), AnalyticsApiError>,
 ) -> Result<(), AnalyticsApiError> {
     stmt.push_sql(" WHERE projectId = ");
     stmt.push_param(ChParamType::String, req.project_id.clone());
@@ -1287,16 +1354,24 @@ pub(super) fn append_common_where(
     }
     req.service_filter
         .append_to_statement(stmt, sig.resource_col);
-    append_row_filters(stmt, sig, req)
+    let mut filters = Filters::default();
+    push_own(&mut filters)?;
+    append_row_filters(&mut filters, sig, req)?;
+    filters.append_to(stmt);
+    Ok(())
 }
 
 /// The filters that any signal may have and only its rows can answer: the resources they came
 /// from, their attributes, and the exception that spans were recorded in.
 pub(super) fn append_row_filters(
-    stmt: &mut Statement,
+    filters: &mut Filters,
     sig: SignalSpec,
     req: &ScopedSignalRequest,
 ) -> Result<(), AnalyticsApiError> {
+    if sig.table == SIG_TRACE.table {
+        append_exception_span_scope(&mut filters.values, req)?;
+    }
+    let stmt = &mut filters.attributes;
     if !req.resource_scopes.is_empty() {
         append_resource_scopes_to_statement(stmt, &req.resource_scopes);
     }
@@ -1305,13 +1380,7 @@ pub(super) fn append_row_filters(
         stmt.push_text_array_param(&ek, ParamOptions::plain());
         stmt.push_sql(")");
     }
-    if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
-        append_attribute_filters(stmt, attrs, validate_attribute_key)?;
-    }
-    if sig.table == SIG_TRACE.table {
-        append_exception_span_scope(stmt, req)?;
-    }
-    Ok(())
+    filters.push_attributes(&req.body)
 }
 
 /// Keeps the spans that the exception of the request was recorded in, by the filter of the list
@@ -1343,10 +1412,11 @@ fn append_exception_span_scope(
 /// Appends all Log viewer filter predicates (`severityTexts`, `excludedSeverityTexts`,
 /// `bodySearchText`, `traceIds`, `spanIds`, `sessionIds`).
 pub(super) fn append_log_filters(
-    stmt: &mut Statement,
+    filters: &mut Filters,
     body: &Map<String, Value>,
     hashed: Option<&HashedAddressContext>,
 ) {
+    let stmt = &mut filters.values;
     if let Some(sevs) = extract_opt_string_vec(body, "severityTexts").filter(|v| !v.is_empty()) {
         stmt.push_sql(" AND severityText IN ");
         stmt.push_text_array_param(&sevs, ParamOptions::plain());
@@ -1365,9 +1435,11 @@ pub(super) fn append_log_filters(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        stmt.push_sql(" AND ");
-        append_ilike_with_hashed(stmt, "body", search, hashed);
+        let searches = filters.searches_for(search);
+        searches.push_sql(" AND ");
+        append_ilike_with_hashed(searches, "body", search, hashed);
     }
+    let stmt = &mut filters.values;
     if let Some(tids) = extract_opt_string_vec(body, "traceIds").filter(|v| !v.is_empty()) {
         stmt.push_sql(" AND traceId IN ");
         stmt.push_text_array_param(&tids, ParamOptions::plain());
@@ -1384,10 +1456,11 @@ pub(super) fn append_log_filters(
 
 /// Appends all Trace viewer filter predicates (`parseTraceFilterBody`).
 pub(super) fn append_trace_filters(
-    stmt: &mut Statement,
+    filters: &mut Filters,
     body: &Map<String, Value>,
     hashed: Option<&HashedAddressContext>,
 ) -> Result<(), AnalyticsApiError> {
+    let stmt = &mut filters.values;
     append_trace_status_filters(stmt, body);
 
     if let Some(kinds) = extract_opt_string_vec(body, "spanKinds").filter(|v| !v.is_empty()) {
@@ -1430,10 +1503,11 @@ pub(super) fn append_trace_filters(
     }
     // A name holds each of these texts. They are searched as they were typed, spaces and all, as
     // the list of spans searches them.
-    let searches = extract_opt_string_vec(body, "spanNameSearches").unwrap_or_default();
-    for text in searches.iter().take(10).filter(|s| !s.trim().is_empty()) {
-        stmt.push_sql(" AND ");
-        append_ilike_with_hashed(stmt, "name", text, hashed);
+    let texts = extract_opt_string_vec(body, "spanNameSearches").unwrap_or_default();
+    for text in texts.iter().take(10).filter(|s| !s.trim().is_empty()) {
+        let searches = filters.searches_for(text);
+        searches.push_sql(" AND ");
+        append_ilike_with_hashed(searches, "name", text, hashed);
     }
     if let Some(s) = body
         .get("nameSearchText")
@@ -1442,17 +1516,20 @@ pub(super) fn append_trace_filters(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        stmt.push_sql(" AND ");
-        append_ilike_with_hashed(stmt, "name", s, hashed);
+        let searches = filters.searches_for(s);
+        searches.push_sql(" AND ");
+        append_ilike_with_hashed(searches, "name", s, hashed);
     }
     if let Some(s) = body
         .get("statusMessageSearchText")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
     {
-        stmt.push_sql(" AND ");
-        append_ilike_with_hashed(stmt, "statusMessage", s, hashed);
+        let searches = filters.searches_for(s);
+        searches.push_sql(" AND ");
+        append_ilike_with_hashed(searches, "statusMessage", s, hashed);
     }
+    let stmt = &mut filters.values;
     if let Some(msgs) = extract_opt_string_vec(body, "statusMessages").filter(|v| !v.is_empty()) {
         let (vals, keep_out) = match hashed {
             Some(ctx) => ctx.expand_list(&msgs),
@@ -1518,15 +1595,16 @@ pub(super) fn append_trace_filters(
         stmt.push_param(ChParamType::Int64, min_ns.to_string());
     }
     // What a saved view may still hold: the same as a `Search` among the attributes.
-    if let Some(searches) = body.get("attributeSearches").and_then(Value::as_object) {
-        for (key, text) in searches {
+    if let Some(texts) = body.get("attributeSearches").and_then(Value::as_object) {
+        for (key, text) in texts {
             if text.as_str().is_none_or(|text| text.trim().is_empty()) {
                 continue;
             }
             validate_attribute_key(key)?;
             let search = json!({ "_type": "Search", "value": text });
             let bound = hashed.map(|ctx| ctx.bind_serialized_value(&search));
-            append_attribute_operator_filter(stmt, key, bound.as_ref().unwrap_or(&search))?;
+            let search = bound.as_ref().unwrap_or(&search);
+            append_attribute_operator_filter(&mut filters.searches, key, search)?;
         }
     }
     Ok(())
@@ -1535,10 +1613,11 @@ pub(super) fn append_trace_filters(
 /// Appends all Exception viewer filter predicates (`exceptionTypes`, `excludedExceptionTypes`,
 /// `environments`, `excludedEnvironments`, `fingerprints`, `traceIds`, `escaped`, `messageSearchText`).
 pub(super) fn append_exception_filters(
-    stmt: &mut Statement,
+    filters: &mut Filters,
     body: &Map<String, Value>,
     hashed: Option<&HashedAddressContext>,
 ) {
+    let stmt = &mut filters.values;
     if let Some(types) = extract_opt_string_vec(body, "exceptionTypes").filter(|v| !v.is_empty()) {
         stmt.push_sql(" AND exceptionType IN ");
         stmt.push_text_array_param(&types, ParamOptions::plain());
@@ -1583,8 +1662,9 @@ pub(super) fn append_exception_filters(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        stmt.push_sql(" AND ");
-        append_ilike_with_hashed(stmt, "message", msg, hashed);
+        let searches = filters.searches_for(msg);
+        searches.push_sql(" AND ");
+        append_ilike_with_hashed(searches, "message", msg, hashed);
     }
 }
 
@@ -1609,16 +1689,16 @@ pub(super) fn append_originals_only(stmt: &mut Statement, sig: SignalSpec) {
 }
 
 pub(super) fn append_signal_filters(
-    stmt: &mut Statement,
+    filters: &mut Filters,
     sig: SignalSpec,
     body: &Map<String, Value>,
     hashed: Option<&HashedAddressContext>,
 ) -> Result<(), AnalyticsApiError> {
     match sig.table {
-        "LogItemV3" => append_log_filters(stmt, body, hashed),
-        "SpanItemV3" => append_trace_filters(stmt, body, hashed)?,
-        "ExceptionItemV3" => append_exception_filters(stmt, body, hashed),
-        "MetricItemV3" => append_metric_filters(stmt, body),
+        "LogItemV3" => append_log_filters(filters, body, hashed),
+        "SpanItemV3" => append_trace_filters(filters, body, hashed)?,
+        "ExceptionItemV3" => append_exception_filters(filters, body, hashed),
+        "MetricItemV3" => append_metric_filters(&mut filters.values, body),
         _ => {}
     }
     Ok(())
@@ -1688,7 +1768,7 @@ mod tests {
         assert!(bucket_sql_expr("time", 15, Some("UTC")).contains("toStartOfInterval"));
 
         // Log filters
-        let mut log_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let mut log_stmt = Filters::default();
         let log_body: Map<String, Value> = json!({
             "severityTexts": ["ERROR"],
             "excludedSeverityTexts": ["DEBUG"],
@@ -1703,7 +1783,7 @@ mod tests {
         assert!(append_signal_filters(&mut log_stmt, SIG_LOG, &log_body, None).is_ok());
 
         // Trace filters (every clause)
-        let mut trace_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let mut trace_stmt = Filters::default();
         let trace_body: Map<String, Value> = json!({
             "statusCodes": ["ERROR"],
             "excludedStatusCodes": ["OK"],
@@ -1732,7 +1812,7 @@ mod tests {
         .cloned()
         .unwrap_or_default();
         assert!(append_signal_filters(&mut trace_stmt, SIG_TRACE, &trace_body, None).is_ok());
-        let mut trace_false = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let mut trace_false = Filters::default();
         let trace_body_false: Map<String, Value> = json!({ "hasException": false })
             .as_object()
             .cloned()
@@ -1742,7 +1822,7 @@ mod tests {
         );
 
         // Exception filters
-        let mut exc_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let mut exc_stmt = Filters::default();
         let exc_body: Map<String, Value> = json!({
             "exceptionTypes": ["TypeError"],
             "excludedExceptionTypes": ["Warn"],
@@ -1757,15 +1837,37 @@ mod tests {
         .cloned()
         .unwrap_or_default();
         assert!(append_signal_filters(&mut exc_stmt, SIG_EXCEPTION, &exc_body, None).is_ok());
-        append_originals_only(&mut exc_stmt, SIG_EXCEPTION);
+        append_originals_only(&mut exc_stmt.values, SIG_EXCEPTION);
 
         // Metric filters
-        let mut met_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let mut met_stmt = Filters::default();
         let met_body: Map<String, Value> = json!({ "metricNames": ["cpu.usage"] })
             .as_object()
             .cloned()
             .unwrap_or_default();
         assert!(append_signal_filters(&mut met_stmt, SIG_METRIC, &met_body, None).is_ok());
+
+        // A search comes before the attributes if it is found fast, and else after them.
+        for (filters, fast, others) in [
+            (log_stmt, 1, 0),
+            (trace_stmt, 4, 1),
+            (exc_stmt, 1, 0),
+            (met_stmt, 0, 0),
+        ] {
+            let searches = filters
+                .in_order()
+                .map(|part| part.sql.matches("ILIKE").count());
+            assert_eq!(searches, [0, fast, 0, others]);
+        }
+        let mut slow = Filters::default();
+        let of_a_line = json!({ "body": "=".repeat(80) });
+        append_log_filters(
+            &mut slow,
+            of_a_line.as_object().unwrap_or(&Map::new()),
+            None,
+        );
+        assert!(slow.fast_searches.is_empty());
+        assert!(slow.searches.sql.contains("ILIKE"));
     }
 
     #[test]

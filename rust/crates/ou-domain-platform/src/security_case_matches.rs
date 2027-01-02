@@ -570,7 +570,8 @@ pub(crate) fn build_fallback_lookup(
     })
 }
 
-/// Builds the ClickHouse `WHERE` predicate for a planned [`MatchLookup`].
+/// Builds the ClickHouse `WHERE` predicate for a planned [`MatchLookup`]. Its own condition comes
+/// last: a rule's may take long to work out on an event.
 pub(crate) fn build_match_where(
     project_id: Uuid,
     lookup: &MatchLookup,
@@ -587,10 +588,10 @@ pub(crate) fn build_match_where(
         .push_param(
             ChParamType::DateTime64,
             format_clickhouse_datetime64(lookup.end),
-        )
-        .push_sql(" AND (")
-        .append(&lookup.condition)
-        .push_sql(")");
+        );
+    if let Some(filter) = filter {
+        push_event_filter(&mut stmt, filter);
+    }
     if lookup.exclude_findings {
         let excluded: Vec<String> = SECURITY_FINDING_CLASS_UIDS
             .iter()
@@ -598,9 +599,9 @@ pub(crate) fn build_match_where(
             .collect();
         stmt.push_sql(&format!(" AND classUid NOT IN ({})", excluded.join(", ")));
     }
-    if let Some(filter) = filter {
-        push_event_filter(&mut stmt, filter);
-    }
+    stmt.push_sql(" AND (")
+        .append(&lookup.condition)
+        .push_sql(")");
     stmt
 }
 
@@ -840,6 +841,30 @@ mod tests {
             &entities,
             Some(&matches)
         ));
+    }
+
+    /// What a case looks for may take long to find in an event: what leaves most of them out, and
+    /// those of the services that its reader may not read, is asked before it.
+    #[test]
+    fn a_case_is_looked_for_in_the_events_that_one_may_read() -> Result<(), &'static str> {
+        let lookup = MatchLookup {
+            basis: SecurityCaseMatchBasis::NamedEntities,
+            condition: observables_condition(&["203.0.113.7".to_string()]),
+            start: Utc::now() - Duration::hours(1),
+            end: Utc::now(),
+            exclude_findings: true,
+        };
+        let filter = TelemetryServiceFilter {
+            service_ids: Some(vec!["s1".to_string()]),
+            ..TelemetryServiceFilter::default()
+        };
+        let read = build_match_where(Uuid::nil(), &lookup, Some(&filter)).sql;
+        let (_, asked) = read.split_once(" AND time <= ").ok_or("no time")?;
+        let (before, _) = asked.split_once("observables").ok_or("no condition")?;
+        for first in [" AND primaryEntityId IN ", " AND classUid NOT IN "] {
+            assert!(before.contains(first), "{asked}");
+        }
+        Ok(())
     }
 
     #[test]

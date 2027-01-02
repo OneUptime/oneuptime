@@ -12,9 +12,9 @@ use futures::future::join_all;
 use ou_config::EnvSource;
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
-    attribute_keys, attribute_value, format_clickhouse_datetime, pattern_for_clickhouse,
-    rows_with_attribute_value, ChParamType, ParamOptions, QuerySettings, Statement,
-    TimeoutOverflowMode,
+    attribute_keys, attribute_value, format_clickhouse_datetime, is_found_fast,
+    pattern_for_clickhouse, rows_with_attribute_value, ChParamType, ParamOptions, QuerySettings,
+    Statement, TimeoutOverflowMode,
 };
 use ou_db_pg::relation_id;
 use ou_model_hooks::metric_name::stored_metric_name;
@@ -605,6 +605,9 @@ pub(super) async fn evaluate_log_recording_rule(
     let group_by = def.map(groups_of_log_rule).unwrap_or_default();
 
     let mut conditions = rule_window(project_id, "time", window_start, window_end);
+    // A search that may take long is asked last: for the rest ClickHouse asks its indexes, and how
+    // long it took would tell what those say of the rows of others.
+    let mut slow_search = None;
 
     if let Some(filter) = def.and_then(|d| d.get("filter")) {
         let services: Vec<String> = listed_in(filter, "telemetryServiceIds")
@@ -631,11 +634,12 @@ pub(super) async fn evaluate_log_recording_rule(
             .filter(|s| !s.is_empty())
         {
             // The log explorer and the monitors find a text in any case, whatever its letters.
-            conditions.push(bound_text(
-                "positionCaseInsensitiveUTF8(body, ",
-                body_sub,
-                ") > 0",
-            ));
+            let has_it = bound_text("positionCaseInsensitiveUTF8(body, ", body_sub, ") > 0");
+            if is_found_fast(body_sub) {
+                conditions.push(has_it);
+            } else {
+                slow_search = Some(has_it);
+            }
         }
         for row in listed_in(filter, "attributeFilters") {
             if let (Some(key), Some(value)) = (text_in(row, "key"), text_in(row, "value")) {
@@ -677,6 +681,7 @@ pub(super) async fn evaluate_log_recording_rule(
         }
         _ => Statement::from_sql("toFloat64(count())"),
     };
+    conditions.extend(slow_search);
 
     let max_series = RECORDING_RULE_MAX_SERIES_PER_MINUTE.max(1);
     let window_minutes = usize::try_from((window_end - window_start).num_minutes().max(1))
@@ -911,15 +916,6 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                 if only_errors {
                     conditions.push(Statement::from_sql("statusCode = 2"));
                 }
-                if let Some(regex) = src_obj
-                    .get("spanNameRegex")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let pattern = pattern_for_clickhouse(regex);
-                    conditions.push(bound_text("match(name, ", &pattern, ")"));
-                }
                 if let Some(kind) = src_obj
                     .get("spanKind")
                     .and_then(Value::as_str)
@@ -930,6 +926,17 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                 }
                 for (key, value) in trace_attribute_filters(src) {
                     conditions.push(rows_with_attribute_value(&key, &value));
+                }
+                if let Some(regex) = src_obj
+                    .get("spanNameRegex")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let mut named = Statement::from_sql("match(name, ");
+                    named.push_regex_param(&pattern_for_clickhouse(regex), ParamOptions::plain());
+                    named.push_sql(")");
+                    conditions.push(named);
                 }
                 let statement = minutes.of_rows("SpanItemV3", "startTime", agg_expr, &conditions);
                 (agg_type, statement)

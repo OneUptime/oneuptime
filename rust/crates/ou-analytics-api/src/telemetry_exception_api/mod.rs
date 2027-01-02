@@ -437,11 +437,10 @@ async fn exception_list_stats(
         );
         stmt.push_sql(" AND time <= ");
         stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_time));
+        service_filter.append_to_statement(&mut stmt, "primaryEntityId");
         stmt.push_sql(" AND fingerprint IN ");
         stmt.push_text_array_param(&fingerprints, ParamOptions::plain());
-        stmt.push_sql(" AND retentionDate >= now() AND duplicateOf = ''");
-        service_filter.append_to_statement(&mut stmt, "primaryEntityId");
-        stmt.push_sql(" GROUP BY grp");
+        stmt.push_sql(" AND retentionDate >= now() AND duplicateOf = '' GROUP BY grp");
 
         let ch_rows = state
             .client

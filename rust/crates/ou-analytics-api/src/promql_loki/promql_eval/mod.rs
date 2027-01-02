@@ -66,6 +66,7 @@ impl From<ClickHouseError> for PromEvalError {
     fn from(error: ClickHouseError) -> Self {
         match error {
             ClickHouseError::Timeout(message) => Self::Timeout(message),
+            ClickHouseError::BadQuery(message) => Self::BadData(message),
             ClickHouseError::TooLarge { .. } | ClickHouseError::Away(_) => {
                 Self::Storage(error.into())
             }

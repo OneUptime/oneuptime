@@ -10,11 +10,15 @@
 //!
 //! A filter with an operator that does not exist, which only a request to the API can hold, takes
 //! no row there. A monitor that never sees anything looks well, so it says that it is not checked.
+//! So does one with more patterns than ClickHouse is sure to read.
 //!
 //! A filter on an address finds it where a scrub rule of the project hashed it, as those pages do.
 
 use ou_config::js;
-use ou_db_ch::{escape_ilike_pattern, glob_to_like_pattern, resource_attribute_key};
+use ou_db_ch::{
+    check_pattern_length, escape_ilike_pattern, is_found_fast, resource_attribute_key, AnyPattern,
+    PatternsTooLong,
+};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -64,12 +68,14 @@ pub(super) fn attribute_clauses(
     attribute_clauses_with(filters, &HashedAddresses::default())
 }
 
-/// The same for logs, spans and exceptions, in which a scrub rule may have hashed addresses.
+/// The same for logs, spans and exceptions, in which a scrub rule may have hashed addresses. What
+/// searches a text comes after what compares a value: for that ClickHouse asks its indexes, and how
+/// long a search took would tell what those say of the rows of others.
 pub(super) fn attribute_clauses_with(
     filters: Option<&Map<String, Value>>,
     hashed: &HashedAddresses,
 ) -> Result<Vec<String>, NotJudged> {
-    let mut clauses = Vec::new();
+    let mut clauses: Vec<(bool, String)> = Vec::new();
     for (attribute, filter) in filters.into_iter().flatten() {
         if attribute.trim().is_empty() {
             continue;
@@ -83,15 +89,36 @@ pub(super) fn attribute_clauses_with(
             _ => clauses.extend(clause_of(attribute, filter, hashed)?),
         }
     }
-    Ok(clauses)
+    clauses.sort_by_key(|(searches, _)| *searches);
+    Ok(clauses.into_iter().map(|(_, clause)| clause).collect())
 }
 
-/// The condition of one filter; none for a filter that takes every row.
+/// The conditions `of_attributes`, and that `column` has the text `looked_for` in it: before them
+/// if it is found fast, as a row's attributes take the longest to read, and else after them.
+pub(super) fn with_search(
+    column: &str,
+    looked_for: Option<&str>,
+    hashed: &HashedAddresses,
+    mut of_attributes: Vec<String>,
+) -> Vec<String> {
+    if let Some(text) = looked_for {
+        let place = if is_found_fast(text) {
+            0
+        } else {
+            of_attributes.len()
+        };
+        let has_it = hashed.among(vec![text.to_string()]).held_in(column);
+        of_attributes.insert(place, has_it);
+    }
+    of_attributes
+}
+
+/// Whether one filter searches a text, and its condition; none for a filter that takes every row.
 fn clause_of(
     attribute: &str,
     filter: &Value,
     hashed: &HashedAddresses,
-) -> Result<Option<String>, NotJudged> {
+) -> Result<Option<(bool, String)>, NotJudged> {
     let own = ch_quote(attribute);
     let of_resource = resource_attribute_key(attribute).map(|key| ch_quote(&key));
     let held = attribute_of_row("attributes", attribute);
@@ -113,7 +140,7 @@ fn clause_of(
     };
     let Some(saved) = filter.as_object() else {
         let wanted = hashed.among(vec![js::value_to_string(filter)]);
-        return Ok((!filter.is_null()).then(|| is_one_of(&wanted)));
+        return Ok((!filter.is_null()).then(|| (false, is_one_of(&wanted))));
     };
     let name = saved.get("_type").cloned().unwrap_or_default();
     let Ok(operator) = Operator::deserialize(&name) else {
@@ -123,12 +150,7 @@ fn clause_of(
     };
     let value = saved.get("value");
     // A text is looked for under every spelling of the attribute's name: a person typed both.
-    let matches_any = |looked_for: &LookedFor, pattern_of: fn(&str) -> String| {
-        let any: Vec<String> = looked_for
-            .texts
-            .iter()
-            .map(|text| format!("v ILIKE {}", looked_for.quoted(&pattern_of(text))))
-            .collect();
+    let has_one_that = |matches: String| {
         let is_named = format!("lowerUTF8(k) = lowerUTF8({own})");
         let is_named = match &of_resource {
             None => is_named,
@@ -138,17 +160,48 @@ fn clause_of(
             ),
         };
         format!(
-            "arrayExists((k, v) -> {is_named} AND ({}), \
-             mapKeys(attributes), mapValues(attributes))",
-            any.join(" OR ")
+            "arrayExists((k, v) -> {is_named} AND ({matches}), \
+             mapKeys(attributes), mapValues(attributes))"
         )
+    };
+    let matches_any = |looked_for: &LookedFor, pattern_of: fn(&str) -> String| {
+        let any: Vec<String> = looked_for
+            .texts
+            .iter()
+            .map(|text| format!("v ILIKE {}", looked_for.quoted(&pattern_of(text))))
+            .collect();
+        has_one_that(any.join(" OR "))
+    };
+    let too_long = |problem: PatternsTooLong| {
+        NotJudged(format!(
+            "The filter on the attribute \"{attribute}\" is too long. {problem}"
+        ))
+    };
+    let is_like_any = |looked_for: &LookedFor| {
+        let matches = match AnyPattern::of_globs(&looked_for.texts).map_err(too_long)? {
+            AnyPattern::Like(like) => format!("v ILIKE {}", looked_for.quoted(&like)),
+            AnyPattern::Regex(regex) => format!("match(v, {})", looked_for.quoted(&regex)),
+        };
+        Ok::<String, NotJudged>(has_one_that(matches))
     };
     let held_within = |text: &str| format!("%{}%", escape_ilike_pattern(text));
     // What is no number is neither above nor below one.
     let compared = |sign: &str| format!("toFloat64OrNull({held}) {sign} {:?}", number(value));
     let one = hashed.among(vec![text(value)]);
     let several = hashed.among(texts(value));
-    Ok(Some(match operator {
+    if matches!(operator, Operator::StartsWith | Operator::EndsWith) {
+        check_pattern_length(one.texts.iter().map(String::as_str)).map_err(too_long)?;
+    }
+    let searches = matches!(
+        operator,
+        Operator::Search
+            | Operator::NotContains
+            | Operator::StartsWith
+            | Operator::EndsWith
+            | Operator::Wildcard
+            | Operator::NotWildcard
+    );
+    let condition = match operator {
         Operator::EqualTo => is_one_of(&one),
         Operator::NotEqual => compared_with(&one, ["!=", "NOT IN"]),
         Operator::IsNull => format!("{held} = ''"),
@@ -170,13 +223,14 @@ fn clause_of(
             matches_any(&one, |text| format!("{}%", escape_ilike_pattern(text)))
         }
         Operator::EndsWith => matches_any(&one, |text| format!("%{}", escape_ilike_pattern(text))),
-        Operator::Wildcard => matches_any(&several, glob_to_like_pattern),
-        Operator::NotWildcard => format!("NOT {}", matches_any(&several, glob_to_like_pattern)),
+        Operator::Wildcard => is_like_any(&several)?,
+        Operator::NotWildcard => format!("NOT {}", is_like_any(&several)?),
         Operator::GreaterThan => compared(">"),
         Operator::GreaterThanOrEqual => compared(">="),
         Operator::LessThan => compared("<"),
         Operator::LessThanOrEqual => compared("<="),
-    }))
+    };
+    Ok(Some((searches, condition)))
 }
 
 /// What a filter other than "is" asks, by the name it is saved under.
@@ -230,6 +284,7 @@ fn number(value: Option<&Value>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_ch::MAX_PATTERN_CHARACTERS;
 
     /// What each operator takes is asked of ClickHouse in `tests/integration/attribute_filters.rs`.
     #[test]
@@ -304,10 +359,31 @@ mod tests {
             attribute_clauses(filters.as_object()).unwrap_or_default(),
             [
                 r"(indexHint(hasAny(mapValues(attributes), ['O\'Neil\\'])) AND if(mapContains(attributes, 'it\'s'), attributes['it\'s'], attributes['resource.it\'s']) = 'O\'Neil\\')",
-                r"arrayExists((k, v) -> (lowerUTF8(k) = lowerUTF8('tier') OR (NOT mapContains(attributes, 'tier') AND lowerUTF8(k) = lowerUTF8('resource.tier'))) AND (v ILIKE '%50\\%\\_\'%'), mapKeys(attributes), mapValues(attributes))",
                 "toFloat64OrNull(if(mapContains(attributes, 'tier'), attributes['tier'], attributes['resource.tier'])) < 1000.0",
+                r"arrayExists((k, v) -> (lowerUTF8(k) = lowerUTF8('tier') OR (NOT mapContains(attributes, 'tier') AND lowerUTF8(k) = lowerUTF8('resource.tier'))) AND (v ILIKE '%50\\%\\_\'%'), mapKeys(attributes), mapValues(attributes))",
             ]
         );
+    }
+
+    #[test]
+    fn a_filter_with_more_patterns_than_clickhouse_is_sure_to_read_is_refused() {
+        let long = "a".repeat(MAX_PATTERN_CHARACTERS);
+        for (operator, most, more) in [
+            ("StartsWith", json!(long), json!(format!("{long}a"))),
+            ("EndsWith", json!(long), json!(format!("{long}a"))),
+            ("Wildcard", json!([long]), json!([long, "a"])),
+            ("NotWildcard", json!(long), json!(["a", long])),
+        ] {
+            let filters = |value: Value| json!({ "tier": { "_type": operator, "value": value } });
+            assert!(attribute_clauses(filters(most).as_object()).is_ok());
+            let refused = attribute_clauses(filters(more).as_object()).map_err(|reason| reason.0);
+            let said = "The filter on the attribute \"tier\" is too long. The patterns of one filter \
+                        cannot have more than 20,000 characters together. Use fewer or shorter ones.";
+            assert_eq!(refused, Err(said.to_string()), "{operator}");
+        }
+        // A text that may stand anywhere is searched, and not matched as a pattern.
+        let filters = json!({ "tier": { "_type": "Search", "value": format!("{long}a") } });
+        assert!(attribute_clauses(filters.as_object()).is_ok());
     }
 
     #[test]

@@ -344,14 +344,13 @@ fn build_content_in_logs_statement(
     );
     stmt.push_sql(" AND time <= ");
     stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
+    log_filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" AND retentionDate >= now() AND (attributes['event.name'] IN ");
     stmt.push_text_array_param(&event_names, ParamOptions::plain());
     stmt.push_sql(" OR (attributes['event.name'] = '' AND hasAny(attributeKeys, ");
     stmt.push_text_array_param(&detail_keys, ParamOptions::plain());
-    stmt.push_sql(")))");
-    log_filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(&format!(
-        " ORDER BY time DESC LIMIT {LLM_SETUP_CHECK_CONTENT_LOG_SAMPLE}"
+        "))) ORDER BY time DESC LIMIT {LLM_SETUP_CHECK_CONTENT_LOG_SAMPLE}"
     ));
     stmt
 }

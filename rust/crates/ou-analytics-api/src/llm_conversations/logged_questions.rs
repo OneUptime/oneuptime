@@ -83,18 +83,18 @@ fn build_logged_questions_statement(
     let mut stmt = select_log_events(db);
     stmt.push_sql(" WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());
-    stmt.push_sql(" AND retentionDate >= now() AND sessionId = ");
-    stmt.push_text_param(session_id, ParamOptions::plain());
-    stmt.push_sql(" AND attributes[");
-    stmt.push_text_param(LLM_LOG_EVENT_NAME_ATTR, ParamOptions::plain());
-    stmt.push_sql("] = ");
-    stmt.push_text_param(GEMINI_CLI_QUESTION_EVENT_NAME, ParamOptions::plain());
     for (index, window) in windows.iter().enumerate() {
         stmt.push_sql(if index == 0 { " AND ((" } else { ") OR (" });
         append_log_event_window(&mut stmt, window);
     }
     stmt.push_sql("))");
     log_filter.append_to_statement(&mut stmt, "primaryEntityId");
+    stmt.push_sql(" AND retentionDate >= now() AND sessionId = ");
+    stmt.push_text_param(session_id, ParamOptions::plain());
+    stmt.push_sql(" AND attributes[");
+    stmt.push_text_param(LLM_LOG_EVENT_NAME_ATTR, ParamOptions::plain());
+    stmt.push_sql("] = ");
+    stmt.push_text_param(GEMINI_CLI_QUESTION_EVENT_NAME, ParamOptions::plain());
     stmt.push_sql(&format!(
         " ORDER BY time ASC LIMIT {LLM_CONVERSATION_MAX_CALLS}"
     ));

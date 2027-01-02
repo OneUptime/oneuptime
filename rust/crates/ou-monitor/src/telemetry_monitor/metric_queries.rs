@@ -253,8 +253,11 @@ impl TelemetryMonitorEvaluator {
             }
             let profile_types = string_list(cfg.get("profileTypes"));
             if let Some(text) = typed_text(cfg.get("profileType")) {
+                // Asked of no index: one says what types every project has. See
+                // `ou_db_ch::not_by_index`.
                 clauses.push(format!(
-                    "positionCaseInsensitiveUTF8(ifNull(profileType, ''), {}) > 0",
+                    "bitOr(positionCaseInsensitiveUTF8(ifNull(profileType, ''), {}) > 0, \
+                     ignore(projectId))",
                     ch_quote(text)
                 ));
             } else if !profile_types.is_empty() {
@@ -374,7 +377,6 @@ impl TelemetryMonitorEvaluator {
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("startTime >= {}", ch_ts(start)),
             format!("startTime < {}", ch_ts(now)),
-            "(isLlmSpan = 1 OR has(attributeKeys, 'gen_ai.system') OR has(attributeKeys, 'gen_ai.request.model'))".to_string(),
         ];
 
         if let Some(cfg) = cfg {
@@ -406,6 +408,10 @@ impl TelemetryMonitorEvaluator {
                 ));
             }
         }
+        // Last, as the keys of a span's attributes take the longest to read.
+        clauses.push(
+            "(isLlmSpan = 1 OR has(attributeKeys, 'gen_ai.system') OR has(attributeKeys, 'gen_ai.request.model'))".to_string(),
+        );
 
         let bad_expr = bad_answer_sql(cfg);
         let answer_cond =

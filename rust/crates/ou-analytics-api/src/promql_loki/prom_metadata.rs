@@ -284,7 +284,7 @@ impl<'a> Reader<'a> {
             } else if keys.is_empty() {
                 stmt.push_sql("arrayJoin(mapValues(mapFilter((k, v) -> match(k, ");
                 let pattern = keys_of_labels(std::iter::once(label));
-                stmt.push_text_param(&pattern, ParamOptions::plain());
+                stmt.push_regex_param(&pattern, ParamOptions::plain());
                 stmt.push_sql(&format!("), {attributes})))"));
             } else {
                 stmt.append(&values_of_keys(&keys, attributes));

@@ -1,6 +1,6 @@
 //! What Logs and Traces monitors count in ClickHouse, and which reads each other type has.
 
-use super::attribute_filters::{attribute_clauses_with, attributes_of, resolved_by};
+use super::attribute_filters::{attribute_clauses_with, attributes_of, resolved_by, with_search};
 use super::count_baselines::CountedWindow;
 use super::groups::GroupedMonitor;
 use super::log_groups::GroupedLogs;
@@ -90,7 +90,7 @@ impl TelemetryMonitorEvaluator {
         let mut whose = vec![format!("projectId = {}", ch_quote(&project_id.to_string()))];
         let mut of_severities: Option<String> = None;
         let mut entity_clause: Option<String> = None;
-        let mut problem_clauses = Vec::new();
+        let mut problem_clauses: Vec<String> = Vec::new();
         let mut group_by_attrs: Vec<String> = Vec::new();
         let mut resolved_by_attrs = Map::new();
 
@@ -110,11 +110,9 @@ impl TelemetryMonitorEvaluator {
             if !severities.is_empty() {
                 of_severities = Some(format!("severityText IN ({})", ch_in_list(&severities)));
             }
-            if let Some(body_contains) = typed_text(cfg.get("body")) {
-                let looked_for = hashed.among(vec![body_contains.to_string()]);
-                problem_clauses.push(looked_for.held_in("body"));
-            }
-            problem_clauses.extend(attribute_clauses_with(attributes_of(cfg), &hashed)?);
+            let of_attributes = attribute_clauses_with(attributes_of(cfg), &hashed)?;
+            let body_contains = typed_text(cfg.get("body"));
+            problem_clauses = with_search("body", body_contains, &hashed, of_attributes);
 
             group_by_attrs = string_list(cfg.get("groupByAttributes"))
                 .into_iter()
@@ -225,10 +223,6 @@ impl TelemetryMonitorEvaluator {
                     ch_in_list(&entity_keys)
                 ));
             }
-            if let Some(span_name) = typed_text(cfg.get("spanName")) {
-                let looked_for = hashed.among(vec![span_name.to_string()]);
-                other_clauses.push(looked_for.held_in("name"));
-            }
             let statuses = parse_span_status_codes(cfg.get("spanStatuses"));
             if !statuses.is_empty() {
                 let list: Vec<String> = statuses.iter().map(i32::to_string).collect();
@@ -245,7 +239,9 @@ impl TelemetryMonitorEvaluator {
                 let min_ns = (min_ms * 1_000_000.0).round() as u64;
                 other_clauses.push(format!("durationUnixNano >= {min_ns}"));
             }
-            other_clauses.extend(attribute_clauses_with(attributes_of(cfg), &hashed)?);
+            let of_attributes = attribute_clauses_with(attributes_of(cfg), &hashed)?;
+            let span_name = typed_text(cfg.get("spanName"));
+            other_clauses.extend(with_search("name", span_name, &hashed, of_attributes));
 
             group_by_attrs = string_list(cfg.get("groupByAttributes"))
                 .into_iter()

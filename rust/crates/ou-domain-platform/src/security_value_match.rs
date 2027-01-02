@@ -3,7 +3,8 @@
 //! values stay out of ClickHouse's query plans and logs.
 
 use ou_db_ch::value_match::{canonical_ip_literal, canonical_ip_or_lower_sql, wildcard_to_like};
-use ou_db_ch::{ParamOptions, Statement};
+use ou_db_ch::{text_of_row, ParamOptions, Statement};
+use ou_schema_ir::find_ch_table;
 
 pub use ou_db_ch::value_match::{canonicalize_cidr_range, ip_in_any_range, or_all, WILDCARD};
 
@@ -12,6 +13,24 @@ pub const LIST_ELEMENT: &str = "__element";
 
 fn push_value(stmt: &mut Statement, value: &str) {
     stmt.push_text_param(value, ParamOptions::keep_out_of_plan());
+}
+
+/// The text column `name` of a security event, to search it or hold it to a pattern.
+///
+/// On some of those that have few different values ClickHouse has an index, which says what the
+/// events of every project have. It is asked for none of this text, as it takes the project to work
+/// it out, which is in no index (see [`ou_db_ch::not_by_index`]).
+pub fn searched_column(name: &str) -> Statement {
+    let of_few_values = find_ch_table("SecurityEventItemV1")
+        .and_then(|events| events.find_column(name))
+        .filter(|column| column.is_low_cardinality);
+    let Some(column) = of_few_values else {
+        return Statement::from_sql(name);
+    };
+    let mut text = Statement::from_sql("if(ignore(projectId), '', ");
+    text.append(&text_of_row(column, None));
+    text.push_sql(")");
+    text
 }
 
 /// Whether `expression` is `value` (`buildTextMatchesValue`). Canonicalizes IPv4-mapped IPv6

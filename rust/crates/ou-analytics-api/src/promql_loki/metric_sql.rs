@@ -134,7 +134,7 @@ impl Reading<'_> {
             ),
         };
         stmt.push_sql(before);
-        stmt.push_text_param(&keys, ParamOptions::plain());
+        stmt.push_regex_param(&keys, ParamOptions::plain());
         stmt.push_sql(&format!("{after}{attributes})"));
     }
 }

@@ -1,9 +1,11 @@
 //! Consolidated integration tests for `ou-db-ch` (#15509).
 
 mod client_live;
+mod conditions_in_turn;
 mod grouped_metrics_live;
 mod keys_of_attributes;
 mod on_cluster_live;
+mod patterns_live;
 mod profile_frames;
 mod query_generator;
 mod rollup_and_client;

@@ -205,8 +205,9 @@ pub(in crate::telemetry_api) async fn traces_session_count(
     stmt.push_sql(" FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".SpanItemV3");
-    append_common_where(&mut stmt, SIG_TRACE, &req)?;
-    append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
+    append_common_where(&mut stmt, SIG_TRACE, &req, |filters| {
+        append_trace_filters(filters, &req.body, req.hashed_addresses.as_ref())
+    })?;
 
     let settings = QuerySettings::interactive()
         .with_tier(QueryGuardrailTier::Interactive)
