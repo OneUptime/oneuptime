@@ -81,8 +81,7 @@ pub(super) use crate::security_vault::{
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
     span_status_retention_bucket, NonServiceResourceKind, RequestFiling, ResolvedPrimaryEntity,
-    ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, RUM_APPLICATION_ENTITY_TYPE,
-    SERVICE_ENTITY_TYPE,
+    ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
 };
 pub(super) use crate::span_repair::{apply_span_repairs, is_openstack_span, repair_request};
 pub(super) use crate::special_logs::{

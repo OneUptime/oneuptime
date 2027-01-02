@@ -10,6 +10,7 @@ use ou_db_ch::IngestBuffer;
 use ou_telemetry::auth::{
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, HEADER_ONEUPTIME_TOKEN,
 };
+use ou_telemetry::correlation::{key_for_database_endpoint, key_for_message_queue};
 use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_codec::{
     decode_logs_json, decode_metrics_json, decode_profiles_json, decode_traces_json,
@@ -40,6 +41,15 @@ pub(super) fn pin(
     key_type: TelemetryIngestionKeyType,
     service: &str,
 ) {
+    add_key(h, project_id, key_type, Some(service));
+}
+
+fn add_key(
+    h: &TestHarness,
+    project_id: &str,
+    key_type: TelemetryIngestionKeyType,
+    pinned_to: Option<&str>,
+) {
     h._keys.insert_policy(
         project_id,
         TelemetryIngestionKeyPolicy {
@@ -49,7 +59,7 @@ pub(super) fn pin(
             is_enabled: true,
             expires_at: None,
             allowed_origins: vec![ORIGIN.into()],
-            pinned_service_name: Some(service.into()),
+            pinned_service_name: pinned_to.map(Into::into),
             requests_per_minute_limit: None,
         },
     );
@@ -152,7 +162,7 @@ pub(super) async fn post(
         .uri(path)
         .header(HEADER_ONEUPTIME_TOKEN, token)
         .header("content-type", kind);
-    if token == "browser" {
+    if token.starts_with("browser") {
         // A browser names the page it sends from; an app that did would be refused.
         request = request.header("origin", ORIGIN);
     }
@@ -374,6 +384,319 @@ async fn a_public_key_says_nothing_of_a_host_a_cluster_or_a_database() -> TestRe
             .filter(|table| !is_public || *table != PROFILES)
             .collect();
         assert_eq!(tables, expected, "{project}");
+    }
+    Ok(())
+}
+
+fn map_of(key: &str, entries: &[Value]) -> Value {
+    json!({ "key": key, "value": { "kvlistValue": { "values": entries } } })
+}
+
+/// One request of each signal a public key may send, from `resource`, whose records have these
+/// `attributes` of their own: a log of an error, a span that recorded an exception and is linked
+/// to another, and a metric of each kind.
+fn requests_of_records(
+    resource: &[Value],
+    span_kind: u8,
+    metric: &str,
+    attributes: &[Value],
+) -> [(&'static str, Value); 3] {
+    keep_fixed_times();
+    let at = "1700000000000000000";
+    let resource = json!({ "attributes": resource });
+    let exception = [
+        text("exception.type", "PaymentError"),
+        text("exception.message", "Card declined"),
+    ];
+    let of_exception = [&exception[..], attributes].concat();
+    let log = json!({
+        "timeUnixNano": at, "severityNumber": 17, "body": { "stringValue": "Card declined" },
+        "attributes": of_exception
+    });
+    let span = json!({
+        "traceId": "aa".repeat(16), "spanId": "11".repeat(8), "name": "POST /pay",
+        "kind": span_kind, "startTimeUnixNano": at, "endTimeUnixNano": "1700000001000000000",
+        "status": { "code": 2 }, "attributes": attributes,
+        "events": [{ "timeUnixNano": at, "name": "exception", "attributes": of_exception }],
+        "links": [{
+            "traceId": "bb".repeat(16), "spanId": "22".repeat(8), "attributes": attributes
+        }]
+    });
+    let metrics = [
+        ("gauge", json!({ "asDouble": 1.0 })),
+        ("sum", json!({ "asDouble": 1.0 })),
+        (
+            "histogram",
+            json!({ "count": "1", "sum": 1.0, "bucketCounts": ["1"], "explicitBounds": [] }),
+        ),
+        (
+            "exponentialHistogram",
+            json!({
+                "count": "1", "sum": 1.0, "scale": 0, "zeroCount": "0",
+                "positive": { "offset": 0, "bucketCounts": ["1"] }
+            }),
+        ),
+        (
+            "summary",
+            json!({ "count": "1", "sum": 1.0, "quantileValues": [] }),
+        ),
+    ]
+    .map(|(kind, mut point)| {
+        point["timeUnixNano"] = json!(at);
+        point["attributes"] = json!(attributes);
+        json!({
+            "name": metric,
+            kind: { "dataPoints": [point], "aggregationTemporality": 2, "isMonotonic": true }
+        })
+    });
+    [
+        (
+            "/otlp/v1/logs",
+            json!({ "resourceLogs": [
+                { "resource": resource, "scopeLogs": [{ "logRecords": [log] }] }
+            ] }),
+        ),
+        (
+            "/otlp/v1/traces",
+            json!({ "resourceSpans": [
+                { "resource": resource, "scopeSpans": [{ "spans": [span] }] }
+            ] }),
+        ),
+        (
+            "/otlp/v1/metrics",
+            json!({ "resourceMetrics": [
+                { "resource": resource, "scopeMetrics": [{ "metrics": metrics }] }
+            ] }),
+        ),
+    ]
+}
+
+/// How many rows of each table are stored of [`requests_of_records`].
+const OF_RECORDS: [(&str, usize); 4] = [
+    ("LogItemV3", 1),
+    ("SpanItemV3", 1),
+    ("MetricItemV3", 5),
+    (EXCEPTIONS, 2),
+];
+
+/// The rows of `project` that [`requests_of_records`] are stored as: sent once in JSON and once in
+/// protobuf.
+async fn rows_of_records(
+    h: &TestHarness,
+    project: &str,
+    requests: [(&str, Value); 3],
+) -> TestResult<Vec<(String, Value)>> {
+    for (path, body) in requests {
+        let body = serde_json::to_vec(&body)?;
+        let protobuf = as_protobuf(path, &body)?;
+        post(h, project, path, "application/json", body).await?;
+        post(h, project, path, "application/x-protobuf", protobuf).await?;
+    }
+    let mut stored = rows(h, project).await?;
+    stored.retain(|(table, _)| TABLES.contains(&table.as_str()));
+    for (table, rows) in OF_RECORDS {
+        let of_table = stored.iter().filter(|(of, _)| of == table);
+        assert_eq!(of_table.count(), 2 * rows, "{project}: rows of {table}");
+    }
+    Ok(stored)
+}
+
+/// A record's own attributes are stored beside its resource's. None of them stands for what the
+/// resource may not say.
+#[tokio::test]
+async fn no_record_says_what_its_resource_may_not() -> TestResult {
+    let h = TestHarness::new()?;
+    add_key(&h, "browser", TelemetryIngestionKeyType::Browser, None);
+    pin(
+        &h,
+        "browser-pinned",
+        TelemetryIngestionKeyType::Browser,
+        "shop",
+    );
+    pin(&h, "mobile", TelemetryIngestionKeyType::Mobile, "shop");
+    pin(&h, "pinned", TelemetryIngestionKeyType::Server, "shop");
+    add_key(&h, "server", TelemetryIngestionKeyType::Server, None);
+
+    let of_a_resource = [
+        text("resource.host.name", "production-1"),
+        text(" Resource.K8S.Cluster.Name ", "production-1"),
+        text("resource.project_id", "production-1"),
+        text("resource.service_name", "production-1"),
+        text("resource.oneuptime.rum.client.kind", "production-1"),
+        text("oneuptime.host.id", "production-1"),
+        map_of(
+            "resource",
+            &[
+                text("container.id", "production-1"),
+                map_of("cloud", &[text("resource_id", "production-1")]),
+            ],
+        ),
+        map_of("resource.k8s", &[text("pod.name", "production-1")]),
+        map_of(
+            "oneuptime",
+            &[map_of("kubernetes", &[text("cluster.id", "production-1")])],
+        ),
+    ];
+    let of_its_service = [
+        text("resource.service.name", CLAIMED),
+        text("Resource.Service.Name", CLAIMED),
+        map_of("resource", &[map_of("service", &[text("name", CLAIMED)])]),
+    ];
+    // What pages and apps say of what they fetch, of themselves, and of whom they call.
+    let kept = [
+        "resource.url",
+        "resource.type",
+        "resource.name",
+        "resource.id",
+        "resource.render_blocking_status",
+        "resource.service.version",
+        "resources.host.name",
+        "host.name",
+        "server.address",
+        "oneuptime.label.team",
+    ];
+    let mut attributes = [&of_a_resource[..], &of_its_service].concat();
+    attributes.extend(kept.map(|key| text(key, "as-sent")));
+    attributes.push(map_of("resource", &[text("method", "as-sent")]));
+    let kept = kept.into_iter().chain(["resource.method"]);
+
+    for project in ["browser", "browser-pinned", "mobile", "pinned", "server"] {
+        let is_public = !matches!(project, "pinned" | "server");
+        let is_pinned = !matches!(project, "browser" | "server");
+        let resource = [text("service.name", "shop")];
+        let requests = requests_of_records(&resource, 3, "payments", &attributes);
+        for (table, row) in rows_of_records(&h, project, requests).await? {
+            if row["attributes"]["exception.source"] == "log" {
+                // It holds none of its log's attributes.
+                continue;
+            }
+            let said = format!("{project}, {table}: {row}");
+            assert_eq!(said.contains("production-1"), !is_public, "{said}");
+            assert_eq!(said.contains(CLAIMED), !is_pinned, "{said}");
+            let mut places = vec![&row["attributes"]];
+            if table == "SpanItemV3" {
+                places.push(&row["events"][0]["attributes"]);
+                places.push(&row["links"][0]["attributes"]);
+            }
+            for place in places {
+                for key in kept.clone() {
+                    assert_eq!(place[key], "as-sent", "{key} of {said}");
+                }
+            }
+            if table != EXCEPTIONS && is_pinned {
+                assert_eq!(row["attributes"]["resource.service.name"], "shop", "{said}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The attributes of a request's profiles and of their samples are in one table.
+#[tokio::test]
+async fn no_profile_names_another_service_than_its_keys() -> TestResult {
+    let h = TestHarness::new()?;
+    pin(&h, "pinned", TelemetryIngestionKeyType::Server, "shop");
+    add_key(&h, "server", TelemetryIngestionKeyType::Server, None);
+    keep_fixed_times();
+    let body = json!({
+        "dictionary": {
+            "stringTable": ["", "cpu", "ns", "resource.service.name", "region"],
+            "attributeTable": [
+                { "keyStrindex": 3, "value": { "stringValue": CLAIMED } },
+                { "keyStrindex": 4, "value": { "stringValue": "north" } }
+            ],
+            "stackTable": [{ "locationIndices": [0] }],
+            "locationTable": [{ "address": "4096" }]
+        },
+        "resourceProfiles": [{
+            "resource": { "attributes": [text("service.name", "shop")] },
+            "scopeProfiles": [{ "profiles": [{
+                "sampleType": { "typeStrindex": 1, "unitStrindex": 2 },
+                "profileId": "ab".repeat(16), "timeUnixNano": "1700000000000000000",
+                "durationNano": "5", "attributeIndices": [0, 1],
+                "samples": [{ "stackIndex": 0, "values": ["1"], "attributeIndices": [0, 1] }]
+            }] }]
+        }]
+    });
+    let body = serde_json::to_vec(&body)?;
+    let protobuf = as_protobuf("/otlp/v1/profiles", &body)?;
+    for project in ["pinned", "server"] {
+        for (kind, body) in [
+            ("application/json", &body),
+            ("application/x-protobuf", &protobuf),
+        ] {
+            post(&h, project, "/otlp/v1/profiles", kind, body.clone()).await?;
+        }
+        let stored = rows(&h, project).await?;
+        for table in [PROFILES, "ProfileSampleItemV3"] {
+            let of_table = stored.iter().filter(|(of, _)| of == table);
+            let said: Vec<String> = of_table.map(|(_, row)| row.to_string()).collect();
+            assert_eq!(said.len(), 2, "{project}: rows of {table}");
+            for said in said {
+                assert!(said.contains("north"), "{project}, {table}: {said}");
+                let names_another = said.contains(CLAIMED);
+                assert_eq!(names_another, project == "server", "{project}: {said}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A page or an app calls no database and no queue itself, so no page of either lists its rows.
+#[tokio::test]
+async fn a_public_key_s_rows_are_of_no_database_and_no_queue() -> TestResult {
+    let h = TestHarness::new()?;
+    add_key(&h, "browser", TelemetryIngestionKeyType::Browser, None);
+    add_key(&h, "mobile", TelemetryIngestionKeyType::Mobile, None);
+    add_key(&h, "server", TelemetryIngestionKeyType::Server, None);
+    let database_call = [
+        text("db.system.name", "postgresql"),
+        text("server.address", "orders-db.internal"),
+    ];
+    let message = [
+        text("messaging.system", "kafka"),
+        text("messaging.destination.name", "orders"),
+    ];
+    for project in ["browser", "mobile", "server"] {
+        let of_database =
+            key_for_database_endpoint(project, "orders-db.internal", Some(5432), None);
+        let of_queue = key_for_message_queue(project, "kafka", "orders", None);
+        // A page that names no service is a page all the same.
+        for resource in [&[][..], &[text("service.name", "shop")]] {
+            for (span_kind, metric, attributes, key) in [
+                (
+                    3,
+                    "db.client.operation.duration",
+                    &database_call,
+                    &of_database,
+                ),
+                (
+                    4,
+                    "messaging.client.operation.duration",
+                    &message,
+                    &of_queue,
+                ),
+            ] {
+                let h = &h;
+                let already = rows(h, project).await?.len();
+                let requests = requests_of_records(resource, span_kind, metric, attributes);
+                for (path, body) in requests {
+                    let body = serde_json::to_vec(&body)?;
+                    post(h, project, path, "application/json", body).await?;
+                }
+                let mut calls = 0;
+                for (table, row) in rows(h, project).await?.into_iter().skip(already) {
+                    if !matches!(table.as_str(), "SpanItemV3" | "MetricItemV3") {
+                        continue;
+                    }
+                    calls += 1;
+                    let keys = row["entityKeys"].as_array().ok_or("a row has keys")?;
+                    let is_named = keys.iter().any(|named| named == key);
+                    assert_eq!(is_named, project == "server", "{project}, {table}: {row}");
+                }
+                assert_eq!(calls, 6, "{project}");
+            }
+        }
     }
     Ok(())
 }

@@ -136,6 +136,7 @@ impl<'a, Request: SignalRequest> WholeRequest<'a, Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::otlp_http::key_resources::MaySay;
     use ou_runtime::testing::others_go_on;
     use ou_runtime::turns::BYTES_IN_PLACE;
 
@@ -171,6 +172,8 @@ mod tests {
         fn resources_mut(&mut self) -> impl Iterator<Item = &mut Option<OtlpResource>> {
             std::iter::empty()
         }
+
+        fn correct_records(&mut self, _: &MaySay) {}
     }
 
     impl SignalRequest for Slow {

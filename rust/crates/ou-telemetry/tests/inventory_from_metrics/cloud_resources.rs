@@ -1,6 +1,7 @@
 //! The resources a cloud's own monitoring tells of, listed under Cloud.
 
 use crate::harness::{harness, says, text, TestResult};
+use ou_telemetry::auth::TelemetryIngestionKeyType;
 use serde_json::json;
 
 const ROWS: &str = r#"SELECT "_id", "name", "resourceIdentifier", "cloudResourceKind", "cloudProvider",
@@ -89,5 +90,31 @@ async fn cloudwatch_s_and_azure_monitor_s_resources_are_listed_once() -> TestRes
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(text(&rows[0], "otelCollectorStatus"), "connected");
     assert_eq!(text(&rows[1], "otelCollectorStatus"), "disconnected");
+    Ok(())
+}
+
+/// Anybody can copy the key out of a page. What is sent with it is the page's, whether it names
+/// its service or not.
+#[tokio::test]
+async fn a_public_key_lists_no_cloud_resource() -> TestResult {
+    let mut h = ou_testkit::or_skip!(harness().await?);
+    let vm = "/subscriptions/sub-1/resourceGroups/Shop/providers/Microsoft.Compute/virtualMachines/orders";
+    let of_vm = [
+        ("azuremonitor.resource_id", vm),
+        ("name", "orders"),
+        ("location", "westeurope"),
+    ];
+    let reading = [("azure_percentage_cpu_average", 3.0, &of_vm[..])];
+    for key_type in [
+        TelemetryIngestionKeyType::Browser,
+        TelemetryIngestionKeyType::Mobile,
+        TelemetryIngestionKeyType::Server,
+    ] {
+        h.use_key_of(key_type);
+        h.scrape(&[], &reading).await?;
+        h.scrape(&[("service.name", "shop")], &reading).await?;
+        let listed = usize::from(key_type == TelemetryIngestionKeyType::Server);
+        assert_eq!(h.rows(ROWS).await?.len(), listed, "{key_type:?}");
+    }
     Ok(())
 }

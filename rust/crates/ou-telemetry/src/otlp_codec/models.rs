@@ -388,6 +388,29 @@ impl OtlpMetricData {
         }
     }
 
+    /// Hands the attributes of each of its points to `change`.
+    pub(crate) fn each_attributes_mut(&mut self, mut change: impl FnMut(&mut Vec<KeyValue>)) {
+        match self {
+            Self::Empty => {}
+            Self::Gauge(points)
+            | Self::Sum {
+                data_points: points,
+                ..
+            } => points
+                .iter_mut()
+                .for_each(|point| change(&mut point.attributes)),
+            Self::Histogram { data_points, .. } => data_points
+                .iter_mut()
+                .for_each(|point| change(&mut point.attributes)),
+            Self::ExponentialHistogram { data_points, .. } => data_points
+                .iter_mut()
+                .for_each(|point| change(&mut point.attributes)),
+            Self::Summary(points) => points
+                .iter_mut()
+                .for_each(|point| change(&mut point.attributes)),
+        }
+    }
+
     /// How many points it holds.
     pub fn point_count(&self) -> usize {
         match self {

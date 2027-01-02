@@ -226,6 +226,11 @@ impl Harness {
         Ok(())
     }
 
+    /// Everything is sent with a key of this type from here on.
+    pub fn use_key_of(&mut self, key_type: TelemetryIngestionKeyType) {
+        self.auth.policy.key_type = key_type;
+    }
+
     /// What the ingest reads of each project's pipelines and drop filters.
     pub fn set_pipeline_config(
         &mut self,

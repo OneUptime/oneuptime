@@ -736,6 +736,8 @@ impl OtlpIngestService {
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut os_keys = OpenStackTraceEntityKeys::new(project_id);
+        // What a public key sends is a page's or an app's, whatever it says it called.
+        let may_name_others = filing.public_key_client.is_none();
 
         for rs in &req.resource_spans {
             let (ctx, resolved) = self
@@ -801,10 +803,12 @@ impl OtlpIngestService {
                         );
                     });
                     drop(turn);
-                    db_keys.append_to_span(&mut row);
-                    msg_keys.append_to_span(&mut row);
-                    if is_openstack {
-                        os_keys.append_to_span(&mut row);
+                    if may_name_others {
+                        db_keys.append_to_span(&mut row);
+                        msg_keys.append_to_span(&mut row);
+                        if is_openstack {
+                            os_keys.append_to_span(&mut row);
+                        }
                     }
 
                     let status_bucket = span_status_retention_bucket(row.status_code.unwrap_or(0));
@@ -1072,6 +1076,8 @@ impl OtlpIngestService {
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
+        // What a public key sends is a page's or an app's, whatever it says it called.
+        let may_name_others = filing.public_key_client.is_none();
         let mut monitored_resources = MonitoredResources::default();
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
         let times = times_read_by(&cfg.metric_rules);
@@ -1199,9 +1205,10 @@ impl OtlpIngestService {
                     },
                 );
             }
-            // What a browser or a phone sends names no resource of a cloud's monitoring.
+            // What a browser or a phone sends names no resource of a cloud's monitoring, whether
+            // or not it names its application.
             let may_name_cloud_resources =
-                resolved.entity.entity_type != RUM_APPLICATION_ENTITY_TYPE;
+                filing.rum_client(inventory::attributes_of(rm)).is_none();
 
             for sm in &rm.scope_metrics {
                 for m in &sm.metrics {
@@ -1289,8 +1296,10 @@ impl OtlpIngestService {
                         if let Some((fleet_id, point)) = iot_fleet_id.zip(point) {
                             metric_inventory.observe_iot_point(fleet_id, &metric_name, point, now);
                         }
-                        db_keys.append_to_metric(&mut row);
-                        msg_keys.append_to_metric(&mut row);
+                        if may_name_others {
+                            db_keys.append_to_metric(&mut row);
+                            msg_keys.append_to_metric(&mut row);
+                        }
                         if may_name_cloud_resources {
                             monitored_resources.observe(&row);
                         }
