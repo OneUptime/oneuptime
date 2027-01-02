@@ -1141,6 +1141,64 @@ async fn a_custom_domain_whose_files_cannot_be_written_keeps_no_other_off_disk()
     Ok(())
 }
 
+/// A customer decides how long the certificate of their own domain is. One that is longer than any
+/// certificate is left out, wherever it stands, and everybody else's is still copied.
+#[tokio::test]
+async fn a_custom_domain_whose_line_is_too_long_keeps_no_other_off_disk() -> TestResult {
+    let app = App::start().await?;
+    let ingress = Ingress::new()?;
+    let long = |domain: &str, length: usize| {
+        format!(
+            "{}\n",
+            json!({ "domain": domain, "certificate": "x".repeat(length), "key": "y" })
+        )
+    };
+    app.answer_with(certificates_answer(
+        &[
+            long("long.acme.com", 2 * MAXIMUM_LINE_LENGTH),
+            line_of("first.acme.com", 1),
+            long("longer.acme.com", 5 * MAXIMUM_LINE_LENGTH),
+            line_of("last.acme.com", 1),
+        ],
+        "etag-1",
+    ));
+    let from_app = ingress.copies_from_app(app.env());
+    let copied = from_app
+        .copy_set(Set::CustomDomains)
+        .await
+        .map_err(failed)?;
+    assert_eq!(
+        copied,
+        Copied {
+            certificates: 4,
+            files_written: 4,
+            write_failures: 0,
+            unchanged: false,
+        }
+    );
+    assert_eq!(
+        ingress.files_in("StatusPageCerts"),
+        [
+            "first.acme.com.crt",
+            "first.acme.com.key",
+            "last.acme.com.crt",
+            "last.acme.com.key"
+        ]
+    );
+    assert_eq!(ingress.said(LogLevel::Error).len(), 2);
+
+    // The primary host has one line, so its copy fails, as before.
+    app.answer_with(certificates_answer(
+        &[long("oneuptime.acme.com", 2 * MAXIMUM_LINE_LENGTH)],
+        "etag-1",
+    ));
+    assert!(matches!(
+        from_app.copy_set(Set::PrimaryHost).await,
+        Err(CopyError::Failed(_))
+    ));
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_primary_hosts_certificate_that_cannot_be_written_fails_its_copy() -> TestResult {
     let app = App::start().await?;

@@ -56,8 +56,8 @@ use crate::{
     PRIMARY_HOST_EVERY,
 };
 
-/// The longest line the app sends: a certificate chain and its key are a few
-/// kilobytes.
+/// The longest line that is read: a certificate chain and its key are a few
+/// kilobytes, and a customer's own is as long as they uploaded it.
 pub const MAXIMUM_LINE_LENGTH: usize = 1024 * 1024;
 
 /// The longest domain a file is named for.
@@ -456,6 +456,22 @@ impl FromApp {
         );
     }
 
+    /// A line that is too long: the primary host's is the only one it has,
+    /// and a custom domain's is counted and said. Asking again brings the
+    /// same line, so it is no failed write, for which the set is asked for
+    /// in full each time.
+    fn leave_out(&self, set: Set, tally: &mut Tally, too_long: String) -> Result<(), CopyError> {
+        if set == Set::PrimaryHost || tally.last.is_some() {
+            return Err(CopyError::Failed(too_long));
+        }
+        tally.certificates += 1;
+        self.say(
+            LogLevel::Error,
+            &format!("Not writing certificate {} the app sent: {too_long}. The other domains' certificates are still copied.", tally.certificates),
+        );
+        Ok(())
+    }
+
     /// One line of the app's answer, in order.
     async fn on_line(&self, set: Set, line: Value, tally: &mut Tally) -> Result<(), CopyError> {
         if tally.last.is_some() {
@@ -490,7 +506,9 @@ impl FromApp {
         Ok(())
     }
 
-    /// Each line of an answer, parsed, handed to `on_line` in order.
+    /// Each line of an answer, parsed, handed to `on_line` in order. A custom
+    /// domain whose line is longer than any certificate is left out, as it
+    /// arrives, and must not keep the rest off disk.
     async fn read_lines(
         &self,
         set: Set,
@@ -506,7 +524,11 @@ impl FromApp {
                 .map(Some)
                 .map_err(|error| CopyError::Failed(error.to_string()))
         };
+        let too_long =
+            || format!("a line of the app's answer is longer than {MAXIMUM_LINE_LENGTH} bytes");
         let mut pending: Vec<u8> = Vec::new();
+        // While the bytes that arrive are still those of a line left out.
+        let mut leaving_out = false;
         while let Some(chunk) = response
             .chunk()
             .await
@@ -515,15 +537,25 @@ impl FromApp {
             pending.extend_from_slice(&chunk);
             while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=newline).collect();
-                if let Some(line) = parse(&line[..newline])? {
+                if std::mem::take(&mut leaving_out) {
+                    continue;
+                }
+                if newline > MAXIMUM_LINE_LENGTH {
+                    self.leave_out(set, tally, too_long())?;
+                } else if let Some(line) = parse(&line[..newline])? {
                     self.on_line(set, line, tally).await?;
                 }
             }
-            if pending.len() > MAXIMUM_LINE_LENGTH {
-                return Err(CopyError::Failed(format!(
-                    "a line of the app's answer is longer than {MAXIMUM_LINE_LENGTH} bytes"
-                )));
+            if pending.len() > MAXIMUM_LINE_LENGTH && !leaving_out {
+                self.leave_out(set, tally, too_long())?;
+                leaving_out = true;
             }
+            if leaving_out {
+                pending.clear();
+            }
+        }
+        if leaving_out {
+            return Err(CopyError::Failed(too_long()));
         }
         if let Some(line) = parse(&pending)? {
             self.on_line(set, line, tally).await?;
