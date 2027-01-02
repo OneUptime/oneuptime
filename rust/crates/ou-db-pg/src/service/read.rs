@@ -396,12 +396,13 @@ impl PgService {
         });
         for (rel, relation, join_table, target) in many_to_many {
             let (src_col, dst_col) = join_table_columns(table, relation);
+            let taken_before = memory.taken();
             let mut pairs = self
                 .executor
                 .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)
                 .await?;
+            memory.take(size_of_val(pairs.as_slice()))?;
             let ids = pairs.iter().map(|(_, dst)| *dst).collect();
-            let taken_before = memory.taken();
             let mut related = self
                 .read_related(target, plan, rel, ids, audience_project_id, memory)
                 .await?;

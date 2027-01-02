@@ -23,7 +23,7 @@ use crate::rule_emptied_limits;
 use crate::writes_with_record::WritesWithRecord;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use futures::TryStreamExt as _;
+use futures::{Stream, TryStreamExt as _};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_wire::{hold_bytes, read_stored_json, storable_json, storable_text};
 use serde::{Deserialize, Serialize};
@@ -598,6 +598,41 @@ impl RecordReader {
         self.memory.take(bytes_of(&record))?;
         Ok(Some(record))
     }
+}
+
+/// How many links between records one read holds at most: 64 MB of them. The records of a list
+/// have room for the copies of far fewer.
+const MAX_LINKS: usize = 2_000_000;
+
+/// The links that `compiled` answers on `conn`: the ids of the two records of each.
+async fn read_links(
+    conn: &mut PgConnection,
+    compiled: CompiledSql,
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    let CompiledSql { sql, params } = compiled;
+    let mut by_itself = ByItself::begin(conn, &sql, &params).await?;
+    let rows = statement(&sql, &params).fetch(by_itself.connection());
+    let links = rows.and_then(|row| async move { Ok((row.try_get(0)?, row.try_get(1)?)) });
+    let links = links_within(links, MAX_LINKS).await;
+    by_itself.end(links).await
+}
+
+/// `links` as they arrive, if they are no more than `most`: the read ends with the first beyond.
+pub(super) async fn links_within(
+    links: impl Stream<Item = Result<(Uuid, Uuid), sqlx::Error>>,
+    most: usize,
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    let mut links = std::pin::pin!(links);
+    let mut read = Vec::new();
+    while let Some(link) = links.try_next().await? {
+        if read.len() == most {
+            return Err(end_read(DbError::BadData(format!(
+                "These records are linked to more than {most} others. Ask for fewer records at a time."
+            ))));
+        }
+        read.push(link);
+    }
+    Ok(read)
 }
 
 /// Ends a read for a `reason` that is not the database's.
@@ -1616,23 +1651,10 @@ impl PgExecutor for SqlxPgExecutor {
             return Ok(Vec::new());
         }
         let compiled = compile_m2m_batch_read(join_table, src_col, dst_col, src_ids)?;
-        let sql_owned = compiled.sql;
-        let params_owned = compiled.params;
-        let rows = self
-            .primary
-            .execute_with(move |conn| {
-                Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
-            })
-            .await;
-        let rows =
-            rows.map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let s: Uuid = row.try_get(src_col).map_err(database_error)?;
-            let d: Uuid = row.try_get(dst_col).map_err(database_error)?;
-            out.push((s, d));
-        }
-        Ok(out)
+        self.primary
+            .execute_with(move |conn| Box::pin(read_links(conn, compiled)))
+            .await
+            .map_err(|error| failed_read(error, join_table))
     }
 
     async fn read_owners(

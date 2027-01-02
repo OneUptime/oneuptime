@@ -1,6 +1,6 @@
 use super::direct_writes::OwnUpdate;
 use super::events_and_diff::*;
-use super::executor::push_compiled;
+use super::executor::{links_within, push_compiled};
 use super::in_memory::*;
 use super::slug_and_errors::*;
 use super::*;
@@ -43,6 +43,30 @@ fn driver_error(code: &str, message: &str, table: Option<&str>, detail: &str) ->
         table: table.map(ToString::to_string),
         constraint: None,
     }
+}
+
+#[tokio::test]
+async fn a_read_of_the_links_of_records_ends_where_they_are_too_many() -> Result<(), sqlx::Error> {
+    let arrived = AtomicUsize::new(0);
+    let links = |count: usize| {
+        let each = (0..count).map(|_| {
+            arrived.fetch_add(1, Ordering::Relaxed);
+            Ok((Uuid::nil(), Uuid::nil()))
+        });
+        futures::stream::iter(each)
+    };
+    assert_eq!(links_within(links(3), 3).await?.len(), 3);
+    assert_eq!(arrived.swap(0, Ordering::Relaxed), 3);
+    let refused = links_within(links(1_000), 3).await;
+    let refused = refused.err().map(|error| error.to_string());
+    assert!(
+        refused.as_ref().is_some_and(|why| why.contains(
+            "These records are linked to more than 3 others. Ask for fewer records at a time."
+        )),
+        "{refused:?}"
+    );
+    assert_eq!(arrived.into_inner(), 4);
+    Ok(())
 }
 
 /// The vectors of Node's PostgresErrorTranslator.test.ts, said word for word.
