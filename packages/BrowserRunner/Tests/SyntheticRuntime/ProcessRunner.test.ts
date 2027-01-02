@@ -43,8 +43,13 @@ interface TestResult {
   readonly value: string;
 }
 
+// A reply's result with more in it than a TestResult has.
+interface ExtraResult extends TestResult {
+  readonly extra: unknown;
+}
+
 interface ExitingWorkerConfig {
-  readonly reply: "success" | "failure" | "none";
+  readonly reply: "success" | "failure" | "none" | "nested" | "pattern";
 }
 
 interface ChannelHandle {
@@ -1358,7 +1363,7 @@ describe("SyntheticRuntime ProcessRunner", () => {
 
     const options: ForkOptions = forkOptionsAt(forkSpy, 0);
     expect(options.detached).toBe(true);
-    expect(options.serialization).toBe("advanced");
+    expect(options.serialization).toBe("json");
     expect(options.uid).toBeUndefined();
     expect(options.gid).toBeUndefined();
     expect(options.env?.["PATH"]).toBe("/safe/path");
@@ -3447,6 +3452,48 @@ describe("SyntheticRuntime ProcessRunner", () => {
           "Synthetic worker exited before returning a result (code: 3, signal: none).",
       });
       expect(events).toEqual(["exit"]);
+    }, 15_000);
+
+    /*
+     * A reply is read as JSON, before anything checks it. The structured copy
+     * Node.js also offers is read by recursion, and one reply nested far enough
+     * ended the runner, with every other check in it.
+     */
+    test("reads a reply however deeply it is nested, and leaves judging it to the validator", async () => {
+      if (process.platform === "win32") {
+        return;
+      }
+      forkExitingWorker({ readOnlyAfterExit: false });
+
+      const result: ProcessRunResult<TestResult> =
+        await runExitingWorker("nested");
+
+      let levels: number = 0;
+      let value: unknown = (result.result as ExtraResult).extra;
+      while (value) {
+        levels++;
+        value = (value as { readonly inner?: unknown }).inner;
+      }
+      expect(result.result.value).toBe("replied-then-exited");
+      expect(levels).toBe(3000);
+    }, 15_000);
+
+    test("is handed by a worker only what JSON holds, whose size the worker has checked", async () => {
+      if (process.platform === "win32") {
+        return;
+      }
+      forkExitingWorker({ readOnlyAfterExit: false });
+
+      const result: ProcessRunResult<TestResult> =
+        await runExitingWorker("pattern");
+
+      expect(result.result).toEqual({
+        value: "replied-then-exited",
+        extra: [{}],
+      });
+      expect(
+        ((result.result as ExtraResult).extra as Array<unknown>)[0],
+      ).not.toBeInstanceOf(RegExp);
     }, 15_000);
   });
 

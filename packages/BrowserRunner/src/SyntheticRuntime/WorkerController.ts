@@ -14,6 +14,7 @@ import {
   createExecutionId,
   isRecord,
 } from "./RpcProtocol";
+import { getReturnedValueProblem } from "./ReturnedValueLimits";
 import { getSyntheticMonitorWorkerBootstrapSource } from "./WorkerBootstrap";
 import SyntheticRuntimeFault from "./SyntheticRuntimeFault";
 import { SYNTHETIC_RUNTIME_CONTROLLER_ORIGIN } from "./ControllerOrigin";
@@ -1167,6 +1168,12 @@ export default class WorkerController {
   private static validateWorkerResult(value: unknown): WorkerCompletionResult {
     if (!isRecord(value)) {
       throw new Error("Synthetic runtime returned an invalid result.");
+    }
+    const problem: string | null = getReturnedValueProblem(
+      value["returnValue"],
+    );
+    if (problem) {
+      throw new Error(problem);
     }
     if (byteLengthOfJson(value) > MAX_RPC_RESULT_BYTES) {
       throw new Error("Synthetic runtime result exceeded the size limit.");

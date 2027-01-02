@@ -13,6 +13,7 @@ import {
   byteLengthOfJson,
   isRecord,
 } from "./RpcProtocol";
+import { getReturnedValueProblem } from "./ReturnedValueLimits";
 import {
   MAX_NODE_TIMER_DELAY_IN_MS,
   MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
@@ -407,6 +408,7 @@ export function isSyntheticMonitorWorkerExecution(
         !value["issuedTotpCodes"].every((code: unknown): boolean => {
           return typeof code === "string" && TOTP_CODE_PATTERN.test(code);
         }))) ||
+    getReturnedValueProblem(value["returnValue"]) !== null ||
     byteLengthOfJson(value["returnValue"]) > MAX_RPC_RESULT_BYTES ||
     !Array.isArray(value["logMessages"]) ||
     value["logMessages"].length > MAX_SANDBOX_LOG_MESSAGES ||

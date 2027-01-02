@@ -900,7 +900,11 @@ export default class ProcessRunner {
       detached: true,
       env: this.buildChildEnvironment(data.runDirectory),
       execArgv: this.buildChildExecArgv(),
-      serialization: "advanced",
+      /*
+       * Not "advanced": Node.js reads that by recursion, before anything here
+       * can check the reply, and one nested far enough ended the runner.
+       */
+      serialization: "json",
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     };
 

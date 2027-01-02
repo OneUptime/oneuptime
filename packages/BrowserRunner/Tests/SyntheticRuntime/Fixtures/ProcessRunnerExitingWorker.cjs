@@ -1,5 +1,16 @@
 "use strict";
 
+// An object in an object, and so on: `levels` of them.
+function nestedObject(levels) {
+  let value = {};
+
+  for (let level = 1; level < levels; level++) {
+    value = { inner: value };
+  }
+
+  return value;
+}
+
 /*
  * Replies and exits at once, as a worker that fails before it launches a
  * browser does: nothing is left to close, so nothing stands between its reply
@@ -30,7 +41,11 @@ process.once("message", (message) => {
       : {
           ...envelope,
           ok: true,
-          result: { value: "replied-then-exited" },
+          result: {
+            value: "replied-then-exited",
+            ...(reply === "nested" ? { extra: nestedObject(3000) } : {}),
+            ...(reply === "pattern" ? { extra: [/a pattern/] } : {}),
+          },
         },
     () => {
       process.exit(0);
