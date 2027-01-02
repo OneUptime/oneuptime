@@ -343,6 +343,9 @@ export const PLAYWRIGHT_METHODS: Readonly<
     accept: takes(1),
     dismiss: takes(0),
   },
+  disposable: {
+    dispose: takes(0),
+  },
   "element-handle": ELEMENT_HANDLE_METHODS,
   "file-chooser": {
     setFiles: takes(1, SET_FILES),

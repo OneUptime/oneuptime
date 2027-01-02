@@ -118,7 +118,7 @@ return {
 | `page.request.*` | HTTP 请求使用全局的 `axios`。 |
 | 整页截图和 PDF 输出。 | 视口截图，它保留下面描述的失败证据行为。 |
 
-`page.waitForNavigation(...)`、`page.setDefaultTimeout(...)` 和 `page.setDefaultNavigationTimeout(...)` 都受支持。`page.waitForEvent(...)` 可以等待 `dialog`、`domcontentloaded`、`load`、`popup`、`request`、`requestfailed`、`requestfinished` 和 `response`。传给 `page.evaluate()` 等方法的求值函数在被监控的浏览器页面中执行，绝不会在探测器进程中执行。每次执行最多可以使用八个页面。
+`page.waitForNavigation(...)`、`page.setDefaultTimeout(...)` 和 `page.setDefaultNavigationTimeout(...)` 都受支持。`page.waitForEvent(...)` 可以等待 `dialog`、`domcontentloaded`、`filechooser`、`load`、`popup`、`request`、`requestfailed`、`requestfinished` 和 `response`。传给 `page.evaluate()` 等方法的求值函数在被监控的浏览器页面中执行，绝不会在探测器进程中执行。每次执行最多可以使用八个页面。
 
 浏览器权限仅限于地理位置和通知。剪贴板、摄像头、麦克风、MIDI、本地字体以及其他主机设备权限，监控脚本都无法使用。
 

@@ -27,6 +27,7 @@ interface TypedMethod {
 const INTERFACES: Record<keyof typeof PLAYWRIGHT_METHODS, string> = {
   "browser-context": "BrowserContext",
   dialog: "Dialog",
+  disposable: "Disposable",
   "element-handle": "ElementHandle",
   "file-chooser": "FileChooser",
   frame: "Frame",

@@ -118,7 +118,7 @@ return {
 | `page.request.*` | HTTP リクエストにはグローバルの `axios`。 |
 | ページ全体のスクリーンショットと PDF 出力。 | ビューポートのスクリーンショット。下で説明する、失敗時の証拠を残す動作はそのまま使えます。 |
 
-`page.waitForNavigation(...)`、`page.setDefaultTimeout(...)`、`page.setDefaultNavigationTimeout(...)` はサポートされています。`page.waitForEvent(...)` が待機できるのは `dialog`、`domcontentloaded`、`load`、`popup`、`request`、`requestfailed`、`requestfinished`、`response` です。`page.evaluate()` などのメソッドに渡した評価関数は、監視対象のブラウザーのページで実行され、プローブのプロセスでは実行されません。1 回の実行で使えるページは最大 8 つです。
+`page.waitForNavigation(...)`、`page.setDefaultTimeout(...)`、`page.setDefaultNavigationTimeout(...)` はサポートされています。`page.waitForEvent(...)` が待機できるのは `dialog`、`domcontentloaded`、`filechooser`、`load`、`popup`、`request`、`requestfailed`、`requestfinished`、`response` です。`page.evaluate()` などのメソッドに渡した評価関数は、監視対象のブラウザーのページで実行され、プローブのプロセスでは実行されません。1 回の実行で使えるページは最大 8 つです。
 
 ブラウザーの権限は位置情報と通知に限られます。クリップボード、カメラ、マイク、MIDI、ローカルフォントなど、ホストのデバイスに関わる権限はモニターのスクリプトでは使えません。
 

@@ -152,6 +152,26 @@ const ONE_VALUE_METHODS: ReadonlySet<string> = new Set([
 const MAX_IGNORED_OPTION_NOTES: number = 20;
 const MAX_IGNORED_OPTION_NAME_LENGTH: number = 100;
 
+// The classes of Playwright whose objects a script is given.
+const CAPABILITY_TYPES_BY_CLASS: ReadonlyMap<string, PlaywrightCapabilityType> =
+  new Map([
+    ["BrowserContext", "browser-context"],
+    ["Dialog", "dialog"],
+    ["DisposableObject", "disposable"],
+    ["DisposableStub", "disposable"],
+    ["ElementHandle", "element-handle"],
+    ["FileChooser", "file-chooser"],
+    ["Frame", "frame"],
+    ["JSHandle", "js-handle"],
+    ["Keyboard", "keyboard"],
+    ["Locator", "locator"],
+    ["Mouse", "mouse"],
+    ["Page", "page"],
+    ["Request", "request"],
+    ["Response", "response"],
+    ["Touchscreen", "touchscreen"],
+  ]);
+
 const RUNTIME_METHODS: ReadonlySet<string> = new Set([
   "assignScreenshot",
   "axiosRequest",
@@ -885,6 +905,7 @@ export default class PlaywrightCapabilityBroker {
       const allowedEvents: ReadonlySet<string> = new Set([
         "dialog",
         "domcontentloaded",
+        "filechooser",
         "load",
         "popup",
         "request",
@@ -1729,6 +1750,11 @@ export default class PlaywrightCapabilityBroker {
     );
   }
 
+  /*
+   * What Playwright handed back, by the name of its class. Its bundle numbers
+   * the classes of one name (Dialog2), differently from version to version,
+   * so the number counts for nothing.
+   */
   private inferCapabilityType(
     value: HostObject,
   ): PlaywrightCapabilityType | null {
@@ -1741,36 +1767,11 @@ export default class PlaywrightCapabilityBroker {
     const name: string =
       typeof constructorValue === "function" ? constructorValue.name : "";
 
-    const names: Record<string, PlaywrightCapabilityType> = {
-      BrowserContext: "browser-context",
-      _BrowserContext: "browser-context",
-      Dialog: "dialog",
-      _Dialog: "dialog",
-      ElementHandle: "element-handle",
-      _ElementHandle: "element-handle",
-      FileChooser: "file-chooser",
-      _FileChooser: "file-chooser",
-      Frame: "frame",
-      _Frame: "frame",
-      JSHandle: "js-handle",
-      _JSHandle: "js-handle",
-      Keyboard: "keyboard",
-      _Keyboard: "keyboard",
-      Locator: "locator",
-      _Locator: "locator",
-      Mouse: "mouse",
-      _Mouse: "mouse",
-      Page: "page",
-      _Page: "page",
-      Request: "request",
-      _Request: "request",
-      Response: "response",
-      _Response: "response",
-      Touchscreen: "touchscreen",
-      _Touchscreen: "touchscreen",
-    };
-
-    return names[name] || null;
+    return (
+      CAPABILITY_TYPES_BY_CLASS.get(
+        name.replace(/^_/, "").replace(/\d+$/, ""),
+      ) ?? null
+    );
   }
 
   private registerScreenshot(buffer: Buffer): ScreenshotDescriptor {

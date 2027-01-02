@@ -118,7 +118,7 @@ Syntetiske scripts kører ikke i sondens Node.js-proces. Værdier krydser runtim
 | `page.request.*` | Det globale `axios` til HTTP-anmodninger. |
 | Skærmbilleder af hele siden og PDF-output. | Skærmbilleder af viewporten, som bevarer den håndtering af fejlbeviser, der er beskrevet nedenfor. |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` og `page.setDefaultNavigationTimeout(...)` understøttes. `page.waitForEvent(...)` venter på `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` og `response`. Evalueringsfunktioner, der gives til metoder som `page.evaluate()`, udføres i den overvågede browserside, aldrig i sondens proces. Hver kørsel kan bruge op til otte sider.
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` og `page.setDefaultNavigationTimeout(...)` understøttes. `page.waitForEvent(...)` venter på `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` og `response`. Evalueringsfunktioner, der gives til metoder som `page.evaluate()`, udføres i den overvågede browserside, aldrig i sondens proces. Hver kørsel kan bruge op til otte sider.
 
 Browsertilladelser er begrænset til geolokation og notifikationer. Udklipsholder, kamera, mikrofon, MIDI, lokale skrifttyper og andre tilladelser til værtens enheder er ikke tilgængelige for monitorscripts.
 

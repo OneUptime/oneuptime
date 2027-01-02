@@ -118,7 +118,7 @@ Syntetiska skript körs inte i sondens Node.js-process. Värden korsar körmilj�
 | `page.request.*` | Den globala `axios` för HTTP-begäranden. |
 | Skärmbilder av hela sidan och PDF-utdata. | Skärmbilder av visningsområdet, som behåller hanteringen av felbevis som beskrivs nedan. |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` och `page.setDefaultNavigationTimeout(...)` stöds. `page.waitForEvent(...)` väntar på `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` och `response`. Utvärderingsfunktioner som skickas till metoder som `page.evaluate()` körs i den övervakade webbläsarsidan, aldrig i sondens process. Varje körning kan använda upp till åtta sidor.
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` och `page.setDefaultNavigationTimeout(...)` stöds. `page.waitForEvent(...)` väntar på `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` och `response`. Utvärderingsfunktioner som skickas till metoder som `page.evaluate()` körs i den övervakade webbläsarsidan, aldrig i sondens process. Varje körning kan använda upp till åtta sidor.
 
 Webbläsarbehörigheter är begränsade till geolokalisering och aviseringar. Urklipp, kamera, mikrofon, MIDI, lokala typsnitt och andra behörigheter för värdens enheter är inte tillgängliga för övervakningsskript.
 

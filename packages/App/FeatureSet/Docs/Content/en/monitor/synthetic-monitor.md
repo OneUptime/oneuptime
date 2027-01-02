@@ -118,7 +118,7 @@ Synthetic scripts do not run in the Probe's Node.js process. Values cross the ru
 | `page.request.*` | The `axios` global for HTTP requests. |
 | Full-page screenshots and PDF output. | Viewport screenshots, which keep the failure evidence behavior described below. |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)`, and `page.setDefaultNavigationTimeout(...)` are supported. `page.waitForEvent(...)` waits for `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` and `response`. Evaluation functions passed to methods such as `page.evaluate()` execute in the monitored browser page, never in the Probe process. Each execution can use up to eight pages.
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)`, and `page.setDefaultNavigationTimeout(...)` are supported. `page.waitForEvent(...)` waits for `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` and `response`. Evaluation functions passed to methods such as `page.evaluate()` execute in the monitored browser page, never in the Probe process. Each execution can use up to eight pages.
 
 Browser permissions are limited to geolocation and notifications. Clipboard, camera, microphone, MIDI, local-font, and other host-device permissions are not available to monitor scripts.
 

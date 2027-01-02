@@ -19,6 +19,8 @@ const RPC_METHOD_PATTERN: RegExp = /^[A-Za-z][A-Za-z0-9]*$/;
 export type PlaywrightCapabilityType =
   | "browser-context"
   | "dialog"
+  // What undoes a call, such as an init script.
+  | "disposable"
   | "element-handle"
   | "file-chooser"
   | "frame"

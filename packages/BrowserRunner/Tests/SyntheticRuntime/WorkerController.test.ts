@@ -201,6 +201,101 @@ describe("SyntheticRuntime WorkerController", () => {
     expect(data["typedValue"]).toBe("hello");
   });
 
+  /*
+   * Each of these goes through the Playwright that is installed: what it hands
+   * back is told apart by its class, which an upgrade may name differently.
+   */
+  test("hands over the dialog and the file chooser a script waits for", async () => {
+    const result: SandboxExecutionResult = await run({
+      html: `<!doctype html>
+        <button id="ask">Ask</button>
+        <output id="answer"></output>
+        <button id="choose">Choose</button>
+        <input id="files" type="file" multiple hidden>
+        <script>
+          document.querySelector("#ask").addEventListener("click", () => {
+            document.querySelector("#answer").textContent =
+              String(prompt("Your name?", "nobody"));
+          });
+          document.querySelector("#choose").addEventListener("click", () => {
+            document.querySelector("#files").click();
+          });
+        </script>`,
+      code: `
+        await page.goto("${TARGET_URL}");
+
+        const dialogPromise = page.waitForEvent("dialog");
+        const asked = page.locator("#ask").click();
+        const dialog = await dialogPromise;
+        const dialogSaid = [dialog.type(), dialog.message(), dialog.defaultValue()];
+        await dialog.accept("Ada");
+        await asked;
+
+        const chooserPromise = page.waitForEvent("filechooser");
+        await page.locator("#choose").click();
+        const chooser = await chooserPromise;
+        await chooser.setFiles([
+          { name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") },
+          { name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("2") },
+        ]);
+
+        return { data: {
+          dialogSaid,
+          answer: await page.locator("#answer").textContent(),
+          takesSeveral: chooser.isMultiple(),
+          files: await page.locator("#files").evaluate((input) => {
+            return Array.from(input.files).map((file) => file.name);
+          }),
+        }};
+      `,
+    });
+
+    expect(result.scriptError).toBeUndefined();
+    expect(result.returnValue).toEqual({
+      data: {
+        dialogSaid: ["prompt", "Your name?", "nobody"],
+        answer: "Ada",
+        takesSeveral: true,
+        files: ["one.txt", "two.txt"],
+      },
+    });
+  });
+
+  test("gives back what undoes an init script and a highlight", async () => {
+    const result: SandboxExecutionResult = await run({
+      code: `
+        const readMarks = () => page.evaluate(() => [window.ofPage, window.ofContext]);
+
+        const ofPage = await page.addInitScript((value) => { window.ofPage = value; }, 1);
+        const ofContext = await page.context().addInitScript(() => { window.ofContext = 2; });
+        await page.goto("${TARGET_URL}");
+        const marks = [await readMarks()];
+
+        await ofPage.dispose();
+        await page.goto("${TARGET_URL}?again");
+        marks.push(await readMarks());
+
+        await ofContext.dispose();
+        await page.goto("${TARGET_URL}?once-more");
+        marks.push(await readMarks());
+
+        const highlight = await page.locator("main").highlight();
+        await highlight.dispose();
+
+        return { data: marks };
+      `,
+    });
+
+    expect(result.scriptError).toBeUndefined();
+    expect(result.returnValue).toEqual({
+      data: [
+        [1, 2],
+        [undefined, 2],
+        [undefined, undefined],
+      ],
+    });
+  });
+
   test("keeps screenshot signatures intact", async () => {
     const result: SandboxExecutionResult = await run({
       code: `

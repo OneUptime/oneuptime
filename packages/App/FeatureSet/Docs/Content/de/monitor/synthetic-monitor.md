@@ -118,7 +118,7 @@ Synthetische Skripte laufen nicht im Node.js-Prozess der Sonde. Werte überquere
 | `page.request.*` | Das globale `axios` für HTTP-Anfragen. |
 | Ganzseitige Screenshots und PDF-Ausgabe. | Viewport-Screenshots, die das unten beschriebene Verhalten bei Fehlerbelegen beibehalten. |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` und `page.setDefaultNavigationTimeout(...)` werden unterstützt. `page.waitForEvent(...)` wartet auf `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` und `response`. Auswertungsfunktionen, die an Methoden wie `page.evaluate()` übergeben werden, laufen in der überwachten Browserseite, nie im Prozess der Sonde. Jede Ausführung kann bis zu acht Seiten verwenden.
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` und `page.setDefaultNavigationTimeout(...)` werden unterstützt. `page.waitForEvent(...)` wartet auf `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` und `response`. Auswertungsfunktionen, die an Methoden wie `page.evaluate()` übergeben werden, laufen in der überwachten Browserseite, nie im Prozess der Sonde. Jede Ausführung kann bis zu acht Seiten verwenden.
 
 Browser-Berechtigungen sind auf Standort und Benachrichtigungen beschränkt. Zwischenablage, Kamera, Mikrofon, MIDI, lokale Schriften und andere Geräteberechtigungen des Hosts stehen Monitor-Skripten nicht zur Verfügung.
 

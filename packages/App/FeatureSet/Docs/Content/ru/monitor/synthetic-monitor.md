@@ -118,7 +118,7 @@ return {
 | `page.request.*` | Глобальный `axios` для HTTP-запросов. |
 | Снимки всей страницы и вывод в PDF. | Снимки области просмотра, которые сохраняют описанное ниже поведение с доказательствами сбоев. |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` и `page.setDefaultNavigationTimeout(...)` поддерживаются. `page.waitForEvent(...)` ожидает `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` и `response`. Функции вычисления, передаваемые в методы вроде `page.evaluate()`, выполняются на отслеживаемой странице браузера, а не в процессе зонда. Каждое выполнение может использовать до восьми страниц.
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` и `page.setDefaultNavigationTimeout(...)` поддерживаются. `page.waitForEvent(...)` ожидает `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` и `response`. Функции вычисления, передаваемые в методы вроде `page.evaluate()`, выполняются на отслеживаемой странице браузера, а не в процессе зонда. Каждое выполнение может использовать до восьми страниц.
 
 Разрешения браузера ограничены геолокацией и уведомлениями. Буфер обмена, камера, микрофон, MIDI, локальные шрифты и другие разрешения для устройств хоста скриптам мониторинга недоступны.
 
