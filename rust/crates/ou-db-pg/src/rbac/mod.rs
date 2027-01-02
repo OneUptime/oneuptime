@@ -7,6 +7,8 @@ mod engine_columns_write;
 mod engine_privileged_reads;
 mod engine_query;
 #[cfg(test)]
+mod many_labels_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use engine_columns_write::is_protected;
@@ -52,6 +54,7 @@ use crate::table_permission::{
     missing_table_permission_refusal, relation_query_refusal, relation_select_refusal,
     relation_sort_refusal,
 };
+use ou_config::each_once;
 use ou_schema_ir::{
     permission_display_title, permission_title, PgColumnDescriptor, PgRelationDescriptor,
     PgTableDescriptor,
@@ -1146,34 +1149,30 @@ impl ColumnWithholdingPlan {
         self.columns_kept_to_labels.is_empty() && self.columns_kept_to_owners.is_empty()
     }
 
-    /// Adds `other`'s rules to this plan: a column kept back by either is kept back, on the
-    /// labels and owners of both. Labels and teams belong to one project each, so a row of one
-    /// project is weighed by that project's labels and teams alone; a column one project keeps
-    /// and another does not is kept back in both.
-    fn merge(&mut self, other: &ColumnWithholdingPlan) {
-        fn add<T: PartialEq + Clone>(into: &mut Vec<T>, from: &[T]) {
-            for item in from {
-                if !into.contains(item) {
-                    into.push(item.clone());
-                }
+    /// The rules of all of `plans`, each of another project: a column kept back by one is kept
+    /// back, on the labels and owners of all. Labels and teams belong to one project each, so a
+    /// row of one project is weighed by that project's labels and teams alone; a column one
+    /// project keeps and another does not is kept back in both.
+    fn of_all(plans: Vec<ColumnWithholdingPlan>) -> Self {
+        let mut all = Self::default();
+        for plan in plans {
+            for (column, labels) in plan.columns_kept_to_labels {
+                let kept = all.columns_kept_to_labels.entry(column).or_default();
+                kept.extend(labels);
+            }
+            for (column, (user, teams)) in plan.columns_kept_to_owners {
+                let kept = all.columns_kept_to_owners.entry(column).or_default();
+                kept.0 = kept.0.or(user);
+                kept.1.extend(teams);
             }
         }
-        for (column, labels) in &other.columns_kept_to_labels {
-            add(
-                self.columns_kept_to_labels
-                    .entry(column.clone())
-                    .or_default(),
-                labels,
-            );
+        for labels in all.columns_kept_to_labels.values_mut() {
+            *labels = each_once(std::mem::take(labels));
         }
-        for (column, (user, teams)) in &other.columns_kept_to_owners {
-            let entry = self
-                .columns_kept_to_owners
-                .entry(column.clone())
-                .or_insert((*user, Vec::new()));
-            entry.0 = entry.0.or(*user);
-            add(&mut entry.1, teams);
+        for (_, teams) in all.columns_kept_to_owners.values_mut() {
+            *teams = each_once(std::mem::take(teams));
         }
+        all
     }
 
     fn record_withholding(
@@ -1245,49 +1244,24 @@ impl ColumnWithholdingPlan {
         row_owner_user_ids: &[Uuid],
         row_owner_team_ids: &[Uuid],
     ) {
-        self.apply_to_row_with_owned(
-            row,
-            |labels| row_label_ids.iter().any(|id| labels.contains(id)),
-            row_owner_user_ids,
-            row_owner_team_ids,
-            false,
-        );
+        self.strip(row, |column| {
+            let labels = self.columns_kept_to_labels.get(column);
+            let owners = self.columns_kept_to_owners.get(column);
+            labels.is_some_and(|labels| row_label_ids.iter().any(|id| labels.contains(id)))
+                || owners.is_some_and(|(user, teams)| {
+                    user.is_some_and(|user| row_owner_user_ids.contains(&user))
+                        || teams.iter().any(|team| row_owner_team_ids.contains(team))
+                })
+        });
     }
 
-    /// Strips withheld columns from `row`, which a grant limited to some labels reaches when
-    /// `is_reached_by` them, treating `row_is_owned` rows (such as unattributed or project-scoped
-    /// `@OwnedThrough` rows) as satisfying any `Owned`-scoped grant.
-    pub fn apply_to_row_with_owned(
-        &self,
-        row: &mut Map<String, Value>,
-        is_reached_by: impl Fn(&[Uuid]) -> bool,
-        row_owner_user_ids: &[Uuid],
-        row_owner_team_ids: &[Uuid],
-        row_is_owned: bool,
-    ) {
-        for (col, allowed_labels) in &self.columns_kept_to_labels {
-            let label_ok = is_reached_by(allowed_labels);
-            let owner_ok = self
-                .columns_kept_to_owners
-                .get(col)
-                .is_some_and(|(uid, tids)| {
-                    row_is_owned
-                        || uid.is_some_and(|u| row_owner_user_ids.contains(&u))
-                        || tids.iter().any(|t| row_owner_team_ids.contains(t))
-                });
-            if !label_ok && !owner_ok {
-                row.remove(col);
-            }
-        }
-        for (col, (uid, tids)) in &self.columns_kept_to_owners {
-            if self.columns_kept_to_labels.contains_key(col) {
-                continue;
-            }
-            let owner_ok = row_is_owned
-                || uid.is_some_and(|u| row_owner_user_ids.contains(&u))
-                || tids.iter().any(|t| row_owner_team_ids.contains(t));
-            if !owner_ok {
-                row.remove(col);
+    /// Strips from `row` each column this plan keeps back that the caller does not read there, by
+    /// a label or as an owner: `is_read_there` tells of each.
+    pub(crate) fn strip(&self, row: &mut Map<String, Value>, is_read_there: impl Fn(&str) -> bool) {
+        let kept_to_labels = self.columns_kept_to_labels.keys();
+        for column in kept_to_labels.chain(self.columns_kept_to_owners.keys()) {
+            if !is_read_there(column) {
+                row.remove(column);
             }
         }
     }

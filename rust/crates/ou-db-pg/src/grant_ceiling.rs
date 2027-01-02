@@ -345,7 +345,10 @@ fn holds_what_a_key_would(
 
 /// Whether `block` reaches what an API key would hold for `requested_labels`: a grant over the
 /// whole project includes every label, those the caller is blocked from too.
-fn reaches_what_a_key_would_hold(block: &UserPermission, requested_labels: &[String]) -> bool {
+fn reaches_what_a_key_would_hold(
+    block: &UserPermission,
+    requested_labels: &HashSet<&String>,
+) -> bool {
     requested_labels.is_empty()
         || is_unrestricted(block)
         || block.scope == Some(PermissionScope::Owned)
@@ -382,7 +385,8 @@ fn weigh_api_key_permission(
     let grant = row_of(permission, None, labels);
     let is_held = holds_unblocked_project_owner(props, project_id)
         || holds_what_a_key_would(&allows, permission, &grant.label_ids);
-    let reaches = |block: &UserPermission| reaches_what_a_key_would_hold(block, &grant.label_ids);
+    let requested_labels = grant.label_ids.iter().collect();
+    let reaches = |block: &UserPermission| reaches_what_a_key_would_hold(block, &requested_labels);
     weigh(&grant, is_held, (&allows, &blocks), reaches, taken_by).map_err(|block| {
         if owns_in_person(props, project_id) {
             format!("{block} {OWNER_TAKES_IT_OFF}")
@@ -721,6 +725,7 @@ fn weigh_team_row(
             });
     // The row reaches only the records its labels name, as the server reads it.
     let has_label_scope = grant.is_limited_to_labels();
+    let named: HashSet<&String> = labels.iter().collect();
     let reaches = |block: &UserPermission| {
         // A grant over everything, or over what is owned, may reach what the caller is
         // blocked from; ownership is not handed on between holders either.
@@ -733,7 +738,7 @@ fn weigh_team_row(
             || block
                 .label_ids
                 .iter()
-                .any(|label| labels.contains(&label_key(label)))
+                .any(|label| named.contains(&label_key(label)))
     };
     weigh(grant, is_held, (&allows, &blocks), reaches, takes)
 }

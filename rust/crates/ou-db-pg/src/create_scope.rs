@@ -163,16 +163,10 @@ pub(crate) fn write_scope(
     } else {
         Vec::new()
     };
-    let mut granted_label_ids: Vec<String> = Vec::new();
-    for label in label_rows.iter().flat_map(|row| &row.label_ids) {
-        let label = label.trim().to_lowercase();
-        if !label.is_empty() && !granted_label_ids.contains(&label) {
-            granted_label_ids.push(label);
-        }
-    }
+    let granted = label_rows.iter().flat_map(|row| &row.label_ids);
     CreateScope {
         is_project_wide,
-        granted_label_ids,
+        granted_label_ids: ids_once(granted.map(String::as_str)),
         is_owned_only,
         is_owned_beside_labels,
         owned_team_ids,
@@ -182,22 +176,13 @@ pub(crate) fn write_scope(
 
 /// The teams `rows` are granted on, each once, in lower case (`getTeamIdsOfRows`).
 fn team_ids_of<'a>(rows: impl IntoIterator<Item = &'a UserPermission>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for row in rows {
-        let Some(team_id) = row
-            .team_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        else {
-            continue;
-        };
-        let team_id = team_id.to_lowercase();
-        if !out.contains(&team_id) {
-            out.push(team_id);
-        }
-    }
-    out
+    ids_once(rows.into_iter().filter_map(|row| row.team_id.as_deref()))
+}
+
+/// `ids`, each once, in lower case.
+fn ids_once<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let ids = ids.map(|id| id.trim().to_lowercase());
+    each_once(ids.filter(|id| !id.is_empty()))
 }
 
 /// Why a create its permissions limited to owned records do not reach is refused (Node's

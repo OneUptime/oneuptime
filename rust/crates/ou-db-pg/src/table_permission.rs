@@ -33,6 +33,7 @@ use ou_schema_ir::{
     permission_display_title, permission_title, table_permissions as ir_table_permissions,
     PgTableDescriptor, TablePermissionsDescriptor,
 };
+use std::collections::HashSet;
 
 /// A permission, and the title `PermissionHelper` gives it.
 pub type TitledPermission = (&'static str, &'static str);
@@ -686,13 +687,10 @@ pub fn label_blocking_permissions(
     blocking
 }
 
-/// Whether a record carrying `record_labels` carries one of `labels`.
-fn carries_any(record_labels: &[String], labels: &[String]) -> bool {
-    labels.iter().any(|label| {
-        record_labels
-            .iter()
-            .any(|own| own.trim().eq_ignore_ascii_case(label.trim()))
-    })
+/// Whether a record carrying `record_labels`, in lower case, carries one of `labels`.
+fn carries_any(record_labels: &HashSet<String>, labels: &[String]) -> bool {
+    let mut labels = labels.iter();
+    labels.any(|label| record_labels.contains(&label.trim().to_ascii_lowercase()))
 }
 
 /// Whether the Owned scope narrows `op` on the model's records (Node's
@@ -703,7 +701,7 @@ fn owned_scope_narrows(model: &ModelPermissions, op: DatabaseRequestType) -> boo
 }
 
 /// What one operation's grants and blocks leave a record carrying
-/// `label_ids` that nobody owns (Node's `LabelAccess.getReach` weighed by
+/// `labels`, in lower case, that nobody owns (Node's `LabelAccess.getReach` weighed by
 /// `weighRecord`): a block with labels on a label it carries takes it away;
 /// a grant reaching the whole project reaches it, as does one limited to a
 /// label it carries; a grant limited to labels it carries none of, or to
@@ -712,7 +710,7 @@ fn reaches_record(
     model: &ModelPermissions,
     held: &HeldPermissions,
     op: DatabaseRequestType,
-    label_ids: &[String],
+    labels: &HashSet<String>,
 ) -> bool {
     let names = model.names(op);
     let wildcard = model.wildcard(op);
@@ -720,7 +718,7 @@ fn reaches_record(
     let is_blocked = held.rows.iter().any(|row| {
         row.is_block_row()
             && blocking.contains(&row.permission.as_str())
-            && carries_any(label_ids, &row.label_ids)
+            && carries_any(labels, &row.label_ids)
     });
     if is_blocked {
         return false;
@@ -735,7 +733,7 @@ fn reaches_record(
         .collect();
     if limited
         .iter()
-        .any(|row| carries_any(label_ids, &row.label_ids))
+        .any(|row| carries_any(labels, &row.label_ids))
     {
         return true;
     }
@@ -767,11 +765,15 @@ pub fn may_reach_record(
         return true;
     }
     let held = held_of(props);
-    let reaches = reaches_record(model, &held, op, label_ids);
+    let labels = label_ids
+        .iter()
+        .map(|label| label.trim().to_ascii_lowercase());
+    let labels = labels.collect();
+    let reaches = reaches_record(model, &held, op, &labels);
     if op == DatabaseRequestType::Read {
         return reaches;
     }
-    reaches && reaches_record(model, &held, DatabaseRequestType::Read, label_ids)
+    reaches && reaches_record(model, &held, DatabaseRequestType::Read, &labels)
 }
 
 /// Node's `RuleRunPermission.assertMayChangeEveryRecord`, for a run that

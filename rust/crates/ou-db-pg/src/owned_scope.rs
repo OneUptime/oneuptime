@@ -1187,16 +1187,10 @@ fn owned_only_teams(
     if rows.is_empty() || reaches_project || !rows.iter().all(|row| row.is_owned_scoped()) {
         return None;
     }
-    let mut team_ids = Vec::new();
-    for row in rows {
-        let team = row.team_id.as_deref().map(str::trim);
-        if let Some(team_id) = team.and_then(|team| Uuid::parse_str(team).ok()) {
-            if !team_ids.contains(&team_id) {
-                team_ids.push(team_id);
-            }
-        }
-    }
-    Some(team_ids)
+    let teams = rows.iter().filter_map(|row| row.team_id.as_deref());
+    Some(each_once(
+        teams.filter_map(|team| Uuid::parse_str(team.trim()).ok()),
+    ))
 }
 
 /// Whether every row of the caller's that grants `op` on `table` is scoped to Owned, whether

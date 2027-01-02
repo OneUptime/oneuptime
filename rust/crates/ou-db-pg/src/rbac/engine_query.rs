@@ -605,7 +605,7 @@ impl RbacEngine {
         let asks = std::slice::from_ref(&asked);
         compile_branches_where(table, "t0", asks, props, false, &mut ParamBinder::new())?;
         let mut branches = Vec::new();
-        let mut withholding = ColumnWithholdingPlan::default();
+        let mut withholding = Vec::new();
         let mut last_refusal = None;
         let mut pinned = props.clone();
         for tid in projects {
@@ -638,7 +638,7 @@ impl RbacEngine {
             }) {
                 Ok(res) => {
                     branches.extend(res.branches);
-                    withholding.merge(&res.withholding);
+                    withholding.push(res.withholding);
                 }
                 // A project whose grants refuse the read is left out, as one the caller may not
                 // reach is.
@@ -657,7 +657,7 @@ impl RbacEngine {
 
         Ok(RbacQueryResult {
             branches,
-            withholding,
+            withholding: ColumnWithholdingPlan::of_all(withholding),
         })
     }
 

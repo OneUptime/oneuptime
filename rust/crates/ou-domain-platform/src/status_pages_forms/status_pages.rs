@@ -233,6 +233,7 @@ fn authorize_status_page_api_key(
 
     // Labelled block permissions always override grants on status pages carrying a blocked label.
     let blocked_labels = held.matching_labelled_block_ids(accepted, wildcard);
+    let blocked_labels: HashSet<Uuid> = blocked_labels.into_iter().collect();
     if page_label_uuids
         .iter()
         .any(|label_id| blocked_labels.contains(label_id))

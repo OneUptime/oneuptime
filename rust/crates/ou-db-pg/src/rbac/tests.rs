@@ -549,7 +549,7 @@ const EMAIL_ADDRESS: &str = "incomingEmailCustomLocalPart";
 
 /// Monitors as if they could be read across projects: of the kinds that can be, none has a column
 /// that fewer people read than its records.
-fn monitors_across_projects() -> Result<PgTableDescriptor, &'static str> {
+pub(super) fn monitors_across_projects() -> Result<PgTableDescriptor, &'static str> {
     let mut monitors = *find_table("Monitor").ok_or("Monitor")?;
     monitors.is_multi_tenant_query_allowed = true;
     Ok(monitors)

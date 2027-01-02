@@ -37,7 +37,7 @@ use ou_db_pg::{
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Node's refusal of a path that names no record (`RecordAccessRoute.parseRecordId`).
@@ -766,14 +766,15 @@ impl Builder<'_> {
 
         let reaches = reaches_weighed(table, self.record_table, request, self.props);
 
+        let carried: HashSet<&String> = facts.label_ids.iter().collect();
+        let blocking: HashSet<&String> = reaches
+            .iter()
+            .flat_map(|reach| &reach.blocked_label_ids)
+            .collect();
         let blocked: Vec<&String> = facts
             .label_ids
             .iter()
-            .filter(|label_id| {
-                reaches
-                    .iter()
-                    .any(|reach| reach.blocked_label_ids.contains(*label_id))
-            })
+            .filter(|label_id| blocking.contains(label_id))
             .collect();
         if !blocked.is_empty() {
             return Ok(Verdict::Refused {
@@ -790,10 +791,10 @@ impl Builder<'_> {
 
         for reach in &reaches {
             if !reach.label_ids.is_empty() {
-                let carries = facts
+                let carries = reach
                     .label_ids
                     .iter()
-                    .any(|label_id| reach.label_ids.contains(label_id));
+                    .any(|label_id| carried.contains(label_id));
                 let is_owned = reach
                     .owned_team_ids
                     .as_deref()
@@ -891,10 +892,9 @@ impl Builder<'_> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                if !facts.label_ids.contains(&id) {
-                    facts.label_ids.push(id.clone());
+                if facts.label_names.insert(id.clone(), name).is_none() {
+                    facts.label_ids.push(id);
                 }
-                facts.label_names.insert(id, name);
             }
             facts.is_private =
                 can_be_private && record.get("isPrivate") == Some(&Value::Bool(true));

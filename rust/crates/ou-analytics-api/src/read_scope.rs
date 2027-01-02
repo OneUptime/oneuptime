@@ -517,12 +517,13 @@ impl ResourceKinds {
         id: &str,
         label_ids: &[String],
     ) -> Result<bool, AnalyticsApiError> {
+        let own: BTreeSet<String> = label_ids
+            .iter()
+            .map(|label| label.to_ascii_lowercase())
+            .collect();
         let carries_one_of = |labels: &[String]| {
-            labels.iter().any(|label| {
-                label_ids
-                    .iter()
-                    .any(|own| own.eq_ignore_ascii_case(label.trim()))
-            })
+            let mut labels = labels.iter();
+            labels.any(|label| own.contains(&label.trim().to_ascii_lowercase()))
         };
         if carries_one_of(&grants.blocked_label_ids) {
             return Ok(false);

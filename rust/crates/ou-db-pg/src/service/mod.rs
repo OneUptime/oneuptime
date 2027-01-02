@@ -878,20 +878,21 @@ impl PgService {
                 labels_by_row.entry(src).or_default().push(dst);
             }
         }
-        // The rows of a table without labels go by those of the records they name: which of them
-        // each list of labels reaches, looked up once.
+        // Which rows each list of labels reaches: most columns are kept to the same one, which is
+        // looked up once. The rows of a table without labels go by those of the records they name.
         let mut reached_by: HashMap<&[Uuid], HashSet<Uuid>> = HashMap::new();
-        if label_links.is_none() {
-            for labels in plan.columns_kept_to_labels.values() {
-                if reached_by.contains_key(labels.as_slice()) {
-                    continue;
-                }
-                let condition = granted_labels_condition_for_unlabelled(table, labels);
-                let reached = self
-                    .read_seen_ids(table, row_ids.to_vec(), condition.into_iter().collect())
-                    .await?;
-                reached_by.insert(labels, reached);
+        for labels in plan.columns_kept_to_labels.values() {
+            if reached_by.contains_key(labels.as_slice()) {
+                continue;
             }
+            let reached = if label_links.is_some() {
+                rows_with_one_of(labels, labels_by_row.iter())
+            } else {
+                let condition = granted_labels_condition_for_unlabelled(table, labels);
+                self.read_seen_ids(table, row_ids.to_vec(), condition.into_iter().collect())
+                    .await?
+            };
+            reached_by.insert(labels, reached);
         }
 
         let (owners_by_row, always_owned) = if plan.columns_kept_to_owners.is_empty() {
@@ -916,21 +917,35 @@ impl PgService {
             (HashMap::new(), HashSet::new())
         };
 
+        // And which rows are the caller's own, by the teams of their grants or themselves.
+        let mut owned_by: HashMap<&(Option<Uuid>, Vec<Uuid>), HashSet<Uuid>> = HashMap::new();
+        for owners in plan.columns_kept_to_owners.values() {
+            owned_by.entry(owners).or_insert_with(|| {
+                let (user, teams) = owners;
+                let of_teams = owners_by_row.iter().map(|(row, (_, teams))| (row, teams));
+                let mut owned = rows_with_one_of(teams, of_teams);
+                let of_users = owners_by_row.iter().map(|(row, (users, _))| (row, users));
+                owned.extend(rows_with_one_of(user.as_slice(), of_users));
+                owned.extend(&always_owned);
+                owned
+            });
+        }
+
+        let mut read_in: HashMap<&str, Vec<&HashSet<Uuid>>> = HashMap::new();
+        for (column, labels) in &plan.columns_kept_to_labels {
+            let rows = reached_by.get(labels.as_slice());
+            read_in.entry(column).or_default().extend(rows);
+        }
+        for (column, owners) in &plan.columns_kept_to_owners {
+            let rows = owned_by.get(owners);
+            read_in.entry(column).or_default().extend(rows);
+        }
         for row in rows {
-            let rid = row.get("_id").and_then(|v| extract_uuid(v).ok());
-            let is_reached_by = |labels: &[Uuid]| {
-                rid.is_some_and(|id| {
-                    let own = labels_by_row.get(&id);
-                    own.is_some_and(|own| own.iter().any(|label| labels.contains(label)))
-                        || reached_by.get(labels).is_some_and(|ids| ids.contains(&id))
-                })
-            };
-            let (ou, ot) = rid
-                .and_then(|id| owners_by_row.get(&id))
-                .map(|(u, t)| (u.as_slice(), t.as_slice()))
-                .unwrap_or((&[], &[]));
-            let row_is_owned = rid.is_some_and(|id| always_owned.contains(&id));
-            plan.apply_to_row_with_owned(row, is_reached_by, ou, ot, row_is_owned);
+            let id = row.get("_id").and_then(|id| extract_uuid(id).ok());
+            plan.strip(row, |column| {
+                let rows = read_in.get(column).into_iter().flatten();
+                id.is_some_and(|id| rows.into_iter().any(|rows| rows.contains(&id)))
+            });
         }
         Ok(())
     }
@@ -1252,6 +1267,17 @@ impl PgService {
                 .await;
         }
     }
+}
+
+/// Those of `rows`, each with what it has of a kind, that have one of `wanted`.
+fn rows_with_one_of<'a>(
+    wanted: &[Uuid],
+    rows: impl Iterator<Item = (&'a Uuid, &'a Vec<Uuid>)>,
+) -> HashSet<Uuid> {
+    let wanted: HashSet<&Uuid> = wanted.iter().collect();
+    rows.filter(|(_, has)| has.iter().any(|one| wanted.contains(one)))
+        .map(|(row, _)| *row)
+        .collect()
 }
 
 struct ResolvedRowOwners {
