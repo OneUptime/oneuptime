@@ -34,9 +34,12 @@ use uuid::Uuid;
 
 mod json_columns;
 mod no_such_field;
+mod scope_predicate;
 pub(crate) mod values;
 pub(crate) mod where_clause;
 
+pub(crate) use scope_predicate::record_in_project;
+pub use scope_predicate::{OwnerTables, ScopePredicate};
 #[cfg(test)]
 use values::{accepts_json_text_on_write, value_to_plain_string};
 use values::{bind_column_array, bind_compared_value, reject_nul_in_filter_value};
@@ -45,10 +48,7 @@ pub use values::{
     written_boolean,
 };
 pub(crate) use values::{clean_nul_write_columns, stringify_json_text_columns};
-pub(crate) use where_clause::record_in_project;
-pub use where_clause::{
-    compile_branches_where, OwnerTables, ScopePredicate, ScopedQueryBranch, WhereOptions,
-};
+pub use where_clause::{compile_branches_where, ScopedQueryBranch, WhereOptions};
 #[cfg(test)]
 use where_clause::{compile_owned_by, compile_relation_filter, m2m_join_table, m2o_join_column};
 #[cfg(any(test, feature = "testkit"))]
