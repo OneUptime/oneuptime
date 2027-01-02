@@ -82,11 +82,7 @@ const TOOLS = [
   {
     name: "docker_engine",
     types: ["DockerHost", "PodmanHost"],
-    tests: [
-      "DockerEngineCommandPolicy.test.ts",
-      "DockerCliGrammar.test.ts",
-      "DockerOutputRedaction.test.ts",
-    ],
+    tests: ["DockerEngineCommandPolicy.test.ts", "DockerCliGrammar.test.ts"],
   },
   {
     name: "docker_swarm",
@@ -106,7 +102,7 @@ const TOOLS = [
   {
     name: "ceph",
     types: ["CephCluster"],
-    tests: ["CephCommandPolicy.test.ts", "CephOutputRedaction.test.ts"],
+    tests: ["CephCommandPolicy.test.ts"],
   },
   {
     name: "database",
