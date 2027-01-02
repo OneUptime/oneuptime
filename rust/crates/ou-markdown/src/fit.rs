@@ -246,10 +246,12 @@ pub fn fit_telegram_html(html: &str, max_length: usize) -> String {
     }
     let note_len = utf16_len(TELEGRAM_NOTE);
     let budget = max_length.saturating_sub(note_len);
-    let mut open_tags: Vec<String> = Vec::new();
+    // The tags before the cut in their order, without those closed by then, and where the open ones
+    // of each name stand in it.
+    let mut open_at_cut: Vec<Option<String>> = Vec::new();
+    let mut open_by_name: HashMap<String, Vec<usize>> = HashMap::new();
     let mut text_len = 0usize;
     let mut cut = 0usize;
-    let mut tags_open_at_cut: Vec<String> = Vec::new();
     let mut cut_found = false;
 
     let mut idx = 0usize;
@@ -265,18 +267,20 @@ pub fn fit_telegram_html(html: &str, max_length: usize) -> String {
             };
             let tag_end = idx + rel_gt;
             let tag = &html[idx..=tag_end];
+            idx = tag_end + 1;
+            if cut_found {
+                continue;
+            }
+            cut = idx;
             let name = telegram_tag_name(tag);
             if tag.starts_with("</") {
-                if let Some(pos) = open_tags.iter().rposition(|t| t == &name) {
-                    open_tags.remove(pos);
+                if let Some(last) = open_by_name.get_mut(&name).and_then(Vec::pop) {
+                    open_at_cut[last] = None;
                 }
             } else if !name.is_empty() && !tag.ends_with("/>") {
-                open_tags.push(name);
-            }
-            idx = tag_end + 1;
-            if !cut_found {
-                cut = idx;
-                tags_open_at_cut = open_tags.clone();
+                let places = open_by_name.entry(name.clone()).or_default();
+                places.push(open_at_cut.len());
+                open_at_cut.push(Some(name));
             }
             continue;
         }
@@ -303,7 +307,7 @@ pub fn fit_telegram_html(html: &str, max_length: usize) -> String {
     }
 
     let mut out = html[..cut].trim_end().to_owned();
-    for tag in tags_open_at_cut.into_iter().rev() {
+    for tag in open_at_cut.into_iter().rev().flatten() {
         out.push_str(&format!("</{tag}>"));
     }
     out.push_str(TELEGRAM_NOTE);

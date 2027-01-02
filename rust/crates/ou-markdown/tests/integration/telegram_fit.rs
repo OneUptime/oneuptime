@@ -3,6 +3,7 @@
 //! Node functions return for the same input.
 
 use ou_markdown::{fit_telegram_html, fit_telegram_message, TRUNCATED_TEXT_NOTE};
+use std::time::{Duration, Instant};
 
 fn noted(kept: &str) -> String {
     format!("{kept}\n\n{TRUNCATED_TEXT_NOTE}")
@@ -41,6 +42,28 @@ fn tag_names_are_matched_without_case() {
         fit_telegram_html(&html, 60),
         noted("<b>bold</b> <I>it</I> <a href='x'>xxx</a>")
     );
+}
+
+#[test]
+fn a_closing_tag_closes_the_last_of_its_name_wherever_it_was_opened() {
+    let html = format!("<b>1<i>2<b>3</i>4<u>5</b>6{}", "x".repeat(100));
+    assert_eq!(
+        fit_telegram_html(&html, 60),
+        noted("<b>1<i>2<b>3</i>4<u>5</b>6xxxxx</u></b>")
+    );
+}
+
+#[test]
+fn a_message_with_many_tags_is_cut_in_time_in_line_with_its_length() {
+    let tags = 40_000;
+    let (opened, closed) = ("<b>".repeat(tags), "</b>".repeat(tags));
+    let html = format!("{opened}{}{closed}", "x".repeat(5_000));
+    let started = Instant::now();
+    let fitted = fit_telegram_html(&html, 4_096);
+    let took = started.elapsed();
+    let kept = "x".repeat(4_096 - TRUNCATED_TEXT_NOTE.chars().count() - 2);
+    assert!(fitted == noted(&format!("{opened}{kept}{closed}")));
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 #[test]
