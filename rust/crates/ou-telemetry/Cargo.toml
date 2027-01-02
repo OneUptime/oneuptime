@@ -79,6 +79,7 @@ ou-testkit.workspace = true
 ou-workers = { version = "19.2.0", path = "../ou-workers", features = ["testkit"] }
 sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 # What the code logs, read back by the tests that say what it logs.
 tracing-subscriber.workspace = true
