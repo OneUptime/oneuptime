@@ -1425,3 +1425,50 @@ async fn a_step_gets_a_secret_only_by_naming_its_variable() -> TestResult {
     }
     Ok(())
 }
+
+/// What a job was handed is hidden in its Runner's answer also when somebody replaced or deleted
+/// it since. Of the job itself the server keeps nothing meanwhile: the database holds it.
+#[tokio::test]
+async fn a_secret_changed_since_a_job_was_handed_it_is_hidden_in_the_answer() -> TestResult {
+    let Some(project) = UpgradedProject::new().await? else {
+        return Ok(());
+    };
+    let runner = project.own_runner;
+    for change in [
+        r#"UPDATE "RunbookVariable" SET "secretValue" = 'another' WHERE "name" = 'REPLACED'"#,
+        r#"UPDATE "RunbookVariable" SET "deletedAt" = NOW() WHERE "name" = 'REPLACED'"#,
+    ] {
+        sqlx::query(r#"UPDATE "RunbookVariable" SET "secretValue" = $1 WHERE "name" = 'REPLACED'"#)
+            .bind(encrypt(
+                "REPLACED now",
+                concat!("upgraded-", "project-", "secret"),
+            ))
+            .execute(&project.pool)
+            .await?;
+        let config = json!({ "script": "use {{global.variables.REPLACED}}" });
+        let (job, failed_with) = project.run_on(runner, config).await?;
+        assert_eq!(failed_with, None);
+        assert_eq!(job["secretValues"], json!(["REPLACED now"]));
+        let job: Uuid = job["jobId"].as_str().ok_or("no job")?.parse()?;
+        assert!(project.engine.get_job(job).is_none());
+
+        sqlx::query(change).execute(&project.pool).await?;
+        let answer = json!({
+            "agentId": runner, "agentKey": format!("key-of-{runner}"),
+            "success": false, "output": "signed in with REPLACED now", "exitCode": 1,
+            "errorMessage": "REPLACED now was refused",
+        });
+        let path = format!("/runner-ingest/job/{job}/result");
+        let (status, taken) = post_json(&project.router, &path, &[], answer).await?;
+        assert_eq!((status, &taken["accepted"]), (StatusCode::OK, &json!(true)));
+        let stored =
+            r#"SELECT "output" || ' / ' || "errorMessage" FROM "RunnerJob" WHERE "_id" = $1"#;
+        let stored: String = sqlx::query_scalar(stored)
+            .bind(job)
+            .fetch_one(&project.pool)
+            .await?;
+        assert!(!stored.contains("REPLACED now"), "{change}: {stored}");
+        assert!(stored.contains("signed in with"), "{change}: {stored}");
+    }
+    Ok(())
+}

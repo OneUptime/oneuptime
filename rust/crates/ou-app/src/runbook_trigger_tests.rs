@@ -207,10 +207,8 @@ impl World {
         match trigger {
             // Run Now; a webhook starts a run the same way.
             "Manual" => {
-                let store = PgRunbookStore::new(pool.clone());
-                let runbook = store.get_runbook(runbook).await?.ok_or("no runbook")?;
                 let request = StartRunbookRequest {
-                    runbook_id: runbook.id,
+                    runbook_id: runbook,
                     project_id: project,
                     trigger_type: RunbookTriggerType::Manual,
                     trigger_details: None,
@@ -221,7 +219,6 @@ impl World {
                     scheduled_maintenance_id: None,
                     triggered_by_user_id: person,
                 };
-                self.engine.upsert_runbook(runbook);
                 self.engine.start_execution(request, Utc::now()).await?;
                 Ok(None)
             }
@@ -527,13 +524,8 @@ async fn pg_backed_engine_start_writes_run_and_job_in_one_transaction_and_audits
         queue,
         Arc::new(ou_runbook::DefaultWorkerStepExecutor::default()),
     )
-    .with_pg_store(Arc::clone(&store));
+    .with_pg_store(store);
     engine.set_records(Arc::clone(&world.service));
-    let rb = store
-        .get_runbook(world.runbook)
-        .await?
-        .ok_or("no runbook")?;
-    engine.upsert_runbook(rb);
 
     let req = || StartRunbookRequest {
         runbook_id: world.runbook,

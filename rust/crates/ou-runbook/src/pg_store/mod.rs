@@ -522,6 +522,7 @@ impl PgRunbookStore {
     }
 
     /// Inserts or updates a `Runbook` row in PostgreSQL.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn upsert_runbook(&self, runbook: &Runbook) -> Result<(), PgRunbookStoreError> {
         let steps_json = serde_json::to_value(&runbook.steps)?;
         let slug = slug_for(&runbook.name, runbook.id);

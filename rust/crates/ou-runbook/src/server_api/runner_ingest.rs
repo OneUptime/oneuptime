@@ -375,9 +375,9 @@ pub(super) async fn job_heartbeat_response(
     }
 }
 
-/// Stores what came of a job, drops what this process kept of the job, and has the run it belongs
-/// to go on. Answers whether the result was taken: a job that has ended meanwhile, or that another
-/// Runner holds, takes none.
+/// Stores what came of a job, drops the secrets this process kept for it, and has the run it
+/// belongs to go on. Answers whether the result was taken: a job that has ended meanwhile, or that
+/// another Runner holds, takes none.
 async fn store_job_result(
     state: &RunbookServerState,
     store: &PgRunbookStore,
@@ -392,7 +392,7 @@ async fn store_job_result(
     else {
         return Ok(false);
     };
-    state.engine.forget_job(job_id);
+    state.engine.forget_handed_secrets(job_id);
     if let Some(execution_id) = execution_id {
         state.engine.wake_run(execution_id, now).await;
     }
@@ -422,11 +422,7 @@ pub(super) async fn job_result_response(
     if let Some(ref store) = state.pg_store {
         match store.get_job(job_id).await {
             Ok(Some((job, _holder))) => {
-                let mut hidden: Vec<String> = state
-                    .engine
-                    .get_job(job_id)
-                    .map(|j| j.resolved_secret_values)
-                    .unwrap_or_default();
+                let mut hidden = state.engine.handed_secrets(job_id);
                 // Re-resolve RunbookVariable & ExternalMcpServer secrets directly from PostgreSQL
                 // so a replica that did not originate the claim still scrubs every secret
                 // (`RunnerJobService.getSecretValuesGivenToJob`, `A4-T6-08`).
@@ -907,7 +903,6 @@ async fn poll_next_runner_job(
                                 .await;
                                 continue;
                             }
-                            state.engine.keep_claimed_job(job.clone(), now);
                             return Ok(Some(job));
                         }
                         Ok(None) => return Ok(None),
@@ -1023,7 +1018,7 @@ async fn prepare_claimed_job_variables(
             }
             state
                 .engine
-                .set_job_resolved_secrets(job.job_id, prepared.secret_values.clone());
+                .keep_handed_secrets(job, prepared.secret_values.clone(), Utc::now());
             Ok(())
         }
     }
@@ -1072,7 +1067,7 @@ async fn prepare_claimed_mcp_proxy(
                 .extend(secrets.filter(|value| !value.is_empty()));
             state
                 .engine
-                .set_job_resolved_secrets(job.job_id, prepared.secret_values.clone());
+                .keep_handed_secrets(job, prepared.secret_values.clone(), Utc::now());
             prepared.credential = handover.credential;
             if let Some((payload, stdio)) = prepared.payload.as_object_mut().zip(handover.stdio) {
                 payload.insert("stdio".to_string(), stdio);

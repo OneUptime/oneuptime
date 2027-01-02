@@ -19,6 +19,7 @@ impl RunbookExecutionEngine {
             runbooks: RwLock::new(HashMap::new()),
             executions: RwLock::new(HashMap::new()),
             jobs: RwLock::new(HashMap::new()),
+            handed_secrets: RwLock::default(),
             linked_record_projects: RwLock::new(HashMap::new()),
             runbook_variables: RwLock::new(HashMap::new()),
             records: RwLock::new(None),
@@ -121,6 +122,7 @@ impl RunbookExecutionEngine {
     }
 
     /// Registers or updates a runbook definition.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn upsert_runbook(&self, runbook: Runbook) {
         self.runbooks.write().insert(runbook.id, runbook);
     }
@@ -130,12 +132,8 @@ impl RunbookExecutionEngine {
         self.runbooks.read().get(&runbook_id).cloned()
     }
 
-    /// Forgets a runbook that was deleted: nothing starts it from here any more.
-    pub fn forget_runbook(&self, runbook_id: Uuid) {
-        self.runbooks.write().remove(&runbook_id);
-    }
-
     /// Registers ownership of a linked incident, alert, or scheduled maintenance record.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn register_linked_record(&self, record_id: Uuid, project_id: Uuid) {
         self.linked_record_projects
             .write()
@@ -259,13 +257,7 @@ impl RunbookExecutionEngine {
         by: &InteractionProps,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
-        let runbook = self
-            .runbooks
-            .read()
-            .get(&req.runbook_id)
-            .cloned()
-            .ok_or(EngineError::RunbookNotFound)?;
-
+        let runbook = self.read_runbook(req.runbook_id).await?;
         if runbook.project_id != req.project_id {
             return Err(EngineError::ProjectMismatch);
         }
@@ -276,17 +268,8 @@ impl RunbookExecutionEngine {
             return Err(EngineError::NoSteps);
         }
 
-        // Verify linked incident / alert / scheduled maintenance belongs to the same project.
-        for (kind, linked_id) in [
-            ("Incident", req.incident_id),
-            ("Alert", req.alert_id),
-            ("Scheduled Maintenance", req.scheduled_maintenance_id),
-        ] {
-            let Some(linked_id) = linked_id else { continue };
-            let owner = self.linked_record_projects.read().get(&linked_id).copied();
-            if owner != Some(req.project_id) {
-                return Err(EngineError::LinkedRecordOfAnotherProject(kind));
-            }
+        if let Some(kind) = self.linked_record_of_another_project(&req).await? {
+            return Err(EngineError::LinkedRecordOfAnotherProject(kind));
         }
 
         let inputs = validate_runbook_inputs(req.inputs_body.as_ref(), req.raw_body_len)

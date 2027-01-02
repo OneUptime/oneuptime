@@ -1349,14 +1349,6 @@ async fn http_step_with_nul_byte_in_body_persists_to_postgres_and_continues_run(
     .bind(project_id)
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "steps", "isEnabled")
-           VALUES ($1, 1, $2, 'HTTP NUL Test', 'http-nul-test', '[]'::jsonb, true)"#,
-    )
-    .bind(runbook_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
 
     let app = Router::new()
         .route("/nul", get(|| async { (StatusCode::OK, b"a\0b".to_vec()) }))
@@ -1364,7 +1356,7 @@ async fn http_step_with_nul_byte_in_body_persists_to_postgres_and_continues_run(
     let (worker, port, server) = worker_for(app).await?;
     let store = Arc::new(PgRunbookStore::new(pool.clone()));
     let queue = Arc::new(InMemoryRunbookQueue::new());
-    let engine = RunbookExecutionEngine::new(queue, Arc::new(worker)).with_pg_store(store);
+    let engine = RunbookExecutionEngine::new(queue, Arc::new(worker)).with_pg_store(store.clone());
 
     let mut step1 = http_step(json!({ "url": format!("http://api.test:{port}/nul") }));
     step1.id = "nul-step".to_string();
@@ -1386,7 +1378,7 @@ async fn http_step_with_nul_byte_in_body_persists_to_postgres_and_continues_run(
         next_scheduled_run_at: None,
         schedule_interval_secs: None,
     };
-    engine.upsert_runbook(runbook);
+    store.upsert_runbook(&runbook).await?;
 
     let started = engine
         .start_execution(

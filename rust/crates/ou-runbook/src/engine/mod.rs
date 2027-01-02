@@ -881,6 +881,9 @@ pub enum EngineError {
     /// The run was to be linked to a record that is not its project's: which kind of record.
     #[error("{0} does not belong to this project")]
     LinkedRecordOfAnotherProject(&'static str),
+    /// The records the run was to be linked to could not be read, so it did not start.
+    #[error("linked records unread: {0}")]
+    LinkedRecordsUnread(String),
     /// Runbook is disabled.
     #[error("runbook is disabled")]
     RunbookDisabled,
@@ -920,6 +923,7 @@ impl From<PgRunbookStoreError> for EngineError {
 mod audit;
 mod backends;
 mod executor;
+mod handed_secrets;
 mod jobs;
 mod pass;
 mod records;
@@ -932,6 +936,7 @@ pub(crate) use audit::person_of;
 use backends::failed_step_result;
 pub use backends::*;
 use executor::RUN_CHANGED_MESSAGE;
+use handed_secrets::HandedSecrets;
 use jobs::*;
 use step_action::decide_step_action;
 use step_checks::refusal_of_step;
@@ -947,6 +952,7 @@ pub struct RunbookExecutionEngine {
     runbooks: RwLock<HashMap<Uuid, Runbook>>,
     executions: RwLock<HashMap<Uuid, RunbookExecution>>,
     jobs: RwLock<HashMap<Uuid, RunnerJob>>,
+    handed_secrets: RwLock<HandedSecrets>,
     /// Project-scoped linked record ownership registry (`record_id -> project_id`) for incident/alert/maintenance verification.
     linked_record_projects: RwLock<HashMap<Uuid, Uuid>>,
     /// Stored `RunbookVariable` records (`variable_id -> record`) with scope & per-Runner ACLs.

@@ -514,6 +514,13 @@ pub(super) fn map_engine_error(err: EngineError) -> Response {
         EngineError::LinkedRecordOfAnotherProject(_) => {
             json_error(StatusCode::BAD_REQUEST, &err.to_string())
         }
+        EngineError::LinkedRecordsUnread(why) => {
+            tracing::error!(%why, "{LINKED_RECORDS_UNREAD_MESSAGE}");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                LINKED_RECORDS_UNREAD_MESSAGE,
+            )
+        }
         EngineError::InvalidInputs(r) => map_inputs_refusal(r),
         // A step action the run's state refuses (Node's BadDataException).
         EngineError::Conflict(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
@@ -729,33 +736,6 @@ pub(super) async fn handle_operator_run_runbook(
         let may_start = records.check_may_start(principal.project_id, linked, props);
         if let Err(refused) = may_start.await {
             return refusal_of(&refused);
-        }
-    }
-
-    if let Some(ref store) = state.pg_store {
-        let not_the_projects = store
-            .linked_record_of_another_project(
-                principal.project_id,
-                linked.incident,
-                linked.alert,
-                linked.scheduled_maintenance,
-            )
-            .await;
-        match not_the_projects {
-            Ok(None) => {
-                for linked_id in [linked.incident, linked.alert, linked.scheduled_maintenance]
-                    .into_iter()
-                    .flatten()
-                {
-                    state
-                        .engine
-                        .register_linked_record(linked_id, principal.project_id);
-                }
-            }
-            Ok(Some(kind)) => {
-                return map_engine_error(EngineError::LinkedRecordOfAnotherProject(kind))
-            }
-            Err(error) => return storage_failed(&error, LINKED_RECORDS_UNREAD_MESSAGE),
         }
     }
 
@@ -1232,7 +1212,7 @@ pub(super) async fn handle_read_webhook_secret(
     Path(runbook_id_str): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let mut rb = match authorize_webhook_key_route(&state, &headers, &runbook_id_str).await {
+    let rb = match authorize_webhook_key_route(&state, &headers, &runbook_id_str).await {
         Ok((_, rb)) => rb,
         Err(r) => return r,
     };
@@ -1246,30 +1226,23 @@ pub(super) async fn handle_read_webhook_secret(
         .filter(|key| is_webhook_secret_key_shape(key));
     if secret_key.is_none() && rb.is_webhook_enabled {
         let key = generate_webhook_secret_key();
-        if let Some(ref store) = state.pg_store {
-            match store
-                .update_webhook_secret(rb.id, rb.project_id, &key)
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    return json_error(StatusCode::NOT_FOUND, "Runbook not found.");
-                }
-                Err(err) => {
-                    tracing::error!(
-                        runbook_id = %rb.id,
-                        error = %err,
-                        "failed to persist generated runbook webhook secret"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to save runbook webhook secret.",
-                    );
-                }
+        match state.change_webhook_secret(&rb, &key).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return json_error(StatusCode::NOT_FOUND, "Runbook not found.");
+            }
+            Err(err) => {
+                tracing::error!(
+                    runbook_id = %rb.id,
+                    error = %err,
+                    "failed to persist generated runbook webhook secret"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to save runbook webhook secret.",
+                );
             }
         }
-        rb.webhook_secret_key = Some(key.clone());
-        state.engine.upsert_runbook(rb.clone());
         secret_key = Some(key);
     }
     no_store_json(json!({
@@ -1355,36 +1328,22 @@ pub(super) async fn handle_reset_webhook_secret(
         .as_deref()
         .is_some_and(|key| !key.is_empty());
     let new_key = generate_webhook_secret_key();
-    if let Some(ref store) = state.pg_store {
-        match store
-            .update_webhook_secret(rb.id, principal.project_id, &new_key)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                return json_error(StatusCode::NOT_FOUND, "Runbook not found.");
-            }
-            Err(err) => {
-                tracing::error!(
-                    runbook_id = %rb.id,
-                    error = %err,
-                    "failed to persist rotated runbook webhook secret"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to save rotated runbook webhook secret.",
-                );
-            }
-        }
-    }
-    let kept = state
-        .engine
-        .set_webhook_secret(rb.id, principal.project_id, new_key);
-    match kept {
-        Ok(key) => {
+    match state.change_webhook_secret(&rb, &new_key).await {
+        Ok(true) => {
             record_webhook_secret_reset_audit(&state, &principal, &rb, had_secret_before).await;
-            no_store_json(json!({ "secretKey": key }))
+            no_store_json(json!({ "secretKey": new_key }))
         }
-        Err(err) => map_engine_error(err),
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "Runbook not found."),
+        Err(err) => {
+            tracing::error!(
+                runbook_id = %rb.id,
+                error = %err,
+                "failed to persist rotated runbook webhook secret"
+            );
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to save rotated runbook webhook secret.",
+            )
+        }
     }
 }

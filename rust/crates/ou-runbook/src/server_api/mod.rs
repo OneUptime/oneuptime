@@ -1151,23 +1151,32 @@ impl RunbookServerState {
             .map(|auth| auth.project_id)
     }
 
-    /// Reads a runbook from PostgreSQL (if configured) and hydrates the engine, falling back to
-    /// memory only where no database is configured. A runbook PostgreSQL no longer holds was
-    /// deleted: what this process kept of it starts nothing, its webhook included, as Node read
-    /// the row each time.
+    /// The runbook as it stands. PostgreSQL is read each time, as on Node: a runbook that was
+    /// deleted starts nothing any more, its webhook included.
     pub(super) async fn load_runbook(
         &self,
         id: Uuid,
     ) -> Result<Option<Runbook>, PgRunbookStoreError> {
-        let Some(store) = &self.pg_store else {
-            return Ok(self.engine.get_runbook(id));
-        };
-        let runbook = store.get_runbook(id).await?;
-        match &runbook {
-            Some(runbook) => self.engine.upsert_runbook(runbook.clone()),
-            None => self.engine.forget_runbook(id),
+        match &self.pg_store {
+            Some(store) => store.get_runbook(id).await,
+            None => Ok(self.engine.get_runbook(id)),
         }
-        Ok(runbook)
+    }
+
+    /// Gives the webhook of `runbook` the key `key`. Answers whether the runbook was still there.
+    pub(super) async fn change_webhook_secret(
+        &self,
+        runbook: &Runbook,
+        key: &str,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let (id, project_id) = (runbook.id, runbook.project_id);
+        match &self.pg_store {
+            Some(store) => store.update_webhook_secret(id, project_id, key).await,
+            None => Ok(self
+                .engine
+                .set_webhook_secret(id, project_id, key.to_string())
+                .is_ok()),
+        }
     }
 
     /// The run as it stands.

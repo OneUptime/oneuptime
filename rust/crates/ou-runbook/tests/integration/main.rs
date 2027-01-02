@@ -84,4 +84,5 @@ mod server_api_outage_pg_tests;
 mod server_api_registration_tests;
 mod server_api_runner_ingress_tests;
 mod server_api_webhook_tests;
+mod server_memory_pg_tests;
 mod step_output_redaction_tests;

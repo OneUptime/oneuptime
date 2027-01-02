@@ -1,14 +1,45 @@
-//! Where the engine keeps its runs and the jobs of their steps: in PostgreSQL when a store is
-//! attached, where every process of OneUptime reads and writes the same, else in its own memory.
-//! With a store, nothing of a run stays behind in the process that worked on it.
+//! Where the engine finds runbooks and what they are linked to, and keeps its runs and the jobs of
+//! their steps: in PostgreSQL when a store is attached, where every process of OneUptime reads and
+//! writes the same, else in its own memory. With a store, nothing of a run stays behind in the
+//! process that started it or worked on it.
 
 use super::*;
 
-/// How long past its time limit a job's answer may still come: until then the secrets it was handed
-/// are kept.
-const ANSWER_AWAITED_FOR: Duration = Duration::from_secs(60 * 60);
-
 impl RunbookExecutionEngine {
+    /// The runbook as it stands.
+    pub(super) async fn read_runbook(&self, runbook_id: Uuid) -> Result<Runbook, EngineError> {
+        let runbook = match self.attached_pg_store() {
+            Some(store) => store.get_runbook(runbook_id).await?,
+            None => self.get_runbook(runbook_id),
+        };
+        runbook.ok_or(EngineError::RunbookNotFound)
+    }
+
+    /// The kind of the first record a run is to be linked to that is not its project's.
+    pub(super) async fn linked_record_of_another_project(
+        &self,
+        req: &StartRunbookRequest,
+    ) -> Result<Option<&'static str>, EngineError> {
+        let (incident, alert, maintenance) =
+            (req.incident_id, req.alert_id, req.scheduled_maintenance_id);
+        if let Some(store) = self.attached_pg_store() {
+            return store
+                .linked_record_of_another_project(req.project_id, incident, alert, maintenance)
+                .await
+                .map_err(|error| EngineError::LinkedRecordsUnread(error.to_string()));
+        }
+        let projects = self.linked_record_projects.read();
+        let linked = [
+            ("Incident", incident),
+            ("Alert", alert),
+            ("Scheduled Maintenance", maintenance),
+        ];
+        Ok(linked.into_iter().find_map(|(kind, id)| {
+            let is_its_projects = projects.get(&id?) == Some(&req.project_id);
+            (!is_its_projects).then_some(kind)
+        }))
+    }
+
     /// The run as it stands.
     pub(super) async fn read_run(
         &self,
@@ -154,22 +185,6 @@ impl RunbookExecutionEngine {
             }
         }
         Ok(())
-    }
-
-    /// Keeps a stored job its Runner just took, for the secrets it was handed: they are hidden in
-    /// what the Runner answers. The answer drops it, and so does time when none ever comes.
-    pub(crate) fn keep_claimed_job(&self, job: RunnerJob, now: DateTime<Utc>) {
-        let mut jobs = self.jobs.write();
-        jobs.retain(|_, kept| {
-            let taken_at = kept.claimed_at.unwrap_or(kept.created_at);
-            now < taken_at + Duration::from_millis(kept.timeout_in_ms) + ANSWER_AWAITED_FOR
-        });
-        jobs.insert(job.job_id, job);
-    }
-
-    /// Drops what this process kept of a stored job, which has ended.
-    pub(crate) fn forget_job(&self, job_id: Uuid) {
-        self.jobs.write().remove(&job_id);
     }
 
     /// Queues a run, to be taken on after `delay`.
