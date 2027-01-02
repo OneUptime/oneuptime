@@ -7,7 +7,7 @@
 //! - A record without the key passes a filter that leaves something out: "Team is not Payments"
 //!   holds the incidents that have no team.
 
-use super::where_clause::extract_wildcard_patterns;
+use super::where_clause::{extract_wildcard_patterns, is_like_one_of};
 use super::{
     escape_like_literal, glob_to_like_pattern, unwrap_typed_wire_scalar, ParamBinder, SqlParam,
     MAX_JSON_QUERY_KEYS, MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY,
@@ -17,6 +17,9 @@ use crate::props::DbError;
 use ou_wire::ObjectType;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
+
+/// How many times the condition on one key reads the column it is in, at most.
+const READS_OF_A_KEY: usize = 4;
 
 /// The keys a filter on a JSON column asks about. `None` for one on the column as a whole: null,
 /// or an operator.
@@ -56,6 +59,13 @@ pub(super) fn compile_json_keys(
             ));
         }
     }
+    // Many keys are read from one copy of the column, and few where it is stored.
+    let is_in_place = binder.reads_in_place(keys.len() * READS_OF_A_KEY);
+    let unpacked = (!is_in_place).then(|| binder.next_alias("ju"));
+    let read = match &unpacked {
+        Some(unpacked) => format!("{unpacked}.c"),
+        None => column.to_string(),
+    };
     let mut conditions = Vec::with_capacity(keys.len());
     for (name, asked) in keys.iter().filter(|(name, _)| !name.is_empty()) {
         if name.encode_utf16().count() > MAX_JSON_QUERY_KEY_LENGTH {
@@ -66,8 +76,8 @@ pub(super) fn compile_json_keys(
         let bound = binder.params().len();
         let name = binder.push(SqlParam::Text(name.clone()));
         let key = JsonKey {
-            text: format!("({column} ->> CAST({name} AS TEXT))"),
-            json: format!("({column} -> CAST({name} AS TEXT))"),
+            text: format!("({read} ->> CAST({name} AS TEXT))"),
+            json: format!("({read} -> CAST({name} AS TEXT))"),
         };
         match key.condition(asked, binder)? {
             Some(condition) => conditions.push(condition),
@@ -78,7 +88,14 @@ pub(super) fn compile_json_keys(
     if conditions.is_empty() {
         return Ok("TRUE".to_string());
     }
-    Ok(format!("({})", conditions.join(" AND ")))
+    let all = conditions.join(" AND ");
+    Ok(match unpacked {
+        // With `OFFSET`, PostgreSQL does not put the expression back in the place of each read.
+        Some(unpacked) => {
+            format!("(SELECT {all} FROM (SELECT {column} #> '{{}}' AS c OFFSET 0) {unpacked})")
+        }
+        None => format!("({all})"),
+    })
 }
 
 /// One key of a JSON column, read as text and as JSON: both are NULL where the column has no such
@@ -122,28 +139,28 @@ impl JsonKey {
                 self.is_empty()
             ),
             Some(ObjectType::InBetween) => self.is_between(asked, binder)?,
-            Some(ObjectType::Search) => self.is_like(format!("%{}%", literal(value)?), binder)?,
+            Some(ObjectType::Search) => self.is_like([format!("%{}%", literal(value)?)], binder)?,
             Some(ObjectType::NotContains) => {
-                not(&self.is_like(format!("%{}%", literal(value)?), binder)?)
+                not(&self.is_like([format!("%{}%", literal(value)?)], binder)?)
             }
             Some(ObjectType::StartsWith) => {
-                self.is_like(format!("{}%", literal(value)?), binder)?
+                self.is_like([format!("{}%", literal(value)?)], binder)?
             }
-            Some(ObjectType::EndsWith) => self.is_like(format!("%{}", literal(value)?), binder)?,
+            Some(ObjectType::EndsWith) => {
+                self.is_like([format!("%{}", literal(value)?)], binder)?
+            }
             Some(ObjectType::Wildcard) => self.is_like_any(asked, binder)?,
             Some(ObjectType::NotWildcard) => not(&self.is_like_any(asked, binder)?),
-            Some(ObjectType::Includes) => return self.is_each(list_of(value)?, " OR ", binder),
-            Some(ObjectType::IncludesAll) => {
-                return self.is_each(list_of(value)?, " AND ", binder);
-            }
+            Some(ObjectType::Includes) => return self.is_any(list_of(value)?, binder),
+            Some(ObjectType::IncludesAll) => return self.is_all(list_of(value)?, binder),
             Some(ObjectType::IncludesNone | ObjectType::IncludesNoneOrNull) => {
-                let any = self.is_each(list_of(value)?, " OR ", binder)?;
+                let any = self.is_any(list_of(value)?, binder)?;
                 return Ok(any.map(|any| not(&any)));
             }
             Some(ObjectType::DateTime) => self.is(asked, binder)?,
             _ => match asked {
                 Value::Null => self.is_empty(),
-                Value::Array(values) => return self.is_each(values, " OR ", binder),
+                Value::Array(values) => return self.is_any(values, binder),
                 // An object, or a list, that has all of this one in it. As text it takes a small
                 // part of the memory, in a read across projects once for each of them.
                 Value::Object(_) => {
@@ -167,23 +184,50 @@ impl JsonKey {
         ))
     }
 
-    /// The key holds any of `values`, or with " AND " all of them. `None` for no value at all.
-    fn is_each(
+    /// The key holds any of `values`. `None` for no value at all.
+    fn is_any(
         &self,
         values: &[Value],
-        joined: &str,
         binder: &mut ParamBinder,
     ) -> Result<Option<String>, DbError> {
-        if values.len() > MAX_JSON_QUERY_VALUES_PER_KEY {
-            return Err(DbError::BadData(format!(
-                "A JSON column filter cannot match against more than {MAX_JSON_QUERY_VALUES_PER_KEY} values at once."
-            )));
-        }
-        let each = values
-            .iter()
-            .map(|value| self.is(value, binder))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((!each.is_empty()).then(|| format!("({})", each.join(joined))))
+        Ok(match scalars_of(values)?.as_slice() {
+            [] => None,
+            [value] => Some(self.is(value, binder)?),
+            several => {
+                let each = several.iter().map(text_of).collect();
+                let itself = binder.push(SqlParam::TextArray(each));
+                let each = several
+                    .iter()
+                    .map(|value| Value::Array(vec![value.clone()]));
+                let listed = binder.push(SqlParam::JsonArray(each.collect()));
+                Some(format!(
+                    "({} = ANY({itself}) OR {} @> ANY({listed}))",
+                    self.text, self.json
+                ))
+            }
+        })
+    }
+
+    /// The key holds all of `values`: a list with each of them in it, or a value that is each of
+    /// them. `None` for no value at all.
+    fn is_all(
+        &self,
+        values: &[Value],
+        binder: &mut ParamBinder,
+    ) -> Result<Option<String>, DbError> {
+        Ok(match scalars_of(values)?.as_slice() {
+            [] => None,
+            [value] => Some(self.is(value, binder)?),
+            several => {
+                let each = several.iter().map(text_of).collect();
+                let itself = binder.push(SqlParam::TextArray(each));
+                let listed = binder.push(SqlParam::Json(Value::Array(several.to_vec())));
+                Some(format!(
+                    "({} = ALL({itself}) OR {} @> CAST({listed} AS JSONB))",
+                    self.text, self.json
+                ))
+            }
+        })
     }
 
     /// The key holds nothing: it is missing, null, an empty text, or the empty list a multi-select
@@ -192,15 +236,24 @@ impl JsonKey {
         format!(r#"({0} IS NULL OR {0} IN ('null', '""', '[]'))"#, self.json)
     }
 
-    /// The key's text matches `pattern`, or for a list the text of one of its values. (Node has
-    /// only the JSON of the whole list, of which no value is the start or the end.)
-    fn is_like(&self, pattern: String, binder: &mut ParamBinder) -> Result<String, DbError> {
+    /// The key's text matches one of `patterns`, or for a list the text of one of its values. (Node
+    /// has only the JSON of the whole list, of which no value is the start or the end.)
+    fn is_like(
+        &self,
+        patterns: impl IntoIterator<Item = String>,
+        binder: &mut ParamBinder,
+    ) -> Result<String, DbError> {
         // The whole value and the entries of a list are looked through one after the other.
-        let pattern = binder.push_pattern(pattern, 2)?;
+        let patterns = patterns
+            .into_iter()
+            .map(|pattern| binder.push_pattern(pattern, 2))
+            .collect::<Result<Vec<_>, _>>()?;
         let item = binder.next_alias("je");
         let Self { text, json } = self;
+        let itself = is_like_one_of(text, &patterns);
+        let listed = is_like_one_of(&format!("{item}.v"), &patterns);
         Ok(format!(
-            "({text} ILIKE {pattern} OR (jsonb_typeof({json}) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text({json}) {item}(v) WHERE {item}.v ILIKE {pattern})))"
+            "({itself} OR (jsonb_typeof({json}) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text({json}) {item}(v) WHERE {listed})))"
         ))
     }
 
@@ -213,11 +266,7 @@ impl JsonKey {
         if globs.is_empty() {
             globs.push(String::new());
         }
-        let any = globs
-            .iter()
-            .map(|glob| self.is_like(glob_to_like_pattern(glob), binder))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(format!("({})", any.join(" OR ")))
+        self.is_like(globs.iter().map(|glob| glob_to_like_pattern(glob)), binder)
     }
 
     /// The key beside a bound, as numbers when the bound is one and else as text: dates are kept
@@ -292,6 +341,16 @@ fn list_of(value: &Value) -> Result<&[Value], DbError> {
             "Includes operator requires an array.".to_string(),
         )),
     }
+}
+
+/// The values of a list operator, each as [`scalar_of`] has it.
+fn scalars_of(values: &[Value]) -> Result<Vec<Value>, DbError> {
+    if values.len() > MAX_JSON_QUERY_VALUES_PER_KEY {
+        return Err(DbError::BadData(format!(
+            "A JSON column filter cannot match against more than {MAX_JSON_QUERY_VALUES_PER_KEY} values at once."
+        )));
+    }
+    values.iter().map(scalar_of).collect()
 }
 
 /// `value` as the text, number or boolean a key is compared with: what a typed value holds, and an
@@ -445,6 +504,51 @@ mod tests {
             r#"(((c -> CAST($1 AS TEXT)) IS NULL OR (c -> CAST($1 AS TEXT)) IN ('null', '""', '[]')))"#
         );
         assert_eq!(params, vec![SqlParam::Text("Team".to_string())]);
+        Ok(())
+    }
+
+    /// However many values a key is compared with, and however many keys: PostgreSQL unpacks the
+    /// whole column for each read of it.
+    #[test]
+    fn a_column_is_read_a_few_times_at_most() -> TestResult {
+        let text = |text: &str| SqlParam::Text(text.to_string());
+        let texts = |texts: &[&str]| {
+            SqlParam::TextArray(texts.iter().map(|text| (*text).to_string()).collect())
+        };
+        let team = |operator: &str, value: Value| {
+            compiled(json!({ "Team": { "_type": operator, "value": value } }))
+        };
+        let (sql, params) = team("IncludesNone", json!(["Payments", 5]))?;
+        assert_eq!(
+            sql,
+            "((((c ->> CAST($1 AS TEXT)) = ANY($2) OR (c -> CAST($1 AS TEXT)) @> ANY($3)) IS NOT TRUE))"
+        );
+        let each = SqlParam::JsonArray(vec![json!(["Payments"]), json!([5])]);
+        assert_eq!(params, [text("Team"), texts(&["Payments", "5"]), each]);
+        let (sql, params) = team("IncludesAll", json!(["Payments", 5]))?;
+        assert_eq!(
+            sql,
+            "(((c ->> CAST($1 AS TEXT)) = ALL($2) OR (c -> CAST($1 AS TEXT)) @> CAST($3 AS JSONB)))"
+        );
+        let all = SqlParam::Json(json!(["Payments", 5]));
+        assert_eq!(params, [text("Team"), texts(&["Payments", "5"]), all]);
+        let (sql, params) = team("Wildcard", json!(["Pay*", "*ing"]))?;
+        assert_eq!(
+            sql,
+            "((LOWER((c ->> CAST($1 AS TEXT))) LIKE ANY(ARRAY[LOWER($2), LOWER($3)]) OR (jsonb_typeof((c -> CAST($1 AS TEXT))) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text((c -> CAST($1 AS TEXT))) je1(v) WHERE LOWER(je1.v) LIKE ANY(ARRAY[LOWER($2), LOWER($3)])))))"
+        );
+        assert_eq!(params, [text("Team"), text("Pay%"), text("%ing")]);
+
+        // Many keys are read from one copy.
+        for (keys, in_place) in [(8, true), (9, false), (50, false)] {
+            let filter: Map<String, Value> = (0..keys)
+                .map(|at| (format!("Field {at}"), json!("x")))
+                .collect();
+            let (sql, _) = compiled(Value::Object(filter))?;
+            let copied = "FROM (SELECT c #> '{}' AS c OFFSET 0) ju1)";
+            assert_eq!(sql.ends_with(copied), !in_place, "{sql}");
+            assert_eq!(sql.contains("(c -> "), in_place, "{sql}");
+        }
         Ok(())
     }
 

@@ -6,6 +6,7 @@ use ou_db_pg::testing::{any_record, store_record};
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_schema_ir::find_pg_table;
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -514,5 +515,76 @@ async fn integer_range_writes_name_the_field_and_max_list_order_appends_cleanly(
         created_second.record.get("sortOrder"),
         Some(&json!(i32::MAX))
     );
+    Ok(())
+}
+
+/// The most memory that the one connection of `pool` has taken of PostgreSQL's, in kB.
+async fn most_memory(pool: &PgPool) -> TestResult<i64> {
+    let taken = r"SELECT substring(pg_read_file('/proc/' || pg_backend_pid() || '/status')
+                       FROM 'VmHWM:\s+(\d+)')::bigint";
+    Ok(sqlx::query_scalar(taken).fetch_one(pool).await?)
+}
+
+/// Each condition that reads a long value where it is stored unpacks all of it, and PostgreSQL
+/// holds on to every copy until it is done with the row.
+#[tokio::test]
+async fn a_filter_of_many_conditions_unpacks_a_long_value_a_few_times() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let key = |at: usize| format!("Field {at}");
+    let mut long: PgRow = (0..50).map(|at| (key(at), json!("Stored"))).collect();
+    long.insert("Long".to_string(), json!("a".repeat(100_000)));
+    Database::over(pool)
+        .store("TableView", FIRST, json!({ "query": long }))
+        .await?;
+
+    let keys = |count: usize, asked: &Value| -> Value {
+        let keys = (0..count).map(|at| (key(at), asked.clone()));
+        keys.collect::<PgRow>().into()
+    };
+    let names: Vec<String> = (0..200).map(|at| format!("Name {at}")).collect();
+    let none_of = json!({ "_type": "IncludesNone", "value": names });
+    let is_not = json!({ "_type": "NotEqual", "value": "Something else" });
+    let many_values = json!({ "query": keys(5, &none_of) });
+    let many_keys = json!({ "filterGroups": {
+        "_type": "FilterGroups", "groups": vec![json!({ "query": keys(40, &is_not) }); 32],
+        "match": "AnyOf",
+    } });
+    let globs: Vec<String> = (0..50).map(|at| format!("*Name {at}*")).collect();
+    let none_matches = json!({ "_type": "NotWildcard", "value": globs });
+    let many_patterns = json!({ "query": keys(5, &none_matches) });
+    let groups: Vec<Value> = (0..10)
+        .map(|_| json!({ "query": { "_type": "Wildcard", "value": globs } }))
+        .collect();
+    let many_globs = json!({ "filterGroups": {
+        "_type": "FilterGroups", "groups": groups, "match": "NoneOf",
+    } });
+    let searched = json!({ "_type": "MultiSearch", "value": "Stored", "fields": ["query"] });
+    let many_searches: Value = (0..500)
+        .map(|at| (format!("search {at}"), searched.clone()))
+        .collect::<PgRow>()
+        .into();
+    for (what, filter) in [
+        ("values", many_values),
+        ("keys", many_keys),
+        ("patterns", many_patterns),
+        ("globs", many_globs),
+        ("searches", many_searches),
+    ] {
+        let one = PgPoolOptions::new().max_connections(1);
+        let one = one.connect(db.url()).await?;
+        let database = Database::over(one.clone());
+        // What a connection takes for its first read of these records.
+        let short = json!({ "query": { "Field 1": "Stored" } });
+        assert_eq!(database.found("TableView", &short).await?, [FIRST]);
+        let before = most_memory(&one).await?;
+        assert_eq!(
+            database.found("TableView", &filter).await?,
+            [FIRST],
+            "{what}"
+        );
+        let taken = most_memory(&one).await? - before;
+        println!("{what}: {taken} kB");
+        assert!(taken < 50_000, "{what}: {taken} kB");
+    }
     Ok(())
 }

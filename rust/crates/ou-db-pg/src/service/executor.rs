@@ -656,6 +656,12 @@ impl sqlx::Encode<'_, sqlx::Postgres> for UntypedNull {
     }
 }
 
+/// `values` as a `JSONB[]` is bound.
+fn storable_jsons(values: &[Value]) -> Vec<sqlx::types::Json<Cow<'_, Value>>> {
+    let values = values.iter().map(storable_json);
+    values.map(sqlx::types::Json).collect()
+}
+
 /// Binds a compiled statement's parameters, `$1` first.
 pub fn bind_sqlx_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
@@ -675,6 +681,7 @@ pub fn bind_sqlx_params<'q>(
                 Cow::Borrowed(val) => q.bind(sqlx::types::Json(val)),
                 Cow::Owned(val) => q.bind(sqlx::types::Json(val)),
             },
+            SqlParam::JsonArray(values) => q.bind(storable_jsons(values)),
             SqlParam::Bytes(bytes) => q.bind(bytes),
             SqlParam::Timestamp(ts) => q.bind(*ts),
             SqlParam::TextArray(arr) => {
@@ -742,6 +749,9 @@ pub(super) fn push_compiled(
                     statement.push_bind(sqlx::types::Json(val));
                 }
             },
+            SqlParam::JsonArray(values) => {
+                statement.push_bind(storable_jsons(values));
+            }
             SqlParam::Bytes(bytes) => {
                 statement.push_bind(bytes);
             }

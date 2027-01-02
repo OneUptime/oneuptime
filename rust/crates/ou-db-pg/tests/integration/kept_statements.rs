@@ -118,11 +118,11 @@ fn short() -> Value {
     json!({ "projectId": PROJECT, "labels": { "_type": "Includes", "value": [LABEL] } })
 }
 
-/// Filters that are asked once, and find every monitor: one of many values, and one of many
+/// Filters that are asked once, and find every monitor: one of many patterns, and one of many
 /// related records, whose text is short for what PostgreSQL keeps of it.
 fn long() -> [Value; 2] {
-    let teams: Vec<String> = (0..20).map(|at| format!("Team {at}")).collect();
-    let none = json!({ "_type": "IncludesNone", "value": teams });
+    let teams: Vec<String> = (0..10).map(|at| format!("Team {at}*")).collect();
+    let none = json!({ "_type": "NotWildcard", "value": teams });
     let fields: PgRow = (0..20)
         .map(|at| (format!("Field {at}"), none.clone()))
         .collect();

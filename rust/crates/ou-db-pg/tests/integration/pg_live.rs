@@ -266,12 +266,26 @@ async fn records_are_found_by_their_custom_fields() -> TestResult {
             team(operator("IncludesAll", json!(["Payments", "Billing"]))),
             &["ten"],
         ),
+        (
+            team(operator("IncludesAll", json!(["Payments", "Payments"]))),
+            &["nine", "ten"],
+        ),
+        (
+            score(operator("Includes", json!([9, 10, true]))),
+            &["nine", "ten"],
+        ),
+        (score(operator("IncludesAll", json!([10, "10"]))), &["ten"]),
         (team(operator("Search", json!("PAY"))), &["nine", "ten"]),
         (team(operator("StartsWith", json!("bill"))), &["ten"]),
         (
             team(operator("Wildcard", json!(["*ments", "x*"]))),
             &["nine", "ten"],
         ),
+        (
+            team(operator("Wildcard", json!(["PAY?ENTS", "b_lling"]))),
+            &["nine", "ten"],
+        ),
+        (team(operator("Wildcard", json!(["pay", "B*G"]))), &["ten"]),
         // What nobody filled in is left out by no "not".
         (team(operator("NotEqual", json!("Billing"))), &not_ten),
         (team(operator("NotEqualOrNull", json!("Billing"))), &not_ten),
@@ -279,8 +293,16 @@ async fn records_are_found_by_their_custom_fields() -> TestResult {
             team(operator("IncludesNone", json!(["Payments"]))),
             &no_team,
         ),
+        (
+            team(operator("IncludesNone", json!(["Support", "Billing"]))),
+            &not_ten,
+        ),
         (team(operator("NotContains", json!("bill"))), &not_ten),
         (team(operator("NotWildcard", json!("bill*"))), &not_ten),
+        (
+            team(operator("NotWildcard", json!(["Bill*", "x*"]))),
+            &not_ten,
+        ),
         // Empty: missing, null, an empty text, or the list a cleared multi-select leaves.
         (team(json!(null)), &no_team),
         (team(json!({"_type": "IsNull"})), &no_team),
@@ -305,8 +327,23 @@ async fn records_are_found_by_their_custom_fields() -> TestResult {
         (json!(null), &["columnless"]),
         (json!(r#"{"Team": "Billing"}"#), &["ten"]),
     ];
+    // Many keys are asked in another way than few: each of them once more, beside as many that no
+    // service has.
+    let beside_others = |custom_fields: &Value| -> Option<Value> {
+        let mut keys = custom_fields.as_object()?.clone();
+        if keys.is_empty() || keys.contains_key("_type") {
+            return None;
+        }
+        let other = operator("NotEqual", json!("Something"));
+        keys.extend((0..40).map(|at| (format!("Other {at}"), other.clone())));
+        Some(Value::Object(keys))
+    };
+    let many = cases
+        .iter()
+        .filter_map(|(asked, found)| Some((beside_others(asked)?, *found)));
+    let many: Vec<_> = many.collect();
     let mut wrong = Vec::new();
-    for (custom_fields, expected) in cases {
+    for (custom_fields, expected) in cases.into_iter().chain(many) {
         let query: Map<String, Value> =
             serde_json::from_value(json!({"projectId": PROJECT, "customFields": custom_fields}))?;
         let root = InteractionProps::root();

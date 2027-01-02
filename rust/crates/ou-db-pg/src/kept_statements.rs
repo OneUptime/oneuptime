@@ -56,6 +56,7 @@ fn names_each_value(sql: &str, count: usize) -> bool {
 fn depends_on_its_values(sql: &str, params: &[SqlParam]) -> bool {
     let is_long = |param: &SqlParam| match param {
         SqlParam::TextArray(values) => values.len() > LONGEST_LIST_KEPT,
+        SqlParam::JsonArray(values) => values.len() > LONGEST_LIST_KEPT,
         SqlParam::UuidArray(ids) => ids.len() > LONGEST_LIST_KEPT,
         _ => false,
     };

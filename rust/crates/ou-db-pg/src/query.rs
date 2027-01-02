@@ -66,7 +66,7 @@ pub const MAX_JSON_QUERY_VALUES_PER_KEY: usize = 200;
 pub const MAX_JSON_QUERY_KEY_LENGTH: usize = 500;
 /// How many bytes of SQL the conditions a request asks for may come to. PostgreSQL takes a hundred
 /// times that in memory and more to plan them, and no time limit ends that half-way: the longest
-/// filter on a custom field, of 200 values, comes to 23 KB.
+/// filter on a custom field, of 50 patterns, comes to 2 KB.
 const MAX_CONDITIONS_LENGTH: usize = 256 * 1024;
 /// What each project's part may always come to, in a read across a great many.
 const MIN_CONDITIONS_LENGTH: usize = 1024;
@@ -79,6 +79,10 @@ const MIN_RELATION_SUBQUERIES: usize = 4;
 pub const MAX_SEARCHED_CHARACTERS: usize = 8_192;
 /// What a shorter text counts as, so that a great many short ones come to an end too.
 const MIN_SEARCHED_CHARACTERS: usize = 16;
+/// How many times the conditions of a query read a text or JSON where it is stored. Each of these
+/// reads unpacks the whole of a long one, and PostgreSQL holds on to what they unpacked until it is
+/// done with the row. A search in every column of a list takes as many.
+const MAX_READS_IN_PLACE: usize = 32;
 
 /// What `pattern` counts of [`MAX_SEARCHED_CHARACTERS`] in each column it is looked for in.
 fn searched_characters(pattern: &str) -> usize {
@@ -134,6 +138,8 @@ pub enum SqlParam {
     F64(f64),
     /// `JSONB` payload.
     Json(Value),
+    /// `JSONB[]`.
+    JsonArray(Vec<Value>),
     /// `BYTEA` binary bytes.
     Bytes(Vec<u8>),
     /// `TIMESTAMPTZ`.
@@ -176,6 +182,7 @@ pub struct ParamBinder {
     relation_subqueries: usize,
     related_joins: usize,
     searched_characters: usize,
+    reads_in_place: usize,
     conditions_length: usize,
     /// How many projects the query reads, each in a part of its own.
     projects: usize,
@@ -213,6 +220,23 @@ impl ParamBinder {
             )));
         }
         Ok(self.push(SqlParam::Text(pattern)))
+    }
+
+    /// Whether a condition that reads stored texts or JSON so many times more may read them where
+    /// they are stored, as the first [`MAX_READS_IN_PLACE`] reads are made.
+    pub(crate) fn reads_in_place(&mut self, reads: usize) -> bool {
+        self.reads_in_place += reads;
+        self.reads_in_place <= MAX_READS_IN_PLACE
+    }
+
+    /// `condition`, which reads stored texts so many times: in a subquery where that is not to be
+    /// in place, as PostgreSQL lets go of what a subquery unpacked once that has answered.
+    pub(crate) fn read_apart(&mut self, reads: usize, condition: String) -> String {
+        if self.reads_in_place(reads) {
+            condition
+        } else {
+            format!("(SELECT {condition})")
+        }
     }
 
     /// Generates a unique table/subquery alias (`r1`, `r2`, ...).
@@ -255,12 +279,13 @@ impl ParamBinder {
         self.related_joins <= MAX_RELATED_JOINS
     }
 
-    /// Counts the relation subqueries and the text looked for anew: the next part of a query
-    /// across `projects` starts, which asks the same of rows of its own.
+    /// Counts the relation subqueries, the text looked for and the reads in place anew: the next
+    /// part of a query across `projects` starts, which asks the same of rows of its own.
     pub(crate) fn start_project_part(&mut self, projects: usize) {
         self.relation_subqueries = 0;
         self.related_joins = 0;
         self.searched_characters = 0;
+        self.reads_in_place = 0;
         self.projects = projects;
     }
 
@@ -2101,7 +2126,7 @@ mod tests {
         });
         let mut b2 = ParamBinder::new();
         let sql2 = compile_branches_where(incident, "t0", &[branch(q2)], &props, true, &mut b2)?;
-        assert!(sql2.contains("NOT ILIKE"));
+        assert!(sql2.contains("(t0.\"title\" IS NULL OR NOT (CAST(t0.\"title\" AS TEXT) ILIKE $"));
         assert!(sql2.contains("CAST(t0.\"title\" AS TEXT) ILIKE"));
 
         // OnWatchlist / NotOnWatchlist must be rejected on PostgreSQL tables (#16526)
@@ -2370,7 +2395,8 @@ mod tests {
         assert!(!jsql.contains("DROP TABLE"));
         assert!(jsql.contains("CAST($1 AS TEXT)") || jsql.contains("CAST($"));
         assert!(jsql.contains("@>"));
-        assert!(jsql.contains("CAST((t0.\"customFields\" ->> CAST("));
+        assert!(jsql.contains("CAST((ju1.c ->> CAST("));
+        assert!(jsql.contains("FROM (SELECT t0.\"customFields\" #> '{}' AS c OFFSET 0) ju1)"));
         assert!(jparams
             .iter()
             .any(|p| matches!(p, SqlParam::Text(k) if k == evil_key)));
@@ -4873,17 +4899,18 @@ mod tests {
             });
             json!({ "customFields": Value::Object(keys.collect()) })
         };
-        where_sql(incident, fields(10, 200), &props)?;
-        where_sql(incident, fields(50, 40), &props)?;
-        let too_much = bad("This query has too many conditions. Filter by fewer values at once.");
-        assert_eq!(where_sql(incident, fields(50, 200), &props), too_much);
+        where_sql(incident, fields(50, 200), &props)?;
         // Those of every project's part together.
-        let of_projects: Vec<ScopedQueryBranch> =
-            (1..=8).map(|_| branch(fields(10, 200))).collect();
-        let mut binder = ParamBinder::new();
-        let compiled =
-            compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder);
-        assert_eq!(compiled, too_much);
+        let of_projects = |projects: usize| {
+            let parts = vec![branch(fields(50, 200)); projects];
+            let mut binder = ParamBinder::new();
+            compile_branches_where(incident, "t0", &parts, &props, false, &mut binder)
+        };
+        of_projects(40)?;
+        assert_eq!(
+            of_projects(80),
+            bad("This query has too many conditions. Filter by fewer values at once.")
+        );
         // A person in a great many projects asks the same short thing in each.
         let of_projects: Vec<ScopedQueryBranch> = (0..1000)
             .map(|at| {

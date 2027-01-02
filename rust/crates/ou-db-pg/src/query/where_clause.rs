@@ -73,6 +73,7 @@ fn reject_nul_in_bound_filters(params: &[SqlParam]) -> Result<(), DbError> {
             SqlParam::Text(text) => text.contains('\0'),
             SqlParam::TextArray(items) => items.iter().any(|text| text.contains('\0')),
             SqlParam::Json(value) => ou_wire::contains_nul(value),
+            SqlParam::JsonArray(values) => values.iter().any(ou_wire::contains_nul),
             _ => false,
         };
         if has_nul {
@@ -666,6 +667,9 @@ fn composite_key(key: &str, own_key: &str, filter: &str) -> Result<(), DbError> 
 
 const MAX_MULTI_SEARCH_FIELDS: usize = 32;
 
+/// How many times what a column is computed from is read, at most.
+const READS_OF_A_COMPUTED_COLUMN: usize = 4;
+
 fn compile_multi_search(
     table: &PgTableDescriptor,
     alias: &str,
@@ -704,7 +708,20 @@ fn compile_multi_search(
         .iter()
         .map(|col_expr| format!("CAST({col_expr} AS TEXT) ILIKE {p} ESCAPE '\\'"))
         .collect();
-    Ok(format!("({})", parts.join(" OR ")))
+    Ok(binder.read_apart(parts.len(), format!("({})", parts.join(" OR "))))
+}
+
+/// That `text` matches one of `patterns`, which are parameters. `ILIKE` makes a copy of the text in
+/// small letters for each pattern, so several are compared with one that is made before.
+pub(super) fn is_like_one_of(text: &str, patterns: &[String]) -> String {
+    match patterns {
+        [pattern] => format!("{text} ILIKE {pattern} ESCAPE '\\'"),
+        several => {
+            let several = several.iter().map(|pattern| format!("LOWER({pattern})"));
+            let several = several.collect::<Vec<_>>().join(", ");
+            format!("LOWER({text}) LIKE ANY(ARRAY[{several}])")
+        }
+    }
 }
 
 /// The table a relation points at. The schema gives every relation's target a table; a
@@ -1366,7 +1383,11 @@ fn compile_scalar_column_filter(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let col_ref = column_expr_sql(table_name, col.name, alias)?;
-    compile_scalar_expr_filter(&col_ref, col, val, binder)
+    let asked = compile_scalar_expr_filter(&col_ref, col, val, binder)?;
+    Ok(match computed_column_sql(table_name, col.name, alias) {
+        Some(_) => binder.read_apart(READS_OF_A_COMPUTED_COLUMN, asked),
+        None => asked,
+    })
 }
 
 fn compile_scalar_expr_filter(
@@ -1499,36 +1520,30 @@ fn compile_scalar_expr_filter(
                         };
                         let p = binder.push_pattern(pattern, 1)?;
                         let text_ref = format!("CAST({col_ref} AS TEXT)");
-                        return Ok(if op == ObjectType::NotContains {
+                        let asked = if op == ObjectType::NotContains {
                             format!("({col_ref} IS NULL OR {text_ref} NOT ILIKE {p} ESCAPE '\\')")
                         } else {
                             format!("{text_ref} ILIKE {p} ESCAPE '\\'")
-                        });
+                        };
+                        return Ok(binder.read_apart(1, asked));
                     }
-                    ObjectType::Wildcard => {
+                    ObjectType::Wildcard | ObjectType::NotWildcard => {
                         let globs = extract_wildcard_patterns(map)?;
+                        let is_any = op == ObjectType::Wildcard;
                         if globs.is_empty() {
-                            return Ok("FALSE".to_string());
+                            return Ok(if is_any { "FALSE" } else { "TRUE" }.to_string());
                         }
-                        let mut parts = Vec::with_capacity(globs.len());
-                        for g in globs {
-                            let p = binder.push_pattern(glob_to_like_pattern(&g), 1)?;
-                            parts.push(format!("CAST({col_ref} AS TEXT) ILIKE {p} ESCAPE '\\'"));
-                        }
-                        return Ok(format!("({})", parts.join(" OR ")));
-                    }
-                    ObjectType::NotWildcard => {
-                        let globs = extract_wildcard_patterns(map)?;
-                        if globs.is_empty() {
-                            return Ok("TRUE".to_string());
-                        }
-                        let mut parts = Vec::with_capacity(globs.len());
-                        for g in globs {
-                            let p = binder.push_pattern(glob_to_like_pattern(&g), 1)?;
-                            parts
-                                .push(format!("CAST({col_ref} AS TEXT) NOT ILIKE {p} ESCAPE '\\'"));
-                        }
-                        return Ok(format!("({col_ref} IS NULL OR ({}))", parts.join(" AND ")));
+                        let patterns = globs
+                            .iter()
+                            .map(|glob| binder.push_pattern(glob_to_like_pattern(glob), 1))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let any = is_like_one_of(&format!("CAST({col_ref} AS TEXT)"), &patterns);
+                        let asked = if is_any {
+                            format!("({any})")
+                        } else {
+                            format!("({col_ref} IS NULL OR NOT ({any}))")
+                        };
+                        return Ok(binder.read_apart(1, asked));
                     }
                     ObjectType::Includes
                     | ObjectType::IncludesNone

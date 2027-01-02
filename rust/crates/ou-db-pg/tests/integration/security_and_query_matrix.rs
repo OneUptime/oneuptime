@@ -2721,7 +2721,12 @@ fn query_operator_wildcard_and_not_wildcard_max_bound() -> Result<(), Box<dyn st
         false,
         &mut b,
     )?;
-    assert!(sql.contains("ILIKE") && sql.contains("NOT ILIKE"));
+    // Several are compared with one copy of the text in small letters, which `ILIKE` makes of it
+    // for each.
+    assert_eq!(
+        sql,
+        "t0.\"deletedAt\" IS NULL AND (t0.\"description\" IS NULL OR NOT (CAST(t0.\"description\" AS TEXT) ILIKE $1 ESCAPE '\\')) AND (LOWER(CAST(t0.\"title\" AS TEXT)) LIKE ANY(ARRAY[LOWER($2), LOWER($3)]))"
+    );
 
     let too_many: Vec<String> = (0..51).map(|i| format!("p-{i}*")).collect();
     let mut b2 = ParamBinder::new();
