@@ -75,7 +75,7 @@ use crate::crypto_tokens::{
     build_status_page_session_cookies, build_status_page_session_removal,
     build_status_page_sign_out_removal, build_user_session_cookies, cookie_names,
     generate_backup_codes, generate_opaque_token, generate_totp_secret, hash_backup_code,
-    parse_cookie_header, totp_otp_url, BuiltCookie, CredentialGuard,
+    is_cookie_name, parse_cookie_header, totp_otp_url, BuiltCookie, CredentialGuard,
     DashboardPrivateUserSessionClaims, DecodeOptions, FormPrivateUserSessionClaims, JsonWebToken,
     JsonWebTokenPurpose, MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims, SameSite,
     SessionSignOutClaims, SsoSignInClaims, StatusPageSessionClaims, StatusPageSignOutClaims,

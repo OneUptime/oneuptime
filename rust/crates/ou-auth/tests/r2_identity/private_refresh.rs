@@ -451,6 +451,26 @@ async fn sign_out(
     ))
 }
 
+/// An address that names no page, dashboard or form has no cookies to take away: renewing and
+/// signing out there set none, whatever it says instead.
+#[tokio::test]
+async fn an_address_that_names_no_page_sets_no_cookie() -> TestResult {
+    let app = app()?;
+    for kind in [
+        PrivateResourceKind::StatusPage,
+        PrivateResourceKind::Dashboard,
+        PrivateResourceKind::Form,
+    ] {
+        for name in ["refresh-token", "logout"] {
+            let asked = route(kind, name, "no%20page%20of%20ours");
+            let (_, headers, _) = app.post(&asked, json!({})).await?;
+            let cookies = set_cookies(&headers);
+            assert!(cookies.is_empty(), "{asked}: {cookies:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A visitor's sign-out ends the session its refresh token names, though the
 /// browser has no sign-out cookie any more, and takes a status page's master
 /// password away with the session. It says so only when it ended it, and

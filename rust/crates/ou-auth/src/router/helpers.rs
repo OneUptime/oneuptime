@@ -1,6 +1,7 @@
 //! Shared HTTP, cookie, token, email, and permission helpers for the identity routers.
 
 use super::*;
+use ou_http_kit::header_texts;
 use ou_security::request_body::BodyRefusal;
 
 // ============================================================================
@@ -98,12 +99,16 @@ pub(super) async fn verify_captcha(
         .map_err(|refusal| AuthError::BadData(refusal.to_string()).into_thrown_response())
 }
 
-pub(super) fn request_cookies(headers: &HeaderMap) -> BTreeMap<String, String> {
-    headers
-        .get(http::header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .map(parse_cookie_header)
+/// The cookies of a request as Node reads them: every line of them, whatever bytes they hold. One
+/// that another app on the same domain set in another alphabet hides none of OneUptime's.
+pub(super) fn cookie_header(headers: &HeaderMap) -> String {
+    header_texts(headers)
+        .find_map(|(name, cookies)| (name == "cookie").then_some(cookies))
         .unwrap_or_default()
+}
+
+pub(super) fn request_cookies(headers: &HeaderMap) -> BTreeMap<String, String> {
+    parse_cookie_header(&cookie_header(headers))
 }
 
 /// A refusal of a route that throws each of its refusals on Node: its words are answered in
@@ -122,13 +127,14 @@ impl IntoResponse for ThrownRefusal {
     }
 }
 
-/// Adds `cookies` as `Set-Cookie` headers; values are percent-encoded where
-/// they need it, so each makes a header value (one that could not is left
-/// out).
+/// Adds `cookies` as `Set-Cookie` headers. Most are named after an ID in the request's address,
+/// which may be no ID at all: a cookie whose name is none that a cookie can have is left out, as
+/// Node never sets it. Values are percent-encoded where they need it.
 pub(super) fn attach_cookies(mut resp: Response, cookies: &[BuiltCookie]) -> Response {
     let values = cookies
         .iter()
-        .filter_map(|c| HeaderValue::from_str(&c.to_header_value()).ok());
+        .filter(|cookie| is_cookie_name(&cookie.name))
+        .filter_map(|cookie| HeaderValue::from_str(&cookie.to_header_value()).ok());
     for val in values {
         resp.headers_mut().append(http::header::SET_COOKIE, val);
     }

@@ -24,9 +24,7 @@ pub(super) async fn handle_refresh_token(
     body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
     let body = body.map(|Json(body)| body).unwrap_or(Value::Null);
-    let cookie_header = headers.get(http::header::COOKIE);
-    let cookie_header = cookie_header.and_then(|v| v.to_str().ok());
-    let removed = build_all_cookies_removal(cookie_header, meta.cookie_protocol);
+    let removed = build_all_cookies_removal(&cookie_header(&headers), meta.cookie_protocol);
     let refuse = |error: AuthError| Ok(attach_cookies(error.into_response(), &removed));
     let cookies = request_cookies(&headers);
     let cookie_token = cookies.get(cookie_names::USER_REFRESH_TOKEN);
@@ -194,9 +192,7 @@ pub(super) async fn handle_logout(
     meta: RequestMeta,
     body: bytes::Bytes,
 ) -> Response {
-    let cookie_header = headers.get(http::header::COOKIE);
-    let cookie_header = cookie_header.and_then(|v| v.to_str().ok());
-    let removed = build_all_cookies_removal(cookie_header, meta.cookie_protocol);
+    let removed = build_all_cookies_removal(&cookie_header(&headers), meta.cookie_protocol);
     // The phone app sends its refresh token in the body; a browser sends its
     // in a cookie, and any body or none.
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);

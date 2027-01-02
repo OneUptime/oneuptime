@@ -283,6 +283,32 @@ async fn a_callback_reads_its_login_session_before_anything_else() -> TestResult
     Ok(())
 }
 
+/// The login session is found beside a cookie that another app on the same domain set, in any
+/// language, and in any of the lines a browser sends its cookies in: the callback goes on to its
+/// provider, which is not there.
+async fn a_callback_finds_its_login_session_beside_another_apps_cookie() -> TestResult {
+    let app = app_with(Arc::new(Provider::default()))?;
+    for callback in CALLBACKS {
+        let path = callback.path(NO_PROVIDER);
+        let (own, _) = login_session(&app, callback, NO_PROVIDER, false)?;
+        let other = "greeting=Gr\u{fc}\u{df}e";
+        for lines in [
+            vec![format!("{other}; {own}")],
+            vec![other.to_string(), own],
+        ] {
+            let mut request = Request::builder().uri(&path).header(header::HOST, HOST);
+            for line in &lines {
+                request = request.header(header::COOKIE, line.as_bytes());
+            }
+            let (status, _, body) = app.send(request.body(Body::empty())?).await?;
+            let answer = (status, refusal(&String::from_utf8(body)?)?);
+            let told = callback.not_found().to_string();
+            assert_eq!(answer, (StatusCode::BAD_REQUEST, told), "{path}");
+        }
+    }
+    Ok(())
+}
+
 /// With its login session read, a callback looks its provider up - turned
 /// on, and its owner's - then holds it to what an exchange needs, before
 /// asking the identity provider anything. Each answer takes the login
@@ -722,6 +748,7 @@ async fn oidc_callback_enforces_rfc_9207_iss_parameter() -> TestResult {
 
 ou_auth::twin_tests!(
     a_callback_reads_its_login_session_before_anything_else,
+    a_callback_finds_its_login_session_beside_another_apps_cookie,
     a_callback_refuses_a_provider_gone_off_or_incomplete_in_nodes_words,
     an_address_the_provider_has_not_verified_is_told_on_a_page,
     private_oidc_refuses_unverified_and_unreadable_email_claims,

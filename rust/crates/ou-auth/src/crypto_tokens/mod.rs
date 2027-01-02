@@ -20,6 +20,7 @@ mod cookies;
 mod tests;
 mod totp_and_guards;
 
+pub(crate) use cookies::is_cookie_name;
 pub use cookies::{
     build_all_cookies_removal, build_dashboard_private_user_cookies,
     build_dashboard_private_user_removal, build_form_private_user_cookies,

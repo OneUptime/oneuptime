@@ -516,12 +516,17 @@ pub fn parse_cookie_header(raw: &str) -> BTreeMap<String, String> {
     map
 }
 
-/// A `Cookie` header's name and value pairs as sent, each trimmed; a pair
-/// without a name, or without `=`, is passed over.
+/// A `Cookie` header's name and value pairs as sent, without the spaces and
+/// tabs around them; a pair without a name, or without `=`, is passed over.
 pub(super) fn cookie_pairs(raw: &str) -> impl Iterator<Item = (&str, &str)> {
     raw.split(';')
         .filter_map(|pair| pair.split_once('='))
-        .map(|(key, value)| (key.trim(), value.trim()))
+        .map(|(key, value)| {
+            (
+                key.trim_matches([' ', '\t']),
+                value.trim_matches([' ', '\t']),
+            )
+        })
         .filter(|(key, _)| !key.is_empty())
 }
 
@@ -550,7 +555,7 @@ pub(super) fn array_index(name: &str) -> Option<u32> {
 
 /// Whether express can write a cookie named `name`: cookie 0.7's
 /// `serialize` takes RFC 7230 tokens only.
-pub(super) fn is_cookie_name(name: &str) -> bool {
+pub(crate) fn is_cookie_name(name: &str) -> bool {
     let is_token_char = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     !name.is_empty() && name.bytes().all(is_token_char)
 }
@@ -560,12 +565,8 @@ pub(super) fn is_cookie_name(name: &str) -> bool {
 /// at its own path (`removeSessionSignOutCookie`), and the refresh token's
 /// always, sent or not. A name express cannot write is passed over: Node's
 /// throws on it, failing the answer with a 500.
-pub fn build_all_cookies_removal(
-    cookie_header: Option<&str>,
-    protocol: HttpProtocol,
-) -> Vec<BuiltCookie> {
-    let names = cookie_header.map(cookie_names_in_order).unwrap_or_default();
-    let mut removed: Vec<BuiltCookie> = names
+pub fn build_all_cookies_removal(cookie_header: &str, protocol: HttpProtocol) -> Vec<BuiltCookie> {
+    let mut removed: Vec<BuiltCookie> = cookie_names_in_order(cookie_header)
         .iter()
         .filter(|name| is_cookie_name(name))
         .map(|name| {

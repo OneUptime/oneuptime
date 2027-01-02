@@ -181,6 +181,48 @@ async fn a_sign_out_passes_over_cookie_names_it_could_never_have_set() -> TestRe
     Ok(())
 }
 
+/// Another app on the same domain may have set cookies of its own, in any language, and a browser
+/// may send its cookies in several lines: OneUptime still reads the ones it set. The session is
+/// renewed, and signing out ends it and takes its cookies away.
+async fn a_session_is_read_beside_another_apps_cookies_and_from_any_line() -> TestResult {
+    let app = App::new()?;
+    let ada = app.store.upsert_user(user(ADA, &password())?).await?;
+    let own = cookie_names::USER_REFRESH_TOKEN;
+    for (others, lines) in [
+        ("greeting=Gr\u{fc}\u{df}e", 1),
+        ("gr\u{fc}\u{df}e=hello", 1),
+        ("greeting=Gr\u{fc}\u{df}e", 2),
+        ("theme=dark", 2),
+    ] {
+        let held = sign_in(&app).await?;
+        let cookies = [others.to_string(), format!("{own}={}", held.refresh_token)];
+        let cookies = if lines == 1 {
+            vec![cookies.join("; ")]
+        } else {
+            cookies.to_vec()
+        };
+        let asked = |route: &str| {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/identity/{route}"));
+            let request = cookies.iter().fold(request, |request, line| {
+                request.header(header::COOKIE, line.as_bytes())
+            });
+            request.body(Body::empty())
+        };
+        let (status, _, _) = app.send(asked("refresh-token")?).await?;
+        assert_eq!(status, StatusCode::OK, "{others} in {lines}");
+        let (status, headers, _) = app.send(asked("logout")?).await?;
+        assert_eq!(status, StatusCode::OK, "{others} in {lines}");
+        let removed = removed(&headers);
+        let is_removed = removed.iter().any(|name| name == own);
+        assert!(is_removed, "{others} in {lines}: {removed:?}");
+        let left = app.store.list_user_sessions(&ada.id).await?;
+        assert!(left.is_empty(), "{others} in {lines}");
+    }
+    Ok(())
+}
+
 /// Signing out, signing one other session out and signing all others out each go into the audit
 /// log with the address they were asked from, wherever the session was used last.
 async fn the_audit_log_says_from_where_a_person_signed_out() -> TestResult {
@@ -252,4 +294,5 @@ ou_auth::twin_tests!(
     a_sign_out_ends_the_session_by_any_credential_it_still_holds,
     a_session_that_could_not_be_ended_is_not_said_to_be,
     a_sign_out_passes_over_cookie_names_it_could_never_have_set,
+    a_session_is_read_beside_another_apps_cookies_and_from_any_line,
 );
