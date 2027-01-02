@@ -363,6 +363,36 @@ async fn a_check_that_is_late_keeps_its_window_until_the_next_one_is_due() -> Te
     Ok(())
 }
 
+/// Somebody saved monitors before they set them up. Their checks read nothing and are over, and
+/// none of them comes before the checks of others again.
+#[tokio::test]
+async fn monitors_that_are_not_set_up_take_their_turn_like_any_other() -> TestResult {
+    let Some(server) = Server::open().await? else {
+        return Ok(());
+    };
+    let mut monitors = Vec::new();
+    for _ in 0..4 {
+        monitors.push(server.monitor(None).await?);
+    }
+    let not_set_up = &monitors[1..];
+    sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = NULL WHERE "_id" = ANY($1)"#)
+        .bind(not_set_up)
+        .execute(&server.project.pool)
+        .await?;
+
+    for minutes in 0..3 {
+        let at = server.now - MINUTE * (10 - minutes);
+        assert_eq!(server.look(at).await?, monitors.len());
+        for monitor in &monitors {
+            let next_at = telemetry_next_run_at(&monitor.to_string(), None, at);
+            assert_eq!(server.stamps(*monitor).await?, (Some(next_at), Some(at)));
+        }
+        assert_eq!(server.look(at).await?, 0);
+        assert_eq!(server.work().await?, monitors.len());
+    }
+    Ok(())
+}
+
 /// Two servers look for what is due at the same moment.
 #[tokio::test]
 async fn two_servers_queue_a_check_once() -> TestResult {
