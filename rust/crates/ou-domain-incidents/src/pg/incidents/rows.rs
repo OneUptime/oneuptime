@@ -430,8 +430,8 @@ pub(super) fn incident_select(filter: &str) -> String {
             'postmortemAttachmentIds', {attachments}, 'monitorIds', {monitors},
             'labelIds', {labels}, 'serviceIds', {services}, 'statusPageIds', {pages},
             'statusPagesNotifiedOnCreation', i."statusPagesNotifiedOnCreation",
-            'isVisibleOnStatusPage', i."isVisibleOnStatusPage",
-            'privacy', jsonb_build_object('isPrivate', i."isPrivate", 'ownerUserIds', {users},
+            'isVisibleOnStatusPage', COALESCE(i."isVisibleOnStatusPage", FALSE),
+            'privacy', jsonb_build_object('isPrivate', COALESCE(i."isPrivate", FALSE), 'ownerUserIds', {users},
                 'ownerTeamIds', {teams}))
         FROM "Incident" i WHERE {filter} AND i."deletedAt" IS NULL"#,
         attachments = links(
@@ -467,7 +467,7 @@ pub(super) fn alert_select(filter: &str) -> String {
             'alertNumberWithPrefix', a."alertNumberWithPrefix", 'createdAt', a."createdAt",
             'monitorId', a."monitorId", 'labelIds', {labels}, 'serviceIds', {services},
             'affectedResourceId', {ALERT_RESOURCE}, 'seriesFingerprint', a."seriesFingerprint",
-            'privacy', jsonb_build_object('isPrivate', a."isPrivate", 'ownerUserIds', {users},
+            'privacy', jsonb_build_object('isPrivate', COALESCE(a."isPrivate", FALSE), 'ownerUserIds', {users},
                 'ownerTeamIds', {teams}))
         FROM "Alert" a WHERE {filter} AND a."deletedAt" IS NULL"#,
         labels = links("AlertLabel", "alertId", "labelId", "a"),
@@ -516,7 +516,7 @@ pub(super) fn episode_select(kind: EpisodeKind, filter: &str) -> String {
                 AND r."startsAt" > (SELECT MIN(f."startsAt") FROM "{tl_table}" f
                     WHERE f."{tl_record}" = e."_id" AND f."deletedAt" IS NULL)), '[]'::jsonb),
             'isFlapping', {flapping},
-            'privacy', jsonb_build_object('isPrivate', e."isPrivate", 'ownerUserIds', {users},
+            'privacy', jsonb_build_object('isPrivate', COALESCE(e."isPrivate", FALSE), 'ownerUserIds', {users},
                 'ownerTeamIds', {teams}))
         FROM "{table}" e WHERE {filter} AND e."deletedAt" IS NULL"#,
         state = t.state,

@@ -171,7 +171,7 @@ impl RecordKind {
     fn name_columns(self) -> String {
         let number = self.number_column();
         format!(
-            r#"r."_id", r."title", r."isPrivate", r."createdAt", r."{number}" AS "number", r."{number}WithPrefix" AS "numberWithPrefix""#
+            r#"r."_id", r."title", COALESCE(r."isPrivate", FALSE) AS "isPrivate", r."createdAt", r."{number}" AS "number", r."{number}WithPrefix" AS "numberWithPrefix""#
         )
     }
 

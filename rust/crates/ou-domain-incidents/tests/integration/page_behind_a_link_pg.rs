@@ -7,7 +7,7 @@ use crate::on_call_world::{
     ADA, BOB, DAN, PROJECT, SECRET,
 };
 use axum::body::{to_bytes, Body};
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::build_router;
@@ -323,6 +323,40 @@ async fn once_acknowledged_the_page_shows_the_new_state() -> TestResult {
             "{page:#?}"
         );
         w.settle().await;
+    }
+    Ok(())
+}
+
+/// A record whose switches were never set is a record like any other, and no private one: its page
+/// opens and answers, and who was told of it can be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_with_unset_switches_has_its_page() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Primary", &[(&[ADA], 30), (&[BOB], 30)]).await?;
+    for kind in Kind::ALL {
+        let record = w.open(kind, Severity::Critical, &[policy]).await?;
+        w.wait_for_people(kind, record, 1).await?;
+        w.settle().await;
+        let unset = match kind {
+            Kind::Incident => r#""isPrivate" = NULL, "isVisibleOnStatusPage" = NULL"#,
+            _ => r#""isPrivate" = NULL"#,
+        };
+        let table = kind.table();
+        let sql = format!(r#"UPDATE "{table}" SET {unset} WHERE "_id" = '{record}'"#);
+        run_sql(&w.pool, sql).await?;
+
+        let links = Links::of(&w, kind, record).await?;
+        let page = links.open(&w, "acknowledge-page").await?;
+        assert!(tells(&page, &["Current State", "Created"]), "{page:#?}");
+        let page = links.press(&w, "acknowledge").await?;
+        assert_eq!(page[0], "Acknowledged - Checkout down", "{page:#?}");
+        w.settle().await;
+
+        if matches!(kind, Kind::Incident | Kind::Alert) {
+            let path = format!("/who-was-told/{}/{record}", kind.slug());
+            let told = w.request(ADA, Method::GET, &path).await?;
+            assert_eq!(told["people"][0]["name"], "Ada Lovelace", "{told}");
+        }
     }
     Ok(())
 }

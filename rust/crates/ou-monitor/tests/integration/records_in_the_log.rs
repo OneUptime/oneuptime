@@ -15,8 +15,14 @@ use std::sync::Arc;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
-/// Gives the one record in `table` its number, and says whether it is private.
-async fn number_record(pool: &PgPool, table: &str, named: &str, is_private: bool) -> TestResult {
+/// Gives the one record in `table` its number, and says whether it is private, or leaves that
+/// unset.
+async fn number_record(
+    pool: &PgPool,
+    table: &str,
+    named: &str,
+    is_private: Option<bool>,
+) -> TestResult {
     let column = table.to_lowercase();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{table}" SET "{column}Number" = 7, "{column}NumberWithPrefix" = $1,
@@ -91,22 +97,28 @@ async fn what_an_email_opened_is_named_by_its_number_when_it_is_private() -> Tes
         (1, 1)
     );
 
-    for (is_incident_private, reply, incident, alert) in [
+    for (private, reply, incident, alert) in [
         (
-            true,
+            (Some(true), Some(false)),
             "<reply-1@example.com>",
             "private incident INC-7",
             "Run the payroll export again",
         ),
         (
-            false,
+            (Some(false), Some(true)),
             "<reply-2@example.com>",
             "The payroll export failed",
             "private alert ALT-7",
         ),
+        (
+            (None, None),
+            "<reply-3@example.com>",
+            "The payroll export failed",
+            "Run the payroll export again",
+        ),
     ] {
-        number_record(&pool, "Incident", "INC-7", is_incident_private).await?;
-        number_record(&pool, "Alert", "ALT-7", !is_incident_private).await?;
+        number_record(&pool, "Incident", "INC-7", private.0).await?;
+        number_record(&pool, "Alert", "ALT-7", private.1).await?;
 
         let (again, at) = email("<export@example.com>", "");
         evaluator.evaluate_incoming_email(&again, None, at).await?;
