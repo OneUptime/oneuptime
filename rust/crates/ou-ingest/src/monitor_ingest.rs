@@ -1574,7 +1574,7 @@ async fn handle_incoming_request(
         let project = project_id.and_then(|id| id.parse().ok());
         if !is_taken(&state, trimmed_key, project, data, &decision).await {
             // Its sender is asked to send it again, and may have signed it once for all (#17511).
-            if let Some(remembered) = &decision.remembered_signature {
+            for remembered in &decision.remembered_signatures {
                 state.keys.forget_accepted(remembered).await;
             }
             return Err(json_refusal_with_retry_after(
@@ -1665,8 +1665,8 @@ pub struct EdgeDecision {
     /// Why a signature checked here was not accepted, when no secret made
     /// one.
     pub signature_problem: Option<SecretProblem>,
-    /// The signature it was accepted on, as it is remembered.
-    pub remembered_signature: Option<LockLease>,
+    /// The signatures it was accepted on, as they are remembered.
+    pub remembered_signatures: Vec<LockLease>,
     /// It has a signature that could not be checked here, and nothing checks it later.
     pub has_unchecked_signature: bool,
 }
@@ -1797,25 +1797,31 @@ async fn decide_at_edge(
 
     // A request the requirement accepts on its signature alone is accepted
     // once: the same signed request sent again is refused.
-    let accepted_signature = verification
+    let accepted_signatures = verification
         .as_ref()
-        .and_then(|verification| verification.matched_signature.as_ref())
-        .filter(|_| policy.is_required && decision.verdict == SecretVerdict::Accepted);
-    let mut remembered_signature = None;
-    if let Some(signature) = accepted_signature {
-        let accepted_without_signature = !request.presented.is_empty()
+        .map(|verification| verification.matched_signatures.as_slice())
+        .filter(|_| policy.is_required && decision.verdict == SecretVerdict::Accepted)
+        .unwrap_or_default();
+    let accepted_without_signature = || {
+        !request.presented.is_empty()
             && decide(policy, request.presented, &monitor.monitor, None).verdict
-                == SecretVerdict::Accepted;
-        if !accepted_without_signature {
-            remembered_signature = match state.keys.remember_accepted(signature).await {
-                SignatureMemory::SeenBefore => {
+                == SecretVerdict::Accepted
+    };
+    let mut remembered_signatures = Vec::new();
+    if !accepted_signatures.is_empty() && !accepted_without_signature() {
+        // Without a time, the same body has the same signature each time it is sent. Another
+        // signature with a new time says then that it is sent anew.
+        let has_time = accepted_signatures.iter().any(|one| one.has_timestamp);
+        for signature in accepted_signatures {
+            match state.keys.remember_accepted(signature).await {
+                SignatureMemory::SeenBefore if signature.has_timestamp || !has_time => {
                     return Err(EdgeRefusal::NotAuthenticated(
                         INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE,
                     ));
                 }
-                SignatureMemory::Kept(remembered) => Some(remembered),
-                SignatureMemory::NotKept => None,
-            };
+                SignatureMemory::Kept(remembered) => remembered_signatures.push(remembered),
+                SignatureMemory::SeenBefore | SignatureMemory::NotKept => {}
+            }
         }
     }
 
@@ -1847,7 +1853,7 @@ async fn decide_at_edge(
         may_record_arrival: true,
         signature_problem: signature_problem.filter(|_| signed_with_secret_hash.is_none()),
         signed_with_secret_hash,
-        remembered_signature,
+        remembered_signatures,
         has_unchecked_signature: false,
     })
 }

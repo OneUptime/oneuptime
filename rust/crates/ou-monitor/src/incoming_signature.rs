@@ -5,11 +5,12 @@
 //! `X-OneUptime-Signature`.
 //!
 //! A signature is an HMAC-SHA256 of the body as it came, and of the time
-//! for a scheme that has one, made with the secret. Every signature is
-//! tried with every secret and every digest compared in constant time. A
-//! signature with a time is checked only within
-//! [`SIGNATURE_TOLERANCE_SECONDS`] of the clock, and only exact shapes are
-//! read: a header that is not one is no signature.
+//! for a scheme that has one, made with the secret. A signature is tried
+//! with one secret after the other and every digest compared in constant
+//! time. One with a time is checked only within
+//! [`SIGNATURE_TOLERANCE_SECONDS`] of the clock, whichever header it comes
+//! in, and only exact shapes are read: a header that is not one is no
+//! signature.
 
 use ou_config::js::trim as js_trim;
 use std::fmt;
@@ -77,6 +78,28 @@ pub struct PresentedSignature {
     pub digests: Vec<String>,
 }
 
+impl PresentedSignature {
+    /// How it was made, and when. GitHub signs the body alone: what its header brings is the
+    /// signature of another scheme when the body begins with a time as that scheme signs it
+    /// ([`signed_payload`]).
+    fn made_as(&self, body: &[u8]) -> (SignatureScheme, Option<i64>) {
+        let as_presented = (self.scheme, self.timestamp_seconds);
+        if self.scheme != SignatureScheme::GitHub {
+            return as_presented;
+        }
+        let (scheme, rest, end) = match body.strip_prefix(b"v0:") {
+            Some(rest) => (SignatureScheme::Slack, rest, b':'),
+            None => (SignatureScheme::OneUptime, body, b'.'),
+        };
+        // Ten digits, as every time from 2001 to 2286 has.
+        let time = rest.split_at_checked(10);
+        let time = time.filter(|(_, rest)| rest.first() == Some(&end));
+        let seconds = time.and_then(|(time, _)| unix_seconds(std::str::from_utf8(time).ok()?));
+        let seconds = seconds.filter(|seconds| *seconds >= 1_000_000_000);
+        seconds.map_or(as_presented, |seconds| (scheme, Some(seconds)))
+    }
+}
+
 /// One of the project's secrets, to check signatures with (`SigningSecret`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct SigningSecret {
@@ -114,7 +137,8 @@ pub struct MatchedSignature {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SignatureVerification {
     pub matched_secret_id: Option<String>,
-    pub matched_signature: Option<MatchedSignature>,
+    /// Every signature a secret made, each once.
+    pub matched_signatures: Vec<MatchedSignature>,
     /// Why none was accepted, when none was.
     pub problem: Option<SignatureProblem>,
     /// Every presented signature no secret made: the wrong guesses.
@@ -234,67 +258,67 @@ fn hmac_sha256_hex(key: &str, payload: &[u8]) -> String {
 }
 
 /// Which of the secrets made one of the presented signatures (`verify`),
-/// at `now_seconds`. Every signature is tried with every secret, and every
-/// digest compared in constant time, whatever matched first.
+/// at `now_seconds`. Every signature is tried, whatever matched first, with
+/// the secrets in their order, and every digest compared in constant time.
 pub fn verify(
     signatures: &[PresentedSignature],
     body: &[u8],
     secrets: &[SigningSecret],
     now_seconds: i64,
 ) -> SignatureVerification {
-    let mut matched: Option<SignatureVerification> = None;
-    let mut is_any_checked = false;
+    let mut verification = SignatureVerification::default();
     let mut wrong_digests = Vec::new();
+    let mut problem = signatures.first().map(|_| SignatureProblem::Expired);
     for signature in signatures {
-        let has_timestamp = signature.scheme.has_timestamp();
-        let is_in_time = signature
-            .timestamp_seconds
-            .is_some_and(|t| (now_seconds - t).abs() <= SIGNATURE_TOLERANCE_SECONDS);
+        let (scheme, made_at) = signature.made_as(body);
+        let has_timestamp = scheme.has_timestamp();
+        let is_in_time =
+            made_at.is_some_and(|t| (now_seconds - t).abs() <= SIGNATURE_TOLERANCE_SECONDS);
         if has_timestamp && !is_in_time {
             continue;
         }
-        is_any_checked = true;
+        problem = Some(SignatureProblem::NoMatch);
         let payload = signed_payload(signature.scheme, signature.timestamp_seconds, body);
-        let mut digest_matched = vec![false; signature.digests.len()];
+        let mut unknown: Vec<&String> = signature.digests.iter().collect();
         for secret in secrets.iter().filter(|secret| !secret.value.is_empty()) {
+            if unknown.is_empty() {
+                break;
+            }
             let expected = hmac_sha256_hex(&secret.value, &payload);
-            for (index, digest) in signature.digests.iter().enumerate() {
-                if !ou_crypto::timing_safe_equal(digest, &expected) {
-                    continue;
-                }
-                digest_matched[index] = true;
-                matched.get_or_insert_with(|| SignatureVerification {
-                    matched_secret_id: Some(secret.secret_id.clone()),
-                    matched_signature: Some(MatchedSignature {
-                        scheme: signature.scheme,
-                        digest: digest.clone(),
+            unknown.retain(|digest| {
+                let is_made_with_it = ou_crypto::timing_safe_equal(digest, &expected);
+                if is_made_with_it {
+                    let secret_id = &mut verification.matched_secret_id;
+                    secret_id.get_or_insert_with(|| secret.secret_id.clone());
+                    verification.add(MatchedSignature {
+                        scheme,
+                        digest: digest.to_string(),
                         has_timestamp,
-                    }),
-                    problem: None,
-                    wrong_digests: Vec::new(),
-                });
-            }
+                    });
+                }
+                !is_made_with_it
+            });
         }
-        for (digest, was_matched) in signature.digests.iter().zip(digest_matched) {
-            if !was_matched {
-                wrong_digests.push(digest.clone());
-            }
+        wrong_digests.extend(unknown.into_iter().cloned());
+    }
+    if verification.matched_secret_id.is_none() {
+        verification.problem = problem;
+        verification.wrong_digests = wrong_digests;
+    }
+    verification
+}
+
+impl SignatureVerification {
+    /// Adds one that a secret made, unless the request has it in another header as well.
+    fn add(&mut self, signature: MatchedSignature) {
+        let key = seen_key(&signature);
+        if self
+            .matched_signatures
+            .iter()
+            .all(|known| seen_key(known) != key)
+        {
+            self.matched_signatures.push(signature);
         }
-    }
-    if let Some(matched) = matched {
-        return matched;
-    }
-    if signatures.is_empty() {
-        return SignatureVerification::default();
-    }
-    SignatureVerification {
-        problem: Some(if is_any_checked {
-            SignatureProblem::NoMatch
-        } else {
-            SignatureProblem::Expired
-        }),
-        wrong_digests,
-        ..SignatureVerification::default()
     }
 }
 
@@ -319,13 +343,14 @@ pub fn sign(
 }
 
 /// The Valkey key an accepted signature is remembered under
-/// (`rememberAccepted`): a hash of it, never the request.
+/// (`rememberAccepted`): a hash of it, never the request. Stripe signs as
+/// OneUptime does, so a signature is one and the same in the header of either.
 pub fn seen_key(signature: &MatchedSignature) -> String {
-    let seen = format!(
-        "{}:{}",
-        signature.scheme.as_str(),
-        signature.digest.to_lowercase()
-    );
+    let scheme = match signature.scheme {
+        SignatureScheme::Stripe => SignatureScheme::OneUptime,
+        scheme => scheme,
+    };
+    let seen = format!("{}:{}", scheme.as_str(), signature.digest.to_lowercase());
     format!(
         "{SEEN_NAMESPACE}-{}",
         ou_crypto::sha256_hex(seen.as_bytes())
@@ -339,5 +364,50 @@ pub fn seen_for(signature: &MatchedSignature) -> Duration {
         Duration::from_secs(2 * SIGNATURE_TOLERANCE_SECONDS.unsigned_abs())
     } else {
         UNTIMED_SIGNATURE_MEMORY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_750_000_000;
+
+    fn in_githubs_header(digest: String) -> [PresentedSignature; 1] {
+        [PresentedSignature {
+            scheme: SignatureScheme::GitHub,
+            timestamp_seconds: None,
+            digests: vec![digest],
+        }]
+    }
+
+    #[test]
+    fn a_body_that_begins_with_a_time_as_another_scheme_signs_it_is_held_to_it() {
+        let [signature] = in_githubs_header(String::new());
+        let made_as = |body: &str| signature.made_as(body.as_bytes());
+        for (body, scheme) in [
+            ("1750000000.{}", SignatureScheme::OneUptime),
+            ("1750000000.", SignatureScheme::OneUptime),
+            ("v0:1750000000:{}", SignatureScheme::Slack),
+        ] {
+            assert_eq!(made_as(body), (scheme, Some(NOW)), "{body:?}");
+        }
+        for body in [
+            "",
+            "{}",
+            "v0:",
+            "v0:{}",
+            "1750000000",
+            "1750000000:{}",
+            "v0:1750000000.{}",
+            "v1:1750000000:{}",
+            "175000000.0",
+            "17500000000.0",
+            "0000000001.0",
+            "175000000\u{e9}.0",
+            " 1750000000.0",
+        ] {
+            assert_eq!(made_as(body), (SignatureScheme::GitHub, None), "{body:?}");
+        }
     }
 }

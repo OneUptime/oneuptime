@@ -212,7 +212,7 @@ fn matched_json(matched: &MatchedSignature) -> Value {
 fn verification_json(verification: &SignatureVerification) -> Value {
     json!({
         "matchedSecretId": verification.matched_secret_id,
-        "matchedSignature": verification.matched_signature.as_ref().map(matched_json),
+        "matchedSignature": verification.matched_signatures.first().map(matched_json),
         "problem": verification.problem.map(|problem| match problem {
             SignatureProblem::Expired => "Expired",
             SignatureProblem::NoMatch => "NoMatch",

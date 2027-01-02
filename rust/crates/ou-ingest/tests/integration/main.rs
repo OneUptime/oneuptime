@@ -67,6 +67,7 @@ mod requests_at_once;
 mod secondary_protocols;
 mod security_events;
 mod shared_texts;
+mod signed_requests;
 mod small_records;
 mod snmp_trap_reports_on_postgres;
 mod snmp_trap_users_on_postgres;
