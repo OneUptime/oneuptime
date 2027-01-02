@@ -536,6 +536,7 @@ impl Evaluation<'_> {
         }
         let mut series = self.vector(call, 0)?;
         for series in &mut series {
+            self.time.spend(sources.len())?;
             let values = sources
                 .iter()
                 .map(|source| series.labels.get(*source).map_or("", String::as_str));
@@ -566,6 +567,7 @@ impl Evaluation<'_> {
         })?;
         let mut series = self.vector(call, 0)?;
         for series in &mut series {
+            self.time.check()?;
             let value = series.labels.get(source).map_or("", String::as_str);
             let replaced =
                 apply_simple_label_replace(value, &compiled, replacement, &self.made_labels)?;

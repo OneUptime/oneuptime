@@ -1446,6 +1446,29 @@ mod tests {
         Ok(())
     }
 
+    /// What writes labels looks at the clock itself: for each series it may have a hundred thousand
+    /// labels to join, or a long value to match.
+    #[test]
+    fn what_writes_the_labels_of_series_ends_at_the_time_limit() -> Result<(), String> {
+        let series = vec![raw_series("m", "a", &[(0, 1.0)])];
+        let series = SeriesBySelector::named([("m".to_string(), series)].into());
+        let sources = vec![r#""instance""#; 60_000].join(", ");
+        for query in [
+            format!(r#"label_join(m, "all", "", {sources})"#),
+            r#"label_replace(m, "all", "$1", "instance", "(.*)")"#.to_string(),
+        ] {
+            let expr = parse_promql_rich(&query)?;
+            let time = WorkTime::of(Duration::ZERO, Arc::default());
+            let query_ms = (START_MS, START_MS);
+            let answer = Evaluation::of(&expr, &series, query_ms, &time).at(START_MS);
+            assert!(
+                matches!(answer, Err(PromEvalError::Timeout(_))),
+                "{query:.40}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_pattern_of_label_replace_has_a_hundred_groups_at_most(
     ) -> Result<(), Box<dyn std::error::Error>> {
