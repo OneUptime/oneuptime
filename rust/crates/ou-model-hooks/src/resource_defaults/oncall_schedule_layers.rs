@@ -42,6 +42,10 @@ const ROTATION_INTERVALS: [(&str, i64); 5] = [
 ];
 const SPELLED_INTERVALS: &str = "Hour, Day, Week, Month or Year";
 
+/// The most layers a schedule has: as many as the Dashboard saves at once
+/// (`SCHEDULE_LAYERS_SAVE_MAX_LAYERS`). Whoever asks who is on call reads them all.
+const MAX_LAYERS: u64 = 100;
+
 /// The schedule each of these layers is in, and no person.
 const SCHEDULES_OF_LAYERS: &str = r#"SELECT DISTINCT "onCallDutyPolicyScheduleId", NULL::uuid
     FROM "OnCallDutyPolicyScheduleLayer"
@@ -686,6 +690,12 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         create_by
             .data
             .insert("onCallDutyPolicyScheduleId".to_string(), json!(schedule_id));
+        let layers = list_of(
+            &create_by,
+            "onCallDutyPolicyScheduleId",
+            schedule_id.clone(),
+        );
+        assert_schedule_has_room(ctx, layers.clone()).await?;
 
         // Left out, they are what every new layer starts with: a weekly hand-off, on call around
         // the clock.
@@ -715,8 +725,7 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
             .insert("restrictionTimes".to_string(), restriction.to_json());
 
         if order_is_unset(&create_by.data) {
-            let scope = list_of(&create_by, "onCallDutyPolicyScheduleId", schedule_id);
-            let order = next_append_order(ctx, scope).await?;
+            let order = next_append_order(ctx, layers).await?;
             create_by.data.insert("order".to_string(), json!(order));
         }
 
@@ -826,6 +835,23 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         tell_removed_row(&self.changes, ctx, on_delete, deleted_ids).await;
         Ok(())
     }
+}
+
+/// Refuses one more layer for a schedule that has as many as it may. `layers` are those it has.
+async fn assert_schedule_has_room(
+    ctx: HookContext<'_>,
+    layers: Map<String, Value>,
+) -> Result<(), DbError> {
+    let held = ctx
+        .service
+        .count_by(ctx.table, layers, None, &root_props(), false)
+        .await?;
+    if held.count >= MAX_LAYERS {
+        return Err(DbError::BadData(format!(
+            "A schedule can have at most {MAX_LAYERS} layers. Delete one it no longer needs, or make another schedule."
+        )));
+    }
+    Ok(())
 }
 
 /// The list a new row is numbered in: its schedule's layers, or its layer's people, in its

@@ -979,7 +979,7 @@ pub fn coverage_envelope(
             },
             holidays: layer.holidays.clone(),
         };
-        let (events, capped, _) = LayerUtil::get_layer_events_with_meta(
+        let (events, capped) = LayerUtil::get_layer_events_with_meta(
             &synthetic,
             window_start,
             window_end,

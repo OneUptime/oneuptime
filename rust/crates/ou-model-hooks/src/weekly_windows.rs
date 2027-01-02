@@ -34,6 +34,10 @@ const WINDOW_ENDS: [(&str, &str); 2] = [("startDay", "startTime"), ("endDay", "e
 
 const MINUTES_IN_A_DAY: i64 = 24 * 60;
 
+/// The most windows of the week a record has: one for each hour of it, and some to spare. Whoever
+/// asks who is on call, or whether hours are open, reads them all.
+const MAX_WEEKLY_WINDOWS: usize = 200;
+
 /// How far a time zone's clock is from UTC, at most: UTC-12 to UTC+14.
 const EARLIEST_ZONE_OFFSET_MINUTES: i64 = -12 * 60;
 const LATEST_ZONE_OFFSET_MINUTES: i64 = 14 * 60;
@@ -414,6 +418,7 @@ pub(crate) fn hold_windows_to_their_days(
 ) -> Result<RestrictionTimes, DbError> {
     let mut held = restriction.clone();
     if restriction.restriction_type == RestrictionType::Weekly {
+        check_number_of_windows(held.weekly.len(), check)?;
         for (index, window) in held.weekly.iter_mut().enumerate() {
             hold_window_to_its_days(window, index, check)?;
         }
@@ -439,6 +444,7 @@ pub(crate) fn hold_value_to_its_days(
     if restriction.restriction_type != RestrictionType::Weekly {
         return Ok(held);
     }
+    check_number_of_windows(restriction.weekly.len(), check)?;
     let windows = held
         .pointer_mut("/value/weeklyRestrictionTimes")
         .and_then(Value::as_array_mut);
@@ -446,6 +452,18 @@ pub(crate) fn hold_value_to_its_days(
         hold_window_to_its_days(window, index, check)?;
     }
     Ok(held)
+}
+
+/// Refused when a write gives a record more windows of the week than one has, and more than it
+/// holds already.
+fn check_number_of_windows(count: usize, check: &WrittenWindowsCheck<'_>) -> Result<(), DbError> {
+    if count <= MAX_WEEKLY_WINDOWS.max(check.held_before.len()) {
+        return Ok(());
+    }
+    Err(DbError::BadData(format!(
+        "{}.value.weeklyRestrictionTimes can have at most {MAX_WEEKLY_WINDOWS} windows, and this one has {count}. Join windows that follow each other, or take some out.",
+        check.field
+    )))
 }
 
 fn hold_window_to_its_days(

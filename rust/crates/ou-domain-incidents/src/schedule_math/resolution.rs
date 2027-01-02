@@ -1,3 +1,4 @@
+use super::turn_in_force::{OnCallHours, TurnInForce};
 use super::*;
 #[cfg(any(test, feature = "testing"))]
 use std::collections::HashSet;
@@ -8,12 +9,13 @@ pub struct LayerUtil;
 
 impl LayerUtil {
     /// Expands a single layer over `[window_start, window_end)`, recording
-    /// `rotation_turn_index` and un-clamped `rotation_period_starts_at_ms`.
+    /// `rotation_turn_index` and un-clamped `rotation_period_starts_at_ms`, and says whether a
+    /// cap was reached.
     ///
     /// - For `RestrictionType::None`, uses the **O(1)** analytical turn formula.
-    /// - For `Daily`/`Weekly`, simulates period-by-period from `start_date_time_of_layer`
-    ///   with checkpoints every `CHECKPOINT_EVERY_TURNS` turns. Fully-restricted periods
-    ///   do NOT advance `current_user_index`, whereas holidays cut afterwards DO advance it.
+    /// - For `Daily`/`Weekly`, counts the turns from `start_date_time_of_layer` on that were passed
+    ///   on ([`TurnInForce`]). Fully-restricted periods do NOT advance `current_user_index`,
+    ///   whereas holidays cut afterwards DO advance it.
     /// - On pre-window cap exhaustion, returns `([], truncated: true)` (never emits wrong user).
     ///
     /// Turns meet at the hand-off: one ends at it, the next starts at it. Node's listing
@@ -29,18 +31,20 @@ impl LayerUtil {
         window_start: DateTime<Utc>,
         window_end: DateTime<Utc>,
         caps: SimulationCaps,
-    ) -> (Vec<ScheduleEvent>, bool, Vec<RotationCheckpoint>) {
+    ) -> (Vec<ScheduleEvent>, bool) {
         if layer.users.is_empty() || window_end <= window_start {
-            return (Vec::new(), false, Vec::new());
+            return (Vec::new(), false);
         }
         let effective_start = window_start.max(layer.config.start_date_time_of_layer);
         if effective_start >= window_end {
-            return (Vec::new(), false, Vec::new());
+            return (Vec::new(), false);
         }
 
         let tz = parse_timezone(layer.config.timezone.as_deref());
         let user_count = layer.users.len();
-        let mut checkpoints = Vec::new();
+        let holidays = holiday_periods(&layer.holidays, tz);
+        let mut events = Vec::new();
+        let mut iterations = 0_usize;
 
         // Fast path: RestrictionType::None -> O(1) analytical turn index.
         if layer.config.restriction_times.restriction_type == RestrictionType::None {
@@ -54,30 +58,17 @@ impl LayerUtil {
             let mut turn_idx = elapsed.rem_euclid(user_count as i64) as usize;
             let (mut period_start, mut period_end, mut cursor) =
                 turn_cursor_at(&layer.config, tz, effective_start);
-            let mut events = Vec::new();
-            let mut iterations = 0_usize;
 
             while period_start < window_end {
                 if iterations >= caps.in_window_cap {
-                    return (events, true, checkpoints);
+                    return (events, true);
                 }
                 iterations += 1;
 
                 let seg_s = period_start.max(effective_start);
                 let seg_e = period_end.min(window_end);
-                let slices = subtract_holidays(vec![(seg_s, seg_e)], &layer.holidays, tz);
-                for (s, e) in slices.into_iter().filter(|(s, e)| e > s) {
-                    events.push(ScheduleEvent {
-                        user_id: layer.users[turn_idx].clone(),
-                        starts_at: s,
-                        ends_at: e,
-                        priority: layer.priority,
-                        layer_id: layer.layer_id.clone(),
-                        rotation_turn_index: turn_idx,
-                        rotation_period_starts_at_ms: period_start.timestamp_millis(),
-                        override_meta: None,
-                    });
-                }
+                let slices = subtract_periods(vec![(seg_s, seg_e)], &holidays);
+                events.extend(turn_events(layer, turn_idx, period_start, slices));
 
                 turn_idx = (turn_idx + 1) % user_count;
                 period_start = period_end;
@@ -86,87 +77,76 @@ impl LayerUtil {
                     break;
                 }
             }
-            return (events, false, checkpoints);
+            return (events, false);
         }
 
-        // Restricted path (Daily / Weekly): simulate from `start_date_time_of_layer`.
-        let (mut period_start, mut period_end, mut cursor) =
-            turn_cursor_at(&layer.config, tz, layer.config.start_date_time_of_layer);
-        let mut turn_idx: usize = 0;
-        let mut pre_iterations: usize = 0;
-        let mut in_iterations: usize = 0;
-        let mut events = Vec::new();
-        let mut turns_advanced: usize = 0;
+        // Restricted path (Daily / Weekly): whose turn it is depends on the turns before.
+        let restrictions = &layer.config.restriction_times;
+        let mut hours = OnCallHours::new(restrictions, tz);
+        let Some(turn) = TurnInForce::find(
+            &layer.config,
+            &mut hours,
+            effective_start,
+            caps.pre_window_cap,
+        ) else {
+            // Never emit wrong user when pre-window cap exhausts.
+            return (Vec::new(), true);
+        };
+        let (mut period_start, mut period_end, mut cursor) = (turn.start, turn.end, turn.cursor);
+        let mut turn_idx = turn.passed_on % user_count;
+        // Of windows of the week there can be many: they are cut out of the window once, and not
+        // for each turn.
+        let hours_of_weeks = (restrictions.restriction_type == RestrictionType::Weekly)
+            .then(|| trim_turn(effective_start, window_end, restrictions, tz));
+        let since = effective_start
+            .checked_sub_signed(Duration::days(3))
+            .unwrap_or(effective_start);
 
         while period_start < window_end {
-            let active_in_period_start = period_start.max(layer.config.start_date_time_of_layer);
-            let restricted_slices = trim_turn(
-                active_in_period_start,
-                period_end,
-                &layer.config.restriction_times,
-                tz,
-            );
-
-            let has_active_time = !restricted_slices.is_empty();
-            let period_before_window = period_end <= effective_start;
-
-            if period_before_window {
-                if pre_iterations >= caps.pre_window_cap {
-                    // Never emit wrong user when pre-window cap exhausts.
-                    return (Vec::new(), true, checkpoints);
-                }
-                pre_iterations += 1;
-            } else {
-                if in_iterations >= caps.in_window_cap {
-                    return (events, true, checkpoints);
-                }
-                in_iterations += 1;
-
-                if has_active_time {
-                    // Clamp to query window, then cut holidays.
-                    let clamped: Vec<_> = restricted_slices
-                        .into_iter()
-                        .filter_map(|(s, e)| {
-                            let cs = s.max(effective_start);
-                            let ce = e.min(window_end);
-                            (ce > cs).then_some((cs, ce))
-                        })
-                        .collect();
-                    let after_holidays = subtract_holidays(clamped, &layer.holidays, tz);
-                    for (s, e) in after_holidays {
-                        events.push(ScheduleEvent {
-                            user_id: layer.users[turn_idx].clone(),
-                            starts_at: s,
-                            ends_at: e,
-                            priority: layer.priority,
-                            layer_id: layer.layer_id.clone(),
-                            rotation_turn_index: turn_idx,
-                            rotation_period_starts_at_ms: period_start.timestamp_millis(),
-                            override_meta: None,
-                        });
-                    }
-                }
+            if iterations >= caps.in_window_cap {
+                return (events, true);
             }
+            iterations += 1;
+
+            let turn_start = period_start.max(layer.config.start_date_time_of_layer);
+            let hours_of_turn = match &hours_of_weeks {
+                Some(hours) => {
+                    let first = hours.partition_point(|(_, end)| *end <= turn_start);
+                    let of_turn = hours[first..].iter();
+                    of_turn
+                        .take_while(|(start, _)| *start < period_end)
+                        .copied()
+                        .collect()
+                }
+                // No further than the window: a turn can have begun centuries ago, and end with the
+                // last moment a date can hold.
+                None => trim_turn(
+                    turn_start.max(since),
+                    period_end.min(window_end),
+                    restrictions,
+                    tz,
+                ),
+            };
+            let (from, until) = (turn_start.max(effective_start), period_end.min(window_end));
+            let slices: Vec<UtcInterval> = hours_of_turn
+                .into_iter()
+                .map(|(start, end)| (start.max(from), end.min(until)))
+                .filter(|(start, end)| end > start)
+                .collect();
+            // The hours it had before the window are the turn's as well.
+            let has_active_time = !slices.is_empty()
+                || turn_start < effective_start && hours.are_in(turn_start, period_end);
+            let slices = subtract_periods(slices, &holidays);
+            events.extend(turn_events(layer, turn_idx, period_start, slices));
 
             if has_active_time {
                 turn_idx = (turn_idx + 1) % user_count;
-                turns_advanced += 1;
-                if turns_advanced.is_multiple_of(CHECKPOINT_EVERY_TURNS) {
-                    checkpoints.push(RotationCheckpoint {
-                        period_start: period_end,
-                        user_index: turn_idx,
-                    });
-                }
             }
-
             period_start = period_end;
             period_end = cursor.step_by(1);
-            if period_end <= period_start {
-                break;
-            }
         }
 
-        (events, false, checkpoints)
+        (events, false)
     }
 
     /// Priority-merges events from multiple layers (`removeOverlappingEvents`).
@@ -248,6 +228,28 @@ impl LayerUtil {
         });
         merged_events
     }
+}
+
+/// The slices of a turn of `layer` that begins at `period_start`, whose turn is `turn_idx`.
+fn turn_events(
+    layer: &LayerInput,
+    turn_idx: usize,
+    period_start: DateTime<Utc>,
+    slices: Vec<UtcInterval>,
+) -> impl Iterator<Item = ScheduleEvent> + '_ {
+    slices
+        .into_iter()
+        .filter(|(starts_at, ends_at)| ends_at > starts_at)
+        .map(move |(starts_at, ends_at)| ScheduleEvent {
+            user_id: layer.users[turn_idx].clone(),
+            starts_at,
+            ends_at,
+            priority: layer.priority,
+            layer_id: layer.layer_id.clone(),
+            rotation_turn_index: turn_idx,
+            rotation_period_starts_at_ms: period_start.timestamp_millis(),
+            override_meta: None,
+        })
 }
 
 /// User override application utilities (`UserOverrideUtil`).
@@ -966,7 +968,7 @@ impl ScheduleResolution {
 
         // Step 1 & Step 2: Expand each layer + apply per-layer skip overrides before merge.
         for layer in layers {
-            let (expanded, truncated, _checkpoints) =
+            let (expanded, truncated) =
                 LayerUtil::get_layer_events_with_meta(layer, window_start, window_end, caps);
             if truncated {
                 any_truncated = true;
@@ -1059,7 +1061,7 @@ impl ScheduleResolution {
             .find(|layer| layer.layer_id == on_call.layer_id)
             .and_then(|layer| {
                 // The turn in the rotation at the moment, before anybody was skipped or covered.
-                let (turns, _, _) = LayerUtil::get_layer_events_with_meta(
+                let (turns, _) = LayerUtil::get_layer_events_with_meta(
                     layer,
                     moment.0,
                     moment.1,

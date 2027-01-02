@@ -291,6 +291,54 @@ async fn a_turn_longer_than_ten_years_is_refused_and_a_layer_that_has_one_stays_
     Ok(())
 }
 
+/// A layer has at most 200 windows of the week, and a schedule at most 100 layers: whoever asks who
+/// is on call reads them all. A layer that holds more from before can still be changed.
+#[tokio::test]
+async fn a_layer_has_at_most_200_windows_and_a_schedule_at_most_100_layers() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let on_call = schedule(&world, None).await?;
+    let windows = |count: usize| {
+        let (monday, nine, five) = (
+            json!("Monday"),
+            "2026-01-05T09:00:00.000Z",
+            "2026-01-05T17:00:00.000Z",
+        );
+        weekly(&vec![window(monday.clone(), nine, monday, five); count])
+    };
+    let too_many = |count: usize| {
+        format!("restrictionTimes.value.weeklyRestrictionTimes can have at most 200 windows, and this one has {count}. Join windows that follow each other, or take some out.")
+    };
+    let create = async |schedule: Uuid, restriction: Value| {
+        let layer = new_layer(schedule, json!({"restrictionTimes": restriction}));
+        world.create(LAYER, layer, &owner).await
+    };
+    assert_eq!(refusal(create(on_call, windows(201)).await), too_many(201));
+    let from_now_on = create(on_call, windows(200)).await?;
+    let from_before = stored_layer(&world, on_call, windows(300)).await?;
+    let save = async |layer: Uuid, count: usize| {
+        let data = json!({"name": "Renamed", "restrictionTimes": windows(count)});
+        world.update(LAYER, &[layer], data, &owner).await
+    };
+    assert_eq!(save(from_before, 300).await?, 1);
+    assert_eq!(refusal(save(from_before, 301).await), too_many(301));
+    assert_eq!(refusal(save(from_now_on, 201).await), too_many(201));
+
+    for _ in 2..99 {
+        stored_layer(&world, on_call, around_the_clock()).await?;
+    }
+    let last = create(on_call, around_the_clock()).await?;
+    assert_eq!(
+        refusal(create(on_call, around_the_clock()).await),
+        "A schedule can have at most 100 layers. Delete one it no longer needs, or make another schedule."
+    );
+    let another = schedule(&world, None).await?;
+    create(another, around_the_clock()).await?;
+    world.delete(LAYER, &[last], &owner).await?;
+    create(on_call, around_the_clock()).await?;
+    Ok(())
+}
+
 /// One value is written to every layer, and each is on call by its own schedule's clock.
 #[tokio::test]
 async fn an_update_of_several_layers_is_read_on_each_schedules_clock() -> TestResult {

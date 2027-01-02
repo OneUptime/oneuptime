@@ -23,6 +23,7 @@ pub(super) use std::collections::BTreeMap;
 
 mod on_call_time;
 mod resolution;
+mod turn_in_force;
 
 pub use on_call_time::OnCallTimeTally;
 pub use resolution::*;
@@ -33,8 +34,6 @@ pub const DEFAULT_PRE_WINDOW_CAP: usize = 5_000_000;
 pub const DEFAULT_IN_WINDOW_CAP: usize = 1_000_000;
 /// Calendar feed simulation cap (200,000 periods).
 pub const CALENDAR_FEED_SIMULATION_CAP: usize = 200_000;
-/// Checkpoint stride during restricted rotation simulation.
-pub const CHECKPOINT_EVERY_TURNS: usize = 256;
 /// Seconds across which adjacent on-call hours windows are joined
 /// (`ScheduleOnCallHours.ON_CALL_HOURS_SETTLE_SECONDS`).
 pub const ON_CALL_HOURS_SETTLE_SECONDS: i64 = 5;
@@ -85,6 +84,18 @@ impl RotationInterval {
             unit,
             count: count.max(1),
         }
+    }
+
+    /// How long each turn lasts while the clocks do not change: whole hours. `None` for months and
+    /// years, which are not all as long.
+    fn length(self) -> Option<Duration> {
+        let hours = match self.unit {
+            RotationUnit::Hour => 1,
+            RotationUnit::Day => 24,
+            RotationUnit::Week => 7 * 24,
+            RotationUnit::Month | RotationUnit::Year => return None,
+        };
+        Duration::try_hours(hours * i64::from(self.count.max(1)))
     }
 }
 
@@ -528,15 +539,6 @@ pub struct ScheduleEvent {
     pub override_meta: Option<OverrideMeta>,
 }
 
-/// Checkpoint saved during restricted rotation simulation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RotationCheckpoint {
-    /// Period boundary timestamp.
-    pub period_start: DateTime<Utc>,
-    /// User turn index at `period_start`.
-    pub user_index: usize,
-}
-
 /// Result of expanding a single layer or full schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -973,6 +975,12 @@ impl RotationCursor {
         }
     }
 
+    /// The hand-off `turns` after this one, of a rotation of hours, days or weeks.
+    fn skip(&mut self, turns: i64) -> DateTime<Utc> {
+        self.step = self.step.saturating_add(turns);
+        self.current()
+    }
+
     pub(super) fn step_by(&mut self, sign: i32) -> DateTime<Utc> {
         let s = i64::from(sign.signum());
         if s == 0 {
@@ -1368,17 +1376,22 @@ pub fn subtract_holidays(
     holidays: &[HolidayDates],
     tz: Tz,
 ) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
-    if holidays.is_empty() || intervals.is_empty() {
-        return intervals;
-    }
-    let merged_holidays =
-        merge_intervals(holidays.iter().filter_map(|h| h.to_period(tz)).collect());
-    if merged_holidays.is_empty() {
+    subtract_periods(intervals, &holiday_periods(holidays, tz))
+}
+
+/// The time `holidays` take on `tz`'s clock, in order and merged.
+fn holiday_periods(holidays: &[HolidayDates], tz: Tz) -> Vec<UtcInterval> {
+    merge_intervals(holidays.iter().filter_map(|h| h.to_period(tz)).collect())
+}
+
+/// `intervals` without `periods`, which are in order.
+fn subtract_periods(intervals: Vec<UtcInterval>, periods: &[UtcInterval]) -> Vec<UtcInterval> {
+    if periods.is_empty() {
         return intervals;
     }
     let mut out = Vec::new();
     for (mut cur_s, cur_e) in intervals {
-        for &(hs, he) in &merged_holidays {
+        for &(hs, he) in periods {
             if he <= cur_s {
                 continue;
             }

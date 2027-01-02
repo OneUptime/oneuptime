@@ -2280,7 +2280,7 @@ mod tests {
         let mut on_call = Vec::new();
         for moment in moments {
             let from: DateTime<Utc> = moment.parse()?;
-            let (events, _, _) = LayerUtil::get_layer_events_with_meta(
+            let (events, _) = LayerUtil::get_layer_events_with_meta(
                 &layer,
                 from,
                 from + TimeDelta::minutes(1),

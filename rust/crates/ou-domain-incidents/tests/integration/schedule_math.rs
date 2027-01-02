@@ -10,10 +10,10 @@ use ou_domain_incidents::schedule_math::{
     is_turn_resuming, off_hours_until, parse_timezone, roster_turn_key, schedule_on_call_hours,
     step_rotation, subtract_holidays, DailyRestriction, DayOfWeek, HolidayDates, LayerConfig,
     LayerInput, LayerUtil, NextInRotation, OverrideContext, RestrictionTimes, RestrictionType,
-    RotationCheckpoint, RotationInterval, RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil,
-    ScheduleLayersState, ScheduleLayersStateLayer, ScheduleLayersStateLayerUser,
-    ScheduleResolution, SimulationCaps, TimeLogStint, UserOverrideRecord, WallClockTime,
-    WeeklyRestriction, ON_CALL_HOURS_SETTLE_SECONDS,
+    RotationInterval, RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState,
+    ScheduleLayersStateLayer, ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps,
+    TimeLogStint, UserOverrideRecord, WallClockTime, WeeklyRestriction,
+    ON_CALL_HOURS_SETTLE_SECONDS,
 };
 use ou_domain_incidents::schedule_math::{roster_state, RosterShift};
 use std::collections::{HashMap, HashSet};
@@ -1784,13 +1784,13 @@ fn a_layer_with_nobody_or_no_time_in_the_window_has_no_turns() -> TestResult {
     nobody.users.clear();
     assert_eq!(
         LayerUtil::get_layer_events_with_meta(&nobody, jun1(8, 0, 0)?, jun1(18, 0, 0)?, caps),
-        (Vec::new(), false, Vec::new())
+        (Vec::new(), false)
     );
 
     let layer = week_of_a()?;
     assert_eq!(
         LayerUtil::get_layer_events_with_meta(&layer, jun1(18, 0, 0)?, jun1(8, 0, 0)?, caps),
-        (Vec::new(), false, Vec::new())
+        (Vec::new(), false)
     );
     // A window that ends before the layer starts.
     assert_eq!(
@@ -1800,7 +1800,7 @@ fn a_layer_with_nobody_or_no_time_in_the_window_has_no_turns() -> TestResult {
             t("2026-05-31T00:00:00Z")?,
             caps
         ),
-        (Vec::new(), false, Vec::new())
+        (Vec::new(), false)
     );
     Ok(())
 }
@@ -1821,8 +1821,7 @@ fn a_layer_stops_at_its_cap_of_turns_in_the_window_and_says_so() -> TestResult {
         RotationUnit::Day,
         1,
     )?;
-    let (events, truncated, _) =
-        LayerUtil::get_layer_events_with_meta(&daily_turns, from, to, caps);
+    let (events, truncated) = LayerUtil::get_layer_events_with_meta(&daily_turns, from, to, caps);
     assert!(truncated);
     assert_eq!(
         shifts(&events),
@@ -1834,8 +1833,7 @@ fn a_layer_stops_at_its_cap_of_turns_in_the_window_and_says_so() -> TestResult {
 
     let mut office_hours = daily_turns;
     office_hours.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
-    let (events, truncated, _) =
-        LayerUtil::get_layer_events_with_meta(&office_hours, from, to, caps);
+    let (events, truncated) = LayerUtil::get_layer_events_with_meta(&office_hours, from, to, caps);
     assert!(truncated);
     assert_eq!(
         shifts(&events),
@@ -1848,7 +1846,7 @@ fn a_layer_stops_at_its_cap_of_turns_in_the_window_and_says_so() -> TestResult {
 }
 
 #[test]
-fn a_restricted_layer_checkpoints_its_turn_every_256_turns() -> TestResult {
+fn a_restricted_layer_is_at_its_257th_turn_on_the_257th_day() -> TestResult {
     // Office hours with a daily turn from January 1: the 256th turn ends as
     // September 14 starts, with B next.
     let mut layer = rotating(
@@ -1860,7 +1858,7 @@ fn a_restricted_layer_checkpoints_its_turn_every_256_turns() -> TestResult {
         1,
     )?;
     layer.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
-    let (events, truncated, checkpoints) = LayerUtil::get_layer_events_with_meta(
+    let (events, truncated) = LayerUtil::get_layer_events_with_meta(
         &layer,
         t("2026-09-14T12:00:00Z")?,
         t("2026-09-14T13:00:00Z")?,
@@ -1870,13 +1868,6 @@ fn a_restricted_layer_checkpoints_its_turn_every_256_turns() -> TestResult {
     assert_eq!(
         shifts(&events),
         rows(&[(B, "2026-09-14T12:00:00.000Z", "2026-09-14T13:00:00.000Z")])
-    );
-    assert_eq!(
-        checkpoints,
-        [RotationCheckpoint {
-            period_start: t("2026-09-14T00:00:00Z")?,
-            user_index: 1,
-        }]
     );
     Ok(())
 }
