@@ -71,7 +71,7 @@ const resource = resourceFromAttributes({
 CI से अपलोड करें, अपनी इंजेशन कुंजी `x-oneuptime-token` हेडर में रखकर:
 
 ```bash
-curl --fail -X POST "https://oneuptime.com/source-maps/v1/upload" \
+curl --fail --retry 5 -X POST "https://oneuptime.com/source-maps/v1/upload" \
   -H "x-oneuptime-token: YOUR_TELEMETRY_INGESTION_KEY" \
   -F "serviceName=my-web-app" \
   -F "serviceVersion=1.4.2" \
@@ -92,7 +92,7 @@ curl --fail -X POST "https://oneuptime.com/source-maps/v1/upload" \
 VERSION="$(git rev-parse --short HEAD)"
 
 find dist -name "*.js.map" -print0 | while IFS= read -r -d '' map; do
-  curl --fail -X POST "https://oneuptime.com/source-maps/v1/upload" \
+  curl --fail --retry 5 -X POST "https://oneuptime.com/source-maps/v1/upload" \
     -H "x-oneuptime-token: $ONEUPTIME_INGESTION_KEY" \
     -F "serviceName=my-web-app" \
     -F "serviceVersion=$VERSION" \

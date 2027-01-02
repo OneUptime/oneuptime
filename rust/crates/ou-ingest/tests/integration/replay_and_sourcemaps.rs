@@ -1654,6 +1654,53 @@ async fn source_map_uploads_are_held_to_the_source_map_settings() -> TestResult 
     Ok(())
 }
 
+/// The uploads that are read at the same time share the memory there is for them. One that finds
+/// none is to come again.
+#[tokio::test(start_paused = true)]
+async fn a_source_map_upload_waits_until_others_leave_memory_for_it() -> TestResult {
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-sm", "proj-sm", "sm-key"));
+    let state = SourceMapState::new(keys);
+    let budget = state.uploads_at_once.clone();
+    let app = source_maps::router(state);
+    let map = golden_fixture_map();
+    let form = source_map_upload(
+        &[("serviceName", "web"), ("serviceVersion", "1")],
+        &[("main.js.map", map.as_bytes())],
+    );
+    let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+    packed.write_all(&form)?;
+    let packed = packed.finish()?;
+    let (ok, no_memory) = (StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE);
+    for (held, expected) in [
+        (budget.max_bytes(), [no_memory, no_memory]),
+        // What a packed one comes to is not known before.
+        (budget.max_bytes() / 4, [ok, no_memory]),
+        (0, [ok, ok]),
+    ] {
+        let _others = budget.acquire(held, None).await?;
+        for (encoding, body, expected) in [
+            ("identity", &form, expected[0]),
+            ("gzip", &packed, expected[1]),
+        ] {
+            let upload = Request::post("/source-maps/v1/upload")
+                .header("x-oneuptime-token", "sm-key")
+                .header("content-type", "multipart/form-data; boundary=sm")
+                .header("content-encoding", encoding)
+                .body(Body::from(body.clone()))?;
+            let (status, headers, answer) = send(&app, upload).await?;
+            let answer = String::from_utf8_lossy(&answer);
+            assert_eq!(status, expected, "{encoding} beside {held}: {answer}");
+            if status == no_memory {
+                assert_eq!(headers["retry-after"], "5");
+                assert!(answer.contains("Send this one again in a few seconds."));
+            }
+            assert_eq!(budget.in_flight_bytes(), held);
+        }
+    }
+    Ok(())
+}
+
 /// A source map upload is read only once its caller's key is accepted (Node's
 /// `RequestBodyAfterAuthentication.readUpload`): with no key, a key nobody holds or a key
 /// switched off, the upload - larger than the route takes - is refused in the guard's words

@@ -71,7 +71,7 @@ Qualquer identificador de versão estável serve (uma versão semântica, o SHA 
 Envie a partir da CI, com sua chave de ingestão no cabeçalho `x-oneuptime-token`:
 
 ```bash
-curl --fail -X POST "https://oneuptime.com/source-maps/v1/upload" \
+curl --fail --retry 5 -X POST "https://oneuptime.com/source-maps/v1/upload" \
   -H "x-oneuptime-token: YOUR_TELEMETRY_INGESTION_KEY" \
   -F "serviceName=my-web-app" \
   -F "serviceVersion=1.4.2" \
@@ -92,7 +92,7 @@ Uma etapa típica de CI envia todos os maps que o build gerou:
 VERSION="$(git rev-parse --short HEAD)"
 
 find dist -name "*.js.map" -print0 | while IFS= read -r -d '' map; do
-  curl --fail -X POST "https://oneuptime.com/source-maps/v1/upload" \
+  curl --fail --retry 5 -X POST "https://oneuptime.com/source-maps/v1/upload" \
     -H "x-oneuptime-token: $ONEUPTIME_INGESTION_KEY" \
     -F "serviceName=my-web-app" \
     -F "serviceVersion=$VERSION" \

@@ -828,7 +828,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
           {
             file: "packages/App/FeatureSet/Docs/Content/en/telemetry/source-maps.md",
             contains:
-              'curl --fail -X POST "https://oneuptime.com/source-maps/v1/upload"',
+              'curl --fail --retry 5 -X POST "https://oneuptime.com/source-maps/v1/upload"',
           },
         ],
       },

@@ -8,8 +8,9 @@ use crate::auth::{
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    capture_request_id, header_str, json_refusal, map_wire_codec_error, parse_multipart_form,
-    sha256_hex, unpack_http_body, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, header_str, is_sent_plain, json_refusal, json_refusal_with_retry_after,
+    map_wire_codec_error, parse_multipart_form, sha256_hex, unpack_http_body, WireCodecError,
+    NO_ROOM_RETRY_AFTER_SECONDS, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -26,6 +27,10 @@ use ou_model_hooks::telemetry_source_map::{
 };
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
+use ou_telemetry::decode_budget::{
+    DecodeByteLease, TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
+    DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES,
+};
 use ou_telemetry::ingest_refusals::{count_key_refusal, TelemetryIngestRefusalReason};
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, ServiceResolutionError};
 #[cfg(any(test, feature = "testkit"))]
@@ -686,6 +691,10 @@ impl SourceMapsStore for PgSourceMapsStore {
     }
 }
 
+/// What an upload takes for each byte of it while it is read: it is held as it came, unpacked, as
+/// its files and as their texts, and the mappings of the one that is checked once more.
+const MEMORY_PER_BYTE: usize = 5;
+
 /// State backing `POST /source-maps/v1/upload` and symbolication lookups.
 #[derive(Debug, Clone)]
 pub struct SourceMapState {
@@ -699,6 +708,8 @@ pub struct SourceMapState {
     pub max_maps_per_release: usize,
     /// Whether `DISABLE_TELEMETRY_INGESTION` is active (answers `200 {}` before auth).
     pub ingestion_disabled: bool,
+    /// The memory of the uploads that are read at the same time.
+    pub uploads_at_once: TelemetryDecodeByteBudget,
     /// Persistence store (`PgSourceMapsStore` in production, `InMemorySourceMapsStore` in tests).
     store: Arc<dyn SourceMapsStore>,
 }
@@ -727,6 +738,9 @@ impl SourceMapState {
             max_files_per_request: DEFAULT_MAX_FILES_PER_REQUEST,
             max_maps_per_release: DEFAULT_MAX_MAPS_PER_RELEASE,
             ingestion_disabled: false,
+            uploads_at_once: TelemetryDecodeByteBudget::new(
+                DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES,
+            ),
             store,
         }
     }
@@ -837,6 +851,44 @@ async fn key_before_body(
     }
 }
 
+/// Unpacks an upload once there is memory for it, which it has until it is answered.
+async fn unpack_upload(
+    state: &SourceMapState,
+    project_id: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(Vec<u8>, DecodeByteLease), Response> {
+    let most = LARGE_BODY_LIMIT;
+    // What a packed one comes to is not known before.
+    let bytes = if is_sent_plain(headers) {
+        body.len().min(most)
+    } else {
+        most
+    };
+    let memory = bytes.saturating_mul(MEMORY_PER_BYTE);
+    let timeout = Some(DEFAULT_DECODE_BUDGET_TIMEOUT);
+    let waited = state
+        .uploads_at_once
+        .acquire_of(Some(project_id), memory, timeout)
+        .await;
+    let room = waited.map_err(|no_room| {
+        json_refusal_with_retry_after(
+            StatusCode::SERVICE_UNAVAILABLE,
+            no_room.to_string(),
+            NO_ROOM_RETRY_AFTER_SECONDS,
+        )
+    })?;
+    let unpacked = unpack_http_body(headers, body, most, most, false).await;
+    let unpacked = unpacked.map_err(|error| match error {
+        WireCodecError::TooLarge { max_bytes } => json_refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("Upload exceeds {max_bytes} bytes."),
+        ),
+        error => json_refusal(StatusCode::BAD_REQUEST, error.to_string()),
+    })?;
+    Ok((unpacked, room))
+}
+
 async fn upload_source_maps(
     State(state): State<SourceMapState>,
     headers: HeaderMap,
@@ -858,16 +910,10 @@ async fn upload_source_maps(
         Err(refusal) => return refusal.into_response(),
     };
 
-    let (max_wire, max_decoded) = (LARGE_BODY_LIMIT, LARGE_BODY_LIMIT);
-    let decoded = match unpack_http_body(&headers, &body, max_wire, max_decoded, false).await {
-        Ok(b) => b,
-        Err(WireCodecError::TooLarge { max_bytes }) => {
-            return json_refusal(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("Upload exceeds {max_bytes} bytes."),
-            )
-        }
-        Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
+    let unpacked = unpack_upload(&state, &policy.project_id, &headers, &body).await;
+    let (decoded, _room) = match unpacked {
+        Ok(unpacked) => unpacked,
+        Err(refusal) => return refusal,
     };
 
     let ct = header_str(&headers, "content-type").unwrap_or("");
