@@ -4,6 +4,7 @@
 
 use ou_ai::{untrusted_line, RedactionOptions, ToolResultSerializer};
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 fn r(text: &str, count: usize) -> String {
     text.repeat(count)
@@ -821,4 +822,21 @@ fn a_card_number_in_any_script_or_reading_is_hidden() {
         (both.text.as_str(), both.redaction_count),
         ("card [redacted-card] and [redacted-card]", 2)
     );
+}
+
+/// What begins like a value the rules hide, over and over, and is none: one look at each
+/// character has to do.
+#[test]
+fn a_long_text_is_redacted_in_time_in_line_with_its_length() {
+    for text in [
+        format!("_{}", r("a", 300_000)),
+        r("Bearer", 50_000),
+        r("AIza--", 50_000),
+    ] {
+        let started = Instant::now();
+        let redacted = ToolResultSerializer::redact(&text);
+        let took = started.elapsed();
+        assert!(redacted.text == text && redacted.redaction_count == 0);
+        assert!(took < Duration::from_secs(20), "{}: {took:?}", &text[..12]);
+    }
 }

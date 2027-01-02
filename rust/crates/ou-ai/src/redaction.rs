@@ -530,10 +530,13 @@ fn bearer_at(text: &str, at: usize) -> Option<PatternMatch> {
         return None;
     }
     let token_start = skip_whitespace(text, at + 6);
+    if token_start == at + 6 {
+        return None;
+    }
     let token = run_of(bytes, token_start, |byte| {
         byte.is_ascii_alphanumeric() || b"._~+/-".contains(&byte)
     });
-    if token_start == at + 6 || token < 16 {
+    if token < 16 {
         return None;
     }
     let end = token_start + token;
@@ -605,16 +608,19 @@ fn google_api_key_at(bytes: &[u8], at: usize) -> Option<usize> {
     let end = at + 39;
     let is_key = !is_word_before(bytes, at)
         && bytes[at..].starts_with(b"AIza")
-        && run_of(bytes, at + 4, is_token_character) >= 35
+        && (bytes.get(at + 4..end)).is_some_and(|key| key.iter().copied().all(is_token_character))
         && is_word_edge(bytes, end);
     is_key.then_some(end)
 }
 
 /// `\b[0-9a-fA-F]{33,}\b`: longer than a trace id (32) or a span id (16), which a model needs.
 fn hex_secret_at(bytes: &[u8], at: usize) -> Option<usize> {
+    if is_word_before(bytes, at) {
+        return None;
+    }
     let body = run_of(bytes, at, |byte| byte.is_ascii_hexdigit());
     let end = at + body;
-    (!is_word_before(bytes, at) && body >= 33 && !is_word_at(bytes, end)).then_some(end)
+    (body >= 33 && !is_word_at(bytes, end)).then_some(end)
 }
 
 /// `/\b(password|passwd|secret|api[_-]?key|access[_-]?token|authorization)\b(\s*[:=]\s*)("[^"]{4,}"|'[^']{4,}'|[^\s,;&]{4,})/i`,
