@@ -33,6 +33,10 @@ pub const MAX_REPLAY_SCRUB_NODES: usize = 250_000;
 /// The most form fields of a page remembered (`MAX_REMEMBERED_FORM_FIELDS`).
 pub const MAX_REMEMBERED_FORM_FIELDS: usize = 10_000;
 
+/// The most names of a form field remembered. It has at most four at a time: its name, id,
+/// autocomplete and type.
+const MAX_REMEMBERED_NAMES: usize = 64;
+
 /// The most bytes the names of a page's form fields take together.
 const MAX_REMEMBERED_NAMES_BYTES: usize = 256 * 1024;
 
@@ -232,17 +236,24 @@ impl ReplayFormFields {
         );
     }
 
+    /// Adds what is seen of field `id`. What is typed into one that goes by more names than are
+    /// remembered is hidden, as no rule is asked about the others.
     fn add(&mut self, id: i64, seen: FormField) {
-        let Some(field) = self.0.get_mut(&id) else {
-            self.0.insert(id, seen);
-            return;
-        };
+        let field = self.0.entry(id).or_insert(FormField {
+            names: Vec::new(),
+            ..seen
+        });
         field.is_masked |= seen.is_masked;
         field.value = field.value.max(seen.value);
         for name in seen.names {
-            if !field.names.contains(&name) {
-                field.names.push(name);
+            if field.names.contains(&name) {
+                continue;
             }
+            if field.names.len() >= MAX_REMEMBERED_NAMES {
+                field.is_masked = true;
+                return;
+            }
+            field.names.push(name);
         }
     }
 
@@ -848,6 +859,34 @@ mod tests {
                 .filter(|id| !known.is_hidden(Some(*id), OPEN));
             assert_eq!(kept.count(), most);
         }
+    }
+
+    #[test]
+    fn a_field_of_too_many_names_is_hidden() -> Result<(), serde_json::Error> {
+        let names = (0..2 * MAX_REMEMBERED_NAMES).map(|number| format!("name-{number}"));
+        let names: Vec<String> = names.collect();
+        let mut page = ReplayFormFields::default();
+        for name in &names[..MAX_REMEMBERED_NAMES] {
+            page.remember(7, &named(name), NodeValue::Typed, false);
+        }
+        assert!(!page.is_hidden(Some(7), OPEN));
+        assert_eq!(page.names(7), Some(&names[..MAX_REMEMBERED_NAMES]));
+        // One that it has already is no other.
+        page.remember(7, &named(&names[0]), NodeValue::Typed, false);
+        assert!(!page.is_hidden(Some(7), OPEN));
+
+        for name in &names[MAX_REMEMBERED_NAMES..] {
+            page.remember(7, &named(name), NodeValue::Typed, false);
+        }
+        // A server of an earlier release kept all of them.
+        let kept = json!({ "7": { "names": names, "isMasked": false } });
+        let mut known = ReplayFormFields::default();
+        known.merge(serde_json::from_value(kept)?);
+        for fields in [page, known] {
+            assert_eq!(fields.names(7), Some(&names[..MAX_REMEMBERED_NAMES]));
+            assert!(fields.is_hidden(Some(7), OPEN));
+        }
+        Ok(())
     }
 
     /// A tree deeper than the walk reads is reported incomplete, so its chunk is dropped rather
