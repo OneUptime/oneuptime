@@ -28,7 +28,10 @@ use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
 };
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature};
-use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    plan_required_message, DbError, InteractionProps, PlanType, UserPermission,
+    UserTenantAccessPermission, SUBSCRIPTION_UNPAID_MESSAGE,
+};
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -912,6 +915,51 @@ async fn a_projects_own_provider_is_not_tested_on_a_trial_without_a_card() -> Te
         (StatusCode::OK, &json!(true)),
         "{resp}"
     );
+    Ok(())
+}
+
+/// Whoever may change a provider may test it: on OneUptime Cloud that takes a plan with LLM
+/// providers, and its invoices paid.
+#[tokio::test]
+async fn a_provider_is_tested_on_the_plan_that_changes_it() -> TestResult {
+    let f = build_fixture();
+    let owner = [("apikey", f.owner_a_key.as_str())];
+    let upgrade = plan_required_message(PlanType::Growth);
+    for (current_plan, is_subscription_unpaid, refusal) in [
+        (Some(PlanType::Growth), false, None),
+        (
+            Some(PlanType::Growth),
+            true,
+            Some(SUBSCRIPTION_UNPAID_MESSAGE),
+        ),
+        (Some(PlanType::Free), false, Some(upgrade.as_str())),
+        // A server of one's own has no plans.
+        (None, false, None),
+    ] {
+        f.auth.add_project(ProjectAuthState {
+            project_id: f.project_a.clone(),
+            is_blocked: false,
+            current_plan,
+            is_subscription_unpaid,
+            requires_sso: false,
+        });
+        let (status, answer) = send(
+            &f.app,
+            Method::POST,
+            "/api/llm-provider/test",
+            &owner,
+            Some(json!({ "llmProviderId": f.provider_a_id })),
+        )
+        .await?;
+        let told = answer["message"]
+            .as_str()
+            .filter(|_| status != StatusCode::OK);
+        let expected = match refusal {
+            Some(_) => StatusCode::PAYMENT_REQUIRED,
+            None => StatusCode::OK,
+        };
+        assert_eq!((status, told), (expected, refusal), "{answer}");
+    }
     Ok(())
 }
 

@@ -15,7 +15,8 @@ use crate::AiError;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ou_db_pg::{InteractionProps, UserType};
+use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions};
+use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps, UserType};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -186,6 +187,11 @@ pub async fn provider_to_test(
     // `CommonAPI.assertPermittedInProject`.
     if !holds_any_of(props, &project_id, llm_provider_update_permissions()) {
         return Err(AiError::NotAuthorized(llm_provider_test_refusal_message()));
+    }
+    // And what else changing one takes: the project's plan, and its invoices paid.
+    if let Some(table) = find_table("LlmProvider") {
+        let permissions = ModelPermissions::for_table(table);
+        check_model_permissions(&permissions, props, DatabaseRequestType::Update)?;
     }
 
     let provider = store.provider_by_id(id).await?.ok_or_else(not_found)?;
