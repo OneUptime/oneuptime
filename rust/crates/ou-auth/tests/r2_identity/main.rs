@@ -17,6 +17,7 @@ mod first_account;
 mod first_proof;
 mod first_sign_ins;
 mod message_limits;
+mod new_password_meanwhile;
 mod new_sign_ins;
 mod oidc_callbacks;
 mod oidc_checks;

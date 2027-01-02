@@ -194,6 +194,29 @@ pub struct UserRecord {
     pub magic_link_expires_at: Option<DateTime<Utc>>,
 }
 
+/// A password as an account, or a private page's reader, has it stored.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredPassword {
+    /// Its hash; empty where there is no password.
+    pub hash: String,
+    /// The salt of that hash.
+    pub salt: Option<String>,
+}
+
+/// A password hash is not printed.
+impl std::fmt::Debug for StoredPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredPassword").finish_non_exhaustive()
+    }
+}
+
+/// What a sign-in is refused with that began with a password, or by a link, which a new password
+/// has ended since.
+pub(crate) fn password_changed_meanwhile() -> AuthError {
+    let told = "Your password was changed while you were signing in. Sign in again.";
+    AuthError::BadData(told.to_string())
+}
+
 /// An account's password hash and emailed tokens are not printed.
 impl std::fmt::Debug for UserRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -210,6 +233,14 @@ impl std::fmt::Debug for UserRecord {
 }
 
 impl UserRecord {
+    /// Its password, as it was when this was read.
+    pub(crate) fn stored_password(&self) -> StoredPassword {
+        StoredPassword {
+            hash: self.password_hash.clone(),
+            salt: self.password_salt.clone(),
+        }
+    }
+
     /// Whether somebody chose its password, rather than OneUptime, whose nobody knows.
     pub(crate) fn has_chosen_password(&self) -> bool {
         !self.password_hash.is_empty() && !self.is_password_generated
@@ -355,6 +386,9 @@ pub struct CreateSessionInput {
     pub sign_in: Option<SessionSignIn>,
     /// Request origin (`signInDevice` / `signInLocation` in `additionalInfo`).
     pub origin: Option<RequestOrigin>,
+    /// The account's password as the sign-in read it, when a new one is to end the sign-in too:
+    /// once the account has another, no session is made.
+    pub password_read: Option<StoredPassword>,
 }
 
 /// The refresh token is a credential: it is not printed.
@@ -749,6 +783,16 @@ pub struct PrivateUserRecord {
     pub magic_link_expires_at: Option<DateTime<Utc>>,
 }
 
+impl PrivateUserRecord {
+    /// Their password, as it was when this was read.
+    pub(crate) fn stored_password(&self) -> StoredPassword {
+        StoredPassword {
+            hash: self.password_hash.clone(),
+            salt: self.password_salt.clone(),
+        }
+    }
+}
+
 /// A private user's password hash and emailed tokens are not printed.
 impl std::fmt::Debug for PrivateUserRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -822,6 +866,8 @@ pub struct CreatePrivateSessionInput {
     pub origin: Option<RequestOrigin>,
     /// The address, browser and device they signed in with.
     pub client: PrivateSessionClient,
+    /// Their password as the sign-in read it ([`CreateSessionInput::password_read`]).
+    pub password_read: Option<StoredPassword>,
 }
 
 /// Active private user session (StatusPage, Dashboard, or Form).

@@ -182,7 +182,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// hooks (`updateColumnsByIdWithoutHooks`), over only the hash and salt
     /// that were proved, null-safe (`expectedData`), leaving `updatedAt`
     /// (`skipUpdateDateColumn`) and `version` alone, and clearing
-    /// `isPasswordGenerated` as every write of a password does.
+    /// `isPasswordGenerated` as every write of a password does. Answers the
+    /// password the account has then: this one, or what somebody else stored
+    /// meanwhile.
     async fn upgrade_password_hash(
         &self,
         user_id: &str,
@@ -190,7 +192,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError>;
+    ) -> Result<Option<StoredPassword>, AuthError>;
 
     /// Creates a new active `UserSession`.
     async fn create_session(
@@ -200,7 +202,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_agent: Option<String>,
         ip_address: Option<String>,
     ) -> Result<UserSessionRecord, AuthError>;
-    /// Creates a new active `UserSession` with full device, IP, and sign-in metadata.
+    /// Creates a new active `UserSession` with full device, IP, and sign-in metadata. Refused
+    /// once the account has another password than the sign-in read, if `input` says which: whoever
+    /// sets one ends the sessions there are, and either finds this one among them or comes first.
     async fn create_session_with_options(
         &self,
         input: CreateSessionInput,
@@ -676,7 +680,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError>;
+    ) -> Result<Option<StoredPassword>, AuthError>;
     async fn create_private_session(
         &self,
         kind: PrivateResourceKind,
@@ -692,19 +696,12 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         sso_binding: Option<PrivateSsoBinding>,
     ) -> Result<PrivateSessionRecord, AuthError>;
     /// Creates a private session that keeps how and from where its person signed in, as the
-    /// audit log says it.
+    /// audit log says it. A new password refuses it as it does an account's
+    /// ([`Self::create_session_with_options`]).
     async fn create_private_session_with_options(
         &self,
         input: CreatePrivateSessionInput,
-    ) -> Result<PrivateSessionRecord, AuthError> {
-        self.create_private_session_with_sso(
-            input.kind,
-            &input.resource_id,
-            &input.user_id,
-            input.sso_binding,
-        )
-        .await
-    }
+    ) -> Result<PrivateSessionRecord, AuthError>;
     /// Whether a private-resource sign-in or login code issued at `issued_at`
     /// with `sso_binding` is still accepted by its resource and SSO provider
     /// (`StatusPagePrivateUserSessionService.doesSignInStillCount`).

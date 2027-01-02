@@ -50,13 +50,14 @@ use crate::server_sending::{
 };
 use crate::session_audit::{SessionAudit, SessionKind};
 use crate::store::{
-    ConfirmedEmailChange, CreatePrivateSessionInput, CreateSessionInput, DiscoveredProtocol,
-    DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore,
-    InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
-    PrivateResourceKind, PrivateSessionClient, PrivateSessionRecord, PrivateSsoBinding,
-    PrivateSsoMethod, PrivateUserLink, PrivateUserRecord, ProjectSignInRule, ResellerRecord,
-    SamlProviderConfig, SamlSessionSignIn, SessionRenewal, SignUpInvitationDetails, SignUpProfile,
-    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject,
+    password_changed_meanwhile, ConfirmedEmailChange, CreatePrivateSessionInput,
+    CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
+    GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
+    PrivateResourceDetails, PrivateResourceKind, PrivateSessionClient, PrivateSessionRecord,
+    PrivateSsoBinding, PrivateSsoMethod, PrivateUserLink, PrivateUserRecord, ProjectSignInRule,
+    ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal, SignUpInvitationDetails,
+    SignUpProfile, StoredPassword, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    UserSsoProject,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
 use async_trait::async_trait;

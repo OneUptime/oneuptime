@@ -331,6 +331,9 @@ pub(super) async fn issue_user_session_with_lengths(
     // a sign-in whose session lengths cannot be read is refused rather than
     // handed a session that would outlive them.
     let lengths = state.session_lengths().await?;
+    let ends = |sign_in: &SessionSignIn| ends_with_a_new_password(state, sign_in);
+    let password_read = sign_in.as_ref().is_some_and(ends);
+    let password_read = password_read.then(|| user.stored_password());
     let session = state
         .store
         .create_session_with_options(CreateSessionInput {
@@ -341,6 +344,7 @@ pub(super) async fn issue_user_session_with_lengths(
             device,
             sign_in,
             origin: Some(meta.origin.clone()),
+            password_read,
         })
         .await?;
 
@@ -392,6 +396,20 @@ pub(super) async fn issue_user_session_with_lengths(
     });
 
     Ok((session, access_token, cookies, lengths))
+}
+
+/// Whether a new password ends what `sign_in` came by, and the sign-in with it while it is under
+/// way: the last password, a link that was emailed before it, what its person agreed to of a
+/// project's single sign-on on OneUptime Cloud, and the passkeys of an account whose address
+/// nobody had proved. Everybody else goes by what somebody outside says of them, which stands.
+fn ends_with_a_new_password(state: &IdentityAppState, sign_in: &SessionSignIn) -> bool {
+    match sign_in.method {
+        SignInMethod::Password | SignInMethod::SignInLink | SignInMethod::Passkey => true,
+        SignInMethod::Saml | SignInMethod::OpenIdConnect => {
+            state.config.is_billing_enabled && sign_in.sso_project_id.is_some()
+        }
+        SignInMethod::Google | SignInMethod::Microsoft | SignInMethod::Vercel => false,
+    }
 }
 
 /// The account a second step proves again: by the sign-in link it carries
@@ -547,7 +565,7 @@ pub(super) async fn verify_password_credentials(
     let password = request_fields::password(data, "password")?;
 
     let user_opt = state.store.find_user_by_email(email).await?;
-    let Some(user) = user_opt else {
+    let Some(mut user) = user_opt else {
         PasswordHash::spend_verification_time(
             password,
             &state.config.encryption_secret,
@@ -592,13 +610,15 @@ pub(super) async fn verify_password_credentials(
         let user_id = user.id.as_str();
         let stored_hash = user.password_hash.as_str();
         let stored_salt = user.password_salt.as_deref();
-        store_password_again(state, password, |hash, salt| async move {
+        let stored = store_password_again(state, password, |hash, salt| async move {
             let store = state.store.as_ref();
             store
                 .upgrade_password_hash(user_id, stored_hash, stored_salt, &hash, &salt)
                 .await
-        })
-        .await;
+        });
+        if let Some(stored) = stored.await {
+            (user.password_hash, user.password_salt) = (stored.hash, stored.salt);
+        }
     }
 
     // `ExceptionMessages.UserBlocked`, then `SsoRequiredSignIn`: each a
@@ -628,21 +648,39 @@ pub(super) async fn verify_password_credentials(
 /// Stores a password a sign-in proved under a hash older than today's again,
 /// hashed under today's, as Node's `verifyHashedColumnValue` does: `write`
 /// stores the new hash and salt over only the hash and salt the sign-in
-/// proved. A write that fails is logged, not refused, as Node logs it, and the
-/// sign-in goes on with the hash and salt it read.
-pub(super) async fn store_password_again<W, F>(state: &IdentityAppState, password: &str, write: W)
+/// proved, and answers what is stored then. A write that fails is logged, not
+/// refused, as Node logs it, and the sign-in goes on with the hash and salt it
+/// read.
+///
+/// Answers what the sign-in goes on with in their place: these, or those that
+/// another sign-in of the same moment stored first, for the same password.
+pub(super) async fn store_password_again<W, F>(
+    state: &IdentityAppState,
+    password: &str,
+    write: W,
+) -> Option<StoredPassword>
 where
     W: FnOnce(String, String) -> F,
-    F: std::future::Future<Output = Result<(), AuthError>>,
+    F: std::future::Future<Output = Result<Option<StoredPassword>, AuthError>>,
 {
+    let secret = &state.config.encryption_secret;
     let salt = PasswordHash::generate_salt();
-    let written = async move {
-        let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-        write(hash, salt).await
+    let stored = async move {
+        let hash = PasswordHash::hash(password, &salt, secret)?;
+        let Some(stored) = write(hash.clone(), salt).await? else {
+            return Ok(None);
+        };
+        let (held, held_salt) = (&stored.hash, stored.salt.as_deref());
+        let previous = state.config.previous_encryption_secret.as_deref();
+        let is_this_one = *held == hash
+            || PasswordHash::verify_with_rotation(password, held, held_salt, secret, previous)?
+                .matched;
+        Ok(is_this_one.then_some(stored))
     };
-    if let Err(error) = written.await {
+    stored.await.unwrap_or_else(|error: AuthError| {
         tracing::error!(%error, "A password could not be stored again under today's hash.");
-    }
+        None
+    })
 }
 
 /// Mails `user` a fresh link to verify their address, working for a day

@@ -668,23 +668,26 @@ impl IdentityStore for PgIdentityStore {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<Option<StoredPassword>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
         // The statement `updateColumnsByIdWithoutHooks` builds for it.
         sqlx::query(
             r#"UPDATE "User" SET "password" = $1, "passwordSalt" = $2,
                "isPasswordGenerated" = false
-               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               WHERE "_id" = $3 AND "password" IS NOT DISTINCT FROM $4
                AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
         )
         .bind(hash)
         .bind(salt)
-        .bind(user_id)
+        .bind(id)
         .bind(stored_hash)
         .bind(stored_salt)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
-        Ok(())
+        stored_password(&self.pool, "User", id, "").await
     }
 
     async fn create_session(
@@ -702,6 +705,7 @@ impl IdentityStore for PgIdentityStore {
             device: RequestDeviceInfo::default(),
             sign_in: None,
             origin: None,
+            password_read: None,
         })
         .await
     }
@@ -728,6 +732,10 @@ impl IdentityStore for PgIdentityStore {
                VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, false, $11, 1, $12, now(), now())
                RETURNING {SESSION_COLUMNS}"#
         );
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if let Some(read) = &input.password_read {
+            assert_password_still(&mut write, "User", user, read).await?;
+        }
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
             .bind(user)
@@ -756,9 +764,10 @@ impl IdentityStore for PgIdentityStore {
             ))
             .bind(additional_info)
             .bind(SYSTEM_ACTOR)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *write)
             .await
             .map_err(failed)?;
+        write.commit().await.map_err(failed)?;
         let session = self.session_of(&row, refresh_token).map_err(failed)?;
         if let Some(id) = id_of(&session.id) {
             self.record_sign_in(SessionKind::User, id).await;
@@ -1880,7 +1889,7 @@ impl IdentityStore for PgIdentityStore {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<Option<StoredPassword>, AuthError> {
         self.pg_upgrade_private_user_password_hash(
             kind,
             user_id,
@@ -1917,6 +1926,7 @@ impl IdentityStore for PgIdentityStore {
             sign_in: None,
             origin: None,
             client: PrivateSessionClient::default(),
+            password_read: None,
         })
         .await
     }

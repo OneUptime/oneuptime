@@ -1251,24 +1251,27 @@ impl PgIdentityStore {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<Option<StoredPassword>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let users = private_tables(kind).users;
         // The statement `updateColumnsByIdWithoutHooks` builds for it.
         let sql = format!(
             r#"UPDATE "{users}" SET "password" = $1, "passwordSalt" = $2
-               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               WHERE "_id" = $3 AND "password" IS NOT DISTINCT FROM $4
                AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
-            users = private_tables(kind).users,
         );
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(hash)
             .bind(salt)
-            .bind(user_id)
+            .bind(id)
             .bind(stored_hash)
             .bind(stored_salt)
             .execute(&self.pool)
             .await
             .map_err(failed)?;
-        Ok(())
+        stored_password(&self.pool, users, id, "").await
     }
 
     pub(super) async fn pg_create_private_session(
@@ -1336,11 +1339,16 @@ impl PgIdentityStore {
             .bind(sso_uuid)
             .bind(oidc_uuid)
             .bind(Value::Object(additional_info));
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if let Some(read) = &input.password_read {
+            assert_password_still(&mut write, tables.users, user, read).await?;
+        }
         let row = bind_client(query, &input.client)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *write)
             .await
             .map_err(failed)?
             .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))?;
+        write.commit().await.map_err(failed)?;
         let session = private_session_of(kind, &row, refresh_token).map_err(failed)?;
         self.keep_private_sign_in(kind, resource, user).await;
         if let (PrivateResourceKind::StatusPage, Some(id)) = (kind, id_of(&session.id)) {

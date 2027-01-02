@@ -1061,6 +1061,7 @@ async fn rotated_encryption_secret_decrypts_oidc_slo_and_saml_signing_key() -> T
             device: Default::default(),
             sign_in: None,
             origin: None,
+            password_read: None,
         })
         .await?;
     old_store
@@ -1084,6 +1085,7 @@ async fn rotated_encryption_secret_decrypts_oidc_slo_and_saml_signing_key() -> T
             device: Default::default(),
             sign_in: None,
             origin: None,
+            password_read: None,
         })
         .await?;
     old_store

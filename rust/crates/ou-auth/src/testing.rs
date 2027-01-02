@@ -30,8 +30,8 @@ use crate::store::{
     PrivateResourceDetails, PrivateResourceKind, PrivateSessionClient, PrivateSessionRecord,
     PrivateSsoBinding, PrivateUserLink, PrivateUserRecord, ProjectSignInRule, ResellerRecord,
     SamlProviderConfig, SamlSessionSignIn, SessionRenewal, SessionTimes, SignUpInvitationDetails,
-    SsoDomainRecord, TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject,
-    BACKUP_CODES_UNCOUNTED,
+    SsoDomainRecord, StoredPassword, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    UserSsoProject, BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -43,6 +43,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use uuid::Uuid;
 
 pub type TwinResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -90,6 +91,8 @@ pub fn store(config: &AuthConfig) -> Arc<TwinStore> {
         public_urls: Mutex::new(HashMap::new()),
         authorization_endpoints: Mutex::new(HashMap::new()),
         ending_before_renewal: Mutex::new(None),
+        is_password_set_before_sessions: AtomicBool::new(false),
+        is_address_proved_first: AtomicBool::new(false),
     })
 }
 
@@ -155,7 +158,12 @@ pub struct TwinStore {
     public_urls: Mutex<HashMap<(PrivateResourceKind, String), String>>,
     authorization_endpoints: Mutex<HashMap<String, String>>,
     ending_before_renewal: Mutex<Option<String>>,
+    is_password_set_before_sessions: AtomicBool,
+    is_address_proved_first: AtomicBool,
 }
+
+/// The password, hashed, that [`TwinStore::set_passwords_before_sessions`] sets: nobody knows it.
+pub const SET_MEANWHILE: &str = "a password set meanwhile";
 
 /// What the tests seed, as the in-memory store's `seed_*` take it.
 impl TwinStore {
@@ -420,9 +428,58 @@ impl TwinStore {
     pub fn end_sessions_before_renewal(&self, reason: &str) {
         *self.ending_before_renewal.lock() = Some(reason.to_string());
     }
+
+    /// Sets a new password of whoever signs in just before their session is made, and ends the
+    /// sessions they have, as a reset at that moment would: of an account, and of a private page's
+    /// reader.
+    pub fn set_passwords_before_sessions(&self, is_set: bool) {
+        self.is_password_set_before_sessions
+            .store(is_set, Ordering::SeqCst);
+    }
 }
 
 impl TwinStore {
+    /// Has another sign-in of its owner prove the address of an account just before the next one
+    /// that does.
+    pub fn prove_an_address_first(&self) {
+        self.is_address_proved_first.store(true, Ordering::SeqCst);
+    }
+
+    async fn set_password_before_session(
+        &self,
+        store: &dyn IdentityStore,
+        user_id: &str,
+    ) -> Result<(), AuthError> {
+        if !self.is_password_set_before_sessions.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let found = store.find_user_by_id(user_id).await?;
+        let read = found.ok_or_else(|| AuthError::NotFound(user_id.to_string()))?;
+        let mut changed = read.clone();
+        changed.password_hash = SET_MEANWHILE.to_string();
+        changed.password_salt = Some(Uuid::new_v4().to_string());
+        let set = store.set_password_and_end_sessions(&read, &changed, None);
+        set.await.map(|_| ())
+    }
+
+    async fn set_private_password_before_session(
+        &self,
+        store: &dyn IdentityStore,
+        (kind, user_id): (PrivateResourceKind, &str),
+    ) -> Result<(), AuthError> {
+        if !self.is_password_set_before_sessions.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let in_an_hour = Utc::now() + chrono::Duration::hours(1);
+        let link = PrivateUserLink::ResetPassword;
+        let asked = store.keep_private_user_link(kind, user_id, link, "a link", in_an_hour);
+        let read = asked.await?;
+        let read = read.ok_or_else(|| AuthError::NotFound(user_id.to_string()))?;
+        let salt = Uuid::new_v4().to_string();
+        let set = store.reset_private_user_password(&read, SET_MEANWHILE, &salt);
+        set.await.map(|_| ())
+    }
+
     /// The store this run reads and writes, once what was seeded is in it.
     async fn ready(&self) -> Result<&dyn IdentityStore, AuthError> {
         let Some(postgres) = &self.postgres else {
@@ -651,6 +708,13 @@ impl IdentityStore for TwinStore {
             return Err(AuthError::ServiceUnavailable(refusal));
         }
         let store = self.ready().await?;
+        if self.is_address_proved_first.swap(false, Ordering::SeqCst) {
+            let mut first = changed.clone();
+            first.password_hash = SET_MEANWHILE.to_string();
+            store
+                .give_to_owner_of_address(read, &first, own_app)
+                .await?;
+        }
         store.give_to_owner_of_address(read, changed, own_app).await
     }
 
@@ -751,7 +815,7 @@ impl IdentityStore for TwinStore {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<Option<StoredPassword>, AuthError> {
         if self.is_postgres_down(&self.is_account_store_down) {
             let refusal = "The password could not be stored again.".to_string();
             return Err(AuthError::ServiceUnavailable(refusal));
@@ -780,6 +844,8 @@ impl IdentityStore for TwinStore {
         input: CreateSessionInput,
     ) -> Result<UserSessionRecord, AuthError> {
         let store = self.ready().await?;
+        self.set_password_before_session(store, &input.user_id)
+            .await?;
         store.create_session_with_options(input).await
     }
 
@@ -1438,7 +1504,7 @@ impl IdentityStore for TwinStore {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<Option<StoredPassword>, AuthError> {
         if self.is_postgres_down(&self.is_account_store_down) {
             let refusal = "The password could not be stored again.".to_string();
             return Err(AuthError::ServiceUnavailable(refusal));
@@ -1479,6 +1545,8 @@ impl IdentityStore for TwinStore {
         input: CreatePrivateSessionInput,
     ) -> Result<PrivateSessionRecord, AuthError> {
         let store = self.ready().await?;
+        self.set_private_password_before_session(store, (input.kind, &input.user_id))
+            .await?;
         store.create_private_session_with_options(input).await
     }
 

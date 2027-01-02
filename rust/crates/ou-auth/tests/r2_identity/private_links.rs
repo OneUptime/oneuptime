@@ -56,7 +56,7 @@ fn message(text: &str) -> Value {
 /// `kind`'s `resource_id` at `public_url`, named `name`, which signs its
 /// visitors in with a password (and, for a status page, emailed links when
 /// `links` is on), and its private user at `ADA`.
-async fn seed(
+pub(crate) async fn seed(
     app: &App,
     kind: PrivateResourceKind,
     resource_id: &str,

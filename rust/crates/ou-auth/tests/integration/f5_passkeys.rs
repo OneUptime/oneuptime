@@ -390,6 +390,38 @@ async fn a_passkey_sign_in_builds_its_persons_permissions_first() -> TestResult 
     Ok(())
 }
 
+/// A new password signs every device out, and with an address that nobody had proved it takes the
+/// passkeys too. So whoever is signing in with one just then gets no session, in a browser or in
+/// the app.
+async fn a_passkey_sign_in_that_a_new_password_overtakes_gets_no_session() -> TestResult {
+    let app = App::new()?;
+    let account = app
+        .store
+        .upsert_user(user("key@example.com", "Key-Password-1")?)
+        .await?;
+    let authenticator = Authenticator::new()?;
+    let person = (&authenticator, account.id.as_str());
+    app.store
+        .save_webauthn_credential(authenticator.credential(&account.id))
+        .await?;
+    let exchange = handed_to_the_app(&app, person, 1).await?;
+
+    app.store.set_passwords_before_sessions(true);
+    let refused = json!({
+        "error": "Your password was changed while you were signing in. Sign in again.",
+    });
+    let (status, answer) = sign_in(&app, person, json!({}), 2).await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused.clone()));
+    let (status, _, answer) = app.post(MOBILE_EXCHANGE, exchange, &[]).await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+    assert!(app.store.list_user_sessions(&account.id).await?.is_empty());
+
+    app.store.set_passwords_before_sessions(false);
+    let (status, answer) = sign_in(&app, person, json!({}), 3).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
 /// A key registered before OneUptime recorded what for (13.0.1) may be a passkey. Like Node, a
 /// key signs its person in on its own whatever was recorded, once its device has checked them,
 /// and no sign-in writes down what it was registered as (#17003).
@@ -707,6 +739,7 @@ ou_auth::twin_tests!(
     a_passkey_sign_in_is_the_apps_or_the_browsers_and_never_the_other,
     a_passkey_that_does_not_hold_is_refused_without_saying_why,
     a_passkey_sign_in_builds_its_persons_permissions_first,
+    a_passkey_sign_in_that_a_new_password_overtakes_gets_no_session,
     a_person_whose_address_is_unverified_signs_in_with_no_passkey,
     while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey,
     the_mobile_hand_off_refuses_what_it_cannot_keep_or_read,

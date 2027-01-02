@@ -24,6 +24,7 @@ use ou_auth::crypto_tokens::{
 use ou_auth::invitation_sso_sign_in::mint_registration_token;
 use ou_auth::passkeys::StoredWebAuthnCredential;
 use ou_auth::router::{GlobalAuthSettings, IdentityStore, TotpAuthenticatorRecord, UserRecord};
+use ou_auth::testing::SET_MEANWHILE;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -475,6 +476,30 @@ async fn two_first_sign_ins_at_once_both_go_on() -> TestResult {
     Ok(())
 }
 
+/// A link that is opened while another first sign-in of the owner's ends what was there signs them
+/// in all the same: that the password went is no new password somebody set.
+async fn a_link_goes_on_beside_another_first_sign_in() -> TestResult {
+    let server = server().await?;
+    let app = server.app();
+    let email = Way::EmailedLink.address("ada");
+    let (account, strangers) = sign_up(app, &email).await?;
+    let link = Uuid::new_v4().to_string();
+    let changed = UserRecord {
+        magic_link_token: Some(hash_link_token(&link, SECRET)),
+        magic_link_expires_at: Some(Utc::now() + Duration::minutes(15)),
+        ..account.clone()
+    };
+    app.store.update_user(&account, &changed).await?;
+    app.store.prove_an_address_first();
+    let (status, headers, page) = server.answer(Way::EmailedLink, &email, &link).await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(is_signed_in(&headers), "{page}");
+    assert_eq!(app.account(&email).await?.password_hash, SET_MEANWHILE);
+    assert!(goes_on(app, &session_of(&headers)?).await?);
+    assert!(!goes_on(app, &strangers).await?);
+    Ok(())
+}
+
 /// While the account cannot be written, the sign-in fails and nothing of it has gone.
 async fn a_proof_that_cannot_be_written_signs_nobody_in() -> TestResult {
     let server = server().await?;
@@ -509,5 +534,6 @@ ou_auth::twin_tests!(
     whoever_passes_the_second_step_too_keeps_everything,
     accounts_that_no_stranger_can_have_made_keep_everything,
     two_first_sign_ins_at_once_both_go_on,
+    a_link_goes_on_beside_another_first_sign_in,
     a_proof_that_cannot_be_written_signs_nobody_in,
 );

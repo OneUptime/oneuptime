@@ -423,6 +423,44 @@ impl PgIdentityStore {
     }
 }
 
+/// The password that the row `id` of `table` holds, an account or a private page's reader, read
+/// with `lock`, if any.
+pub(super) async fn stored_password(
+    executor: impl PgExecutor<'_>,
+    table: &str,
+    id: Uuid,
+    lock: &str,
+) -> Result<Option<StoredPassword>, AuthError> {
+    let sql =
+        format!(r#"SELECT "password", "passwordSalt" FROM "{table}" WHERE "_id" = $1 {lock}"#);
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(id);
+    let row = row.fetch_optional(executor).await.map_err(failed)?;
+    let read = |row: PgRow| {
+        Ok(StoredPassword {
+            hash: text(&row, "password")?,
+            salt: row.try_get("passwordSalt")?,
+        })
+    };
+    row.map(read).transpose().map_err(failed)
+}
+
+/// Refuses a sign-in that read another password than the row `id` of `table` has by now, and
+/// keeps the one it has until `write` ends. Whoever sets a new one writes it first and then ends
+/// the sessions there are: so either it is here already, or it waits for `write` and ends the
+/// session that `write` makes with the others.
+pub(super) async fn assert_password_still(
+    write: &mut PgConnection,
+    table: &str,
+    id: Uuid,
+    read: &StoredPassword,
+) -> Result<(), AuthError> {
+    let held = stored_password(write, table, id, "FOR SHARE").await?;
+    if held.as_ref() == Some(read) {
+        return Ok(());
+    }
+    Err(password_changed_meanwhile())
+}
+
 /// Ends the live sessions `condition` names, kept with `reason` as Node's `revokeSessionById`
 /// keeps them (`SESSION_END_CAUSE_REVOKED_REASONS`), and gives them in the order `updateBy`
 /// hands them to `onUpdateSuccess`: newest first.

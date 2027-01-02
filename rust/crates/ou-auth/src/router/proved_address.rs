@@ -161,8 +161,8 @@ async fn give_to_its_owner(
     user.enable_two_factor_auth = false;
     let given = store.give_to_owner_of_address(&read, user, own_app);
     if !given.await? {
-        // Another sign-in of its owner was first.
-        *user = read;
+        // Another sign-in of its owner was first, and the account has what that one left.
+        *user = store.find_user_by_id(&read.id).await?.unwrap_or(read);
         return Ok(Gone::Nothing);
     }
     Ok(Gone::EveryWayIn)

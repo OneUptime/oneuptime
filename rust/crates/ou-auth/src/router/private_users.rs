@@ -210,7 +210,7 @@ pub(super) async fn private_login_common(
         .store
         .find_private_user_by_email(kind, resource_id, email)
         .await?;
-    let Some(user) = user_opt.filter(|u| !u.password_hash.is_empty()) else {
+    let Some(mut user) = user_opt.filter(|u| !u.password_hash.is_empty()) else {
         PasswordHash::spend_verification_time(
             password,
             &state.config.encryption_secret,
@@ -232,7 +232,7 @@ pub(super) async fn private_login_common(
         let user_id = user.id.as_str();
         let stored_hash = user.password_hash.as_str();
         let stored_salt = user.password_salt.as_deref();
-        store_password_again(state, password, |hash, salt| async move {
+        let stored = store_password_again(state, password, |hash, salt| async move {
             let store = state.store.as_ref();
             store
                 .upgrade_private_user_password_hash(
@@ -244,8 +244,10 @@ pub(super) async fn private_login_common(
                     &salt,
                 )
                 .await
-        })
-        .await;
+        });
+        if let Some(stored) = stored.await {
+            (user.password_hash, user.password_salt) = (stored.hash, stored.salt);
+        }
     }
     let signed_in = PrivateSignIn {
         sign_in: Some(SessionSignIn::simple(SignInMethod::Password)),
@@ -295,6 +297,14 @@ pub(super) async fn issue_private_session_response(
     answers_token: bool,
     meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
+    // A new password ends the last one and the links from before it, and a sign-in by either.
+    let sign_in = signed_in.sign_in.as_ref();
+    let is_by_password_or_link = sign_in.is_some_and(|sign_in| {
+        matches!(
+            sign_in.method,
+            SignInMethod::Password | SignInMethod::SignInLink
+        )
+    });
     let session = state
         .store
         .create_private_session_with_options(CreatePrivateSessionInput {
@@ -305,6 +315,7 @@ pub(super) async fn issue_private_session_response(
             sign_in: signed_in.sign_in,
             origin: Some(meta.origin.clone()),
             client: signed_in.client,
+            password_read: is_by_password_or_link.then(|| user.stored_password()),
         })
         .await?;
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);

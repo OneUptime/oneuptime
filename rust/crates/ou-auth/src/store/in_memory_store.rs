@@ -376,21 +376,21 @@ impl IdentityStore for InMemoryIdentityStore {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<Option<StoredPassword>, AuthError> {
         let mut inner = self.inner.write();
         if inner.is_account_store_down {
             let refusal = "The password could not be stored again.".to_string();
             return Err(AuthError::ServiceUnavailable(refusal));
         }
-        let user = inner.users.get_mut(user_id).filter(|user| {
-            user.password_hash == stored_hash && user.password_salt.as_deref() == stored_salt
-        });
-        if let Some(user) = user {
+        let Some(user) = inner.users.get_mut(user_id) else {
+            return Ok(None);
+        };
+        if user.password_hash == stored_hash && user.password_salt.as_deref() == stored_salt {
             user.password_hash = hash.to_string();
             user.password_salt = Some(salt.to_string());
             user.is_password_generated = false;
         }
-        Ok(())
+        Ok(Some(user.stored_password()))
     }
 
     async fn create_session(
@@ -408,6 +408,7 @@ impl IdentityStore for InMemoryIdentityStore {
             device: RequestDeviceInfo::default(),
             sign_in: None,
             origin: None,
+            password_read: None,
         })
         .await
     }
@@ -446,10 +447,13 @@ impl IdentityStore for InMemoryIdentityStore {
             saml_sign_in: None,
             oidc_sign_in: None,
         };
-        self.inner
-            .write()
-            .sessions
-            .insert(rec.id.clone(), rec.clone());
+        let mut inner = self.inner.write();
+        let held = inner.users.get(&rec.user_id);
+        let held = held.map(UserRecord::stored_password);
+        if input.password_read.is_some() && held != input.password_read {
+            return Err(password_changed_meanwhile());
+        }
+        inner.sessions.insert(rec.id.clone(), rec.clone());
         Ok(rec)
     }
 
@@ -1707,22 +1711,21 @@ impl IdentityStore for InMemoryIdentityStore {
         stored_salt: Option<&str>,
         hash: &str,
         salt: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<Option<StoredPassword>, AuthError> {
         let mut inner = self.inner.write();
         if inner.is_account_store_down {
             let refusal = "The password could not be stored again.".to_string();
             return Err(AuthError::ServiceUnavailable(refusal));
         }
-        let user = inner.private_users.get_mut(user_id).filter(|user| {
-            user.kind == kind
-                && user.password_hash == stored_hash
-                && user.password_salt.as_deref() == stored_salt
-        });
-        if let Some(user) = user {
+        let user = inner.private_users.get_mut(user_id);
+        let Some(user) = user.filter(|user| user.kind == kind) else {
+            return Ok(None);
+        };
+        if user.password_hash == stored_hash && user.password_salt.as_deref() == stored_salt {
             user.password_hash = hash.to_string();
             user.password_salt = Some(salt.to_string());
         }
-        Ok(())
+        Ok(Some(user.stored_password()))
     }
 
     async fn create_private_session(
@@ -1759,6 +1762,22 @@ impl IdentityStore for InMemoryIdentityStore {
             .private_sessions
             .insert(rec.id.clone(), rec.clone());
         Ok(rec)
+    }
+
+    async fn create_private_session_with_options(
+        &self,
+        input: CreatePrivateSessionInput,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        let (kind, user_id) = (input.kind, &input.user_id);
+        if let Some(read) = input.password_read {
+            let found = self.find_private_user_by_id(kind, user_id).await?;
+            if found.is_none_or(|user| user.stored_password() != read) {
+                return Err(password_changed_meanwhile());
+            }
+        }
+        let resource_id = &input.resource_id;
+        self.create_private_session_with_sso(kind, resource_id, user_id, input.sso_binding)
+            .await
     }
 
     async fn is_private_sign_in_sso_valid(

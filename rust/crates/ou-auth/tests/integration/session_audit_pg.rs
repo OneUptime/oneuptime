@@ -113,6 +113,7 @@ impl World {
                     location: Some("Lisbon, Portugal".to_string()),
                     device: Some("Chrome 130 on macOS".to_string()),
                 }),
+                password_read: None,
             })
             .await?;
         Ok(session.id)
@@ -388,6 +389,7 @@ async fn a_status_page_readers_sessions_are_recorded_in_its_project(world: &Worl
                 user_agent: Some(CHROME_ON_MACOS.to_string()),
                 device: RequestDeviceInfo::default(),
             },
+            password_read: None,
         })
         .await?;
     let signed_in = world.last()?;

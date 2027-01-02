@@ -13,7 +13,7 @@ use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::MarketplaceAccount;
 use ou_auth::store::{
     GlobalAuthSettings, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
-    PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ResellerRecord,
+    PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ResellerRecord, StoredPassword,
     TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
@@ -269,6 +269,11 @@ fn nothing_secret_is_printed() {
         assert!(!line.contains(SECRET), "{line}");
         assert!(line.ends_with(", .. }"), "{line}");
     }
+    let password = StoredPassword {
+        hash: secret(),
+        salt: Some(secret()),
+    };
+    assert_eq!(format!("{password:?}"), "StoredPassword { .. }");
     // The account a cloud marketplace's sign-in found prints as the account prints itself.
     let found = format!(
         "{:?}",

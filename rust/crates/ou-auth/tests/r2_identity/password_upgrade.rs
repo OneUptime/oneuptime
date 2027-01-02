@@ -62,10 +62,13 @@ async fn a_password_proved_under_an_old_hash_is_stored_again() -> TestResult {
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(&password(), &salt, SECRET)?;
     let stored_salt = before.password_salt.as_deref();
-    app.store
+    let held = app
+        .store
         .upgrade_password_hash(&before.id, "an older hash", stored_salt, &hash, &salt)
         .await?;
     assert_eq!(kept(&app).await?, as_kept);
+    let held = held.ok_or("no password")?;
+    assert_eq!((held.hash, held.salt), (as_kept.0, as_kept.1));
 
     let (status, _, answer) = app.post("/api/identity/login", credentials()).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -186,6 +189,32 @@ async fn a_private_users_password_proved_under_an_old_hash_is_stored_again() -> 
     Ok(())
 }
 
+/// Two sign-ins at once, from a phone and a computer, both prove the password under the old hash.
+/// The one that is second to store it again goes on with what the first has stored.
+async fn two_sign_ins_at_once_under_an_old_hash_both_go_on() -> TestResult {
+    let app = App::new()?;
+    let ada = ada_under_an_old_hash(&app).await?;
+    let (one, other) = tokio::join!(
+        app.post("/api/identity/login", credentials()),
+        app.post("/api/identity/login", credentials()),
+    );
+    for (status, _, answer) in [one?, other?] {
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    assert_eq!(app.store.list_user_sessions(&ada.id).await?.len(), 2);
+
+    let kind = PrivateResourceKind::StatusPage;
+    private_ada_under_an_old_hash(&app, kind, STATUS_PAGE).await?;
+    let (one, other) = tokio::join!(
+        private_sign_in(&app, kind, STATUS_PAGE),
+        private_sign_in(&app, kind, STATUS_PAGE),
+    );
+    for (status, answer) in [one?, other?] {
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    Ok(())
+}
+
 /// A private user's password that cannot be stored again still signs them
 /// in, as Node's does, and the old hash is kept.
 async fn a_private_users_password_that_cannot_be_stored_again_still_signs_in() -> TestResult {
@@ -205,5 +234,6 @@ ou_auth::twin_tests!(
     a_password_proved_under_an_old_hash_is_stored_again,
     a_password_that_cannot_be_stored_again_still_signs_in,
     a_private_users_password_proved_under_an_old_hash_is_stored_again,
+    two_sign_ins_at_once_under_an_old_hash_both_go_on,
     a_private_users_password_that_cannot_be_stored_again_still_signs_in,
 );

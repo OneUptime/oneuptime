@@ -435,6 +435,22 @@ async fn a_sign_in_under_way_ends_with_its_consent() -> TestResult {
     Ok(())
 }
 
+/// Nor does one that had found its consent a moment before the reset.
+async fn a_sign_in_whose_consent_has_just_ended_gets_no_session() -> TestResult {
+    let (app, idp) = ada_confirmed().await?;
+    app.store.set_passwords_before_sessions(true);
+    let (status, _, body) = app.saml_sign_in(&idp, ADA).await?;
+    let told: Value = serde_json::from_slice(&body)?;
+    let refused = json!({
+        "message": "Your password was changed while you were signing in. Sign in again.",
+    });
+    assert_eq!((status, told), (StatusCode::BAD_REQUEST, refused));
+    let ada = app.account(ADA).await?;
+    assert!(app.store.list_user_sessions(&ada.id).await?.is_empty());
+    assert!(!signs_in(&app, &idp, PROVIDER).await?);
+    Ok(())
+}
+
 /// A link says who may sign its person in, and nothing of the project: it may be older than the
 /// day they were removed. It is the provider's next sign-in that adds them.
 async fn a_link_adds_nobody_to_a_project() -> TestResult {
@@ -522,6 +538,7 @@ ou_auth::twin_tests!(
     a_second_step_turned_on_later_is_asked_for,
     a_password_reset_by_email_ends_every_consent,
     a_sign_in_under_way_ends_with_its_consent,
+    a_sign_in_whose_consent_has_just_ended_gets_no_session,
     a_link_adds_nobody_to_a_project,
     an_invitations_link_confirms_the_provider_that_was_picked,
 );

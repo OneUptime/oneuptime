@@ -631,6 +631,7 @@ async fn passwordless_sign_in_link_and_google_reauth_can_register_webauthn() -> 
             device: ou_auth::request_origin::RequestDeviceInfo::default(),
             sign_in: Some(google_sign_in),
             origin: None,
+            password_read: None,
         })
         .await?;
     let google_jwt = ou_auth::crypto_tokens::JsonWebToken::sign_user_login_token(
