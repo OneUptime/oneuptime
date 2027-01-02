@@ -553,10 +553,21 @@ pub(super) async fn assert_within_verification_limit(
 ) -> Result<(), DomainError> {
     let item_key =
         VerificationCodeRateLimit::resolve_item_key(payload.get("itemId").and_then(Value::as_str));
-    let user_key = VerificationCodeRateLimit::resolve_user_key(Some(caller_id));
+    count_verification(state, bucket, &item_key, caller_id, client_ip).await
+}
+
+/// Counts one code for what `item_key` names of `user_id`'s, and refuses one too many.
+pub(super) async fn count_verification(
+    state: &CoreDomainState,
+    bucket: VerificationCodeRateLimitBucket,
+    item_key: &str,
+    user_id: &str,
+    client_ip: &str,
+) -> Result<(), DomainError> {
+    let user_key = VerificationCodeRateLimit::resolve_user_key(Some(user_id));
     match state
         .verification_rate_limit
-        .consume(bucket, &item_key, &user_key, client_ip)
+        .consume(bucket, item_key, &user_key, client_ip)
         .await
     {
         RateLimitDecision::RateLimited {

@@ -182,7 +182,8 @@ async fn a_code_goes_out_through_a_projects_own_account_that_failed_before() -> 
 }
 
 /// An administrator writes a new number for somebody: the old one is paged until the new one was
-/// sent its code.
+/// sent its code. So it is when they save the old one again, whose next code waits as long as
+/// after one that went out.
 #[tokio::test]
 async fn a_number_stays_when_the_code_for_a_new_one_does_not_go_out() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -209,19 +210,27 @@ async fn a_number_stays_when_the_code_for_a_new_one_does_not_go_out() -> TestRes
     let user = olive.id;
     let uri = format!("/api/user-notification-method-admin/user/{user}/SMS/{number}");
     let new = "+14155550177";
-    let change = || scene.ask(&ada, Method::PUT, &uri, Some(json!({ "value": new })));
-    let (status, reply) = change().await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
-    let told = format!("The verification code was not sent to {new}. {REFUSED}");
-    assert_eq!(reply["message"], told);
+    let save = |number: &str| {
+        let body = json!({ "value": number });
+        scene.ask(&ada, Method::PUT, &uri, Some(body))
+    };
     let read = || {
         sqlx::query_as::<_, (String, bool)>(r#"SELECT "phone", "isVerified" FROM "UserSMS""#)
             .fetch_one(&pool)
     };
-    assert_eq!(read().await?, (NUMBER.to_string(), true));
+    for number in [new, NUMBER] {
+        let (status, reply) = save(number).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        let told = format!("The verification code was not sent to {number}. {REFUSED}");
+        assert_eq!(reply["message"], told);
+        assert_eq!(read().await?, (NUMBER.to_string(), true));
+    }
 
     gateway.answer("/send", StatusCode::OK, json!({}));
-    let (status, reply) = change().await?;
+    let (status, reply) = save(NUMBER).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{reply}");
+    assert_eq!(read().await?, (NUMBER.to_string(), true));
+    let (status, reply) = save(new).await?;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(read().await?, (new.to_string(), false));
     Ok(())

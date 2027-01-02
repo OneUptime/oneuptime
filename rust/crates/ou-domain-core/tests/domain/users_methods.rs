@@ -367,6 +367,74 @@ async fn an_administrator_resends_a_code_and_deletes_a_method() -> TestResult {
     Ok(())
 }
 
+/// A number or address that an administrator gives somebody is sent a code at once, so each is
+/// counted as one that they add themselves is: within fifteen minutes the sixth of a kind is
+/// refused, whether it is a new method's or takes the place of another's, and changes nothing.
+/// Other kinds of theirs, and other people, are not held up.
+#[tokio::test]
+async fn an_administrator_gives_somebody_only_so_many_new_numbers() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    fx.store
+        .insert_notification_channel(channel(kind, ROW, MEMBER));
+    let change = |end: u8| {
+        fx.put(&admin_method(MEMBER, "sms", ROW))
+            .by_owner()
+            .json(json!({ "value": format!("+1555999000{end}") }))
+            .send()
+    };
+    let add = |user: &str, method_type: &str| {
+        fx.post(&admin_methods(user))
+            .by_owner()
+            .json(json!({ "methodType": method_type, "value": "+15559990009" }))
+            .send()
+    };
+    for end in 0..5 {
+        change(end).await?.assert_ok();
+    }
+    let standing = methods_of_member(&fx, kind).await?;
+    for refused in [change(5).await?, add(MEMBER, "SMS").await?] {
+        refused.assert_refused_for(
+            1..=900,
+            "Too many notification methods added. Please try again later.",
+        );
+    }
+    assert_eq!(methods_of_member(&fx, kind).await?, standing);
+    add(MEMBER, "Call").await?.assert_ok();
+    add(OWNER, "SMS").await?.assert_ok();
+
+    fx.advance_ms(900_000);
+    change(5).await?.assert_ok();
+    Ok(())
+}
+
+/// Saving a method with the address it has sends another code to it, and waits as long as asking
+/// for one does. A new address is sent its code at once.
+#[tokio::test]
+async fn the_address_a_method_has_waits_for_its_next_code() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    fx.store
+        .insert_notification_channel(channel(kind, ROW, MEMBER));
+    let save = |number: &str| {
+        fx.put(&admin_method(MEMBER, "sms", ROW))
+            .by_owner()
+            .json(json!({ "value": number }))
+            .send()
+    };
+    save("+15559990000").await?.assert_ok();
+    let sent = methods_of_member(&fx, kind).await?;
+    save("+15559990000").await?.assert_refused_for(
+        60..=60,
+        "Please wait 60 seconds before requesting another verification code.",
+    );
+    assert_eq!(methods_of_member(&fx, kind).await?, sent);
+    save("+15559990001").await?.assert_ok();
+    fx.advance_ms(60_000);
+    save("+15559990001").await?.assert_ok();
+    Ok(())
+}
+
 /// Each kind an administrator may write down, with a value that is no address of it, and why.
 const NO_ADDRESSES: [(VerificationChannelKind, &str, &str, &str); 4] = [
     (

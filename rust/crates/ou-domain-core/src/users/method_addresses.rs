@@ -58,6 +58,29 @@ pub(super) async fn read_new_address(
     Ok(address)
 }
 
+/// Refuses the code that is sent to `method` once an administrator saved it, where it cannot be
+/// sent or not so soon: the address it has waits for its next code as long as when that is asked
+/// for. A new one is sent a code at once, and is counted with those the person adds themselves
+/// (`ou_base_api`'s `NotificationMethodAddLimit`).
+pub(super) async fn assert_code_may_be_sent_now(
+    state: &CoreDomainState,
+    method: &NotificationChannelRecord,
+    is_new_address: bool,
+    client_ip: &str,
+) -> Result<(), DomainError> {
+    assert_code_can_be_sent(state, method).await?;
+    if !is_new_address {
+        let sent_at_ms = method.verification_code_sent_at_ms;
+        let asked = "requesting another verification code";
+        return assert_resend_cooldown_is_over(state, sent_at_ms, state.now_ms(), asked);
+    }
+    let channel = method.kind.route_prefix();
+    let channel_key =
+        VerificationCodeRateLimit::resolve_channel_key(channel, Some(&method.project_id));
+    let bucket = VerificationCodeRateLimitBucket::Add;
+    count_verification(state, bucket, &channel_key, &method.user_id, client_ip).await
+}
+
 /// Refuses a method no code can be sent to as its project stands (`onBeforeCreate` of Node's
 /// `UserSmsService` and the services like it). Asked before the method is written: nobody could
 /// verify it.

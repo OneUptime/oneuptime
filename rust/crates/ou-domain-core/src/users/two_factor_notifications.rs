@@ -905,6 +905,7 @@ pub(super) fn mask_handle(handle: &str) -> String {
 pub(super) async fn admin_add_notification_method(
     State(state): State<Arc<CoreDomainState>>,
     Path(user_id): Path<String>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
@@ -974,7 +975,8 @@ pub(super) async fn admin_add_notification_method(
         referenced_by_rules_count: 0,
     };
     if !skip_first_code {
-        assert_code_can_be_sent(&state, &record).await?;
+        let client = client_ip(&state, &headers, peer);
+        assert_code_may_be_sent_now(&state, &record, true, &client).await?;
     }
 
     let mut was_code_sent = false;
@@ -1212,6 +1214,7 @@ async fn take_back_new_address(
 pub(super) async fn admin_update_notification_method(
     State(state): State<Arc<CoreDomainState>>,
     Path((user_id, method_type, method_id)): Path<(String, String, String)>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
@@ -1259,7 +1262,7 @@ pub(super) async fn admin_update_notification_method(
         .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
     let old_masked = mask_identifier(&channel.address, kind == VerificationChannelKind::Email);
     let was_verified = channel.is_verified;
-    let before = channel.clone();
+    let mut before = channel.clone();
     let person = MethodOwner {
         project_id: &project_id,
         user_id: &target_uid,
@@ -1274,7 +1277,13 @@ pub(super) async fn admin_update_notification_method(
         .user_id
         .as_deref()
         .is_some_and(|actor| actor.eq_ignore_ascii_case(&target_uid));
-    channel.verification_code_sent_at_ms = None;
+    let is_new_address = channel.address != before.address;
+    if is_new_address {
+        channel.verification_code_sent_at_ms = None;
+    } else {
+        // Its next code waits for the minute after this one, even when this one does not go out.
+        before.verification_code_sent_at_ms = Some(state.now_ms());
+    }
     let skip_first_code = channel.is_added_by_admin
         && allow_unverified
         && matches!(
@@ -1282,7 +1291,8 @@ pub(super) async fn admin_update_notification_method(
             VerificationChannelKind::Sms | VerificationChannelKind::Call
         );
     if !skip_first_code {
-        assert_code_can_be_sent(&state, &channel).await?;
+        let client = client_ip(&state, &headers, peer);
+        assert_code_may_be_sent_now(&state, &channel, is_new_address, &client).await?;
     }
     if let (Some(records), Some(table), Some(addr_col), Ok(mid_uuid)) = (
         state.records.as_ref(),
