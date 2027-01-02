@@ -18,6 +18,7 @@
 //! - A block with labels on a part's own permission is weighed by the labels of the record it is
 //!   read through (Node's `ReadPermission.addLabelBlockToQuery`), on a read, a count, a change
 //!   and a delete.
+//! - A filter by owners finds a record by the owner rows that a list of these shows its caller.
 //! - A change or a delete that a block of one of the caller's teams takes away is refused with
 //!   that block, whether it takes every record away or the ones carrying a label.
 //! - A change of a part keeps to the records whose parent the caller may change: the parent's
@@ -30,6 +31,7 @@
 //!   `TenantPermission.addTenantScopeToQuery`).
 
 use ou_db_pg::create_scope::PendingRecord;
+use ou_db_pg::hooks::UpdateBy;
 use ou_db_pg::{
     DatabaseRequestType, DbError, InMemoryPgExecutor, InteractionProps, ListChange, ListChanges,
     PermissionScope, PgExecutor, PgRow, PgService, PgServiceConfig, PlanType,
@@ -405,6 +407,7 @@ async fn scenario(service: &PgService, audit: &RecordingAuditEmitter) -> TestRes
     a_record_not_saved_yet_carries_the_labels_it_is_created_with(service).await?;
     parts_are_created_under_parents_their_creator_reads(service).await?;
     a_block_with_labels_on_a_parts_permission_follows_its_record(service).await?;
+    a_filter_by_owners_finds_the_owners_that_a_list_of_them_shows(service).await?;
     a_refused_write_names_the_block_of_it(service).await?;
     a_parts_change_keeps_to_the_records_whose_parent_the_caller_may_change(service).await?;
     seed_parts_of_other_records(service).await?;
@@ -624,6 +627,94 @@ async fn a_block_with_labels_on_a_parts_permission_follows_its_record(
         .find_one_deletable_by_id(notes, uuid(NOTE_ON_PAYMENTS)?, &select, &deleting_blocked)
         .await?;
     assert_eq!(payments_note, None);
+    Ok(())
+}
+
+/// Somebody who reads every incident may read the owners of some only. Which team owns the others
+/// a filter tells them no more than the list of owners does: such an incident has none, for them.
+async fn a_filter_by_owners_finds_the_owners_that_a_list_of_them_shows(
+    service: &PgService,
+) -> TestResult {
+    let owned = |how: Value| {
+        let mut owners = row(json!({ "_type": "OwnedBy" }));
+        owners.extend(row(how));
+        json!({ "owners": owners })
+    };
+    let by_team = || owned(json!({ "teamIds": [TEAM] }));
+    let by_another = || owned(json!({ "match": "NoneOf", "teamIds": [TEAM] }));
+    let by_anybody = || owned(json!({ "match": "AnyOwner" }));
+    let by_nobody = || owned(json!({ "match": "NoOwner" }));
+    let ids = |rows: Vec<PgRow>| {
+        let id = |row: &PgRow| row.get("_id").and_then(Value::as_str).map(str::to_string);
+        rows.iter().filter_map(id).collect::<Vec<_>>()
+    };
+    let select = row(json!({ "_id": true }));
+    // Of the three incidents the last, which carries Search, is the team's.
+    let everywhere = grant("ReadIncidentOwnerTeam");
+    let owned_only = || grant("ReadIncidentOwnerTeam").with_scope(PermissionScope::Owned);
+    let on_search = || grant("ReadIncidentOwnerTeam").with_labels([SEARCH]);
+    let blocked_on_search = UserPermission::block("ReadIncidentOwnerTeam")
+        .with_labels([SEARCH])
+        .with_team(TEAM, Some("SRE"));
+    for (held, is_shown) in [
+        (vec![everywhere.clone()], true),
+        (vec![on_search()], true),
+        (vec![owned_only()], true),
+        (vec![on_payments("ReadIncidentOwnerTeam")], false),
+        (vec![everywhere, blocked_on_search], false),
+    ] {
+        let name = format!("{held:?}");
+        let theirs = reader(with(
+            vec![
+                grant("ReadProjectIncident"),
+                grant("EditProjectIncident"),
+                grant("ReadIncidentOwnerUser"),
+            ],
+            held,
+        ));
+        let read = |kind: &'static str, query: Value| {
+            let (theirs, select) = (&theirs, &select);
+            async move {
+                let found = service
+                    .find_by(
+                        table(kind)?,
+                        row(query.clone()),
+                        Some(select),
+                        None,
+                        0,
+                        100,
+                        theirs,
+                        false,
+                    )
+                    .await?;
+                let counted = service
+                    .count_by(table(kind)?, row(query), None, theirs, false)
+                    .await?;
+                assert_eq!(counted.count, found.rows.len() as u64);
+                Ok::<_, Box<dyn std::error::Error>>(ids(found.rows))
+            }
+        };
+        let (owner_rows, of_team) = (usize::from(is_shown), [TEAMS_OWN]);
+        assert_eq!(
+            read("IncidentOwnerTeam", json!({})).await?.len(),
+            owner_rows
+        );
+        for (asked, is_found) in [
+            (by_team(), is_shown),
+            (by_anybody(), is_shown),
+            (by_another(), !is_shown),
+            (by_nobody(), !is_shown),
+        ] {
+            let found = read("Incident", asked.clone()).await?;
+            let is_there = of_team.iter().all(|id| found.contains(&(*id).to_string()));
+            assert_eq!(is_there, is_found, "{name}: {asked} found {found:?}");
+        }
+        // Nor does a change tell it, by how many incidents it reached.
+        let note = row(json!({ "rootCause": "A full disk" }));
+        let change = UpdateBy::new(row(by_team()), note, theirs.clone());
+        let changed = service.update_by(table("Incident")?, change).await?;
+        assert_eq!(changed, owner_rows as u64, "{name}");
+    }
     Ok(())
 }
 

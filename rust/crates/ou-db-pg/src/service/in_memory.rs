@@ -18,7 +18,7 @@ use crate::record_privacy::{
     relation_conditions, PrivateRecordCondition, PrivateRecordKind, RecordReach, WriteReach,
 };
 use crate::record_rows::RowInsert;
-use crate::related_columns::filter_conditions;
+use crate::related_columns::{filter_conditions, owner_rows_read};
 use crate::writes_with_record::WritesWithRecord;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -906,7 +906,12 @@ pub(super) fn eval_field_cond(
                     }
                 }
                 let named_in = |owners: &str, column: &str| -> Vec<Uuid> {
+                    let read = owner_rows_read(owners, props, None);
                     owner_rows(state, owners, entry.fk_column, row)
+                        .filter(|owner| {
+                            read.iter()
+                                .all(|asked| eval_scope_pred(state, owner, asked))
+                        })
                         .filter_map(|owner| id_in(owner, column))
                         .collect()
                 };

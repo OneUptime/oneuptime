@@ -558,7 +558,7 @@ fn compile_field_predicate(
                         "OwnedBy filter is only permitted at the top level of a query.".to_string(),
                     ));
                 }
-                return compile_owned_by(table, alias, map, props, binder);
+                return compile_owned_by(table, alias, map, (props, opts.project), binder);
             }
             Some(ObjectType::LinkedTo) => {
                 composite_key(key, LINKED_TO_QUERY_KEY, "A filter by linked records")?;
@@ -1109,11 +1109,13 @@ fn related_branch(
     }
 }
 
+/// The rows of `table` that the filter by owners `map` finds, for the one who asks in a read of
+/// `project` among several, or of theirs.
 pub(super) fn compile_owned_by(
     table: &PgTableDescriptor,
     alias: &str,
     map: &Map<String, Value>,
-    props: &InteractionProps,
+    (props, project): (&InteractionProps, Option<Uuid>),
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let entry = OwnerTableRegistry::get(table.table_name).ok_or_else(|| {
@@ -1128,22 +1130,35 @@ pub(super) fn compile_owned_by(
     let q_ut = quote_ident(entry.owner_user_table)?;
     let q_tt = quote_ident(entry.owner_team_table)?;
     let q_fk = quote_ident(entry.fk_column)?;
+    // Of the owner rows `row`, only those the one who asks reads.
+    let read = |owners: &str, row: &str, binder: &mut ParamBinder| {
+        let conditions = crate::related_columns::owner_rows_read(owners, props, project);
+        let mut read = String::new();
+        for condition in conditions {
+            read.push_str(&format!(" AND {}", condition.compile(row, binder)?));
+        }
+        Ok::<_, DbError>(read)
+    };
 
     match asked.matches {
         OwnersMatch::AnyOwner => {
             let record = OwnedRecord::new(alias, binder);
             let su = binder.next_alias("ou");
             let st = binder.next_alias("ot");
+            let read_user = read(entry.owner_user_table, &su, binder)?;
+            let read_team = read(entry.owner_team_table, &st, binder)?;
             Ok(record.is_in(&[
-                record.select(&q_ut, &su, &q_fk, ""),
-                record.select(&q_tt, &st, &q_fk, ""),
+                record.select(&q_ut, &su, &q_fk, &read_user),
+                record.select(&q_tt, &st, &q_fk, &read_team),
             ]))
         }
         OwnersMatch::NoOwner => {
             let su = binder.next_alias("ou");
             let st = binder.next_alias("ot");
+            let read_user = read(entry.owner_user_table, &su, binder)?;
+            let read_team = read(entry.owner_team_table, &st, binder)?;
             Ok(format!(
-                "(NOT EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {} AND {su}.\"deletedAt\" IS NULL) AND NOT EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {} AND {st}.\"deletedAt\" IS NULL))",
+                "(NOT EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {} AND {su}.\"deletedAt\" IS NULL{read_user}) AND NOT EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {} AND {st}.\"deletedAt\" IS NULL{read_team}))",
                 is_of_its_project(&su, alias),
                 is_of_its_project(&st, alias),
             ))
@@ -1158,13 +1173,15 @@ pub(super) fn compile_owned_by(
             if !user_ids.is_empty() {
                 let su = binder.next_alias("ou");
                 let p = binder.push(SqlParam::UuidArray(user_ids));
-                let owned_by = format!(" AND {su}.\"userId\" = ANY({p}::uuid[])");
+                let read = read(entry.owner_user_table, &su, binder)?;
+                let owned_by = format!(" AND {su}.\"userId\" = ANY({p}::uuid[]){read}");
                 selects.push(record.select(&q_ut, &su, &q_fk, &owned_by));
             }
             if !team_ids.is_empty() {
                 let st = binder.next_alias("ot");
                 let p = binder.push(SqlParam::UuidArray(team_ids));
-                let owned_by = format!(" AND {st}.\"teamId\" = ANY({p}::uuid[])");
+                let read = read(entry.owner_team_table, &st, binder)?;
+                let owned_by = format!(" AND {st}.\"teamId\" = ANY({p}::uuid[]){read}");
                 selects.push(record.select(&q_tt, &st, &q_fk, &owned_by));
             }
             Ok(record.is_in(&selects))
@@ -1174,15 +1191,17 @@ pub(super) fn compile_owned_by(
             if !user_ids.is_empty() {
                 let su = binder.next_alias("ou");
                 let p = binder.push(SqlParam::UuidArray(user_ids));
+                let read = read(entry.owner_user_table, &su, binder)?;
                 branches.push(format!(
-                    "EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {} AND {su}.\"deletedAt\" IS NULL AND {su}.\"userId\" = ANY({p}::uuid[]))", is_of_its_project(&su, alias)
+                    "EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {} AND {su}.\"deletedAt\" IS NULL AND {su}.\"userId\" = ANY({p}::uuid[]){read})", is_of_its_project(&su, alias)
                 ));
             }
             if !team_ids.is_empty() {
                 let st = binder.next_alias("ot");
                 let p = binder.push(SqlParam::UuidArray(team_ids));
+                let read = read(entry.owner_team_table, &st, binder)?;
                 branches.push(format!(
-                    "EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {} AND {st}.\"deletedAt\" IS NULL AND {st}.\"teamId\" = ANY({p}::uuid[]))", is_of_its_project(&st, alias)
+                    "EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {} AND {st}.\"deletedAt\" IS NULL AND {st}.\"teamId\" = ANY({p}::uuid[]){read})", is_of_its_project(&st, alias)
                 ));
             }
             // The teams of somebody who is in none own nothing.

@@ -379,6 +379,25 @@ pub(crate) fn filter_conditions(
     conditions
 }
 
+/// Which rows of `owners`, the owner table of a kind of record, a filter by owners finds such
+/// records by: those `props` read, by their grants in `project` when the read is one of several
+/// projects. A match says who owns the record, which a list of the owner rows says of these alone.
+/// What their read of the record leaves of them holds already, for that is the record filtered.
+pub(crate) fn owner_rows_read(
+    owners: &str,
+    props: &InteractionProps,
+    project: Option<Uuid>,
+) -> Vec<ScopePredicate> {
+    let Some(owners) = find_table(owners).filter(|_| !props.is_root && !props.is_master_admin)
+    else {
+        return Vec::new();
+    };
+    let in_project = project.map(|project| props.pinned_to_tenant(&project.to_string()));
+    let props = in_project.as_ref().unwrap_or(props);
+    let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+    RbacEngine::own_record_scope_predicates(owners, props, DatabaseRequestType::Read, &held)
+}
+
 /// Whether `props` read each column that `filter` compares on every record of `related` that
 /// `project` has.
 pub(crate) fn reads_every_record(

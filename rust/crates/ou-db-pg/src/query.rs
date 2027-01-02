@@ -3289,7 +3289,7 @@ mod tests {
         let mut b = ParamBinder::new();
         let twice = json!({"me": true, "userIds": [U1], "myTeams": true, "teamIds": [U3]});
         let twice = twice.as_object().ok_or("owners")?;
-        let compiled = compile_owned_by(incident, "t0", twice, &props, &mut b);
+        let compiled = compile_owned_by(incident, "t0", twice, (&props, None), &mut b);
         assert!(compiled.is_ok(), "{compiled:?}");
         let params = b.into_params();
         assert_eq!(params[0], SqlParam::UuidArray(vec![validate_uuid(U1)?]));
