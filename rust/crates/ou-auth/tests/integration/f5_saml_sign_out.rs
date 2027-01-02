@@ -529,9 +529,11 @@ async fn a_sign_out_names_the_person_as_their_provider_did() -> TestResult {
     let project =
         SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
     let global = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, GLOBAL);
+    // The server's own first: it proves the account's address. Its first sign-in to an account that
+    // a project's provider made, which proves none, is answered with what it removed.
     for (sp, callback) in [
-        (&project, format!("idp-login/{PROJECT}/{PROVIDER}")),
         (&global, format!("global-idp-login/{GLOBAL}")),
+        (&project, format!("idp-login/{PROJECT}/{PROVIDER}")),
     ] {
         for name in &names {
             let response = STANDARD.encode(idp.response_with(sp, name)?);

@@ -64,6 +64,9 @@ async fn signs_in_as(app: &App, idp: &Idp, id: &str, email: &str) -> Fallible<bo
     let uri = format!("/api/identity/idp-login/{PROJECT}/{id}");
     let fields = [("SAMLResponse", response.as_str())];
     let (status, headers, page) = app.post_form(&uri, &fields).await?;
+    // The email goes out after the answer. Two that are on their way at once arrive in any order,
+    // and the last one is then not the one that was asked for last.
+    app.extended_outbox().await?;
     is_signed_in(status, &headers, &String::from_utf8(page)?)
 }
 

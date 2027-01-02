@@ -22,7 +22,7 @@ use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, ProbeStatusMonitorEvaluator, TELEMETRY_EVALUATION_QUEUE,
 };
-use ou_testkit::{forget_most_memory, most_memory_kb, or_skip, TestPgDatabase};
+use ou_testkit::{or_skip, TestPgDatabase};
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use ou_workers::{JobProcessOutcome, WorkerRuntime};
@@ -238,11 +238,19 @@ fn device_is_silent(device: Uuid) -> Silence {
 }
 
 /// How many MiB more than now this process holds at any time of `job`.
+#[cfg(target_os = "linux")]
 async fn mib_taken_by(job: impl Future<Output = TestResult>) -> Result<u64, TestError> {
-    forget_most_memory()?;
-    let before = most_memory_kb()?;
+    ou_testkit::forget_most_memory()?;
+    let before = ou_testkit::most_memory_kb()?;
     job.await?;
-    Ok((most_memory_kb()? - before) / 1024)
+    Ok((ou_testkit::most_memory_kb()? - before) / 1024)
+}
+
+/// Only Linux tells it. Elsewhere `job` has to do its work, in as much memory as it likes.
+#[cfg(not(target_os = "linux"))]
+async fn mib_taken_by(job: impl Future<Output = TestResult>) -> Result<u64, TestError> {
+    job.await?;
+    Ok(0)
 }
 
 /// Adds `count` notes, small objects, to the steps of each of the `monitors`.

@@ -401,7 +401,6 @@ async fn clickhouse_with(
 }
 
 const MINUTE_MS: i64 = 60_000;
-const HOUR_MS: i64 = 60 * MINUTE_MS;
 
 /// The rows of a metric of so many disks at so many times, the newest first, with what it is for
 /// a disk so many times ago.
@@ -737,7 +736,7 @@ async fn a_formula_over_two_queries_of_as_many_rows_as_they_may_read_is_judged()
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
-    let week = (168, HOUR_MS);
+    let week = (168, 60 * MINUTE_MS);
     // Every disk is at 40% but one, which fills up by a third of a percent an hour.
     let used = |disk: usize, ago: usize| match disk {
         5 => 86.0 - ago as f64 * 0.33,
