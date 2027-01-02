@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "Reissue SSL Certificate for this Status Page",
   "Reject": "거부",
   "Reject Step": "단계 거부",
+  "Reject invitation": "초대 거부",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "{{project}} 초대를 거부할까요? 그곳의 모든 팀에 대한 초대가 거부되며, 참여하려면 새 초대가 필요합니다.",
   "Reject this public note?": "이 공개 메모를 거부하시겠습니까?",
   "Rejected": "거부됨",
   "Rejected by a responder": "대응자가 거부함",

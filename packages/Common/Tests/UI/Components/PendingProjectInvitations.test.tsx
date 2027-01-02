@@ -47,7 +47,7 @@ jest.mock("react-i18next", () => {
  */
 const getListMock: MockFunction = getJestMockFunction();
 const updateByIdMock: MockFunction = getJestMockFunction();
-const deleteItemMock: MockFunction = getJestMockFunction();
+const postMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -59,8 +59,10 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       updateById: (...args: Array<any>) => {
         return updateByIdMock(...args);
       },
-      deleteItem: (...args: Array<any>) => {
-        return deleteItemMock(...args);
+      getCommonHeaders: (requestOptions: JSONObject) => {
+        return requestOptions["isMultiTenantRequest"]
+          ? {}
+          : { tenantid: "the-project-that-is-open" };
       },
     },
   };
@@ -93,7 +95,10 @@ import PendingProjectInvitations from "../../../UI/Components/ProjectInvitations
 import Project from "../../../Models/DatabaseModels/Project";
 import Team from "../../../Models/DatabaseModels/Team";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
+import API from "../../../UI/Utils/API/API";
 import { ListResult } from "../../../UI/Utils/ModelAPI/ModelAPI";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import { JSONObject } from "../../../Types/JSON";
@@ -240,15 +245,26 @@ const getInvitationCards: GetInvitationCardsFunction =
     return screen.queryAllByTestId("project-invitation");
   };
 
+function addressesPosted(): Array<string> {
+  return postMock.mock.calls.map((call: Array<any>): string => {
+    return call[0]!["url"].toString();
+  });
+}
+
 describe("PendingProjectInvitations", () => {
   beforeEach(() => {
     getListMock.mockReset();
     updateByIdMock.mockReset();
-    deleteItemMock.mockReset();
+    postMock.mockReset();
 
     getListMock.mockResolvedValue(listOf([]) as never);
     updateByIdMock.mockResolvedValue(undefined as never);
-    deleteItemMock.mockResolvedValue(undefined as never);
+    postMock.mockResolvedValue(
+      new HTTPResponse<JSONObject>(200, { left: true }, {}) as never,
+    );
+    jest.spyOn(API, "post").mockImplementation(((...args: Array<any>) => {
+      return postMock(...args);
+    }) as never);
   });
 
   describe("what it asks the server for", () => {
@@ -663,7 +679,7 @@ describe("PendingProjectInvitations", () => {
   });
 
   describe("declining", () => {
-    test("asks first, and deletes nothing until it is confirmed", async () => {
+    test("asks first, and turns nothing down until it is confirmed", async () => {
       getListMock.mockResolvedValue(listOf(ONE_INVITATION) as never);
 
       renderInvitations();
@@ -678,7 +694,7 @@ describe("PendingProjectInvitations", () => {
         expect(screen.getByTestId("modal")).toBeInTheDocument();
       });
 
-      expect(deleteItemMock).not.toHaveBeenCalled();
+      expect(postMock).not.toHaveBeenCalled();
     });
 
     test("says what is being given up", async () => {
@@ -702,7 +718,7 @@ describe("PendingProjectInvitations", () => {
       expect(modal).toHaveTextContent("2 teams");
     });
 
-    test("closing the confirmation deletes nothing", async () => {
+    test("closing the confirmation turns nothing down", async () => {
       getListMock.mockResolvedValue(listOf(ONE_INVITATION) as never);
 
       renderInvitations();
@@ -723,11 +739,17 @@ describe("PendingProjectInvitations", () => {
         expect(screen.queryByTestId("modal")).toBeNull();
       });
 
-      expect(deleteItemMock).not.toHaveBeenCalled();
+      expect(postMock).not.toHaveBeenCalled();
       expect(getInvitationCards()).toHaveLength(1);
     });
 
-    test("deletes every membership behind the card once confirmed", async () => {
+    /*
+     * DELETE /team-member/:id, which it used to send, takes a permission that
+     * somebody who is only invited does not have. The server turns down every
+     * invitation to the project at once, so a second request would name one
+     * that is gone.
+     */
+    test("leaves the project once confirmed, with one request for all its teams", async () => {
       getListMock.mockResolvedValue(listOf(TWO_TEAMS_ONE_PROJECT) as never);
 
       renderInvitations();
@@ -745,18 +767,18 @@ describe("PendingProjectInvitations", () => {
       fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
 
       await waitFor(() => {
-        expect(deleteItemMock).toHaveBeenCalledTimes(2);
+        expect(getListMock).toHaveBeenCalledTimes(2);
       });
 
-      const deletedIds: Array<string> = deleteItemMock.mock.calls.map(
-        (call: Array<any>) => {
-          return (call[0]!["id"] as ObjectID).toString();
-        },
-      );
-
-      expect(deletedIds.sort()).toEqual(
-        [MEMBERSHIP_ONE_ID, MEMBERSHIP_TWO_ID].sort(),
-      );
+      expect(addressesPosted()).toEqual([
+        expect.stringMatching(
+          new RegExp(
+            `/team-member/(${MEMBERSHIP_ONE_ID}|${MEMBERSHIP_TWO_ID})/leave$`,
+          ),
+        ),
+      ]);
+      // Of no project: they are in none, or in another one.
+      expect(postMock.mock.calls[0]![0]!["headers"]).toEqual({});
     });
 
     test("reloads the list afterwards, so the declined invitation leaves", async () => {
@@ -813,18 +835,24 @@ describe("PendingProjectInvitations", () => {
       fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
 
       await waitFor(() => {
-        expect(deleteItemMock).toHaveBeenCalledTimes(1);
+        expect(postMock).toHaveBeenCalledTimes(1);
       });
 
-      expect(
-        (deleteItemMock.mock.calls[0]![0]!["id"] as ObjectID).toString(),
-      ).toBe(MEMBERSHIP_THREE_ID);
+      expect(addressesPosted()).toEqual([
+        expect.stringMatching(
+          new RegExp(`/team-member/${MEMBERSHIP_THREE_ID}/leave$`),
+        ),
+      ]);
     });
 
     test("reports a failed decline in place", async () => {
       getListMock.mockResolvedValue(listOf(ONE_INVITATION) as never);
-      deleteItemMock.mockRejectedValue(
-        new BadDataException("This invitation no longer exists.") as never,
+      postMock.mockResolvedValue(
+        new HTTPErrorResponse(
+          404,
+          { message: "This invitation no longer exists." },
+          {},
+        ) as never,
       );
 
       renderInvitations();

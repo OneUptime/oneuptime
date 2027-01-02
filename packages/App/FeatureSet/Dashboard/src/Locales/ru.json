@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "Reissue SSL Certificate for this Status Page",
   "Reject": "Отклонить",
   "Reject Step": "Отклонить шаг",
+  "Reject invitation": "Отклонить приглашение",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "Отклонить приглашение в {{project}}? Так вы отклоните свои приглашения во все команды этого проекта, и для вступления понадобится новое.",
   "Reject this public note?": "Отклонить эту публичную заметку?",
   "Rejected": "Отклонено",
   "Rejected by a responder": "Отклонено дежурным",

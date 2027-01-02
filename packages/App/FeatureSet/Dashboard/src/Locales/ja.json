@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "このステータスページの SSL 証明書を再発行",
   "Reject": "拒否",
   "Reject Step": "ステップを却下",
+  "Reject invitation": "招待を拒否",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "{{project}} への招待を拒否しますか？そのプロジェクトのすべてのチームへの招待が拒否され、参加するには新しい招待が必要になります。",
   "Reject this public note?": "この公開メモを却下しますか？",
   "Rejected": "却下",
   "Rejected by a responder": "対応者が拒否",

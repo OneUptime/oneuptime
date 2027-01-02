@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "Reissue SSL Certificate for this Status Page",
   "Reject": "Rejeitar",
   "Reject Step": "Rejeitar etapa",
+  "Reject invitation": "Rejeitar convite",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "Rejeitar o convite para {{project}}? Isso rejeita seus convites para todas as equipes de lá, e você precisará de um novo para entrar.",
   "Reject this public note?": "Rejeitar esta nota pública?",
   "Rejected": "Rejeitado",
   "Rejected by a responder": "Rejeitada por um responsável",

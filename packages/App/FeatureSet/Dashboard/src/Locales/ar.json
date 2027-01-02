@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "إعادة إصدار شهادة SSL لصفحة الحالة هذه",
   "Reject": "رفض",
   "Reject Step": "رفض الخطوة",
+  "Reject invitation": "رفض الدعوة",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "هل تريد رفض الدعوة إلى {{project}}؟ سيؤدي ذلك إلى رفض دعواتك إلى جميع فرقه، وستحتاج إلى دعوة جديدة للانضمام.",
   "Reject this public note?": "هل تريد رفض هذه الملاحظة العامة؟",
   "Rejected": "مرفوض",
   "Rejected by a responder": "رفضه أحد المستجيبين",

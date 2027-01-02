@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "صدور دوباره گواهی SSL این صفحه وضعیت",
   "Reject": "رد کردن",
   "Reject Step": "رد گام",
+  "Reject invitation": "رد دعوت",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "دعوت به {{project}} رد شود؟ با این کار دعوت‌های شما به همهٔ تیم‌های آن رد می‌شود و برای پیوستن به دعوت تازه نیاز دارید.",
   "Reject this public note?": "این یادداشت عمومی رد شود؟",
   "Rejected": "ردشده",
   "Rejected by a responder": "ردشده توسط یک پاسخ‌دهنده",

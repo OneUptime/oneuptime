@@ -1,4 +1,5 @@
 import API from "../../Utils/API/API";
+import { leaveTeam } from "../../Utils/LeaveTeam";
 import ModelAPI, { ListResult } from "../../Utils/ModelAPI/ModelAPI";
 import ProjectInvitationDisplay from "../../Utils/ProjectInvitationDisplay";
 import User from "../../Utils/User";
@@ -55,7 +56,7 @@ export interface ComponentProps {
  * invited to three teams of one project is invited to ONE project, and asking
  * them to press Accept three times to get in reads as three separate invites
  * from the same company. Accepting a card therefore accepts every membership
- * behind it, and declining deletes every one of them.
+ * behind it, and declining turns every one of them down.
  *
  * Nothing is rendered until the first load finishes (and nothing at all when
  * there is nothing pending), so a page can mount this unconditionally without
@@ -216,10 +217,12 @@ const PendingProjectInvitations: FunctionComponent<ComponentProps> = (
     setInvitationToDecline(null);
 
     try {
-      for (const teamMemberId of invitation.teamMemberIds) {
-        await ModelAPI.deleteItem({
-          modelType: TeamMember,
-          id: new ObjectID(teamMemberId),
+      // One of them stands for the card: the server turns down all of them.
+      const teamMemberId: string | undefined = invitation.teamMemberIds[0];
+
+      if (teamMemberId) {
+        await leaveTeam({
+          teamMemberId: new ObjectID(teamMemberId),
           requestOptions: {
             isMultiTenantRequest: true,
           },

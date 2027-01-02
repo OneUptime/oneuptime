@@ -74,7 +74,7 @@ Quien inicia sesión, o se registra de otra forma, acepta en uno de dos lugares:
 | Aún en ningún proyecto | La invitación, en la página a la que llega tras iniciar sesión | **Aceptar y unirse**, o **Rechazar** |
 | Ya en otro proyecto | La invitación pendiente en la campana de arriba a la derecha, que abre **Invitaciones del proyecto** | **Aceptar**, o **Rechazar** |
 
-Al aceptar entra en el proyecto al instante, con los permisos de su equipo y la configuración de notificaciones con la que empieza cada miembro: consulte [Con qué empieza](/docs/notifications/index#con-qué-empiezas). Rechazar elimina la invitación, así que para unirse más tarde hace falta una nueva.
+Al aceptar entra en el proyecto al instante, con los permisos de su equipo y la configuración de notificaciones con la que empieza cada miembro: consulte [Con qué empieza](/docs/notifications/index#con-qué-empiezas). Rechazar elimina todas sus invitaciones al proyecto, así que para unirse más tarde hace falta una nueva.
 
 ## Añadir personas sin invitación
 
