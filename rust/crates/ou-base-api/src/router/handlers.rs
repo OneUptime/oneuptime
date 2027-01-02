@@ -11,11 +11,13 @@ use ou_wire::{keys_as_written, WireError};
 use std::cell::Cell;
 
 /// Refuses a write that a browser signs with its cookies and whose body is of a type that a page of
-/// any site may have it send unasked (`text/plain`, a form). Where the page is from is looked at
-/// before, for every route (`ou_app::http::cookie_csrf_guard`).
+/// any site may have it send unasked (`text/plain`, a form, or none at all). Where the page is from
+/// is looked at before, for every route (`ou_app::http::cookie_csrf_guard`).
 fn check_cookie_write_csrf(headers: &HeaderMap, raw_body: &Bytes) -> Result<(), DbError> {
+    let may_any_page_send_it = SameOriginRequest::is_csrf_simple_content_type(headers)
+        || !headers.contains_key(header::CONTENT_TYPE);
     if !raw_body.is_empty()
-        && SameOriginRequest::is_csrf_simple_content_type(headers)
+        && may_any_page_send_it
         && SameOriginRequest::is_cookie_authenticated_browser_request(headers)
     {
         return Err(DbError::BadData(

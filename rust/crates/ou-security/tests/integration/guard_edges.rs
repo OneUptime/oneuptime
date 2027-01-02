@@ -656,6 +656,47 @@ async fn a_cut_off_request_body_returns_400_with_connection_close() -> TestResul
     Ok(())
 }
 
+/// What a person once answered a proxy's password prompt with is added to every later request by
+/// their browser, whoever's page sends it. It is no credential that the request brings by itself,
+/// as an API key and a session's token are.
+#[test]
+fn what_a_browser_signs_in_with_by_itself_is_no_credential_of_the_requests_own() -> TestResult {
+    for (authorization, is_its_own) in [
+        ("Bearer a.session.token", true),
+        ("bearer a-key", true),
+        ("ApiKey a-key", true),
+        ("a-key", true),
+        ("Basic dXNlcjpwYXNzd29yZA==", false),
+        ("basic dXNlcjpwYXNzd29yZA==", false),
+        ("Digest username=\"user\", realm=\"proxy\"", false),
+        ("Negotiate YIIJvwYGKwYBBQUC", false),
+        ("NTLM TlRMTVNTUAABAAAA", false),
+        ("  ", false),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("user-token=a.session.token"),
+        );
+        assert!(SameOriginRequest::is_cookie_authenticated_browser_request(
+            &headers
+        ));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_str(authorization)?);
+        assert_eq!(
+            !SameOriginRequest::is_cookie_authenticated_browser_request(&headers),
+            is_its_own,
+            "{authorization}"
+        );
+        // A key beside it is the request's own all the same.
+        headers.insert("apikey", HeaderValue::from_static("a-key"));
+        assert!(
+            SameOriginRequest::has_explicit_non_cookie_auth(&headers),
+            "{authorization}"
+        );
+    }
+    Ok(())
+}
+
 /// What is asked, the headers it arrives with, and whether it was sent for another site.
 type Asked<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
 

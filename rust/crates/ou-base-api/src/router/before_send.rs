@@ -129,31 +129,31 @@ mod tests {
         let service = Arc::new(PgService::new(database, PgServiceConfig::default()));
         let app = BaseApiRouter::build_on(BaseApiState::new(service, callers), "/api");
 
+        const COOKIE: (&str, &str) = ("cookie", "user-token=sess-jwt");
+        const KEY: (&str, &str) = ("apikey", "0b6a4e39-1f0e-4a7c-9d57-6c0f2a8a3b11");
         for (kind, credential, is_read) in [
-            ("text/plain", ("cookie", "user-token=sess-jwt"), false),
-            (
-                "application/x-www-form-urlencoded",
-                ("cookie", "user-token=sess-jwt"),
-                false,
-            ),
-            ("application/json", ("cookie", "user-token=sess-jwt"), true),
-            (
-                "text/plain",
-                ("apikey", "0b6a4e39-1f0e-4a7c-9d57-6c0f2a8a3b11"),
-                true,
-            ),
+            (Some("text/plain"), COOKIE, false),
+            (Some("application/x-www-form-urlencoded"), COOKIE, false),
+            // A body that says nothing of its type.
+            (None, COOKIE, false),
+            (Some("application/json"), COOKIE, true),
+            (Some("text/plain"), KEY, true),
+            (None, KEY, true),
         ] {
-            let request = Request::post(format!("/api/incident?tenantid={PROJECT}"))
+            let mut request = Request::post(format!("/api/incident?tenantid={PROJECT}"))
                 .header("host", "oneuptime.example.com")
-                .header("content-type", kind)
-                .header(credential.0, credential.1)
-                .body(Body::from(json!({ "data": { "title": "x" } }).to_string()))?;
+                .header(credential.0, credential.1);
+            if let Some(kind) = kind {
+                request = request.header("content-type", kind);
+            }
+            let request =
+                request.body(Body::from(json!({ "data": { "title": "x" } }).to_string()))?;
             let response = app.clone().oneshot(request).await?;
             // Who it is comes after what it is: neither the cookie nor the key is a real one.
             let answer = response.into_body().collect().await?.to_bytes();
             let answer = String::from_utf8(answer.to_vec())?;
             let is_refused_for_its_type = answer.contains("Content-Type must be");
-            assert_eq!(!is_refused_for_its_type, is_read, "{kind} {credential:?}");
+            assert_eq!(!is_refused_for_its_type, is_read, "{kind:?} {credential:?}");
         }
         Ok(())
     }

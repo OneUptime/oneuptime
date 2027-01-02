@@ -306,13 +306,22 @@ impl SameOriginRequest {
     }
 
     /// Returns `true` when `headers` carries credentials of its own, which no browser adds by itself.
+    ///
+    /// An `Authorization` header is none when its scheme is one that a browser signs in with by
+    /// itself: once a person has answered the password prompt of a proxy in front of OneUptime, it
+    /// goes with every request of theirs, whoever's page sends it.
     pub fn has_explicit_non_cookie_auth(headers: &HeaderMap) -> bool {
         const EXPLICIT_HEADERS: [&str; 3] = ["apikey", "x-oneuptime-api-key", "authorization"];
+        const SCHEMES_OF_BROWSERS: [&str; 4] = ["basic", "digest", "negotiate", "ntlm"];
         EXPLICIT_HEADERS.iter().any(|name| {
-            headers
-                .get(*name)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| !value.trim().is_empty())
+            let value = headers.get(*name).and_then(|value| value.to_str().ok());
+            let Some(scheme) = value.and_then(|value| value.split_whitespace().next()) else {
+                return false;
+            };
+            *name != "authorization"
+                || !SCHEMES_OF_BROWSERS
+                    .iter()
+                    .any(|of_browsers| scheme.eq_ignore_ascii_case(of_browsers))
         })
     }
 

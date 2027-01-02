@@ -2260,9 +2260,12 @@ mod tests {
         const OURS: (&str, &str) = ("sec-fetch-site", "same-origin");
         const SIBLING: (&str, &str) = ("sec-fetch-site", "same-site");
         const SOCKET: (&str, &str) = ("upgrade", "websocket");
+        // What the browser answers the password prompt of a proxy in front of OneUptime with, for
+        // the page of any site.
+        const PROXY_PASSWORD: (&str, &str) = ("authorization", "Basic dXNlcjpwYXNzd29yZA==");
         // What is asked, of which route, with which headers, and what the answer is.
         type Asked<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], StatusCode);
-        let cases: [Asked; 12] = [
+        let cases: [Asked; 14] = [
             (
                 "our page behind a proxy that writes its own Host",
                 LIST,
@@ -2297,6 +2300,18 @@ mod tests {
                 LIST,
                 &[JSON, SIGNED_IN, SIBLING, ("apikey", "a-key")],
                 StatusCode::OK,
+            ),
+            (
+                "our page behind a proxy that asks for a password",
+                LIST,
+                &[JSON, SIGNED_IN, OURS, PROXY_PASSWORD],
+                StatusCode::OK,
+            ),
+            (
+                "a sibling site's page, with OneUptime behind such a proxy",
+                LIST,
+                &[JSON, SIGNED_IN, SIBLING, PROXY_PASSWORD],
+                StatusCode::FORBIDDEN,
             ),
             (
                 "the button on the page behind an email's link, which hides where it is",
