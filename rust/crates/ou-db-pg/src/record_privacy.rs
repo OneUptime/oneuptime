@@ -18,10 +18,11 @@
 //! columns the caller may read.
 
 use crate::metadata::operational_wildcard_for;
-use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserPermission, UserType};
-use crate::query::{quote_ident, record_in_project, ParamBinder, ScopePredicate, SqlParam};
+use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserType};
+use crate::query::{quote_ident, ParamBinder, ScopePredicate, SqlParam};
 use crate::rbac::{HeldPermissions, RbacEngine};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 /// A kind of record that can be private, with the tables its owners and its labels are in
@@ -432,6 +433,53 @@ fn compile_readable(
     }
 }
 
+/// The look-ups of the owner rows that make `user_id` an owner of the private record aliased
+/// `record`: one that names them, and one that names a team whose invitation they accepted.
+///
+/// Each asks for the owners of the one record, which the owner tables' unique index starts with.
+/// A list of all that somebody owns is as long as their project makes it, and PostgreSQL reads one
+/// that is too long for its memory again for every private record it comes to. Where the list is
+/// short it still makes one of an `EXISTS` itself.
+fn owner_look_ups(
+    kind: PrivateRecordKind,
+    user_id: Uuid,
+    record: &str,
+    binder: &mut ParamBinder,
+) -> Result<[String; 2], DbError> {
+    let user = binder.push(SqlParam::Uuid(user_id));
+    let owner_users = quote_ident(kind.owner_user_table)?;
+    let owner_teams = quote_ident(kind.owner_team_table)?;
+    let (owner_user, owner_team, member) = (
+        binder.next_alias("pou"),
+        binder.next_alias("pot"),
+        binder.next_alias("ptm"),
+    );
+    Ok([
+        format!(
+            "SELECT 1 FROM {owner_users} {owner_user} WHERE {} AND {owner_user}.\"userId\" = {user}",
+            owns(kind, &owner_user, record)?
+        ),
+        format!(
+            "SELECT 1 FROM {owner_teams} {owner_team} INNER JOIN \"TeamMember\" {member} ON \
+             {member}.\"teamId\" = {owner_team}.\"teamId\" WHERE {} AND {member}.\"userId\" = \
+             {user} AND {member}.\"deletedAt\" IS NULL AND {member}.\"hasAcceptedInvitation\" = \
+             TRUE",
+            owns(kind, &owner_team, record)?
+        ),
+    ])
+}
+
+/// That the owner row `owner` is one of the record aliased `record`, which it names with its
+/// project: one that names a record of another project, as an earlier release could store, makes
+/// nobody its owner.
+fn owns(kind: PrivateRecordKind, owner: &str, record: &str) -> Result<String, DbError> {
+    let key = quote_ident(kind.key)?;
+    Ok(format!(
+        "{owner}.{key} = {record}.\"_id\" AND {owner}.\"projectId\" = {record}.\"projectId\" AND \
+         {owner}.\"deletedAt\" IS NULL"
+    ))
+}
+
 /// Whether the record aliased `record` may be read by `user_id`: it is not private, or they own
 /// it (`get*SelfPrivacyRaw`).
 fn readable_record(
@@ -444,24 +492,9 @@ fn readable_record(
     let Some(user_id) = user_id else {
         return Ok(format!("({not_private})"));
     };
-    let user = binder.push(SqlParam::Uuid(user_id));
-    let key = quote_ident(kind.key)?;
-    let owner_users = quote_ident(kind.owner_user_table)?;
-    let owner_teams = quote_ident(kind.owner_team_table)?;
-    let (owner_user, owner_team, member) = (
-        binder.next_alias("pou"),
-        binder.next_alias("pot"),
-        binder.next_alias("ptm"),
-    );
+    let [by_name, by_team] = owner_look_ups(kind, user_id, record, binder)?;
     Ok(format!(
-        "({not_private} OR {named} IN (SELECT {owner_user}.{key}, {owner_user}.\"projectId\" FROM \
-         {owner_users} {owner_user} WHERE {owner_user}.\"userId\" = {user} AND \
-         {owner_user}.\"deletedAt\" IS NULL) OR {named} IN (SELECT {owner_team}.{key}, \
-         {owner_team}.\"projectId\" FROM {owner_teams} {owner_team} INNER JOIN \"TeamMember\" \
-         {member} ON {member}.\"teamId\" = {owner_team}.\"teamId\" WHERE {member}.\"userId\" = \
-         {user} AND {member}.\"deletedAt\" IS NULL AND {member}.\"hasAcceptedInvitation\" = TRUE \
-         AND {owner_team}.\"deletedAt\" IS NULL))",
-        named = record_in_project(record),
+        "({not_private} OR EXISTS ({by_name}) OR EXISTS ({by_team}))"
     ))
 }
 
@@ -477,25 +510,9 @@ fn unseen_by(
     let Some(user_id) = user_id else {
         return Ok(String::new());
     };
-    let user = binder.push(SqlParam::Uuid(user_id));
-    let key = quote_ident(kind.key)?;
-    let owner_users = quote_ident(kind.owner_user_table)?;
-    let owner_teams = quote_ident(kind.owner_team_table)?;
-    let (owner_user, owner_team, member) = (
-        binder.next_alias("prou"),
-        binder.next_alias("prot"),
-        binder.next_alias("prtm"),
-    );
+    let [by_name, by_team] = owner_look_ups(kind, user_id, record, binder)?;
     Ok(format!(
-        " AND {named} NOT IN (SELECT {owner_user}.{key}, {owner_user}.\"projectId\" FROM \
-         {owner_users} {owner_user} WHERE {owner_user}.\"userId\" = {user} AND \
-         {owner_user}.\"deletedAt\" IS NULL AND {owner_user}.{key} IS NOT NULL) AND {named} NOT \
-         IN (SELECT {owner_team}.{key}, {owner_team}.\"projectId\" FROM {owner_teams} {owner_team} \
-         INNER JOIN \"TeamMember\" {member} ON {member}.\"teamId\" = {owner_team}.\"teamId\" \
-         WHERE {member}.\"userId\" = {user} AND {member}.\"deletedAt\" IS NULL AND \
-         {member}.\"hasAcceptedInvitation\" = TRUE AND {owner_team}.\"deletedAt\" IS NULL AND \
-         {owner_team}.{key} IS NOT NULL)",
-        named = record_in_project(record),
+        " AND NOT EXISTS ({by_name}) AND NOT EXISTS ({by_team})"
     ))
 }
 
@@ -515,26 +532,8 @@ pub(crate) fn compile_named_one_row(
     let unseen = match user_id {
         None => String::new(),
         Some(user_id) => {
-            let user = binder.push(SqlParam::Uuid(user_id));
-            let key = quote_ident(kind.key)?;
-            let owner_users = quote_ident(kind.owner_user_table)?;
-            let owner_teams = quote_ident(kind.owner_team_table)?;
-            let (owner_user, owner_team, member) = (
-                binder.next_alias("prou"),
-                binder.next_alias("prot"),
-                binder.next_alias("prtm"),
-            );
-            format!(
-                " AND ((SELECT 1 FROM {owner_users} {owner_user} WHERE {owner_user}.{key} = \
-                 {record}.\"_id\" AND {owner_user}.\"projectId\" = {record}.\"projectId\" AND \
-                 {owner_user}.\"userId\" = {user} AND {owner_user}.\"deletedAt\" IS NULL LIMIT 1) \
-                 IS NULL) AND ((SELECT 1 FROM {owner_teams} {owner_team} INNER JOIN \
-                 \"TeamMember\" {member} ON {member}.\"teamId\" = {owner_team}.\"teamId\" WHERE \
-                 {owner_team}.{key} = {record}.\"_id\" AND {owner_team}.\"projectId\" = \
-                 {record}.\"projectId\" AND {member}.\"userId\" = {user} AND \
-                 {member}.\"deletedAt\" IS NULL AND {member}.\"hasAcceptedInvitation\" = TRUE AND \
-                 {owner_team}.\"deletedAt\" IS NULL LIMIT 1) IS NULL)"
-            )
+            let [by_name, by_team] = owner_look_ups(kind, user_id, &record, binder)?;
+            format!(" AND (({by_name} LIMIT 1) IS NULL) AND (({by_team} LIMIT 1) IS NULL)")
         }
     };
     Ok(format!(
@@ -546,44 +545,53 @@ pub(crate) fn compile_named_one_row(
 /// The private records of `kind` a write with `reach` owns, as a condition on the record
 /// aliased `record`: the person's own, and each team's - a labelled team's carrying one of its
 /// labels (`getOwnedSql`). None when the reach owns nothing: then no private record is
-/// reached.
+/// reached. The condition is as long for a thousand teams as for one: PostgreSQL plans each
+/// part of it, and a connection keeps the memory that took.
 fn owned_by(
     kind: PrivateRecordKind,
     reach: &WriteReach,
     record: &str,
     binder: &mut ParamBinder,
 ) -> Result<Option<String>, DbError> {
-    let key = quote_ident(kind.key)?;
     let owner_users = quote_ident(kind.owner_user_table)?;
     let owner_teams = quote_ident(kind.owner_team_table)?;
-    let labels = quote_ident(kind.label_table)?;
-    let named = record_in_project(record);
     let mut owned = Vec::new();
     if let Some(user_id) = reach.user_id {
         let user = binder.push(SqlParam::Uuid(user_id));
         let owner = binder.next_alias("pou");
         owned.push(format!(
-            "{named} IN (SELECT {owner}.{key}, {owner}.\"projectId\" FROM {owner_users} {owner} \
-             WHERE {owner}.\"userId\" = {user} AND {owner}.\"deletedAt\" IS NULL)"
+            "EXISTS (SELECT 1 FROM {owner_users} {owner} WHERE {} AND {owner}.\"userId\" = {user})",
+            owns(kind, &owner, record)?
         ));
     }
     if !reach.team_ids.is_empty() {
         let teams = binder.push(SqlParam::UuidArray(reach.team_ids.clone()));
         let owner = binder.next_alias("pot");
         owned.push(format!(
-            "{named} IN (SELECT {owner}.{key}, {owner}.\"projectId\" FROM {owner_teams} {owner} \
-             WHERE {owner}.\"teamId\" = ANY({teams}::uuid[]) AND {owner}.\"deletedAt\" IS NULL)"
+            "EXISTS (SELECT 1 FROM {owner_teams} {owner} WHERE {} AND {owner}.\"teamId\" = \
+             ANY({teams}::uuid[]))",
+            owns(kind, &owner, record)?
         ));
     }
-    for (team_id, label_ids) in &reach.labelled_teams {
-        let team = binder.push(SqlParam::Uuid(*team_id));
-        let held = binder.push(SqlParam::UuidArray(label_ids.clone()));
+    if !reach.labelled_teams.is_empty() {
+        // Each team once for each of its labels, as two lists of the same length. PostgreSQL is
+        // not told how long they are: it gives up looking a pair up where it expects them to be
+        // too many for its memory, and goes through all of them for each owner and label instead.
+        let (team_of_each, label_of_each): (Vec<Uuid>, Vec<Uuid>) = reach
+            .labelled_teams
+            .iter()
+            .flat_map(|(team, labels)| labels.iter().map(|label| (*team, *label)))
+            .unzip();
+        let team_of_each = binder.push(SqlParam::UuidArray(team_of_each));
+        let label_of_each = binder.push(SqlParam::UuidArray(label_of_each));
+        let (labels, key) = (quote_ident(kind.label_table)?, quote_ident(kind.key)?);
         let (owner, label) = (binder.next_alias("plt"), binder.next_alias("pl"));
         owned.push(format!(
-            "({named} IN (SELECT {owner}.{key}, {owner}.\"projectId\" FROM {owner_teams} {owner} \
-             WHERE {owner}.\"teamId\" = {team} AND {owner}.\"deletedAt\" IS NULL) AND \
-             {record}.\"_id\" IN (SELECT {label}.{key} FROM {labels} {label} WHERE \
-             {label}.\"labelId\" = ANY({held}::uuid[])))"
+            "EXISTS (SELECT 1 FROM {owner_teams} {owner} INNER JOIN {labels} {label} ON \
+             {label}.{key} = {owner}.{key} WHERE {} AND (({owner}.\"teamId\", \
+             {label}.\"labelId\") IN (SELECT * FROM unnest((SELECT {team_of_each}::uuid[]), \
+             (SELECT {label_of_each}::uuid[])))) IS TRUE)",
+            owns(kind, &owner, record)?
         ));
     }
     Ok((!owned.is_empty()).then(|| owned.join(" OR ")))
@@ -1102,40 +1110,45 @@ pub fn write_reach(
         .and_then(|tenant| props.tenant_access(tenant))
         .map(|access| access.permissions.as_slice())
         .unwrap_or_default();
-    let granted: Vec<(Uuid, &UserPermission)> = rows
+    let granted = rows
         .iter()
         .filter(|row| !row.is_block_permission && granting.contains(&row.permission.as_str()))
-        .filter_map(|row| Some((Uuid::parse_str(row.team_id.as_deref()?).ok()?, row)))
-        .collect();
+        .filter_map(|row| Some((Uuid::parse_str(row.team_id.as_deref()?).ok()?, row)));
     // Each team's rows together, the teams in the order they first come.
-    let mut teams: Vec<Uuid> = Vec::new();
-    for (team, _) in &granted {
-        if !teams.contains(team) {
-            teams.push(*team);
+    let mut teams: Vec<(Uuid, Option<BTreeSet<Uuid>>)> = Vec::new();
+    let mut place_of: HashMap<Uuid, usize> = HashMap::new();
+    for (team, row) in granted {
+        let place = *place_of.entry(team).or_insert_with(|| {
+            teams.push((team, Some(BTreeSet::new())));
+            teams.len() - 1
+        });
+        // Its labels, or none once a row of it is not limited to any.
+        let Some((_, labels)) = teams.get_mut(place) else {
+            continue;
+        };
+        if !row.is_limited_to_labels() {
+            *labels = None;
+        } else if let Some(labels) = labels {
+            labels.extend(
+                row.label_ids
+                    .iter()
+                    .filter_map(|id| Uuid::parse_str(id).ok()),
+            );
         }
     }
     let mut reach = WriteReach {
         user_id: person(props),
         ..WriteReach::default()
     };
-    for team in teams {
-        let rows_of_team = granted
-            .iter()
-            .filter(|(granted_by, _)| *granted_by == team)
-            .map(|(_, row)| *row);
-        if rows_of_team.clone().any(|row| !row.is_limited_to_labels()) {
-            reach.team_ids.push(team);
-            continue;
-        }
-        let mut labels: Vec<Uuid> = Vec::new();
-        let label_ids = rows_of_team.flat_map(|row| row.label_ids.iter());
-        for label in label_ids.filter_map(|id| Uuid::parse_str(id).ok()) {
-            if !labels.contains(&label) {
-                labels.push(label);
+    for (team, labels) in teams {
+        match labels {
+            None => reach.team_ids.push(team),
+            Some(labels) if labels.is_empty() => {}
+            Some(labels) => {
+                let labels = labels.into_iter().collect();
+                reach.labelled_teams.push((team, labels));
             }
         }
-        let labelled = (!labels.is_empty()).then_some((team, labels));
-        reach.labelled_teams.extend(labelled);
     }
     reach
 }
@@ -1174,8 +1187,7 @@ pub fn write_narrowing(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::props::UserTenantAccessPermission;
-    use std::collections::HashMap;
+    use crate::props::{UserPermission, UserTenantAccessPermission};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1468,7 +1480,7 @@ mod tests {
         };
 
         let (itself, params) = compile(INCIDENT.self_filter(&reader))?;
-        assert!(itself.starts_with("(t0.\"isPrivate\" IS NULL OR t0.\"isPrivate\" = FALSE OR (t0.\"_id\", t0.\"projectId\") IN (SELECT pou1.\"incidentId\", pou1.\"projectId\" FROM \"IncidentOwnerUser\" pou1 WHERE pou1.\"userId\" = $1"));
+        assert!(itself.starts_with("(t0.\"isPrivate\" IS NULL OR t0.\"isPrivate\" = FALSE OR EXISTS (SELECT 1 FROM \"IncidentOwnerUser\" pou1 WHERE pou1.\"incidentId\" = t0.\"_id\" AND pou1.\"projectId\" = t0.\"projectId\" AND pou1.\"deletedAt\" IS NULL AND pou1.\"userId\" = $1) OR EXISTS ("));
         assert!(
             itself.contains("INNER JOIN \"TeamMember\" ptm3 ON ptm3.\"teamId\" = pot2.\"teamId\"")
         );
@@ -1481,8 +1493,10 @@ mod tests {
         assert!(optional.starts_with("(t0.\"causeAlertId\" IS NULL OR EXISTS ("));
 
         let (names, _) = compile(INCIDENT_EPISODE.names_filter("incidentEpisodeId", &reader))?;
-        assert!(names.starts_with("(t0.\"incidentEpisodeId\" IS NULL OR NOT EXISTS (SELECT 1 FROM \"IncidentEpisode\" pr1 WHERE pr1.\"_id\" = t0.\"incidentEpisodeId\" AND pr1.\"isPrivate\" = TRUE AND (pr1.\"_id\", pr1.\"projectId\") NOT IN (SELECT prou2.\"incidentEpisodeId\", prou2.\"projectId\""));
-        assert!(names.contains("prot3.\"incidentEpisodeId\" IS NOT NULL)"));
+        assert!(names.starts_with("(t0.\"incidentEpisodeId\" IS NULL OR NOT EXISTS (SELECT 1 FROM \"IncidentEpisode\" pr1 WHERE pr1.\"_id\" = t0.\"incidentEpisodeId\" AND pr1.\"isPrivate\" = TRUE AND NOT EXISTS (SELECT 1 FROM \"IncidentEpisodeOwnerUser\" pou2 WHERE pou2.\"incidentEpisodeId\" = pr1.\"_id\" AND"));
+        assert!(names.contains(
+            ") AND NOT EXISTS (SELECT 1 FROM \"IncidentEpisodeOwnerTeam\" pot3 INNER JOIN"
+        ));
 
         // One who is no person reads no private record.
         let mut key = reader.clone();
@@ -1705,9 +1719,9 @@ mod tests {
         let mut binder = ParamBinder::new();
         let condition = narrowing.first().ok_or("no condition")?;
         let sql = condition.compile("t0", &mut binder)?;
-        assert!(sql.starts_with("(t0.\"incidentId\" IS NULL OR EXISTS (SELECT 1 FROM \"Incident\" r1 WHERE r1.\"_id\" = t0.\"incidentId\" AND r1.\"deletedAt\" IS NULL AND (r1.\"isPrivate\" IS NULL OR r1.\"isPrivate\" = FALSE OR (r1.\"_id\", r1.\"projectId\") IN (SELECT pou2.\"incidentId\", pou2.\"projectId\" FROM \"IncidentOwnerUser\" pou2"));
+        assert!(sql.starts_with("(t0.\"incidentId\" IS NULL OR EXISTS (SELECT 1 FROM \"Incident\" r1 WHERE r1.\"_id\" = t0.\"incidentId\" AND r1.\"deletedAt\" IS NULL AND (r1.\"isPrivate\" IS NULL OR r1.\"isPrivate\" = FALSE OR EXISTS (SELECT 1 FROM \"IncidentOwnerUser\" pou2 WHERE pou2.\"incidentId\" = r1.\"_id\""));
         assert!(sql.contains("pot3.\"teamId\" = ANY($2::uuid[])"));
-        assert!(sql.contains("((r1.\"_id\", r1.\"projectId\") IN (SELECT plt4.\"incidentId\", plt4.\"projectId\" FROM \"IncidentOwnerTeam\" plt4 WHERE plt4.\"teamId\" = $3 AND plt4.\"deletedAt\" IS NULL) AND r1.\"_id\" IN (SELECT pl5.\"incidentId\" FROM \"IncidentLabel\" pl5 WHERE pl5.\"labelId\" = ANY($4::uuid[])))"));
+        assert!(sql.contains("EXISTS (SELECT 1 FROM \"IncidentOwnerTeam\" plt4 INNER JOIN \"IncidentLabel\" pl5 ON pl5.\"incidentId\" = plt4.\"incidentId\" WHERE plt4.\"incidentId\" = r1.\"_id\" AND plt4.\"projectId\" = r1.\"projectId\" AND plt4.\"deletedAt\" IS NULL AND ((plt4.\"teamId\", pl5.\"labelId\") IN (SELECT * FROM unnest((SELECT $3::uuid[]), (SELECT $4::uuid[])))) IS TRUE)"));
 
         // The record itself lets no row through that names none; nothing for a create or a
         // read, nor for those the rule does not narrow.
@@ -1732,6 +1746,38 @@ mod tests {
         Ok(())
     }
 
+    /// PostgreSQL plans every part of a condition, and its connection keeps the memory of that.
+    #[test]
+    fn a_thousand_teams_limited_to_labels_make_no_longer_condition_than_one() -> TestResult {
+        let id = Uuid::from_u128;
+        let reached = |labelled_teams: Vec<(Uuid, Vec<Uuid>)>| {
+            let reach = WriteReach {
+                labelled_teams,
+                ..WriteReach::default()
+            };
+            let mut binder = ParamBinder::new();
+            PrivateRecordCondition::Unreachable { kind: ALERT, reach }
+                .compile("t0", &mut binder)
+                .map(|sql| (sql, binder.into_params()))
+        };
+        let (one, _) = reached(vec![(id(1), vec![id(10)])])?;
+        let many = (1..=1_000).map(|team| (id(team), vec![id(5_000), id(5_001)]));
+        let (many, params) = reached(many.collect())?;
+        assert_eq!(one, many);
+        assert_eq!(params.len(), 2);
+
+        // Each team with its own labels, and no other's.
+        let (_, params) = reached(vec![(id(1), vec![id(10), id(11)]), (id(2), vec![id(12)])])?;
+        assert_eq!(
+            params,
+            vec![
+                SqlParam::UuidArray(vec![id(1), id(1), id(2)]),
+                SqlParam::UuidArray(vec![id(10), id(11), id(12)]),
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn the_unreachable_records_are_the_private_ones_the_reach_does_not_own() -> TestResult {
         let nobody = PrivateRecordCondition::Unreachable {
@@ -1752,7 +1798,7 @@ mod tests {
         };
         let mut binder = ParamBinder::new();
         let sql = person.compile("t0", &mut binder)?;
-        assert!(sql.ends_with("r1.\"isPrivate\" = TRUE AND NOT ((r1.\"_id\", r1.\"projectId\") IN (SELECT pou2.\"alertId\", pou2.\"projectId\" FROM \"AlertOwnerUser\" pou2 WHERE pou2.\"userId\" = $1 AND pou2.\"deletedAt\" IS NULL))))"));
+        assert!(sql.ends_with("r1.\"isPrivate\" = TRUE AND NOT (EXISTS (SELECT 1 FROM \"AlertOwnerUser\" pou2 WHERE pou2.\"alertId\" = r1.\"_id\" AND pou2.\"projectId\" = r1.\"projectId\" AND pou2.\"deletedAt\" IS NULL AND pou2.\"userId\" = $1))))"));
         let reachable = PrivateRecordCondition::Reachable {
             kind: ALERT,
             column: "_id".to_string(),

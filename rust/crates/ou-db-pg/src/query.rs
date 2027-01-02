@@ -38,7 +38,6 @@ mod scope_predicate;
 pub(crate) mod values;
 pub(crate) mod where_clause;
 
-pub(crate) use scope_predicate::record_in_project;
 pub use scope_predicate::{OwnerTables, ScopePredicate};
 #[cfg(test)]
 use values::{accepts_json_text_on_write, value_to_plain_string};
@@ -5641,7 +5640,11 @@ mod tests {
                 .split_once("CASE WHEN ")
                 .and_then(|(_, case)| case.split_once(" THEN "))
                 .ok_or("nothing waits")?;
-            assert_eq!(reach.matches("EXISTS (SELECT 1 FROM").count(), 3, "{sql}");
+            // Each of the two asks once of the incident: one then of the people and of the teams
+            // that own it, the other of its labels.
+            let of_the_incident = reach.matches("EXISTS (SELECT 1 FROM \"Incident\" ");
+            assert_eq!(of_the_incident.count(), 2, "{sql}");
+            assert_eq!(reach.matches("EXISTS (SELECT 1 FROM").count(), 5, "{sql}");
             assert_eq!(!reach.contains("= t0.\"incidentId\""), is_one, "{sql}");
             assert_eq!(reach.contains("AND t0.\"incidentId\" = $"), is_one, "{sql}");
             // The labels of one incident are no reason to read those of all.

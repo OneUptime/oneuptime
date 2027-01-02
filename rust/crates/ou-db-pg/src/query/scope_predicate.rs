@@ -624,7 +624,7 @@ fn compile_column_in(
 /// One that names a record of another project, as an earlier release could store, makes nobody one.
 /// Nor does any for a record of no project, such as the probes and AI agents that OneUptime runs
 /// for everybody: nobody in a project owns those.
-pub(crate) fn record_in_project(alias: &str) -> String {
+fn record_in_project(alias: &str) -> String {
     format!("({alias}.\"_id\", {alias}.\"projectId\")")
 }
 

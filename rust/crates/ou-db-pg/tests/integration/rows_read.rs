@@ -6,16 +6,17 @@
 //! it may take a plan for any values, so each list is asked eight times over one connection. What
 //! counts are the rows that PostgreSQL read and not the time, which depends on the machine.
 
+use ou_db_pg::record_privacy::{service_narrowing, ServiceRequest};
 use ou_db_pg::testing::any_record;
 use ou_db_pg::{
-    FindBy, InteractionProps, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission,
+    bind_sqlx_params, FindBy, InteractionProps, ParamBinder, PgRow, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use ou_testkit::quote_pg_ident;
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -377,6 +378,75 @@ async fn an_incident_is_looked_for_by_the_name_of_its_own_monitors() -> TestResu
         let read = member.asks(&kinds, &filter, &latest, found).await?;
         let most = read.iter().flatten().max();
         assert!(most.is_some_and(|rows| *rows <= 600), "{name}: {read:?}");
+    }
+    Ok(())
+}
+
+/// How many rows the steps of `plan` handed on in all, each as often as it ran.
+fn rows_handed_on(plan: &Value) -> f64 {
+    let number = |name: &str| plan[name].as_f64().unwrap_or_default();
+    let below = plan["Plans"].as_array().into_iter().flatten();
+    number("Actual Rows") * number("Actual Loops") + below.map(rows_handed_on).sum::<f64>()
+}
+
+/// Of the private records of a project a member reads those that they own, which may be very many.
+/// A list of these is too long for PostgreSQL's memory at some point, and it would go through all
+/// of it again for each private record. So each is looked up by its own owners: in a list of the
+/// records, of what is a part of them, and of what names them.
+#[tokio::test]
+async fn a_private_record_is_looked_up_by_its_own_owners() -> TestResult {
+    const MANY: i32 = 6_000;
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (caller, team) = (format!("'{CALLER}'"), format!("'{}'", Uuid::from_u128(8)));
+    let (id, incident) = (
+        ("_id", "md5('Incident ' || n)::uuid"),
+        ("incidentId", "md5('Incident ' || n)::uuid"),
+    );
+    // The first third is the caller's by name, and the second their team's.
+    let of_team = "md5('Incident ' || n + 2000)::uuid";
+    store_many(&pool, "Incident", MANY, &[id, ("isPrivate", "true")]).await?;
+    let owner = [incident, ("userId", caller.as_str())];
+    store_many(&pool, "IncidentOwnerUser", MANY / 3, &owner).await?;
+    let owner = [("incidentId", of_team), ("teamId", team.as_str())];
+    store_many(&pool, "IncidentOwnerTeam", MANY / 3, &owner).await?;
+    let member = [
+        ("userId", caller.as_str()),
+        ("teamId", team.as_str()),
+        ("hasAcceptedInvitation", "true"),
+    ];
+    store_many(&pool, "TeamMember", 1, &member).await?;
+    for part in ["IncidentInternalNote", "EmailLog"] {
+        store_many(&pool, part, MANY, &[incident]).await?;
+    }
+
+    let member = Member::over(db.url()).await?;
+    for setting in ["SET work_mem = '64kB'", "SET hash_mem_multiplier = 1"] {
+        sqlx::query(setting).execute(&member.pool).await?;
+    }
+    for kind in ["Incident", "IncidentInternalNote", "EmailLog"] {
+        let mut binder = ParamBinder::new();
+        let held = service_narrowing(kind, &member.props, ServiceRequest::Count);
+        let held = held
+            .iter()
+            .map(|condition| condition.compile("t0", &mut binder))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(!held.is_empty(), "{kind}");
+        let counted = format!(
+            "SELECT t0.\"_id\" FROM {} t0 WHERE {}",
+            quote_pg_ident(kind),
+            held.join(" AND ")
+        );
+        let params = binder.into_params();
+        let found = bind_sqlx_params(sqlx::query(sqlx::AssertSqlSafe(counted.clone())), &params);
+        assert_eq!(found.fetch_all(&member.pool).await?.len(), 4_000, "{kind}");
+        let explained = format!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {counted}");
+        let plan = bind_sqlx_params(sqlx::query(sqlx::AssertSqlSafe(explained)), &params);
+        let plan: Value = plan.fetch_one(&member.pool).await?.try_get(0)?;
+        let rows = rows_handed_on(&plan[0]["Plan"]);
+        assert!(
+            rows <= 10.0 * f64::from(MANY),
+            "{kind}: {rows} rows, {plan:#}"
+        );
     }
     Ok(())
 }
