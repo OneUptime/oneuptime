@@ -31,6 +31,23 @@ describe("SyntheticRuntime RpcProtocol", () => {
     expect(validateRpcRequest(value, executionId)).toEqual(value);
   });
 
+  test.each(["$", "$$", "$eval", "$$eval"])(
+    "accepts Playwright query method %s",
+    (method: string) => {
+      const executionId: string = createExecutionId();
+      const value: PlaywrightRpcRequest = {
+        version: SYNTHETIC_RUNTIME_PROTOCOL_VERSION,
+        executionId,
+        requestId: "request-1",
+        capabilityId: "capability-1",
+        method,
+        args: ["div"],
+      };
+
+      expect(validateRpcRequest(value, executionId)).toEqual(value);
+    },
+  );
+
   test.each([
     ["wrong version", { version: 99 }],
     ["wrong execution", { executionId: "wrong" }],
@@ -38,6 +55,8 @@ describe("SyntheticRuntime RpcProtocol", () => {
     ["empty capability id", { capabilityId: "" }],
     ["private method", { method: "_channel" }],
     ["punctuated method", { method: "click.call" }],
+    ["unknown dollar method", { method: "$foo" }],
+    ["extra dollar signs", { method: "$$$" }],
     ["non-array args", { args: {} }],
     ["non-array chain", { locatorChain: {} }],
   ])("rejects %s", (_name: string, override: Record<string, unknown>) => {
@@ -56,6 +75,23 @@ describe("SyntheticRuntime RpcProtocol", () => {
         executionId,
       );
     }).toThrow();
+  });
+
+  test("names the rejected method in the validation error", () => {
+    const executionId: string = createExecutionId();
+    expect(() => {
+      validateRpcRequest(
+        {
+          version: SYNTHETIC_RUNTIME_PROTOCOL_VERSION,
+          executionId,
+          requestId: "request-1",
+          capabilityId: "capability-1",
+          method: "click.call",
+          args: [],
+        },
+        executionId,
+      );
+    }).toThrow("Sandbox RPC method 'click.call' is invalid.");
   });
 
   test("bounds request bytes and treats undefined results as zero-byte values", () => {
