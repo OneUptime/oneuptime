@@ -686,6 +686,13 @@ fn decode_pyroscope_pprof(
     let mut dict = ProfilesDictionary::default();
     let mut str_map = HashMap::new();
     intern_str(&mut dict.string_table, &mut str_map, "");
+    // To look a text up is to go over all of it: done once, however much names it.
+    let mut known: HashMap<i64, i32> = HashMap::new();
+    let mut intern = |table: &mut Vec<String>, idx: i64| {
+        *known
+            .entry(idx)
+            .or_insert_with(|| intern_str(table, &mut str_map, pprof_str(idx)))
+    };
     dict.mapping_table.push(ProfileMapping::default());
     dict.function_table.push(ProfileFunction::default());
     dict.location_table.push(ProfileLocation::default());
@@ -694,7 +701,7 @@ fn decode_pyroscope_pprof(
     let mut mapping_id_to_idx: HashMap<u64, i32> = HashMap::new();
     for m in &pprof.mappings {
         let idx = dict.mapping_table.len() as i32;
-        let filename_idx = intern_str(&mut dict.string_table, &mut str_map, pprof_str(m.filename));
+        let filename_idx = intern(&mut dict.string_table, m.filename);
         dict.mapping_table.push(ProfileMapping {
             memory_start: m.memory_start,
             memory_limit: m.memory_limit,
@@ -708,13 +715,9 @@ fn decode_pyroscope_pprof(
     let mut func_id_to_idx: HashMap<u64, i32> = HashMap::new();
     for f in &pprof.functions {
         let idx = dict.function_table.len() as i32;
-        let name_idx = intern_str(&mut dict.string_table, &mut str_map, pprof_str(f.name));
-        let sys_idx = intern_str(
-            &mut dict.string_table,
-            &mut str_map,
-            pprof_str(f.system_name),
-        );
-        let file_idx = intern_str(&mut dict.string_table, &mut str_map, pprof_str(f.filename));
+        let name_idx = intern(&mut dict.string_table, f.name);
+        let sys_idx = intern(&mut dict.string_table, f.system_name);
+        let file_idx = intern(&mut dict.string_table, f.filename);
         dict.function_table.push(ProfileFunction {
             name_strindex: name_idx,
             system_name_strindex: sys_idx,
@@ -749,13 +752,13 @@ fn decode_pyroscope_pprof(
     let value_col = kept_sample_type(pprof, pprof_str);
     let kept = pprof.sample_types.get(value_col);
     let sample_type = kept.map(|st| ProfileValueType {
-        type_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(st.type_idx)),
-        unit_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(st.unit_idx)),
+        type_strindex: intern(&mut dict.string_table, st.type_idx),
+        unit_strindex: intern(&mut dict.string_table, st.unit_idx),
     });
 
     let period_type_vt = pprof.period_type.as_ref().map(|pt| ProfileValueType {
-        type_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(pt.type_idx)),
-        unit_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(pt.unit_idx)),
+        type_strindex: intern(&mut dict.string_table, pt.type_idx),
+        unit_strindex: intern(&mut dict.string_table, pt.unit_idx),
     });
 
     let (time_ns, duration_ns) = input.window(pprof.time_nanos, pprof.duration_nanos);
@@ -774,11 +777,10 @@ fn decode_pyroscope_pprof(
 
         let mut attr_indices = Vec::new();
         for lbl in &s.labels {
-            let key = pprof_str(lbl.key);
-            if key.is_empty() {
+            if pprof_str(lbl.key).is_empty() {
                 continue;
             }
-            let key_idx = intern_str(&mut dict.string_table, &mut str_map, key);
+            let key_idx = intern(&mut dict.string_table, lbl.key);
             let val = if lbl.str_idx != 0 {
                 AnyValue::String(unpacked.copy(pprof_str(lbl.str_idx))?)
             } else {
@@ -835,6 +837,7 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::Write as _;
+    use std::time::{Duration, Instant};
 
     /// Decodes a Pyroscope profile payload (gzipped or raw pprof protobuf, or folded stack text)
     /// into a complete [`OtlpProfilesRequest`] with real function/location/stack dictionaries.
@@ -1246,6 +1249,63 @@ mod tests {
             assert_eq!(count, 1);
             assert_eq!(req.resource_profiles.len(), 1);
         }
+    }
+
+    #[test]
+    fn a_profile_is_read_in_a_time_that_grows_with_its_length() -> Result<(), String> {
+        const PARTS: u64 = 20_000;
+        let long = "n".repeat(1024 * 1024);
+        let mut profile = ProtoWriter::new();
+        for text in ["", &long] {
+            profile.write_string_field(6, text);
+        }
+        for id in 1..=PARTS {
+            let mut mapping = ProtoWriter::new();
+            mapping.write_varint_field(1, id);
+            mapping.write_varint_field(5, 1);
+            profile.write_bytes_field(3, &mapping.into_bytes());
+            let mut function = ProtoWriter::new();
+            function.write_varint_field(1, id);
+            for name in [2, 3, 4] {
+                function.write_varint_field(name, 1);
+            }
+            profile.write_bytes_field(5, &function.into_bytes());
+            let mut label = ProtoWriter::new();
+            label.write_varint_field(1, 1);
+            label.write_varint_field(3, id);
+            let mut sample = ProtoWriter::new();
+            sample.write_varint_field(2, 7);
+            sample.write_bytes_field(3, &label.into_bytes());
+            profile.write_bytes_field(2, &sample.into_bytes());
+        }
+        let raw = profile.into_bytes();
+        let started = Instant::now();
+        let (request, samples) =
+            decode_pyroscope_payload_to_otlp("svc", "gospy", "", &[], &raw, raw.len(), Utc::now())?;
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(samples as u64, PARTS);
+        let read = request.dictionary;
+        assert!(read.string_table == ["", &long]);
+        let functions = read.function_table[1..].iter();
+        let names = functions.flat_map(|function| {
+            [
+                function.name_strindex,
+                function.system_name_strindex,
+                function.filename_strindex,
+            ]
+        });
+        let files = read.mapping_table[1..].iter();
+        let keys = read.attribute_table.iter();
+        let named: Vec<i32> = names
+            .chain(files.map(|mapping| mapping.filename_strindex))
+            .chain(keys.map(|attribute| attribute.key_strindex))
+            .collect();
+        assert!(named == vec![1; 5 * PARTS as usize]);
+        Ok(())
     }
 
     #[test]
