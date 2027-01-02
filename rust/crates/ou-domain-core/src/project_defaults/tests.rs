@@ -299,6 +299,16 @@ fn ai_run_limits_telemetry_budget_retention_and_ai_context_rules() {
     assert!(apply_telemetry_ingestion_budget_rules(&mut tb).is_ok());
     assert_eq!(tb.get(share_col), Some(&json!(12.5)));
 
+    // Neither takes a number that could not be read back: the limits of a project are read together.
+    for col in [over_col, share_col] {
+        for (typed, is_taken) in [(1_000_000.0, true), (1_000_000.1, false), (f64::MAX, false)] {
+            let mut tb = PgRow::new();
+            tb.insert(col.to_string(), json!(typed));
+            let taken = apply_telemetry_ingestion_budget_rules(&mut tb);
+            assert_eq!(taken.is_ok(), is_taken, "{col}: {typed}");
+        }
+    }
+
     // AI context
     let mut ctx = PgRow::new();
     ctx.insert("aiContext".to_string(), Value::Null);
