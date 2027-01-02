@@ -625,13 +625,113 @@ still on 17, do 17 → 18 first.
     telephone system, with commas between them. In the Helm chart they are
     `sipVoiceGateway.gatewaySecret` and `sipVoiceGateway.inbound.allowedIps`.
     The gateway's log says at its start which of the two is missing.
+12. **If a probe on GKE runs synthetic monitors of services in its own cluster,
+    allow it private networks before you upgrade to 19.2.0.** GKE gives these
+    services addresses that look public. From 19.2.0, a probe that may not check
+    private networks refuses these addresses for synthetic monitors too, as it
+    does for website and API monitors, and the monitors go offline. Set
+    `probes.<key>.allowPrivateNetworkMonitors: true` in the Helm chart, or
+    `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` elsewhere.
+13. **If your server cannot send email, tell people that the server's SSO,
+    Google and Microsoft remove the password they have, once.** Such a server
+    has never confirmed anybody's email address, so somebody could have made an
+    account with another person's address. The first time a person signs in
+    with one of these after the upgrade to 19.2.0, OneUptime removes the
+    password, passkeys, two-factor authentication and connected MCP clients
+    their account had, signs it out everywhere else, and shows a page that says
+    so. A project's own provider removes nothing. People go on signing in the
+    way they just did, and can set a new password under **User Profile →
+    Security → Password Management**. Somebody whose projects all have **Manage
+    Sign-In with SSO** on cannot, and has no use for one. Whoever is a master
+    admin at the upgrade keeps everything. Somebody you make a master admin
+    later does not, and should set a new password at once: it lets them in when
+    the provider fails. While the whole server requires SSO, what other people
+    have saved stays, and only their sessions and MCP clients without SSO end.
+14. **If people from outside could sign up on your server, look through its
+    accounts.** Up to 17.0.0, a self-hosted server took the address of
+    everybody who signed up as proved, so somebody could have made an account
+    with another person's address. In the Admin Dashboard, open **Users** and
+    look for accounts you do not know. Delete one that nobody should have. If
+    you know the owner but not who chose the password, open the account's
+    **Authentication** page and click **Clear Sign-In Settings**: that removes
+    its password, passkeys and two-factor authentication. Its owner gets in
+    again with **Forgot password?**, SSO, Google or Microsoft. MCP clients stay
+    connected: look through them in the Dashboard, in each project under
+    **Project Settings → AI → MCP Server**.
+15. **If the mobile app reaches your server under another address than `HOST`,
+    change the address in the app.** From 19.2.0, after SSO, Google or
+    Microsoft the app checks that the server that signed the person in is the
+    one it is connected to. An app that was given another address of the same
+    server, such as an internal name, says which address the server has: enter
+    that one in the app.
+16. **If an AI client is or was connected to OneUptime as Read only, replace the
+    keys that it could read.** Before 19.2.0, such a client got a secret key
+    when it asked for it by name and the person who connected it may change the
+    record: the key in the webhook URL or the email address of a workflow, and
+    the keys that data is sent to a monitor with. It gets none of them any more,
+    but a key that it has read goes on working until you replace it. **Project
+    Settings → AI → MCP Server** lists the clients that are connected now, with
+    what each may do under **Access**. One that you disconnected is not there
+    any more, but the keys it has read go on working too. For a workflow, click
+    **Reset URL** in its webhook trigger, or **Reset address** in its email
+    trigger. For a monitor, click **Reset Incoming Request Secret Key**, **Reset
+    Server Monitor Secret Key** or **Reset Address** on its **Settings** page.
+    Then give the new URL, address or key to whatever used the old one. A client
+    that needs such a key has to be connected again with **Read and write**.
+17. **If a role, a team or an API key is limited to labels or to owned
+    resources, check that it still reaches what it needs.** From 19.2.0, these
+    limits hold in more places:
+    - What belongs to a record and has no labels of its own goes by the labels
+      of that record: the notes, tasks and evidence of a security case by those
+      of its incident, the owners, reported problems and lineage of a table by
+      those of its data store, the links and history of a network site by those
+      of its probe, and the jobs of a Runner by those of the runbook.
+    - A field with a permission of its own is shown, and can be changed, only on
+      the records that this permission reaches. Among them are what a Runner's
+      job printed, the SNMP credentials of a discovery scan, the webhook address
+      of a status page's subscriber and the key of a Runner. A change that
+      touches one of them on another record is refused as a whole, and the
+      message names the field.
+    - What the whole project uses takes a role for the whole project: changing a
+      holiday calendar, and connecting Code to GitHub or another code host. A
+      Slack user group or a Microsoft Teams tag that follows on-call schedules
+      is changed by roles that reach one of these schedules.
+    - A permission or a block that is limited to labels goes with the last of
+      them. Before 14.0.95 it stayed, and reached the whole project: the upgrade
+      removes what is left of that, where it can tell. It cannot tell for a
+      permission of a team or an API key that has no label left at all. So look
+      through those that reach the whole project: if you meant one for some
+      labels only, pick its labels again or delete it. A team's opens with
+      **Only resources with certain labels** picked, and no label.
+
+    If somebody misses something after the upgrade, or a script of yours is
+    refused, put one of the role's labels on the record that the missing or
+    refused part belongs to, such as the incident, data store, probe, runbook,
+    Runner or status page, or give the role for the whole project.
+18. **If a script or Terraform chooses the secret keys of your monitors,
+    workflows, forms or telemetry, give each record a key of its own.** From
+    19.2.0, a key that another record has, or that another project had before,
+    is refused, and so is Terraform's `create_before_destroy` with a fixed
+    key. Where records share a key already, only one of them gets what is sent
+    with it. After the upgrade, the owners of each project concerned get an
+    email that names their records and says which of them gets it: reset the key
+    of the others, and give the new keys to what sends to them. If your server
+    sends no email, search its log for `These records have the same key`.
+19. **If a project has the same service, cluster or application twice, in two
+    spellings, keep the one that gets the telemetry.** From 19.2.0, telemetry
+    goes to the one whose name is spelled exactly as it is sent, and no longer
+    to the one that was there first. Look for such pairs, such as `Prod` and
+    `prod`: move the monitors, owners and labels you need to the one that
+    receives the telemetry, and delete the other.
 
 ### Other changes in 19
 
 These change how OneUptime behaves after the upgrade. Read them if you update
 from a Node.js release with queued jobs, install with the Helm chart, build on
-the probe's image, send RFC 3164 syslog or MySQL or SQL Server connections,
-script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
+the probe's image, send RFC 3164 syslog, use MySQL or SQL Server connections,
+script the API, the CLI or the MCP server, sign people in with single sign-on,
+give people custom roles or blocks, or run the Kubernetes or infrastructure
+agent.
 
 :::details Read the other changes in 19
 - **When you update from a release that ran on Node.js (up to 18.7), let it
@@ -693,16 +793,16 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   reset link is all it takes to use it, and the ingress wrote it whole to its
   access log, and to its error log when the app did not answer. The access log
   now says `[REDACTED]` in place of the key, and the error log leaves these
-  addresses out. Logs from before the upgrade still hold the keys: if anyone
-  who should not have them could read those logs, replace the keys. From the
-  release after 19.1.0, the ingress also keeps out the private links to a
-  request that a form emails, and the sign-up link of a new server's first
-  account. Logs of 19.1.0 and earlier can still hold them. The sign-up link is
-  of no use once the account exists, but a link to a request keeps working: if
-  anyone who should not have it could read those logs, turn **Follow-Ups** off
-  for the form. The links it has emailed are then closed until you turn
-  follow-ups on again. A proxy, WAF or CDN of yours in front of OneUptime still
-  logs whole addresses, unless you configure it not to.
+  addresses out. Logs from before the upgrade still hold the keys: if anyone who
+  should not have them could read those logs, replace the keys. From 19.2.0, the
+  ingress also keeps out the private links to a request that a form emails, and
+  the sign-up link of a new server's first account. Logs of 19.1.0 and earlier
+  can still hold them. The sign-up link is of no use once the account exists,
+  but a link to a request keeps working: if anyone who should not have it could
+  read those logs, turn **Follow-Ups** off for the form. The links it has
+  emailed are then closed until you turn follow-ups on again. A proxy, WAF or
+  CDN of yours in front of OneUptime still logs whole addresses, unless you
+  configure it not to.
 - **From 19.1.0, OneUptime's own ClickHouse runs 26.8, a version with
   long-term support.** ClickHouse fixes 26.8 for a year; it stopped fixing
   26.7 in October. There is nothing to do: the upgrade restarts ClickHouse
@@ -863,6 +963,150 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `increase()` counts twice as long, so its numbers are about twice as high.
   Nothing changes for a metric sent every 15 seconds or more often. To keep the
   window, write it into the query: `rate(http_requests_total[1m])`.
+- **From 19.2.0, OneUptime no longer keeps the cookies of a request to a
+  heartbeat or webhook address.** Somebody who opened such an address in the
+  browser they use OneUptime in sent their session along, and whoever may read
+  the monitor or the workflow's run could read it there. The upgrade takes the
+  cookies out of the requests that monitors keep. What was written elsewhere
+  stays: incidents, alerts and notes whose text quotes a request's headers, and
+  the logs of monitors and workflows. If somebody may have opened such an
+  address in their browser, let them sign out once, which ends that session at
+  once. Otherwise it ends by itself, after 30 days at the latest.
+- **From 19.2.0, the link that verifies an email address may ask for the
+  password.** In the browser somebody signed up in, the emailed link works with
+  one click, as before. In another browser, or on another device, the page asks
+  for the password they chose, or lets them go on without it: then the password
+  is removed, and they set a new one or sign in with an emailed link. Whoever
+  changes their email address opens the link in a browser that is signed in to
+  their account.
+- **From 19.2.0, whoever becomes a master admin signs in again.** Their
+  sessions end with the promotion. A master admin who is signed in through a
+  project's own SSO provider is signed out within 15 minutes of the upgrade,
+  and signs in again another way, such as with their password or the server's
+  own provider.
+- **From 19.2.0, what was added to an account goes when its owner confirms the
+  address, if a project's own provider made that account or was first to open
+  it.** This concerns self-hosted servers. The first sign-in with the server's
+  SSO, Google, Microsoft or a link from an email removes the password, passkeys,
+  two-factor authentication and MCP clients that such an account has, and signs
+  it out everywhere else. A page or an email says so.
+- **From 19.2.0, a SAML response that is larger than any real one is refused.**
+  That is one with more than 50,000 elements and attributes, or more than 8 MB
+  of signed text. 10,000 groups stay within both. Whoever is refused reads what
+  to change at the identity provider: let it send only the groups that OneUptime
+  needs.
+- **From 19.2.0, the providers of a blocked project sign nobody in**, and a
+  domain whose name you change has to be verified again.
+- **From 19.2.0, OneUptime Cloud asks people to confirm each sign-in provider of
+  a project.** Whoever confirmed a project's single sign-on before the upgrade
+  goes on signing in through the providers that the project had then. A provider
+  that was added later asks once more by email, and so does one whose
+  certificate, issuer, addresses, client ID or email claim changes: tell your
+  people before you renew a certificate. Whoever has two-factor authentication
+  is asked for a code once for each provider. Self-hosted servers ask for none
+  of this.
+- **From 19.2.0, people with a block cannot give away what it takes from
+  them.** If one of somebody's teams blocks a permission, they can no longer
+  give a team, a custom role or an API key a permission that holds a part of it,
+  invite somebody into a team that has one, or set a workflow to run with one.
+  The refusal names the block. A Project Owner with a block still gives teams
+  everything. An API key with a block is held to it too: take the block off a
+  key with which a script adds people, teams or permissions.
+- **From 19.2.0, nobody gets rid of a team's block by leaving.** Where single
+  sign-on or SCIM puts people on a project's teams, somebody whose last team
+  blocks a permission can no longer leave the project by themselves: a Project
+  Owner takes them off the team. Whoever turns down one invitation to a project
+  turns down all of that project's, as accepting one accepts them all.
+- **From 19.2.0, changing many records at once takes the permission to read them
+  too.** That is running label, owner and naming rules on records that exist,
+  reconnecting a video call connection, and applying the changes of a monitor
+  template. The built-in roles have both permissions. Give a custom role or an
+  API key that is refused the one that the message names. A block on editing
+  monitors now also holds for a template's changes, and one on hiding devices on
+  the network map also for the list of discovered devices.
+- **From 19.2.0, a monitor group shows its uptime only to people with the
+  permission Read Monitor Status Timeline.** Every built-in role that reads
+  monitor groups has it. Give it to a custom role or an API key that misses it.
+- **From 19.2.0, an incident that a privacy rule made private stays off the
+  status page when it becomes public**, until somebody shows it there.
+- **From 19.2.0, the changes that OneUptime records for a private incident or
+  alert say less**: only that a fix or a runbook ran, where, when and how it
+  ended. Everybody who reads the project's telemetry reads these changes. One
+  recorded before still shows the command, or the runbook's title, until it is
+  deleted a year after it was recorded.
+- **From 19.2.0, fewer people see the calls of OneUptime AI among a Runner's
+  jobs.** Where AI uses an MCP server through a Runner, a call is read by those
+  who may read the investigation, conversation or fix it was made for. Calls
+  from before the upgrade are not shown any more.
+- **From 19.2.0, recording a pull request for OneUptime AI takes the permission
+  to edit its repository.** This concerns only a script or an API key that
+  creates them through `/api/ai-agent-task-pull-request`, and AI agents or
+  Runners of your own making. Those can record them up to a day after their
+  task ended, with an address that starts with `http://` or `https://`.
+- **From 19.2.0, a browser can only send a form from the form's own page.** If a
+  website of yours sends a OneUptime form with a script, it gets an error (403):
+  link to the form instead, or send the request from your server. A form on a
+  status page answers that page only.
+- **From 19.2.0, an IP allowlist of blank lines lets nobody in**, as in the
+  releases up to 18.7. 19.0.0 and 19.1.0 let everybody in. Only the API,
+  Terraform or a workflow could save such a list. Enter the addresses, or clear
+  the list to let everybody in: for a status page under **Access → More settings
+  → IP Allowlist**, for a dashboard under **Sharing → More settings → IP
+  Allowlist**. On a self-hosted server, this finds the status pages, and with
+  `"Dashboard"` in place of `"StatusPage"` the dashboards:
+
+  ```sql
+  SELECT "_id", "projectId", "name" FROM "StatusPage" WHERE "deletedAt" IS NULL AND "ipWhitelist" <> '' AND "ipWhitelist" !~ '\S';
+  ```
+
+- **From 19.2.0, announcements of a deleted status page keep its labels.** Which
+  labels a page had that was deleted before is not known any more. So whoever a
+  label kept from its announcements can read them now: delete those that are not
+  for everyone who may read the project's announcements.
+- **From 19.2.0, `/status-page-api/master-page/<id>` no longer answers with
+  `statusPage.slug`.** If a script of yours reads it, use the page's ID.
+- **From 19.2.0, an upgrade goes on when it comes upon a record that it cannot
+  read**, such as a monitor whose settings are nested several hundred levels
+  deep. It leaves that one as it is, and its log says `A row cannot be read from
+  the database`, with the record's ID: make it anew and delete the old one.
+- **From 19.2.0, telemetry is stored under its own time for 400 days back.**
+  Older logs, spans and profiles, and whatever is dated more than a day ahead,
+  are stored as of their arrival: charts and monitors count them as today's, and
+  the attribute `oneuptime.original_time` keeps the time that a log, a span or a
+  profile came with. Older metrics are left out. To import an older history into
+  a server of your own, first set `TELEMETRY_MAX_AGE_DAYS` to as many days as it
+  goes back, up to 3,650, and take the setting back afterwards. Send the history
+  in the order of its time: telemetry of very many past days at once is refused
+  for a while (429).
+- **From 19.2.0, no project takes all the places that a server has for the
+  checks of monitors over telemetry.** A quarter is kept for projects that run
+  few of them, so a server with a single project runs 19 such checks at once in
+  place of 25. If checks come late after the upgrade, raise
+  `TELEMETRY_MONITOR_EVALUATION_CONCURRENCY`.
+- **From 19.2.0, OneUptime tells ClickHouse in which order to work a filter
+  out.** With a ClickHouse of your own, version 24.10 or later knows all three
+  settings that it sends for that: `allow_reorder_prewhere_conditions`,
+  `enable_multiple_prewhere_read_steps` and `allow_hyperscan`. From an older
+  one OneUptime reads without those it does not know, and says so in its log:
+  upgrade ClickHouse then. A settings profile that makes one of the three
+  constant has to let the user that OneUptime connects with change it, or
+  ClickHouse refuses every read.
+- **From 19.2.0, more things have a limit.** None is near what people use, but a
+  script may pass one. Where the table says nothing else, it is refused then,
+  and the message names the limit:
+
+  | What | Limit |
+  | --- | --- |
+  | How long a kind of telemetry is kept | 3,650 days |
+  | Log scrub rules that are on in a project, and trace scrub rules | 10,000 and 8 MB of each kind. With more, the project's logs or traces are refused (503) until some are off. |
+  | A monitor step | 500 criteria, 1,000 filters, 10,000 characters a value |
+  | A monitor over telemetry | 50 queries and 50 formulas, 50 attribute filters a query, 2,000 characters in a text it looks for, 384 MB for what one check reads (`TELEMETRY_MONITOR_EVALUATION_MAX_MEGABYTES_PER_CHECK`). One over a limit is not judged until you change it: its log says so, and its owners are told after an hour. |
+  | The **Timeout** and **Retries** of a DNS, DNSSEC, domain, external status page, SNMP or network device monitor | 15 minutes and 20 retries. A higher value counts as that. |
+  | The texts that one request searches for | 8,192 characters together. A text counts once for each field it is looked for in. |
+  | The patterns with wildcards in one filter on logs, traces or metrics | 20,000 characters together |
+  | A filter in the API | 32 groups, 16 columns in a group, 256 KiB |
+  | A source map | 1,000,000 JSON values. A larger one that is stored already no longer resolves stack traces. |
+  | A name or ID in telemetry | 512 characters; the rest is cut off |
 :::
 
 ## Upgrading from OneUptime 17 → 18

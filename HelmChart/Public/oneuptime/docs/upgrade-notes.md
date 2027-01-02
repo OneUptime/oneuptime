@@ -85,6 +85,12 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 19.1.0)** — **On GKE, a probe needs
+  `probes.<key>.allowPrivateNetworkMonitors: true` for synthetic monitors of
+  services in its own cluster.** GKE gives these services addresses that look
+  public, so synthetic monitors reached them without the switch. The probe now
+  refuses them, as it does for website and API monitors, and the monitors go
+  offline. Set it on the probe that runs them before you upgrade.
 - **19.1.0** — **The scheduled doctor sees your cluster
   again, so OneUptime Health may list findings on the first day.** Since 18.5.0
   the chart's doctor CronJob has never reached the Kubernetes API from inside
