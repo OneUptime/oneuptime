@@ -26,6 +26,7 @@ const AUTHENTICATOR: &str = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
 const KEY: &str = "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
 const WRONG_CODE: &str =
     "That code is not right. Enter the 6-digit code your authenticator app shows now.";
+const WRONG_NEW_APP_CODE: &str = "That code is not right. Enter the 6-digit code your authenticator app shows now. If you added OneUptime to the app at an earlier sign-in, add it again from here: each sign-in sets up its own.";
 const WRONG_BACKUP_CODE: &str =
     "That backup code is not right, or it was already used. Each backup code works once.";
 const AUTHENTICATOR_GONE: &str =
@@ -470,7 +471,7 @@ async fn an_enrolment_is_offered_and_finished_as_node_does() -> TestResult {
     assert_eq!((status, answer), refused(AUTHENTICATOR_GONE));
     let wrong = enrol(Some("000000"), Some(&pending.id));
     let (status, _, answer) = app.post(step, wrong).await?;
-    assert_eq!((status, answer), refused(WRONG_CODE));
+    assert_eq!((status, answer), refused(WRONG_NEW_APP_CODE));
     let (status, _, answer) = app
         .post(step, enrol(Some(&right), Some(&pending.id)))
         .await?;

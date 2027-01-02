@@ -2348,7 +2348,7 @@ async fn user_totp_auth_secret_generation_read_hiding_and_last_method_guard() ->
     assert!(otp_url.starts_with("otpauth://totp/OneUptime"));
     assert!(otp_url.contains("issuer=OneUptime"));
 
-    // Owner reading unverified row sees twoFactorOtpUrl but NEVER twoFactorSecret
+    // Only that answer shows the address: no session of the owner reads it, or the secret, again
     let owner_unverified = h
         .service
         .find_by(
@@ -2366,7 +2366,7 @@ async fn user_totp_auth_secret_generation_read_hiding_and_last_method_guard() ->
         .await?;
     let urow = owner_unverified.rows.first().ok_or("missing totp row")?;
     assert!(!urow.contains_key("twoFactorSecret"));
-    assert!(urow.contains_key("twoFactorOtpUrl"));
+    assert!(!urow.contains_key("twoFactorOtpUrl"));
 
     // Master admin viewing ANOTHER user's row gets neither twoFactorSecret nor twoFactorOtpUrl
     let other_admin = InteractionProps::master_admin(Some(h.other_user_id.to_string()));

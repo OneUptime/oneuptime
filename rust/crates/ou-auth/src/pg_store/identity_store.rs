@@ -1221,15 +1221,24 @@ impl IdentityStore for PgIdentityStore {
         self.pg_confirm_totp_authenticator(user_id, id).await
     }
 
-    async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
+    async fn delete_unverified_totp_authenticators(
+        &self,
+        user_id: &str,
+        kept: u32,
+    ) -> Result<(), AuthError> {
         let Some(user) = id_of(user_id) else {
             return Ok(());
         };
-        sqlx::query(r#"DELETE FROM "UserTotpAuth" WHERE "userId" = $1 AND "isVerified" = false"#)
-            .bind(user)
-            .execute(&self.pool)
-            .await
-            .map_err(failed)?;
+        sqlx::query(
+            r#"DELETE FROM "UserTotpAuth" WHERE "_id" IN (
+                 SELECT "_id" FROM "UserTotpAuth" WHERE "userId" = $1 AND "isVerified" = false
+                 ORDER BY "createdAt" DESC OFFSET $2)"#,
+        )
+        .bind(user)
+        .bind(i64::from(kept))
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
         Ok(())
     }
 

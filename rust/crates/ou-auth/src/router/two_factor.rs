@@ -74,6 +74,7 @@ pub(super) async fn take_authenticator_code(
         })?;
     let refusal = match entered {
         EnteredCode::Right => return Ok(()),
+        EnteredCode::Wrong if !app.is_verified => TWO_FACTOR_WRONG_NEW_APP_CODE_MESSAGE,
         EnteredCode::Wrong => TWO_FACTOR_WRONG_CODE_MESSAGE,
         EnteredCode::Used => USED_CODE_MESSAGE,
     };
@@ -147,7 +148,7 @@ pub(super) async fn handle_verify_totp_enrolment(
     }
     state
         .store
-        .delete_unverified_totp_authenticators(&user.id)
+        .delete_unverified_totp_authenticators(&user.id, 0)
         .await?;
     let display_codes = backup_codes_if_none(&state, &user, &meta.origin).await?;
     let read = user.clone();
@@ -438,7 +439,7 @@ pub(super) async fn handle_verify_security_key_enrolment(
     // holding a secret nobody uses.
     state
         .store
-        .delete_unverified_totp_authenticators(&user.id)
+        .delete_unverified_totp_authenticators(&user.id, 0)
         .await?;
 
     let display = backup_codes_if_none(&state, &user, &meta.origin).await?;

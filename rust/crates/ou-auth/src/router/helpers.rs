@@ -847,19 +847,21 @@ pub(super) fn record_if_key_refused(
     }
 }
 
-/// The account's unverified authenticator app, or a new one it is asked to
-/// enrol (`getOrCreatePendingTotpEnrolment`).
+/// How many authenticator apps that nobody has finished setting up yet an account keeps. A sign-in
+/// can wait on a computer while its person begins another on their phone.
+const UNFINISHED_APPS_KEPT: u32 = 5;
+
+/// A new authenticator app that `user` is asked to enrol. Each sign-in has one of its own: anyone
+/// who knows the password can begin one and see the secret of its app, which must not be the one
+/// that the account's owner sets up in the end.
 pub(super) async fn pending_totp_enrolment(
     state: &IdentityAppState,
     user: &UserRecord,
-    authenticators: Vec<TotpAuthenticatorRecord>,
 ) -> Result<TotpAuthenticatorRecord, AuthError> {
-    if let Some(pending) = authenticators
-        .into_iter()
-        .find(|a| !a.is_verified && !a.otp_url.is_empty())
-    {
-        return Ok(pending);
-    }
+    state
+        .store
+        .delete_unverified_totp_authenticators(&user.id, UNFINISHED_APPS_KEPT - 1)
+        .await?;
     let secret = generate_totp_secret();
     let pending = TotpAuthenticatorRecord {
         id: Uuid::new_v4().to_string(),
@@ -1053,6 +1055,9 @@ const WRONG_EMAIL_OR_PASSWORD_MESSAGE: &str = "Email or password does not match.
 /// Node's `TWO_FACTOR_MESSAGES` (Common/Types/Accounts/SignInMessages).
 pub(super) const TWO_FACTOR_WRONG_CODE_MESSAGE: &str =
     "That code is not right. Enter the 6-digit code your authenticator app shows now.";
+/// The same for an app that is being set up: the one in their hands may be of an earlier sign-in.
+pub(super) const TWO_FACTOR_WRONG_NEW_APP_CODE_MESSAGE: &str =
+    "That code is not right. Enter the 6-digit code your authenticator app shows now. If you added OneUptime to the app at an earlier sign-in, add it again from here: each sign-in sets up its own.";
 pub(super) const TWO_FACTOR_WRONG_BACKUP_CODE_MESSAGE: &str =
     "That backup code is not right, or it was already used. Each backup code works once.";
 pub(super) const TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE: &str =
@@ -1124,7 +1129,7 @@ pub(super) async fn second_step_answer(
             second_step::assert_may_change_local_sign_in(state.store.as_ref(), user).await;
         record_if_sso_manages(state, user, &allowed, method, origin);
         allowed?;
-        let pending = pending_totp_enrolment(state, user, authenticators).await?;
+        let pending = pending_totp_enrolment(state, user).await?;
         let mut misc = json!({
             "twoFactorEnrolmentRequired": true,
             "twoFactorAuthId": pending.id,

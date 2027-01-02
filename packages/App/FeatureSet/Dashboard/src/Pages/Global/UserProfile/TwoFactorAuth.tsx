@@ -1,5 +1,4 @@
 import PageComponentProps from "../../PageComponentProps";
-import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import BackupCodes from "../../../Components/TwoFactorAuth/BackupCodes";
 import WebAuthnCredentials from "../../../Components/TwoFactorAuth/WebAuthnCredentials";
 import TwoFactorStatus from "../../../Components/TwoFactorAuth/TwoFactorStatus";
@@ -13,6 +12,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import URL from "Common/Types/API/URL";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IconProp from "Common/Types/Icon/IconProp";
+import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import { TwoFactorAuthSetup } from "Common/Types/TwoFactorAuthSetup";
@@ -92,7 +92,6 @@ const TwoFactorAuth: FunctionComponent<
   const [verificationError, setVerificationError] = React.useState<string>("");
   const [verificationLoading, setVerificationLoading] =
     React.useState<boolean>(false);
-  const [setupLoading, setSetupLoading] = React.useState<boolean>(false);
   const [verificationCode, setVerificationCode] = React.useState<string>("");
   const [verificationSuccess, setVerificationSuccess] =
     React.useState<string>("");
@@ -128,14 +127,6 @@ const TwoFactorAuth: FunctionComponent<
 
   const verificationInProgress: React.MutableRefObject<boolean> =
     React.useRef<boolean>(false);
-  const setupController: React.MutableRefObject<AbortController | null> =
-    React.useRef<AbortController | null>(null);
-
-  React.useEffect(() => {
-    return () => {
-      setupController.current?.abort();
-    };
-  }, []);
 
   const refreshStatus: () => void = (): void => {
     setStatusRefresh((value: number) => {
@@ -188,64 +179,64 @@ const TwoFactorAuth: FunctionComponent<
     }
   };
 
-  const openVerification: (item: UserTotpAuth) => Promise<void> = async (
+  // `item` is an app as its create answered it: only that answer holds its code.
+  const openVerification: (item: UserTotpAuth) => void = (
     item: UserTotpAuth,
-  ): Promise<void> => {
-    setupController.current?.abort();
-    const controller: AbortController = new AbortController();
-    setupController.current = controller;
+  ): void => {
     setSelectedTotpAuth(item);
     setVerificationCode("");
-    setVerificationError("");
+    setVerificationError(
+      item.twoFactorOtpUrl
+        ? ""
+        : (translator.translateText(
+            "This authenticator could not be loaded. Close this window and choose Finish setup to try again.",
+          ) as string),
+    );
     setVerificationSuccess("");
     setShowVerificationModal(true);
-
-    if (item.twoFactorOtpUrl) {
-      setSetupLoading(false);
-      return;
-    }
-
-    setSetupLoading(true);
-    try {
-      if (!item.id) {
-        throw new Error(
-          translator.translateText(
-            "This authenticator could not be loaded. Close this window and choose Finish setup to try again.",
-          ),
-        );
-      }
-      const authenticator: UserTotpAuth | null =
-        await ModelAPI.getItem<UserTotpAuth>({
-          modelType: UserTotpAuth,
-          id: item.id,
-          select: { _id: true, name: true, twoFactorOtpUrl: true },
-          requestOptions: { apiRequestOptions: { signal: controller.signal } },
-        });
-      if (!authenticator?.twoFactorOtpUrl) {
-        throw new Error(
-          translator.translateText(
-            "This authenticator could not be loaded. Close this window and choose Finish setup to try again.",
-          ),
-        );
-      }
-      if (!controller.signal.aborted) {
-        setSelectedTotpAuth(authenticator);
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setVerificationError(API.getFriendlyMessage(error));
-      }
-    } finally {
-      if (!controller.signal.aborted) {
-        setSetupLoading(false);
-      }
-    }
   };
 
   /*
-   * The guided setup's authenticator app: the one left unfinished last time,
-   * so a QR code already scanned still works, or a new one named after its
-   * kind (renamed from its card at any time).
+   * A new authenticator app, with a code nobody has seen. One left
+   * unfinished is not gone on with, as somebody else who began it may have
+   * kept its code: the new app takes its name and its place.
+   */
+  const setUpNewAuthenticatorApp: (
+    unfinished: UserTotpAuth | undefined,
+  ) => Promise<void> = async (
+    unfinished: UserTotpAuth | undefined,
+  ): Promise<void> => {
+    const newAuthenticator: UserTotpAuth = new UserTotpAuth();
+    newAuthenticator.name =
+      unfinished?.name ||
+      (translator.translateText(
+        SECOND_STEP_SETUP_COPY.authenticatorApp,
+      ) as string);
+
+    const response: HTTPResponse<
+      JSONObject | JSONArray | UserTotpAuth | Array<UserTotpAuth>
+    > = await ModelAPI.create<UserTotpAuth>({
+      model: newAuthenticator,
+      modelType: UserTotpAuth,
+    });
+
+    if (unfinished?.id) {
+      await ModelAPI.deleteItem<UserTotpAuth>({
+        modelType: UserTotpAuth,
+        id: unfinished.id,
+      });
+    }
+
+    setTableRefreshToggle((previous: string) => {
+      return String(Number(previous) + 1);
+    });
+    openVerification(response.data as UserTotpAuth);
+  };
+
+  /*
+   * The guided setup's authenticator app: in place of the one left unfinished
+   * last time, or a new one named after its kind (renamed from its card at any
+   * time).
    */
   const startAuthenticatorApp: () => Promise<void> =
     async (): Promise<void> => {
@@ -259,28 +250,7 @@ const TwoFactorAuth: FunctionComponent<
           skip: 0,
         });
 
-      let authenticator: UserTotpAuth | undefined = unfinished.data[0];
-
-      if (!authenticator) {
-        const newAuthenticator: UserTotpAuth = new UserTotpAuth();
-        newAuthenticator.name = translator.translateText(
-          SECOND_STEP_SETUP_COPY.authenticatorApp,
-        ) as string;
-
-        const response: HTTPResponse<
-          JSONObject | JSONArray | UserTotpAuth | Array<UserTotpAuth>
-        > = await ModelAPI.create<UserTotpAuth>({
-          model: newAuthenticator,
-          modelType: UserTotpAuth,
-        });
-
-        authenticator = response.data as UserTotpAuth;
-        setTableRefreshToggle((previous: string) => {
-          return String(Number(previous) + 1);
-        });
-      }
-
-      await openVerification(authenticator);
+      await setUpNewAuthenticatorApp(unfinished.data[0]);
     };
 
   const startSecondStep: () => Promise<void> = async (): Promise<void> => {
@@ -478,7 +448,7 @@ const TwoFactorAuth: FunctionComponent<
             modalType?: ModalType,
           ): Promise<UserTotpAuth> => {
             if (modalType === ModalType.Create) {
-              await openVerification(item);
+              openVerification(item);
             }
             return item;
           }}
@@ -492,10 +462,16 @@ const TwoFactorAuth: FunctionComponent<
               },
               onClick: async (
                 item: UserTotpAuth,
-                onCompleteAction: () => void,
+                onCompleteAction: VoidFunction,
+                onError: ErrorFunction,
               ) => {
-                await openVerification(item);
-                onCompleteAction();
+                try {
+                  await setUpNewAuthenticatorApp(item);
+                  onCompleteAction();
+                } catch (err) {
+                  onCompleteAction();
+                  onError(err as Error);
+                }
               },
             },
           ]}
@@ -517,7 +493,6 @@ const TwoFactorAuth: FunctionComponent<
               },
             },
           ]}
-          selectMoreFields={{ twoFactorOtpUrl: true }}
           columns={[
             {
               field: { name: true },
@@ -627,15 +602,12 @@ const TwoFactorAuth: FunctionComponent<
           submitButtonText="Verify and finish"
           isLoading={verificationLoading}
           disableSubmitButton={
-            verificationLoading ||
-            setupLoading ||
-            !selectedTotpAuth.twoFactorOtpUrl
+            verificationLoading || !selectedTotpAuth.twoFactorOtpUrl
           }
           onClose={
             verificationLoading
               ? undefined
               : () => {
-                  setupController.current?.abort();
                   turnOnAfterSetup.current = false;
                   setShowVerificationModal(false);
                   setSelectedTotpAuth(null);
@@ -646,9 +618,7 @@ const TwoFactorAuth: FunctionComponent<
           onSubmit={verifyAuthenticator}
         >
           <div>
-            {setupLoading ? (
-              <DetailListSkeleton fields={2} columns={1} />
-            ) : selectedTotpAuth.twoFactorOtpUrl ? (
+            {selectedTotpAuth.twoFactorOtpUrl ? (
               <>
                 {/*
                  * The code and, for whoever cannot scan it, its setup key

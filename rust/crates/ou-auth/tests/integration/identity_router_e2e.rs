@@ -627,7 +627,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .find(|(name, _)| name == "secret")
         .map(|(_, value)| value.into_owned())
         .ok_or("totp secret")?;
-    // Signing in again before enrolling shows the same authenticator.
+    // Signing in again before enrolling shows another one, and leaves this one to be finished.
     let (st, _, again) = app
         .post_json(
             "/login",
@@ -636,7 +636,9 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(again["_miscData"], body["_miscData"]);
+    for shown in ["twoFactorAuthId", "twoFactorOtpUrl"] {
+        assert_ne!(again["_miscData"][shown], enrolment[shown], "{shown}");
+    }
 
     // Complete TOTP enrolment -> signs in & returns backup codes
     let enrolled_at = Utc::now().timestamp() as u64;

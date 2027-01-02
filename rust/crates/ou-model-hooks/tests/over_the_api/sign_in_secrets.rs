@@ -21,15 +21,9 @@ async fn setup_master_key(server: &Server, admin_id: &str) -> TestResult<Caller>
 }
 
 /// What the app's own page and the list of apps answer `caller`, who asks for the setup address of
-/// `app` and says that `column` is to be `left_out`.
-async fn ask_for_address_without(
-    server: &Server,
-    caller: &Caller,
-    app: &str,
-    column: &str,
-    left_out: &Value,
-) -> TestResult<[Value; 2]> {
-    let select = json!({ "_id": true, "twoFactorOtpUrl": true, column: left_out });
+/// `app`.
+async fn ask_for_address(server: &Server, caller: &Caller, app: &str) -> TestResult<[Value; 2]> {
+    let select = json!({ "_id": true, "twoFactorOtpUrl": true });
     let item_path = format!("/user-totp-auth/{app}/get-item");
     let item = json!({ "select": select });
     let (item_status, item) = server.ask(caller, Method::POST, &item_path, item).await?;
@@ -42,7 +36,6 @@ async fn ask_for_address_without(
     let rows = [item, list["data"][0].clone()];
     for row in &rows {
         assert_eq!(row["_id"], json!(app), "{row}");
-        assert_eq!(row.get(column), None, "left out: {row}");
     }
     Ok(rows)
 }
@@ -86,34 +79,6 @@ async fn password_hashes_and_totp_setup_uris_cannot_be_read_or_filtered_over_the
         .ok_or("create should return setup uri")?;
     assert!(created_url.starts_with("otpauth://totp/"), "{created_url}");
 
-    // While unverified, the owner can fetch twoFactorOtpUrl to complete setup; admin & master key cannot.
-    let (status, own_unverified) = server
-        .ask(
-            &person,
-            Method::POST,
-            &format!("/user-totp-auth/{totp_id}/get-item"),
-            json!({ "select": { "_id": true, "twoFactorOtpUrl": true } }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{own_unverified}");
-    assert_eq!(own_unverified["twoFactorOtpUrl"], json!(created_url));
-
-    for (who, caller) in [("admin", &admin), ("master_key", &master_key)] {
-        let (status, answer) = server
-            .ask(
-                caller,
-                Method::POST,
-                &format!("/user-totp-auth/{totp_id}/get-item"),
-                json!({ "select": { "_id": true, "twoFactorOtpUrl": true } }),
-            )
-            .await?;
-        assert_eq!(status, StatusCode::OK, "{who}: {answer}");
-        assert!(
-            answer.get("twoFactorOtpUrl").is_none(),
-            "{who} must not receive unverified twoFactorOtpUrl: {answer}"
-        );
-    }
-
     let stored_address: String = sqlx::query_scalar(
         r#"SELECT "twoFactorOtpUrl" FROM "UserTotpAuth" WHERE "_id" = $1::uuid"#,
     )
@@ -147,9 +112,9 @@ async fn password_hashes_and_totp_setup_uris_cannot_be_read_or_filtered_over_the
         ("master_key", &master_key),
     ];
 
-    // A row that still holds an address, as a server of an older release leaves it, shows it while
-    // the app is not confirmed and to its owner alone, also when the request leaves out whose the
-    // app is or whether it is confirmed.
+    // Only the answer to its creation shows an app's address. A row that holds one shows it to
+    // nobody, its owner's other sessions included, whether the app is confirmed or not: whoever
+    // reads it can give the app's codes from then on.
     for is_confirmed in [true, false] {
         server
             .run(
@@ -159,19 +124,12 @@ async fn password_hashes_and_totp_setup_uris_cannot_be_read_or_filtered_over_the
             )
             .await?;
         for (who, caller) in callers {
-            let shown = (!is_confirmed && who == "person").then(|| json!(created_url));
-            for column in ["isVerified", "userId"] {
-                for left_out in [json!(false), Value::Null] {
-                    for row in
-                        ask_for_address_without(&server, caller, totp_id, column, &left_out).await?
-                    {
-                        assert_eq!(
-                            row.get("twoFactorOtpUrl"),
-                            shown.as_ref(),
-                            "{who}, confirmed: {is_confirmed}, {column}: {left_out}"
-                        );
-                    }
-                }
+            for row in ask_for_address(&server, caller, totp_id).await? {
+                assert_eq!(
+                    row.get("twoFactorOtpUrl"),
+                    None,
+                    "{who}, confirmed: {is_confirmed}"
+                );
             }
         }
     }

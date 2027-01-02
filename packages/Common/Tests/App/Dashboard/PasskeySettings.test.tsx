@@ -1444,9 +1444,7 @@ describe("Passkey settings registration", () => {
       ).not.toBe(refreshBefore);
     });
 
-    test("fetches a missing QR code when creation only returns the authenticator id", async () => {
-      const authenticator: UserTotpAuth = createAuthenticator();
-      jest.spyOn(ModelAPI, "getItem").mockResolvedValue(authenticator);
+    test("an app whose code did not come with it says so, and asks for none", async () => {
       renderPage(false);
       await act(async () => {
         await mockTotpTableProps!.onCreateSuccess!(
@@ -1454,50 +1452,20 @@ describe("Passkey settings registration", () => {
           ModalType.Create,
         );
       });
-      expect(ModelAPI.getItem).toHaveBeenCalledWith(
-        expect.objectContaining({
-          modelType: UserTotpAuth,
-          id: authenticator.id,
-          select: { _id: true, name: true, twoFactorOtpUrl: true },
-        }),
-      );
-      expect(screen.getByTestId("authenticator-qr")).toHaveTextContent(
-        authenticator.twoFactorOtpUrl!,
-      );
-      expect(
-        screen.getByRole("button", { name: "Verify and finish" }),
-      ).toBeEnabled();
-    });
-
-    test("cancels a pending QR load and ignores its late response", async () => {
-      let finish: ((authenticator: UserTotpAuth) => void) | undefined;
-      jest.spyOn(ModelAPI, "getItem").mockImplementation(() => {
-        return new Promise<UserTotpAuth>(
-          (resolve: (authenticator: UserTotpAuth) => void) => {
-            finish = resolve;
-          },
-        );
-      });
-      renderPage(false);
-      act(() => {
-        void mockTotpTableProps!.onCreateSuccess!(
-          createAuthenticator(false),
-          ModalType.Create,
-        );
+      const dialog: HTMLElement = screen.getByRole("dialog", {
+        name: "Set up My authenticator",
       });
       expect(
-        screen.getByRole("button", { name: "Verify and finish" }),
+        within(dialog).getByText(
+          "This authenticator could not be loaded. Close this window and choose Finish setup to try again.",
+        ),
+      ).toBeVisible();
+      expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
+      expect(
+        within(dialog).getByRole("button", { name: "Verify and finish" }),
       ).toBeDisabled();
-      await click(screen.getByRole("button", { name: "Cancel" }));
-      expect(
-        jest.mocked(ModelAPI.getItem).mock.calls[0]![0].requestOptions
-          ?.apiRequestOptions?.signal?.aborted,
-      ).toBe(true);
-      await act(async () => {
-        finish!(createAuthenticator());
-      });
+      await click(within(dialog).getByRole("button", { name: "Cancel" }));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("authenticator-qr")).not.toBeInTheDocument();
       expect(API.post).not.toHaveBeenCalled();
     });
 

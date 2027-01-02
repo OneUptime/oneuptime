@@ -122,6 +122,7 @@ let posted: Array<{ url: string; data: unknown }>;
 let validateAnswer: HTTPResponse<JSONObject> | Error;
 let unfinishedApps: Array<UserTotpAuth>;
 let createApp: jest.SpyInstance;
+let deleteApp: jest.SpyInstance;
 let updateUser: jest.SpyInstance;
 let readStatus: jest.SpyInstance;
 
@@ -184,6 +185,35 @@ const verifyWithCode: (code: string) => Promise<HTMLElement> = async (
     within(dialog).getByRole("button", { name: "Verify and finish" }),
   );
   return dialog;
+};
+
+// "Finish setup" on the card of an app left unfinished, called `name`.
+const finishSetupOf: (
+  name: string,
+) => Promise<{ completed: number; errors: Array<Error> }> = async (
+  name: string,
+): Promise<{ completed: number; errors: Array<Error> }> => {
+  const outcome: { completed: number; errors: Array<Error> } = {
+    completed: 0,
+    errors: [],
+  };
+  const item: UserTotpAuth = new UserTotpAuth();
+  item._id = UNFINISHED_APP_ID;
+  item.name = name;
+  await act(async () => {
+    // Typed as a click handler; the page's is async, so wait for it.
+    const opening: unknown = mockTotpTableProps!.actionButtons![0]!.onClick(
+      item,
+      () => {
+        outcome.completed += 1;
+      },
+      (error: Error) => {
+        outcome.errors.push(error);
+      },
+    );
+    await Promise.resolve(opening);
+  });
+  return outcome;
 };
 
 beforeEach(() => {
@@ -279,6 +309,8 @@ beforeEach(() => {
       const created: UserTotpAuth = new UserTotpAuth();
       created._id = NEW_APP_ID;
       created.name = (data.model as UserTotpAuth).name || "";
+      // Only this answer holds the app's code: it is not read again.
+      created.twoFactorOtpUrl = OTP_URL;
       // ModelAPI hands the created record back as a model, as it reads it.
       const response: HTTPResponse<UserTotpAuth> =
         new HTTPResponse<UserTotpAuth>(200, {}, {});
@@ -286,15 +318,7 @@ beforeEach(() => {
       return response as never;
     });
 
-  jest
-    .spyOn(ModelAPI, "getItem")
-    .mockImplementation(async (data: { id: ObjectID }): Promise<never> => {
-      const item: UserTotpAuth = new UserTotpAuth();
-      item._id = data.id.toString();
-      item.name = "Authenticator app";
-      item.twoFactorOtpUrl = OTP_URL;
-      return item as never;
-    }) as never;
+  deleteApp = jest.spyOn(ModelAPI, "deleteItem").mockResolvedValue(undefined);
 
   updateUser = jest
     .spyOn(ModelAPI, "updateById")
@@ -383,7 +407,7 @@ describe("Enable, with nothing set up: the guided setup", () => {
     ).toBeVisible();
   });
 
-  test("picks up an app left unfinished, so a QR code already scanned still works", async () => {
+  test("replaces an app left unfinished, under its name: its code may have been seen", async () => {
     const unfinished: UserTotpAuth = new UserTotpAuth();
     unfinished._id = UNFINISHED_APP_ID;
     unfinished.name = "Work phone";
@@ -400,8 +424,16 @@ describe("Enable, with nothing set up: the guided setup", () => {
     );
     await verifyWithCode("654321");
 
-    expect(createApp).not.toHaveBeenCalled();
-    expect(posted[0]!.data).toEqual({ code: "654321", id: UNFINISHED_APP_ID });
+    expect(createApp).toHaveBeenCalledTimes(1);
+    expect((createApp.mock.calls[0]![0].model as UserTotpAuth).name).toBe(
+      "Work phone",
+    );
+    expect(deleteApp).toHaveBeenCalledTimes(1);
+    expect(deleteApp).toHaveBeenCalledWith({
+      modelType: UserTotpAuth,
+      id: new ObjectID(UNFINISHED_APP_ID),
+    });
+    expect(posted[0]!.data).toEqual({ code: "654321", id: NEW_APP_ID });
     expect(updateUser).toHaveBeenCalledTimes(1);
   });
 
@@ -440,27 +472,39 @@ describe("Enable, with nothing set up: the guided setup", () => {
     await click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     // The app's own "Finish setup" afterwards adds it, and nothing more.
-    const item: UserTotpAuth = new UserTotpAuth();
-    item._id = NEW_APP_ID;
-    item.name = "Authenticator app";
-    await act(async () => {
-      // Typed as a click handler; the page's is async, so wait for it.
-      const opening: unknown = mockTotpTableProps!.actionButtons![0]!.onClick(
-        item,
-        () => {},
-        () => {},
-      );
-      await Promise.resolve(opening);
-    });
+    await finishSetupOf("Work phone");
     await verifyWithCode("123456");
 
+    // It was set up anew, with a code nobody has seen, in the old one's place.
+    expect((createApp.mock.calls[1]![0].model as UserTotpAuth).name).toBe(
+      "Work phone",
+    );
+    expect(deleteApp).toHaveBeenCalledWith({
+      modelType: UserTotpAuth,
+      id: new ObjectID(UNFINISHED_APP_ID),
+    });
     expect(posted).toHaveLength(1);
+    expect(posted[0]!.data).toEqual({ code: "123456", id: NEW_APP_ID });
     expect(updateUser).not.toHaveBeenCalled();
     expect(
       await screen.findByText(
         "Authenticator app added. It is ready to use for two-factor authentication.",
       ),
     ).toBeVisible();
+  });
+
+  test("a Finish setup that fails says why, and the app stays", async () => {
+    const refusal: Error = new Error("The server is busy. Try again.");
+    createApp.mockRejectedValueOnce(refusal);
+    renderPage();
+    await screen.findByTestId("two-factor-status");
+
+    const outcome: { completed: number; errors: Array<Error> } =
+      await finishSetupOf("Work phone");
+
+    expect(outcome).toEqual({ completed: 1, errors: [refusal] });
+    expect(deleteApp).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   test("a turn-on the server refuses after the app works says so, and the app stays", async () => {

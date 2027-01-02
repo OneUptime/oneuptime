@@ -740,11 +740,23 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(true)
     }
 
-    async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
-        self.inner
-            .write()
-            .totp_authenticators
-            .retain(|kept| kept.user_id != user_id || kept.is_verified);
+    async fn delete_unverified_totp_authenticators(
+        &self,
+        user_id: &str,
+        kept: u32,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        let apps = &mut inner.totp_authenticators;
+        let is_unverified =
+            |app: &TotpAuthenticatorRecord| app.user_id == user_id && !app.is_verified;
+        // The newest are last.
+        let count = apps.iter().filter(|app| is_unverified(app)).count();
+        let mut left_to_remove = count.saturating_sub(kept as usize);
+        apps.retain(|app| {
+            let goes = left_to_remove > 0 && is_unverified(app);
+            left_to_remove -= usize::from(goes);
+            !goes
+        });
         Ok(())
     }
 

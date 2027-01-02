@@ -4,10 +4,10 @@
 //!   recent reauthentication (`OwnSignIn`) for non-root, stamps `userId`, looks up `User.email`,
 //!   generates a random 20-byte base32 `twoFactorSecret` and `otpauth://totp/...`
 //!   `twoFactorOtpUrl`, and forces `isVerified = false`.
-//! - On read: strips `twoFactorSecret` from selects and returned rows for every non-root caller,
-//!   and strips `twoFactorOtpUrl` when `isVerified == true`, for API-key callers, or when viewing
-//!   another user's row. Filters and sorts on both columns are refused by RBAC for every non-root
-//!   caller.
+//! - On read: strips `twoFactorSecret`, and `twoFactorOtpUrl`, which holds it, from selects and
+//!   returned rows for every non-root caller. Only the answer to the create shows the address, so
+//!   that no other session of the account keeps the secret of an app its owner is setting up.
+//!   Filters and sorts on both columns are refused by RBAC for every non-root caller.
 //! - On update: rejects non-root direct writes to `twoFactorSecret`, `twoFactorOtpUrl`,
 //!   `isVerified`, `userId`, and `user`; requires recent reauthentication (`AdminChange`) for
 //!   non-root master admins; clears `twoFactorOtpUrl` whenever `isVerified` is set to `true`.
@@ -17,7 +17,6 @@
 //!   reauthentication (`OwnSignIn`) whenever any deleted row is verified.
 
 use crate::account_writes::assert_may_change_local_sign_in;
-use crate::common::{read_too, reads};
 use crate::deps::HookCache;
 use crate::js;
 use async_trait::async_trait;
@@ -25,8 +24,8 @@ use chrono::{DateTime, Utc};
 use data_encoding::BASE32_NOPAD;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
-    OnCreate, OnDelete, OnFind, OnUpdate, PgRow, PgService, UpdateBy, UserType,
+    CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnFind, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_schema_ir::find_pg_table;
 use rand::RngCore;
@@ -35,6 +34,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use url::form_urlencoded;
 use uuid::Uuid;
+
+/// What only the answer to an app's creation shows: its secret, and the address that holds it.
+const SECRET_COLUMNS: [&str; 2] = ["twoFactorSecret", "twoFactorOtpUrl"];
 
 const PROTECTED_UPDATE_COLUMNS: &[&str] = &[
     "twoFactorSecret",
@@ -95,12 +97,6 @@ impl ReauthenticationPurpose {
             }
         }
     }
-}
-
-#[derive(Debug, Clone)]
-struct TotpFindCarry {
-    added_user_id: bool,
-    added_is_verified: bool,
 }
 
 /// Model hooks for `UserTotpAuth`.
@@ -395,10 +391,6 @@ fn build_otpauth_url(email: &str, secret: &str) -> String {
     format!("otpauth://totp/{label}?secret={secret}&issuer=OneUptime")
 }
 
-fn is_api_key_caller(props: &InteractionProps) -> bool {
-    props.user_type == UserType::Api || props.api_key_id.is_some() || props.api_key_name.is_some()
-}
-
 pub(crate) async fn is_master_admin_two_factor_required(
     ctx: HookContext<'_>,
 ) -> Result<bool, DbError> {
@@ -666,27 +658,14 @@ impl ModelHooks for UserTotpAuthHooks {
         _ctx: HookContext<'_>,
         mut find_by: FindBy,
     ) -> Result<OnFind, DbError> {
-        if find_by.props.is_root {
-            return Ok(OnFind::new(find_by));
-        }
-
-        let mut added_user_id = false;
-        let mut added_is_verified = false;
-        if let Some(select) = find_by.select.as_mut() {
-            select.remove("twoFactorSecret");
-            if reads(select, "twoFactorOtpUrl") {
-                added_user_id = read_too(select, "userId");
-                added_is_verified = read_too(select, "isVerified");
+        if !find_by.props.is_root {
+            if let Some(select) = find_by.select.as_mut() {
+                for column in SECRET_COLUMNS {
+                    select.remove(column);
+                }
             }
         }
-
-        Ok(OnFind::with_carry_forward(
-            find_by,
-            CarryForward::new(TotpFindCarry {
-                added_user_id,
-                added_is_verified,
-            }),
-        ))
+        Ok(OnFind::new(find_by))
     }
 
     async fn on_find_success(
@@ -695,47 +674,13 @@ impl ModelHooks for UserTotpAuthHooks {
         on_find: &mut OnFind,
         mut rows: Vec<PgRow>,
     ) -> Result<Vec<PgRow>, DbError> {
-        if on_find.find_by.props.is_root {
-            return Ok(rows);
-        }
-
-        let props = &on_find.find_by.props;
-        let caller_user_id = props
-            .user_id
-            .as_deref()
-            .map(js::trim)
-            .filter(|s| !s.is_empty());
-        let api_key = is_api_key_caller(props);
-        let carry = on_find.carry_forward.get::<TotpFindCarry>().cloned();
-
-        for row in &mut rows {
-            row.remove("twoFactorSecret");
-
-            // An app that does not say is held to be confirmed.
-            let is_verified = row
-                .get("isVerified")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let row_user_id = row.get("userId").and_then(Value::as_str);
-            let is_owner = match (caller_user_id, row_user_id) {
-                (Some(caller), Some(owner)) => caller.eq_ignore_ascii_case(owner),
-                _ => false,
-            };
-
-            if is_verified || api_key || !is_owner {
-                row.remove("twoFactorOtpUrl");
-            }
-
-            if let Some(c) = &carry {
-                if c.added_user_id {
-                    row.remove("userId");
-                }
-                if c.added_is_verified {
-                    row.remove("isVerified");
+        if !on_find.find_by.props.is_root {
+            for row in &mut rows {
+                for column in SECRET_COLUMNS {
+                    row.remove(column);
                 }
             }
         }
-
         Ok(rows)
     }
 

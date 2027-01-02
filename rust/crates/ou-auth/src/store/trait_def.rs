@@ -308,9 +308,14 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// With the first app or key of an account, the backup codes from before it end: whoever made
     /// them knew the password alone, and they would sign in past the new second step.
     async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError>;
-    /// Removes the account's unverified authenticator apps, as a finished
-    /// enrolment does (`UserTotpAuthService.deleteBy` where `isVerified: false`).
-    async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError>;
+    /// Removes the account's unverified authenticator apps but for the `kept` newest: all of them,
+    /// with none kept, as a finished enrolment does (`UserTotpAuthService.deleteBy` where
+    /// `isVerified: false`).
+    async fn delete_unverified_totp_authenticators(
+        &self,
+        user_id: &str,
+        kept: u32,
+    ) -> Result<(), AuthError>;
     /// How many of the account's backup codes are unspent
     /// (`UserTwoFactorBackupCodeService.countUnusedForUser`).
     async fn count_unused_backup_codes(&self, user_id: &str) -> Result<usize, AuthError>;

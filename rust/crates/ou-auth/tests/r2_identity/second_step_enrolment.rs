@@ -29,6 +29,7 @@ use ou_auth::router::{
 use ou_auth::testing::TwinStore;
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -41,6 +42,8 @@ const SSO_MANAGED: &str = "Your organization signs you in with single sign-on (S
 
 const APP_GONE: &str =
     "This authenticator is no longer set up for your account. Go back and sign in again.";
+const WRONG_CODE: &str =
+    "That code is not right. Enter the 6-digit code your authenticator app shows now.";
 const WRONG_BACKUP_CODE: &str =
     "That backup code is not right, or it was already used. Each backup code works once.";
 
@@ -309,7 +312,7 @@ impl ChallengeStore for ResetMeanwhile {
         ttl: std::time::Duration,
     ) -> Result<bool, AuthError> {
         self.store
-            .delete_unverified_totp_authenticators(&self.person)
+            .delete_unverified_totp_authenticators(&self.person, 0)
             .await?;
         self.kept.set_nx(key, value, ttl).await
     }
@@ -487,6 +490,89 @@ async fn single_sign_on_that_manages_a_sign_in_sets_up_no_second_step() -> TestR
     );
     let (status, _, answer) = app.post(KEY_OPTIONS, sign_in()).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// Whoever knows the password, or reads the mailbox, can begin to sign in before the owner sets up
+/// a second step. What they were shown opens nothing once the owner has set one up, nor does an app
+/// that was begun in a session and never finished: each sign-in sets up one of its own.
+async fn each_sign_in_sets_up_an_app_of_its_own() -> TestResult {
+    let app = App::new()?;
+    for proof in [Proof::Password, Proof::Link] {
+        let email = format!("own-{proof:?}@example.com").to_ascii_lowercase();
+        let link = Uuid::new_v4().to_string();
+        let ada = seed_account(&app, &email, true, &link).await?;
+        let begun_in_a_session = seed_app(&app, &ada, &Uuid::new_v4().to_string(), false).await?;
+        let (earlier, earlier_secret) = offered_app(&app, proof, &email, &link).await?;
+        let (own, own_secret) = offered_app(&app, proof, &email, &link).await?;
+        let secrets = BTreeSet::from([&begun_in_a_session, &earlier_secret, &own_secret]);
+        assert_eq!(secrets.len(), 3, "{proof:?}");
+
+        let proved = credentials(proof, &email, &link);
+        let (status, headers, answer) =
+            send_code(&app, APP_CODE, proved, (&own, &own_secret)).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(is_signed_in(&headers, &answer), "{answer}");
+        let apps = app.store.list_totp_authenticators(&ada.id).await?;
+        let kept: Vec<_> = apps
+            .iter()
+            .map(|app| (app.id.as_str(), app.is_verified))
+            .collect();
+        assert_eq!(kept, [(own.as_str(), true)], "{proof:?}");
+
+        let known = || credentials(Proof::Password, &email, &link);
+        for secret in [&begun_in_a_session, &earlier_secret] {
+            let second_step = "/api/identity/verify-totp-auth";
+            let (status, headers, answer) =
+                send_code(&app, second_step, known(), (&own, secret)).await?;
+            assert!(!is_signed_in(&headers, &answer), "{answer}");
+            let wrong = (StatusCode::BAD_REQUEST, json!({ "message": WRONG_CODE }));
+            assert_eq!((status, answer), wrong, "{proof:?}");
+        }
+        let (status, headers, answer) =
+            send_code(&app, APP_CODE, known(), (&earlier, &earlier_secret)).await?;
+        assert!(!is_signed_in(&headers, &answer), "{answer}");
+        let set_up = (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": ALREADY_SET_UP }),
+        );
+        assert_eq!((status, answer), set_up, "{proof:?}");
+    }
+    Ok(())
+}
+
+/// A sign-in can wait in another tab while a later one begins, and is finished all the same. Of an
+/// account that nobody sets up to the end, the apps of its last few sign-ins are kept.
+async fn an_app_is_set_up_beside_those_of_later_sign_ins() -> TestResult {
+    let app = App::new()?.without_attempt_limits()?;
+    let (link, grace) = (Uuid::new_v4().to_string(), "grace@example.com");
+    let ada = seed_account(&app, ADA, true, &link).await?;
+    let other = seed_account(&app, grace, true, &Uuid::new_v4().to_string()).await?;
+    offered_app(&app, Proof::Password, grace, "").await?;
+    let mut offered = Vec::new();
+    for _ in 0..7 {
+        offered.push(offered_app(&app, Proof::Password, ADA, &link).await?);
+    }
+    let kept = app.store.list_totp_authenticators(&ada.id).await?;
+    let kept: Vec<&str> = kept.iter().map(|app| app.id.as_str()).collect();
+    let latest: Vec<&str> = offered.iter().rev().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(kept, latest[..5]);
+
+    let proved = || credentials(Proof::Password, ADA, &link);
+    let (id, secret) = &offered[0];
+    let (status, headers, answer) = send_code(&app, APP_CODE, proved(), (id, secret)).await?;
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    let gone = (StatusCode::BAD_REQUEST, json!({ "message": APP_GONE }));
+    assert_eq!((status, answer), gone);
+    let (id, secret) = &offered[3];
+    let (status, headers, answer) = send_code(&app, APP_CODE, proved(), (id, secret)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    let kept = app.store.list_totp_authenticators(&ada.id).await?;
+    let kept: Vec<&str> = kept.iter().map(|app| app.id.as_str()).collect();
+    assert_eq!(kept, [id]);
+    let of_another = app.store.list_totp_authenticators(&other.id).await?;
+    assert_eq!(of_another.len(), 1);
     Ok(())
 }
 
@@ -752,6 +838,8 @@ ou_auth::twin_tests!(
     an_app_removed_while_it_is_set_up_does_not_come_back,
     a_sign_in_link_asks_a_master_admin_single_sign_on_made_for_a_second_step,
     single_sign_on_that_manages_a_sign_in_sets_up_no_second_step,
+    each_sign_in_sets_up_an_app_of_its_own,
+    an_app_is_set_up_beside_those_of_later_sign_ins,
     codes_from_before_a_first_second_step_end_with_it,
     codes_stay_when_another_second_step_is_added,
     a_phones_passkey_needs_https,
