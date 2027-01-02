@@ -32,7 +32,7 @@ use ou_domain_core::retired_cloud_metrics::moves::{
 };
 use ou_domain_core::retired_cloud_metrics::project_reads::{self, CloudRetiredMetricReads};
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
-use ou_testkit::{forget_most_memory, most_memory_kb, or_skip};
+use ou_testkit::or_skip;
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -836,6 +836,7 @@ async fn a_page_of_monitors_is_read_after_the_last_one_and_every_page_is_moved()
 
 /// Each monitor and each dashboard is read at its turn: many large ones together may be more than
 /// fits into memory.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn large_monitors_and_dashboards_are_moved_one_at_a_time() -> TestResult {
     const OF_EACH: u64 = 12;
@@ -873,10 +874,10 @@ async fn large_monitors_and_dashboards_are_moved_one_at_a_time() -> TestResult {
         .execute(&pool)
         .await?;
 
-        forget_most_memory()?;
-        let before = most_memory_kb()?;
+        ou_testkit::forget_most_memory()?;
+        let before = ou_testkit::most_memory_kb()?;
         let result = run_job(&deps).await??;
-        let grown = (most_memory_kb()? - before) / 1024;
+        let grown = (ou_testkit::most_memory_kb()? - before) / 1024;
         assert_eq!(result.records_processed, OF_EACH, "{}", result.summary);
         assert!(grown < most_mib, "{large}: {grown} MiB");
     }
