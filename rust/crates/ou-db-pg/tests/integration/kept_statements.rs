@@ -253,6 +253,37 @@ async fn a_statement_that_depends_on_its_values_is_planned_for_them() -> TestRes
     Ok(())
 }
 
+/// A statement keeps the number and the types of the values that it first ran with. So two filters
+/// that read the same to PostgreSQL have to bring the same: those that ask nothing among them, as
+/// a custom field or a list with none of its values picked.
+#[tokio::test]
+async fn filters_that_read_the_same_bring_the_same_values() -> TestResult {
+    let (db, several) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    store_monitors(&several).await?;
+    let nothing_picked = |list: &str| json!({ "_type": list, "value": [] });
+    let asks_nothing = [
+        json!({ "customFields": { "Team": [] } }),
+        json!({ "customFields": { "Team": nothing_picked("Includes") } }),
+        json!({ "customFields": { "Team": [], "Region": nothing_picked("IncludesNone") } }),
+        json!({ "customFields": { "": "Payments" } }),
+        json!({ "monitorType": nothing_picked("IncludesNone") }),
+        json!({ "labels": nothing_picked("IncludesAll") }),
+    ];
+    // Whichever of them a connection sees first.
+    for first in &asks_nothing {
+        let pool = one_connection(db.url()).await?;
+        let monitors = Monitors::over(&pool);
+        for filter in std::iter::once(first).chain(&asks_nothing) {
+            let after = || format!("{filter} after {first}");
+            let page = monitors.page(filter).await;
+            assert_eq!(page.map_err(|e| format!("{}: {e}", after()))?, 3);
+            let count = monitors.count(filter).await;
+            assert_eq!(count.map_err(|e| format!("{}: {e}", after()))?, 3);
+        }
+    }
+    Ok(())
+}
+
 /// One that PostgreSQL gives up on is forgotten as well, and its connection goes on.
 #[tokio::test]
 async fn a_long_statement_that_fails_leaves_its_connection_as_it_was() -> TestResult {

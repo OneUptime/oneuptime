@@ -290,6 +290,11 @@ impl ParamBinder {
         self.compares_in_project && self.sort_in_project == Some(SortInProject::ByProject)
     }
 
+    /// Forgets the parameters after the first `bound`, which what was written does not name.
+    pub(crate) fn take_back(&mut self, bound: usize) {
+        self.params.truncate(bound);
+    }
+
     /// Borrows all parameters bound so far.
     pub(crate) fn params(&self) -> &[SqlParam] {
         &self.params

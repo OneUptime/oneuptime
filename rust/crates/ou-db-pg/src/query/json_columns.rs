@@ -63,12 +63,17 @@ pub(super) fn compile_json_keys(
                 "A JSON column filter key cannot be longer than {MAX_JSON_QUERY_KEY_LENGTH} characters."
             )));
         }
+        let bound = binder.params().len();
         let name = binder.push(SqlParam::Text(name.clone()));
         let key = JsonKey {
             text: format!("({column} ->> CAST({name} AS TEXT))"),
             json: format!("({column} -> CAST({name} AS TEXT))"),
         };
-        conditions.extend(key.condition(asked, binder)?);
+        match key.condition(asked, binder)? {
+            Some(condition) => conditions.push(condition),
+            // Nothing names the key then.
+            None => binder.take_back(bound),
+        }
     }
     if conditions.is_empty() {
         return Ok("TRUE".to_string());
@@ -430,18 +435,16 @@ mod tests {
             json!({"_type": "IncludesNone", "value": []}),
             json!({"_type": "IncludesNoneOrNull", "value": []}),
         ] {
-            assert_eq!(
-                compiled(json!({"Team": condition}))?.0,
-                "TRUE",
-                "{condition}"
-            );
+            let asked = compiled(json!({"Team": condition}))?;
+            assert_eq!(asked, ("TRUE".to_string(), vec![]), "{condition}");
         }
         assert_eq!(compiled(json!({"": "Payments"}))?.0, "TRUE");
-        let (sql, _) = compiled(json!({"Region": [], "Team": {"_type": "IsNull"}}))?;
+        let (sql, params) = compiled(json!({"Region": [], "Team": {"_type": "IsNull"}}))?;
         assert_eq!(
             sql,
-            r#"(((c -> CAST($2 AS TEXT)) IS NULL OR (c -> CAST($2 AS TEXT)) IN ('null', '""', '[]')))"#
+            r#"(((c -> CAST($1 AS TEXT)) IS NULL OR (c -> CAST($1 AS TEXT)) IN ('null', '""', '[]')))"#
         );
+        assert_eq!(params, vec![SqlParam::Text("Team".to_string())]);
         Ok(())
     }
 

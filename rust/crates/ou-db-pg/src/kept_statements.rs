@@ -29,7 +29,25 @@ const LONGEST_LIST_KEPT: usize = 32;
 fn is_kept(sql: &str, params: &[SqlParam]) -> bool {
     sql.len() <= LONGEST_KEPT
         && sql.matches("SELECT ").count() <= MOST_READS_KEPT
+        && names_each_value(sql, params.len())
         && !depends_on_its_values(sql, params)
+}
+
+/// Whether `sql` names each of the `count` values that come with it. A connection finds a
+/// statement that it keeps by its text alone, and it then takes as many values as it first came
+/// with. So of two that read the same, one that brought a value more would have every later one
+/// refused, whoever asks.
+fn names_each_value(sql: &str, count: usize) -> bool {
+    let mut named = vec![false; count];
+    for after in sql.split('$').skip(1) {
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let number = after.get(..digits).and_then(|digits| digits.parse().ok());
+        let place = number.and_then(|number: usize| number.checked_sub(1));
+        if let Some(named) = place.and_then(|place| named.get_mut(place)) {
+            *named = true;
+        }
+    }
+    named.into_iter().all(|named| named)
 }
 
 /// Whether `sql` is slow by the plan of any values. What waits for a `CASE` is asked of one row
@@ -136,4 +154,25 @@ pub async fn fetch_compiled(
 ) -> Result<Vec<PgRow>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
     fetch_by_itself(&mut conn, &compiled.sql, &compiled.params).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_statement_is_kept_only_if_it_names_each_of_its_values() {
+        let values = |count: i64| (0..count).map(SqlParam::I64).collect::<Vec<_>>();
+        for (sql, count, kept) in [
+            ("SELECT 1 WHERE TRUE", 0, true),
+            ("SELECT 1 WHERE a = $1 AND b = ANY($2::uuid[])", 2, true),
+            ("SELECT 1 WHERE a = $2 OR b = $1 OR c = $2", 2, true),
+            // One that is not named: the last, one between, and one whose number starts another.
+            ("SELECT 1 WHERE a = $1 AND TRUE", 2, false),
+            ("SELECT 1 WHERE a = $1 AND c = $3", 3, false),
+            ("SELECT 1 WHERE a = $10", 1, false),
+        ] {
+            assert_eq!(is_kept(sql, &values(count)), kept, "{sql}");
+        }
+    }
 }
