@@ -1,5 +1,5 @@
 use super::request_rows::RequestRows;
-use super::whole_request::{Sent, WholeRequest};
+use super::whole_request::{Sent, SignalRequest, WholeRequest};
 use super::*;
 use crate::host_readings::batch_arrival_time;
 use crate::inventory::openstack::notifications::Importance;
@@ -306,6 +306,25 @@ impl OtlpIngestService {
         .await
     }
 
+    /// Reads what was `sent` and begins to meter it. What cannot be read counts nothing, as
+    /// nothing of it is stored.
+    async fn read_request<'a, Request: SignalRequest>(
+        &self,
+        authorized: &AuthorizedIngest,
+        sent: Sent<'a, Request>,
+    ) -> Result<(WholeRequest<'a, Request>, BatchMeter<'_>), IngestProcessError> {
+        let max_log_bytes = self.wal_writer.max_disk_bytes();
+        let read = WholeRequest::read(sent, authorized, max_log_bytes).await;
+        let meter = self.meter(authorized, Request::SIGNAL).await;
+        match read {
+            Ok(request) => Ok((request, meter)),
+            Err(refused) => {
+                meter.settle(false).await;
+                Err(refused.into())
+            }
+        }
+    }
+
     /// Processes and durably commits a typed [`OtlpLogsRequest`] through the full
     /// special-log parser -> drop filter -> fail-closed scrub -> pipeline -> exception
     /// -> WAL stack (shared by `/otlp/v1/logs`, gRPC, and secondary log protocols).
@@ -352,9 +371,7 @@ impl OtlpIngestService {
         service_name_header: Option<&str>,
         from: LogsFrom,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let max_log_bytes = self.wal_writer.max_disk_bytes();
-        let req = WholeRequest::read(sent, authorized, max_log_bytes).await?;
-        let mut meter = self.meter(authorized, BudgetSignal::Logs).await;
+        let (req, mut meter) = self.read_request(authorized, sent).await?;
         let stored = self
             .store_logs(authorized, &req, service_name_header, from, &mut meter)
             .await;
@@ -665,9 +682,7 @@ impl OtlpIngestService {
         sent: Sent<'_, OtlpTracesRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let max_log_bytes = self.wal_writer.max_disk_bytes();
-        let req = WholeRequest::read(sent, authorized, max_log_bytes).await?;
-        let mut meter = self.meter(authorized, BudgetSignal::Traces).await;
+        let (req, mut meter) = self.read_request(authorized, sent).await?;
         let stored = self
             .store_traces(authorized, &req, service_name_header, &mut meter)
             .await;
@@ -882,9 +897,7 @@ impl OtlpIngestService {
         service_name_header: Option<&str>,
         received_at: Option<DateTime<Utc>>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let max_log_bytes = self.wal_writer.max_disk_bytes();
-        let req = WholeRequest::read(sent, authorized, max_log_bytes).await?;
-        let mut meter = self.meter(authorized, BudgetSignal::Metrics).await;
+        let (req, mut meter) = self.read_request(authorized, sent).await?;
         let stored = self
             .store_metrics(
                 authorized,
@@ -1437,9 +1450,7 @@ impl OtlpIngestService {
         sent: Sent<'_, OtlpProfilesRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let max_log_bytes = self.wal_writer.max_disk_bytes();
-        let req = WholeRequest::read(sent, authorized, max_log_bytes).await?;
-        let mut meter = self.meter(authorized, BudgetSignal::Profiles).await;
+        let (req, mut meter) = self.read_request(authorized, sent).await?;
         let stored = self
             .store_profiles(authorized, &req, service_name_header, &mut meter)
             .await;

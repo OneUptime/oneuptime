@@ -230,18 +230,27 @@ impl Fixture {
                 })
             })
             .collect();
+        let body = json!({ "resourceLogs": resource_logs }).to_string();
+        self.send("/otlp/v1/logs", "application/json", body).await
+    }
+
+    /// Sends `body`, of this content type, to `path`.
+    async fn send(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: impl Into<Body>,
+    ) -> Result<StatusCode, AnyError> {
         let response = self
             .app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri("/otlp/v1/logs")
-                    .header("content-type", "application/json")
+                    .uri(path)
+                    .header("content-type", content_type)
                     .header(HEADER_ONEUPTIME_TOKEN, "mine")
-                    .body(Body::from(
-                        json!({ "resourceLogs": resource_logs }).to_string(),
-                    ))?,
+                    .body(body.into())?,
             )
             .await?;
         Ok(response.status())
@@ -268,6 +277,11 @@ impl Fixture {
                 ..ResourceLogs::default()
             }],
         });
+        self.send_over_grpc(&request).await
+    }
+
+    /// Sends `message` as an export of logs over gRPC, and the status it ended with.
+    async fn send_over_grpc(&self, message: &[u8]) -> Result<String, AnyError> {
         let server =
             spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&self.service)).await?;
         let stream = tokio::net::TcpStream::connect(server.local_addr).await?;
@@ -283,7 +297,7 @@ impl Fixture {
                     .header("content-type", "application/grpc")
                     .header("te", "trailers")
                     .header(HEADER_ONEUPTIME_TOKEN, "mine")
-                    .body(Full::new(Bytes::from(encode_grpc_frame(&request, false))))?,
+                    .body(Full::new(Bytes::from(encode_grpc_frame(message, false))))?,
             )
             .await?;
         let status = |headers: &http::HeaderMap| {
@@ -364,7 +378,8 @@ impl Fixture {
             self.day_key("team", self.team, "logs"),
             self.day_key("label", self.label, "logs"),
         ];
-        for signal in ["logs", "metrics", "security-events"] {
+        let signals = ["logs", "traces", "metrics", "profiles", "security-events"];
+        for signal in signals {
             keys.push(self.day_key("project", self.project, signal));
             keys.push(budget_rate_key("project", &project, signal));
         }
@@ -372,8 +387,7 @@ impl Fixture {
             .into_iter()
             .zip([self.project, self.team, self.label])
             .flat_map(|(scope, id)| {
-                ["logs", "metrics", "security-events"]
-                    .map(|signal| format!("{project}|{scope}|{id}|{signal}"))
+                signals.map(|signal| format!("{project}|{scope}|{id}|{signal}"))
             })
             .collect();
         let active = budget_active_set_key(&day.id);
@@ -622,6 +636,40 @@ async fn a_batch_that_could_not_be_stored_counts_nothing() -> TestResult {
         let total: u64 = fixture.stored().await?.values().map(|(_, b)| b).sum();
         assert!(total > 0);
         assert_eq!(fixture.counted(&project_day, "used").await?, total);
+        Ok(())
+    })
+    .await
+}
+
+/// A body is counted before it is read. One that turns out to be no OTLP is refused for good.
+#[tokio::test]
+async fn a_body_that_cannot_be_read_counts_nothing() -> TestResult {
+    on_each_cache(1024, async |fixture| {
+        sqlx::query(
+            r#"UPDATE "Project" SET "tracesDailyIngestionBudgetInGB" = 1, "metricsDailyIngestionBudgetInGB" = 1, "profilesDailyIngestionBudgetInGB" = 1 WHERE "_id" = $1"#,
+        )
+        .bind(fixture.project)
+        .execute(&fixture.pool)
+        .await?;
+        fixture.gate.clear_project_cache(None);
+        let no_otlp = vec![0xff; 4_096];
+        for signal in ["logs", "traces", "metrics", "profiles"] {
+            let path = format!("/otlp/v1/{signal}");
+            let sent = fixture.send(&path, "application/x-protobuf", no_otlp.clone());
+            assert_eq!(sent.await?, StatusCode::BAD_REQUEST, "{signal}");
+            let day = fixture.day_key("project", fixture.project, signal);
+            assert_eq!(fixture.counted(&day, "used").await?, 0, "{signal}");
+        }
+        // INVALID_ARGUMENT, which an exporter does not send again.
+        assert_eq!(fixture.send_over_grpc(&no_otlp).await?, "3");
+        let day = fixture.day_key("project", fixture.project, "logs");
+        assert_eq!(fixture.counted(&day, "used").await?, 0);
+
+        // What is sent next counts as much as it stores.
+        let sent = fixture.send_logs(&[("checkout", "order placed")]);
+        assert_eq!(sent.await?, StatusCode::OK);
+        let total: u64 = fixture.stored().await?.values().map(|(_, b)| b).sum();
+        assert_eq!(fixture.counted(&day, "used").await?, total);
         Ok(())
     })
     .await
