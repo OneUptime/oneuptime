@@ -543,7 +543,8 @@ const SecurityCaseAiResponseSection: FunctionComponent<ComponentProps> = (
             )}
           </summary>
           <div className="mt-2 text-sm">
-            <MarkdownViewer text={report.report} />
+            {/* A model wrote it: no links to click, no images to load. */}
+            <MarkdownViewer text={report.report} safeMode={true} />
           </div>
         </details>
       ) : (

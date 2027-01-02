@@ -1007,7 +1007,8 @@ const CodeTaskTurn: FunctionComponent<ComponentProps> = (
                 <></>
               )}
               <div className="text-sm leading-6 text-gray-800">
-                <MarkdownViewer text={summary} />
+                {/* A model wrote it: no links to click, no images to load. */}
+                <MarkdownViewer text={summary} safeMode={true} />
               </div>
             </div>
           ) : (

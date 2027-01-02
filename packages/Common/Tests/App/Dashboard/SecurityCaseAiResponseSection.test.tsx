@@ -7,7 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
@@ -46,6 +46,25 @@ jest.mock("react-i18next", () => {
   };
 });
 
+// The Markdown viewer, as a stand-in that shows what it was handed.
+jest.mock("../../../UI/Components/Markdown.tsx/LazyMarkdownViewer", () => {
+  const mockReact: typeof React = jest.requireActual("react") as typeof React;
+
+  return {
+    __esModule: true,
+    default: (props: { text: string; safeMode?: boolean }) => {
+      return mockReact.createElement(
+        "div",
+        {
+          "data-testid": "markdown",
+          "data-safe-mode": String(props.safeMode === true),
+        },
+        props.text,
+      );
+    },
+  };
+});
+
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi",
   () => {
@@ -70,7 +89,11 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/AiResponse/SecurityCaseAiResponseModel";
 import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
 import ObjectID from "../../../Types/ObjectID";
-import { SecurityCaseAiResponseState } from "../../../Types/SecurityCase/SecurityCaseAi";
+import {
+  SecurityCaseAiActionKind,
+  SecurityCaseAiActionStatus,
+  SecurityCaseAiResponseState,
+} from "../../../Types/SecurityCase/SecurityCaseAi";
 
 const MINUTE: number = 60_000;
 const CASE_ID: string = "20000000-0000-4000-8000-000000000077";
@@ -135,6 +158,36 @@ afterEach(() => {
   jest.useRealTimers();
   jest.restoreAllMocks();
   resetTabVisibility();
+});
+
+/*
+ * What the model wrote of a case is shaped by what it read: the alerts of
+ * whoever attacked. Nothing in it is a link to click or an image to load.
+ */
+test("the report a case is closed with is Markdown in safe mode", async () => {
+  getAiResponseMock.mockResolvedValue(
+    parseSecurityCaseAiResponse({
+      isOn: true,
+      state: SecurityCaseAiResponseState.WaitingForPeople,
+      tookCaseAt: "2026-12-01T10:00:00.000Z",
+      actions: [
+        {
+          _id: "20000000-0000-4000-8000-000000000078",
+          kind: SecurityCaseAiActionKind.CloseCase,
+          status: SecurityCaseAiActionStatus.Asked,
+          report: "Closed: see [the runbook](https://example.com).",
+        },
+      ],
+    }),
+  );
+  await drawSection();
+
+  const report: HTMLElement = within(
+    screen.getByTestId(`${SECURITY_CASE_AI_RESPONSE_TEST_ID}-report`),
+  ).getByTestId("markdown");
+
+  expect(report).toHaveTextContent("see [the runbook](https://example.com)");
+  expect(report).toHaveAttribute("data-safe-mode", "true");
 });
 
 describe("the section, while OneUptime AI works the case", () => {

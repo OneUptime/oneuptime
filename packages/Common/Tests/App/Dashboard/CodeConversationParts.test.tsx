@@ -60,10 +60,13 @@ import { goTo, PROJECT_ID } from "./SideMenuHarness";
 jest.mock("../../../UI/Components/Markdown.tsx/LazyMarkdownViewer", () => {
   return {
     __esModule: true,
-    default: (props: { text: string }): ReactElement => {
+    default: (props: { text: string; safeMode?: boolean }): ReactElement => {
       return React.createElement(
         "div",
-        { "data-testid": "markdown" },
+        {
+          "data-testid": "markdown",
+          "data-safe-mode": String(props.safeMode === true),
+        },
         props.text,
       );
     },
@@ -991,6 +994,11 @@ describe("a turn: the AI's side", () => {
     const summary: HTMLElement = screen.getByTestId("code-turn-summary");
     expect(summary).toHaveTextContent("AI asks");
     expect(summary).toHaveTextContent("Which do you prefer?");
+    // A model wrote it, out of what it read: no links to click, no images to load.
+    expect(within(summary).getByTestId("markdown")).toHaveAttribute(
+      "data-safe-mode",
+      "true",
+    );
     expect(
       within(screen.getByTestId("code-turn-reply")).getByTestId(
         "code-task-state",

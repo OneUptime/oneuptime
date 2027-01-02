@@ -125,7 +125,11 @@ const MessageBlock: FunctionComponent<{
       </div>
       <div className="max-h-72 overflow-auto bg-white px-3 py-2 text-[13px] leading-6 text-gray-800">
         {props.message.content ? (
-          <LazyMarkdownViewer text={props.message.content} />
+          /*
+           * In safe mode, whoever it says wrote it: the people who use the
+           * application and the model did, not this project.
+           */
+          <LazyMarkdownViewer text={props.message.content} safeMode={true} />
         ) : (
           <span className="italic text-gray-500">
             {translator.translateText("(no text content)")}
