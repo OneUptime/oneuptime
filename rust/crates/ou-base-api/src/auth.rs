@@ -355,13 +355,14 @@ pub(crate) fn request_cookies(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect();
     let joined = lines.join("; ");
     let mut cookies: Vec<(String, String)> = Vec::new();
+    let mut names: HashSet<&str> = HashSet::new();
     for pair in joined.split(';') {
         // A pair without `=` is no cookie at all.
         let Some((name, value)) = pair.split_once('=') else {
             continue;
         };
         let name = name.trim_matches([' ', '\t']);
-        if cookies.iter().any(|(kept, _)| kept == name) {
+        if !names.insert(name) {
             continue;
         }
         let mut value = value.trim_matches([' ', '\t']);
@@ -2461,6 +2462,38 @@ mod tests {
         assert_eq!(cookie(&[b"user-token=caf\xe9"])?, token("café"));
         assert_eq!(cookie(&[b"other=1"])?, None);
         assert_eq!(cookie(&[])?, None);
+        Ok(())
+    }
+
+    /// The cookies are read before anything is known of who sent them, so reading them takes
+    /// time in step with how many there are: comparing each with all those before it takes
+    /// minutes here.
+    #[test]
+    fn many_cookies_are_read_in_step_with_how_many_there_are(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const COOKIES: usize = 200_000;
+        let mut headers = HeaderMap::new();
+        for value in ["first", "again"] {
+            let pairs: Vec<String> = (0..COOKIES).map(|n| format!("{n:06}={value}")).collect();
+            headers.append(
+                http::header::COOKIE,
+                HeaderValue::from_str(&pairs.join("; "))?,
+            );
+        }
+
+        let started = std::time::Instant::now();
+        let cookies = request_cookies(&headers);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+
+        // Each name once, in the order sent, with the first value it was sent with.
+        assert_eq!(cookies.len(), COOKIES);
+        for (n, (name, value)) in cookies.iter().enumerate() {
+            assert_eq!(
+                (name.as_str(), value.as_str()),
+                (&*format!("{n:06}"), "first")
+            );
+        }
         Ok(())
     }
 
