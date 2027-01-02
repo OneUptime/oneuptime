@@ -1045,7 +1045,7 @@ pub fn span_to_row(
     // A span that is stored as of its arrival took as long all the same, and each of its events
     // happened as long after it began.
     let is_moved = sp.start_time_unix_nano > 0 && start_time_unix_nano != sp.start_time_unix_nano;
-    let time_in_span = |unix_nano: u64| {
+    let moved_with_span = |unix_nano: u64| {
         if !is_moved {
             return point_time(unix_nano, ctx);
         }
@@ -1055,7 +1055,7 @@ pub fn span_to_row(
             .and_then(storable_unix_nano)
             .unwrap_or(start_time_unix_nano)
     };
-    let end_time_unix_nano = time_in_span(sp.end_time_unix_nano);
+    let end_time_unix_nano = moved_with_span(sp.end_time_unix_nano);
 
     let events: Vec<JsonValue> = sp
         .events
@@ -1063,7 +1063,7 @@ pub fn span_to_row(
         .map(|ev| {
             // The time as JSON says one, with its zone, and all its digits as text: a reader's
             // number would round them.
-            let unix_nano = time_in_span(ev.time_unix_nano);
+            let unix_nano = moved_with_span(ev.time_unix_nano);
             let time = utc_time(unix_nano, ctx.now);
             let (attributes, numbers) = flat_json_attributes(&ev.attributes);
             sent.numbers_of_events.push(numbers);
