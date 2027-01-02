@@ -1,7 +1,6 @@
-use std::borrow::Cow;
-
 use super::statements::append_bound_watchlist;
 use super::*;
+use crate::statement::check_filter_bytes;
 
 impl<'a> StatementGenerator<'a> {
     /// Creates a `StatementGenerator` targeting `table` in `database`.
@@ -81,19 +80,27 @@ impl<'a> StatementGenerator<'a> {
         inherited_project: Option<&Value>,
     ) -> Result<Statement, ClickHouseError> {
         let project_scope = query.get("projectId").or(inherited_project);
+        let foreign = query
+            .iter()
+            .find(|(_, value)| holds_postgres_query_operator(value, 0));
+        if let Some((key, _)) = foreign {
+            return Err(ClickHouseError::BadQuery(format!(
+                "The filter on {key} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read. Use ClickHouse's: Includes, InBetween and the others in Types/BaseDatabase, or Server/Types/AnalyticsDatabase/QueryHelper."
+            )));
+        }
         let mut stmt = Statement::new();
-        for (key, value) in self.in_turn(query) {
-            let value = value.as_ref();
+        for Condition {
+            key,
+            entry,
+            asks: value,
+        } in self.in_turn(query)
+        {
+            stmt.check_filter_size()?;
             // A null filter is no filter. Node binds null as `\N`, which
             // ClickHouse reads as '' for a text column (so it matches the blank
             // rows) and refuses for a number or a date column.
             if value.is_null() {
                 continue;
-            }
-            if holds_postgres_query_operator(value, 0) {
-                return Err(ClickHouseError::BadQuery(format!(
-                    "The filter on {key} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read. Use ClickHouse's: Includes, InBetween and the others in Types/BaseDatabase, or Server/Types/AnalyticsDatabase/QueryHelper."
-                )));
             }
 
             // 1. MultiSearch synthetic operator
@@ -136,6 +143,12 @@ impl<'a> StatementGenerator<'a> {
                 return Err(ClickHouseError::BadQuery(format!("Unknown column: {key}")));
             };
 
+            if let Some(entry) = entry {
+                let key = MapKey::of_column(self.table, col, entry, table_alias);
+                let table = self.table.table_name;
+                append_single_map_entry(&mut stmt, table, &key, value, project_scope)?;
+                continue;
+            }
             self.append_column_predicate(&mut stmt, col, value, table_alias, project_scope)?;
         }
         Ok(stmt)
@@ -154,42 +167,35 @@ impl<'a> StatementGenerator<'a> {
     ///
     /// Of either kind, the columns that are read fastest come first: a search of what a log says
     /// before its attributes, which are several times as long.
-    fn in_turn<'q>(&self, query: &'q Map<String, Value>) -> Vec<(&'q str, Cow<'q, Value>)> {
+    fn in_turn<'q>(&self, query: &'q Map<String, Value>) -> Vec<Condition<'q>> {
         let mut conditions = Vec::new();
         for (key, value) in query {
             let column = self.table.find_column(key);
             let of_map = value
                 .as_object()
                 .filter(|_| column.is_some_and(is_map_column) && !is_query_operator(value));
-            let singles: Vec<Cow<'q, Value>> = match of_map {
+            let asked: Vec<(Option<&str>, &Value)> = match of_map {
                 Some(entries) => entries
                     .iter()
-                    .flat_map(|(entry, value)| {
-                        let of_entry = move |one: &Value| {
-                            Value::Object(Map::from_iter([(entry.clone(), one.clone())]))
-                        };
-                        operators(value).iter().map(of_entry).map(Cow::Owned)
-                    })
+                    .map(|(entry, value)| (Some(entry.as_str()), value))
                     .collect(),
-                None => operators(value).iter().map(Cow::Borrowed).collect(),
+                None => vec![(None, value)],
             };
-            for single in singles {
-                let asks = match of_map {
-                    Some(_) => single.as_object().and_then(|entry| entry.values().next()),
-                    None => Some(single.as_ref()),
-                };
-                let turn = (
-                    asks.is_some_and(may_take_long),
-                    weight_of(key, column),
-                    asks.is_some_and(searches_a_text),
-                );
-                conditions.push((turn, key.as_str(), single));
+            for (entry, value) in asked {
+                for asks in operators(value) {
+                    let turn = (
+                        may_take_long(asks),
+                        weight_of(key, column),
+                        searches_a_text(asks),
+                    );
+                    conditions.push((turn, Condition { key, entry, asks }));
+                }
             }
         }
-        conditions.sort_by_key(|(turn, ..)| *turn);
+        conditions.sort_by_key(|(turn, _)| *turn);
         conditions
             .into_iter()
-            .map(|(_, key, single)| (key, single))
+            .map(|(_, condition)| condition)
             .collect()
     }
 
@@ -244,6 +250,7 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql("(");
                 stmt.append(&branch_stmt);
                 stmt.push_sql(")");
+                stmt.check_filter_size()?;
             }
         }
         stmt.push_sql(")");
@@ -258,7 +265,7 @@ impl<'a> StatementGenerator<'a> {
         table_alias: Option<&str>,
         project_scope: Option<&Value>,
     ) -> Result<(), ClickHouseError> {
-        // Map(String, String) filtering
+        // Of a Map(String, String), each key is asked about by itself.
         if is_map_column(col) {
             if is_query_operator(value) {
                 let op_name = value
@@ -270,15 +277,6 @@ impl<'a> StatementGenerator<'a> {
                     "Unsupported query operator {op_name} on column: {}",
                     col.key
                 )));
-            }
-            if let Some(map_obj) = value.as_object() {
-                return self.append_map_column_filter(
-                    stmt,
-                    col,
-                    map_obj,
-                    table_alias,
-                    project_scope,
-                );
             }
             return Err(ClickHouseError::BadQuery(format!(
                 "Map column {} requires an object filter",
@@ -314,6 +312,7 @@ impl<'a> StatementGenerator<'a> {
                 )));
             }
             if let Some(json_obj) = value.as_object() {
+                check_filter_bytes(length_of_flat_keys(json_obj, 0))?;
                 let flat = flatten_object(json_obj);
                 for (flat_key, flat_val) in flat {
                     match flat_val {
@@ -878,24 +877,28 @@ impl<'a> StatementGenerator<'a> {
         }
         Ok(())
     }
+}
 
-    fn append_map_column_filter(
-        &self,
-        stmt: &mut Statement,
-        col: &ChColumnDescriptor,
-        map_obj: &Map<String, Value>,
-        table_alias: Option<&str>,
-        project_scope: Option<&Value>,
-    ) -> Result<(), ClickHouseError> {
-        for (map_key, map_entry) in map_obj {
-            if map_entry.is_null() {
-                continue;
-            }
-            let key = MapKey::of_column(self.table, col, map_key, table_alias);
-            append_single_map_entry(stmt, self.table.table_name, &key, map_entry, project_scope)?;
+/// One condition of a query.
+struct Condition<'q> {
+    /// The column it is on, or what else a query asks for.
+    key: &'q str,
+    /// Of a map column, the key it is on.
+    entry: Option<&'q str>,
+    asks: &'q Value,
+}
+
+/// How long the keys are together that [`flatten_object`] makes of `object`: each is written with
+/// all those above it, which take `above` bytes.
+fn length_of_flat_keys(object: &Map<String, Value>, above: usize) -> usize {
+    let lengths = object.iter().map(|(key, value)| {
+        let length = above + key.len() + 1;
+        match value {
+            Value::Object(beneath) if !beneath.is_empty() => length_of_flat_keys(beneath, length),
+            _ => length,
         }
-        Ok(())
-    }
+    });
+    lengths.sum()
 }
 
 /// The conditions that `value` is a list of, or `value` itself: a list of operators is several

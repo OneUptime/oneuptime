@@ -13,6 +13,10 @@ use std::collections::BTreeMap;
 /// 128 KiB `http_max_field_value_size`).
 pub const MAX_HEX_PARAMETER_LENGTH: usize = 100 * 1024;
 
+/// How large a statement may grow while a filter is written into it: its SQL and its parameters,
+/// in bytes. What is sent for a filter is at most a few MB, and 25,000 IDs are one.
+const MAX_FILTER_BYTES: usize = 32 * 1024 * 1024;
+
 /// Maximum number of glob patterns allowed in a single `Wildcard`/`NotWildcard`
 /// filter (`MAX_WILDCARD_PATTERNS` in `WildcardPattern.ts`).
 pub const MAX_WILDCARD_PATTERNS: usize = 50;
@@ -614,6 +618,8 @@ pub struct Statement {
     pub sql: String,
     /// Bound parameter values keyed by `p0`, `p1`, `p2_t`, `p2_c`, `p3_0`, ...
     pub params: BTreeMap<String, String>,
+    /// How many bytes the values of its parameters take.
+    bound_bytes: usize,
     next_index: usize,
     max_hex_len: usize,
 }
@@ -624,6 +630,7 @@ impl Statement {
         Self {
             sql: String::new(),
             params: BTreeMap::new(),
+            bound_bytes: 0,
             next_index: 0,
             max_hex_len: MAX_HEX_PARAMETER_LENGTH,
         }
@@ -634,6 +641,7 @@ impl Statement {
         Self {
             sql: sql.into(),
             params: BTreeMap::new(),
+            bound_bytes: 0,
             next_index: 0,
             max_hex_len: MAX_HEX_PARAMETER_LENGTH,
         }
@@ -663,7 +671,7 @@ impl Statement {
         let idx = self.alloc_index();
         let key = format!("p{idx}");
         self.sql.push_str(&format!("{{{key}:Identifier}}"));
-        self.params.insert(key, ident.to_string());
+        self.bind(key, ident.to_string());
         self
     }
 
@@ -681,15 +689,19 @@ impl Statement {
         let c_key = format!("p{idx}_c");
         self.sql
             .push_str(&format!("{{{t_key}:Identifier}}.{{{c_key}:Identifier}}"));
-        self.params.insert(t_key, qc.table_alias.clone());
-        self.params.insert(c_key, qc.column.clone());
+        self.bind(t_key, qc.table_alias.clone());
+        self.bind(c_key, qc.column.clone());
         self
     }
 
     /// Whether it refers to `column`.
     pub(crate) fn names(&self, column: &str) -> bool {
-        let mut params = self.params.iter().filter(|(_, value)| *value == column);
-        params.any(|(key, _)| self.sql.contains(&format!("{{{key}:Identifier}}")))
+        let mut identifiers = self.sql.match_indices(":Identifier}");
+        identifiers.any(|(end, _)| {
+            let name = self.sql[..end].rsplit('{').next();
+            let named = name.and_then(|name| self.params.get(name));
+            named.is_some_and(|named| named == column)
+        })
     }
 
     /// Appends a column reference, qualified when `table_alias` is `Some`.
@@ -705,7 +717,7 @@ impl Statement {
         let idx = self.alloc_index();
         let key = format!("p{idx}");
         self.sql.push_str(&format!("{{{key}:{}}}", ty.as_ch_type()));
-        self.params.insert(key, value.into());
+        self.bind(key, value.into());
         self
     }
 
@@ -815,10 +827,21 @@ impl Statement {
         self.sql.push_str(&renamed_sql);
         for (k, v) in &other.params {
             let new_key = rename_param_key(k, offset);
-            self.params.insert(new_key, v.clone());
+            self.bind(new_key, v.clone());
         }
         self.next_index = self.next_index.saturating_add(other.next_index);
         self
+    }
+
+    /// Refuses a filter that is far larger than what anybody sends for one: each condition on a key
+    /// writes the key again, and many on a long one take more memory than a server has.
+    pub(crate) fn check_filter_size(&self) -> Result<(), ClickHouseError> {
+        check_filter_bytes(self.sql.len().saturating_add(self.bound_bytes))
+    }
+
+    fn bind(&mut self, name: String, value: String) {
+        self.bound_bytes = self.bound_bytes.saturating_add(value.len());
+        self.params.insert(name, value);
     }
 
     fn alloc_index(&mut self) -> usize {
@@ -838,18 +861,29 @@ impl Statement {
 
         if pieces.len() == 1 {
             let name = format!("p{index}");
-            self.params.insert(name.clone(), pieces[0].clone());
+            self.bind(name.clone(), pieces[0].clone());
             return wrap(&name);
         }
 
         let mut parts = Vec::with_capacity(pieces.len());
         for (pos, piece) in pieces.iter().enumerate() {
             let name = format!("p{index}_{pos}");
-            self.params.insert(name.clone(), piece.clone());
+            self.bind(name.clone(), piece.clone());
             parts.push(wrap(&name));
         }
         format!("concat({})", parts.join(", "))
     }
+}
+
+/// [`Statement::check_filter_size`] of a filter that takes `bytes`.
+pub(crate) fn check_filter_bytes(bytes: usize) -> Result<(), ClickHouseError> {
+    if bytes > MAX_FILTER_BYTES {
+        return Err(ClickHouseError::BadQuery(
+            "The filter is too large. Use fewer conditions, or shorter keys and values."
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn rename_param_key(key: &str, offset: usize) -> String {

@@ -4,6 +4,7 @@ mod client_live;
 mod conditions_in_turn;
 mod grouped_metrics_live;
 mod keys_of_attributes;
+mod large_filters;
 mod on_cluster_live;
 mod patterns_live;
 mod profile_frames;

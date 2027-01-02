@@ -372,6 +372,7 @@ where
             &mut values
         };
         append_attribute_operator_filter(part, key, condition)?;
+        part.check_filter_size()?;
     }
     Ok((values, searches))
 }
