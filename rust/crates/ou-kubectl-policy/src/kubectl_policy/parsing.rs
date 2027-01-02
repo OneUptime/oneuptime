@@ -336,9 +336,18 @@ impl NamedKinds {
     }
 }
 
+/// `lowercaseKind`: a kind in the letters that kubectl reads it in. Go lowers each letter on its
+/// own, so U+0130 is an "i" to it, without the dot that [`str::to_lowercase`] keeps.
+pub(crate) fn lowercase_kind(written: &str) -> String {
+    written
+        .chars()
+        .filter_map(|letter| letter.to_lowercase().next())
+        .collect()
+}
+
 /// `normalizeKind`: a written kind's head, through the aliases.
 pub(crate) fn normalize_kind(token: &str) -> String {
-    let lower = token.to_lowercase();
+    let lower = lowercase_kind(token);
     let head = lower
         .split('.')
         .next()
@@ -350,7 +359,7 @@ pub(crate) fn normalize_kind(token: &str) -> String {
 /// `builtinKind`: the built-in kind a written kind names (`TYPE`,
 /// `TYPE.GROUP` or `TYPE.VERSION.GROUP`), if it names one.
 pub(super) fn builtin_kind(token: &str) -> Option<&'static str> {
-    let lower = token.to_lowercase();
+    let lower = lowercase_kind(token);
     let parts: Vec<&str> = lower.split('.').collect();
     let kind = lookup(KIND_ALIASES, parts[0])?;
     let group = lookup(BUILTIN_KIND_GROUPS, kind)?;
@@ -404,13 +413,21 @@ pub(super) fn named_kinds(tokens: &[String]) -> NamedKinds {
 
 /// `readsObjectsThenPairs`: verbs whose objects are followed by KEY=VALUE
 /// pairs.
-pub(crate) fn reads_objects_then_pairs(verb: &str, subcommand: &str) -> bool {
+fn reads_objects_then_pairs(verb: &str, subcommand: &str) -> bool {
     matches!(verb, "label" | "annotate" | "taint")
         || (verb == "set" && matches!(subcommand, "image" | "env"))
 }
 
+/// `isUpdateWord`: whether such a verb reads a word as an update, KEY=VALUE or KEY-. A word that
+/// starts with `=` names an object, and so does a lone `-`, but for `set env`, which reads the
+/// variables from its standard input there. kubectl goes on after an object that it does not find.
+fn is_update_word(verb: &str, subcommand: &str, word: &str) -> bool {
+    word.find('=').is_some_and(|at| at > 0)
+        || (word.ends_with('-') && (word != "-" || (verb == "set" && subcommand == "env")))
+}
+
 /// `objectTokens`: the words that name objects.
-pub(super) fn object_tokens(verb: &str, positionals: &[String]) -> Vec<String> {
+pub(crate) fn object_tokens(verb: &str, positionals: &[String]) -> Vec<String> {
     let start = if matches!(verb, "rollout" | "set") {
         2
     } else {
@@ -425,7 +442,7 @@ pub(super) fn object_tokens(verb: &str, positionals: &[String]) -> Vec<String> {
     }
     words
         .iter()
-        .take_while(|token| !token.contains('=') && !token.ends_with('-'))
+        .take_while(|token| !is_update_word(verb, &subcommand, token))
         .cloned()
         .collect()
 }

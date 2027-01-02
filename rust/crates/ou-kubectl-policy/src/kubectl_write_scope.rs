@@ -8,7 +8,7 @@
 //! (`getRefusal`, `describeForRunner`).
 
 use crate::kubectl_policy::{
-    js_trim, normalize_kubectl_flag_name, reads_objects_then_pairs, KubectlCommandTier,
+    js_trim, lowercase_kind, normalize_kubectl_flag_name, object_tokens, KubectlCommandTier,
     KubectlPolicyResult,
 };
 
@@ -534,31 +534,17 @@ fn read_positionals(args: &[String]) -> PositionalsReading {
 }
 
 /// `objectTokens`: the words that name the objects a verb changes.
-fn object_tokens(verb: &str, positionals: &[String]) -> Vec<String> {
-    if verb == "delete" {
-        return positionals.get(1..).unwrap_or_default().to_vec();
-    }
-    let start = if matches!(verb, "rollout" | "set") {
-        2
-    } else {
-        1
-    };
-    let words = positionals.get(start..).unwrap_or_default();
-    let subcommand = positionals
-        .get(1)
-        .map_or(String::new(), |word| word.to_lowercase());
+fn changed_object_tokens(verb: &str, positionals: &[String]) -> Vec<String> {
+    let mut words = object_tokens(verb, positionals);
     // "set selector TYPE NAME EXPRESSION": the last word is the selector.
-    if verb == "set" && subcommand == "selector" {
-        return words[..words.len().saturating_sub(1)].to_vec();
-    }
-    if !reads_objects_then_pairs(verb, &subcommand) {
-        return words.to_vec();
+    if verb == "set"
+        && positionals
+            .get(1)
+            .is_some_and(|word| word.to_lowercase() == "selector")
+    {
+        words.pop();
     }
     words
-        .iter()
-        .take_while(|token| !token.contains('=') && !token.ends_with('-'))
-        .cloned()
-        .collect()
 }
 
 /// An object a write names (`ObjectReference`): its kind as written, and
@@ -655,7 +641,7 @@ fn written_group_names_kind_group(written: &str, group: &str, prefix_matches: bo
 /// cluster-scoped kind a written kind names (`TYPE`, `TYPE.GROUP`,
 /// `TYPE.VERSION.GROUP`, any case), as kubectl resolves it.
 pub fn get_cluster_scoped_kind(raw_kind: &str) -> Option<&'static str> {
-    let lower = js_trim(raw_kind).to_lowercase();
+    let lower = lowercase_kind(js_trim(raw_kind));
     let (head, qualifier) = match lower.split_once('.') {
         Some((head, qualifier)) => (head, Some(qualifier)),
         None => (lower.as_str(), None),
@@ -665,10 +651,13 @@ pub fn get_cluster_scoped_kind(raw_kind: &str) -> Option<&'static str> {
         return Some(kind);
     };
     if let Some((version, versioned_group)) = qualifier.split_once('.') {
-        // "no.v1.": a short name with an empty group.
-        if is_short_name && versioned_group.is_empty() {
+        // "no.x.", "sc.x.storage.k8s.io": a short name keeps no version with
+        // an empty group, or its own.
+        if is_short_name && (versioned_group.is_empty() || versioned_group == group) {
             return Some(kind);
         }
+        // kubectl reads this version as none.
+        let version = if version == "__internal" { "" } else { version };
         if (version.is_empty() || is_api_version_segment(version))
             && written_group_names_kind_group(
                 versioned_group,
@@ -761,7 +750,7 @@ pub fn resolve_targets(args: &[String]) -> KubectlWriteTargets {
         targets.namespaced = true;
         return targets;
     }
-    let references = match read_object_references(&object_tokens(verb, &positionals)) {
+    let references = match read_object_references(&changed_object_tokens(verb, &positionals)) {
         Ok(references) => references,
         Err(uncertainty) => {
             targets.uncertainty = Some(uncertainty);

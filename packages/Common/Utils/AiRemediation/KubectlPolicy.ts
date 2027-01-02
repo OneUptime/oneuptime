@@ -1486,6 +1486,16 @@ interface NamedKinds {
 }
 
 /*
+ * A kind in the letters that kubectl reads it in. Go lowers each letter on its
+ * own, so U+0130 is an "i" to it, without the dot that toLowerCase() keeps.
+ */
+function lowercaseKind(token: string): string {
+  return Array.from(token, (letter: string) => {
+    return Array.from(letter.toLowerCase())[0] || "";
+  }).join("");
+}
+
+/*
  * The kind a token names, for the DENY lists: lowercased, the head of a
  * group-qualified form ("pods.v1." / "deployments.apps" / "secrets.foo.io"
  * all keep the leading segment) mapped through KIND_ALIASES. Folding every
@@ -1496,7 +1506,7 @@ interface NamedKinds {
  * and so outside the namespace -n names (see builtinKind()).
  */
 function normalizeKind(token: string): string {
-  const lower: string = token.toLowerCase();
+  const lower: string = lowercaseKind(token);
   const head: string = lower.split(".")[0] || lower;
   return Object.prototype.hasOwnProperty.call(KIND_ALIASES, head)
     ? KIND_ALIASES[head]!
@@ -1516,7 +1526,7 @@ function normalizeKind(token: string): string {
  * custom resources.
  */
 function builtinKind(token: string): string | undefined {
-  const lower: string = token.toLowerCase();
+  const lower: string = lowercaseKind(token);
   const parts: Array<string> = lower.split(".");
   const head: string = parts[0] || "";
 
@@ -1643,6 +1653,20 @@ function readsObjectsThenPairs(verb: string, subcommand: string): boolean {
 }
 
 /*
+ * Whether such a command reads a word as an update, KEY=VALUE or KEY-. A word
+ * that starts with `=` names an object, and so does a lone `-`, but for set
+ * env, which reads the variables from its standard input there. kubectl goes
+ * on after an object that it does not find.
+ */
+function isUpdateWord(verb: string, subcommand: string, word: string): boolean {
+  return (
+    word.indexOf("=") > 0 ||
+    (word.endsWith("-") &&
+      (word !== "-" || (verb === "set" && subcommand === "env")))
+  );
+}
+
+/*
  * The object tokens of a command, split the way kubectl splits positionals:
  * the words after the verb (and the subcommand, for rollout and set) — for
  * the commands that take updates (readsObjectsThenPairs), only the leading
@@ -1655,21 +1679,17 @@ function readsObjectsThenPairs(verb: string, subcommand: string): boolean {
 function objectTokens(verb: string, positionals: Array<string>): Array<string> {
   const start: number = verb === "rollout" || verb === "set" ? 2 : 1;
   const words: Array<string> = positionals.slice(start);
+  const subcommand: string = (positionals[1] || "").toLowerCase();
 
-  if (!readsObjectsThenPairs(verb, (positionals[1] || "").toLowerCase())) {
+  if (!readsObjectsThenPairs(verb, subcommand)) {
     return words;
   }
 
-  const tokens: Array<string> = [];
+  const firstUpdate: number = words.findIndex((word: string) => {
+    return isUpdateWord(verb, subcommand, word);
+  });
 
-  for (const token of words) {
-    if (token.includes("=") || token.endsWith("-")) {
-      break;
-    }
-    tokens.push(token);
-  }
-
-  return tokens;
+  return firstUpdate < 0 ? words : words.slice(0, firstUpdate);
 }
 
 /*
@@ -2592,14 +2612,6 @@ function readsUpdatePairs(
     !flags.has("env") &&
     !flags.has("from")
   );
-}
-
-/*
- * An update word (KEY=VALUE or KEY-) in an allowlist entry: every word it
- * matches is one too, so it can never stand for another object.
- */
-function isUpdatePairToken(token: string): boolean {
-  return token.includes("=") || (token.endsWith("-") && token !== "-");
 }
 
 /*
@@ -3923,7 +3935,8 @@ export default class KubectlPolicy {
     for (let i: number = 0; i < operands.length; i++) {
       const operand: string = operands[i]!;
 
-      if (isUpdatePairToken(operand)) {
+      // Every word that an update word of an entry matches is one too.
+      if (isUpdateWord(verb, subcommand, operand)) {
         return false;
       }
 

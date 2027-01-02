@@ -13,7 +13,9 @@ import { describe, expect, it } from "@jest/globals";
  *     annotate, taint, set image and set env — read a KEY=VALUE or KEY- word
  *     as an update, and the objects end there (kubectl's
  *     GetResourcesAndPairs, SplitEnvironmentFromResources and taint's own
- *     split). `label pod web-1 secret/rotated=true` names no Secret.
+ *     split). `label pod web-1 secret/rotated=true` names no Secret. A word
+ *     that starts with `=` is an object there, and so is a lone `-` (but for
+ *     set env, which reads the variables from its standard input).
  *  2. Every other verb hands kubectl's resource builder ALL of its words,
  *     and kubectl goes on to the next object when one fails. Checked with
  *     the pinned kubectl v1.36.4 against a fake API server: `get pod/a=b
@@ -24,7 +26,9 @@ import { describe, expect, it } from "@jest/globals";
  *     read of one included — investigations run reads unattended), an RBAC
  *     or admission kind there is Denied, a Node there needs a human, a
  *     protected Namespace object there is protected.
- *  3. Negative controls: the update words of label, annotate, taint, set
+ *  3. A kind is read in the letters kubectl reads it in, each lowered on its
+ *     own as Go does it: U+0130 is an "i", and U+212A a "k".
+ *  4. Negative controls: the update words of label, annotate, taint, set
  *     image and set env are still updates, never objects; reads and writes
  *     with no such word are untouched.
  */
@@ -122,6 +126,74 @@ describe("KubectlPolicy: the words a command acts on", () => {
 
       expect(result.tier).toBe(KubectlCommandTier.RiskyWrite);
       expect(result.reason).toContain("several workloads");
+    });
+  });
+
+  describe("a word that names no object hides none after it from verbs that take updates", () => {
+    it.each(["-", "=x", "=x=y"])(
+      "label and annotate go on after %s",
+      (word: string) => {
+        for (const verb of ["label", "annotate"]) {
+          const namespaces: KubectlPolicyResult = evaluate(
+            `kubectl ${verb} namespace web ${word} kube-system team=a`,
+          );
+
+          expect(namespaces.tier).toBe(KubectlCommandTier.RiskyWrite);
+          expect(namespaces.protectedNamespace).toBe("kube-system");
+
+          const pods: KubectlPolicyResult = evaluate(
+            `kubectl ${verb} pod web ${word} api team=a -n web`,
+          );
+
+          expect(pods.tier).toBe(KubectlCommandTier.RiskyWrite);
+          expect(pods.reason).toContain("names several objects");
+        }
+      },
+    );
+
+    it("a lone - is the last of set env's objects, and one more of set image's", () => {
+      const named: (command: string) => string | undefined = (
+        command: string,
+      ): string | undefined => {
+        return KubectlPolicy.getNamedObject(
+          KubectlPolicy.tokenize(command).args || [],
+        )?.name;
+      };
+
+      expect(named("kubectl set env deployment web - -n web")).toBe("web");
+      expect(
+        named("kubectl set image deployment web - web=nginx -n web"),
+      ).toBeUndefined();
+      // A custom kind of this name.
+      expect(named("kubectl label env web - api a=b -n web")).toBeUndefined();
+    });
+  });
+
+  describe("a kind is read in the letters kubectl reads it in", () => {
+    it.each([
+      [
+        "kubectl delete clusterroleb\u0130nding/web",
+        "deleting clusterrolebinding objects",
+      ],
+      [
+        "kubectl label val\u0130datingwebhookconfiguration web a=b",
+        "on validatingwebhookconfiguration objects",
+      ],
+      [
+        "kubectl annotate mutatingwebhoo\u212aconfigurations/web a=b",
+        "on mutatingwebhookconfiguration objects",
+      ],
+    ])("denies %s", (command: string, reason: string) => {
+      const result: KubectlPolicyResult = evaluate(command);
+
+      expect(result.tier).toBe(KubectlCommandTier.Denied);
+      expect(result.reason).toContain(reason);
+    });
+
+    it("any letter goes in a value", () => {
+      expect(
+        evaluate("kubectl annotate pod/web city=\u0130stanbul -n web").tier,
+      ).toBe(KubectlCommandTier.SafeWrite);
     });
   });
 
