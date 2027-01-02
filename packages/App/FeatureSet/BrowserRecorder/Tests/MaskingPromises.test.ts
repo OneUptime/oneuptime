@@ -401,6 +401,27 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
     field.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   };
 
+  /* Ticks a circle or a box, as the browser reports that. */
+  const tick: (root: ParentNode, id: string) => void = (
+    root: ParentNode,
+    id: string,
+  ): void => {
+    const field: HTMLInputElement = find<HTMLInputElement>(root, id);
+
+    field.checked = true;
+    field.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  };
+
+  const add: (root: ParentNode, html: string) => void = (
+    root: ParentNode,
+    html: string,
+  ): void => {
+    const template: HTMLTemplateElement = document.createElement("template");
+
+    template.innerHTML = html;
+    root.append(document.importNode(template.content, true));
+  };
+
   for (const place of PLACES) {
     describe(`in ${place.name}`, (): void => {
       describe("a field the visitor emptied", (): void => {
@@ -540,6 +561,232 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
           );
         }
       });
+
+      describe("a part of the page that is asked to be masked", (): void => {
+        /* Every text in it says who wrote it, and so does every value. */
+        const PART: string = `
+          <p id="said" title="WHO tooltip">WHO text</p>
+          <a id="link" href="mailto:WHO@example.com">Write</a>
+          <input id="typed" value="WHO value" placeholder="WHO placeholder" />
+          <textarea id="note">WHO note</textarea>
+          <select id="picked"><option>WHO choice</option><option>WHO other choice</option></select>
+          <input id="send" type="submit" value="WHO button" />
+        `;
+
+        const change: (root: ParentNode, who: string) => void = (
+          root: ParentNode,
+          who: string,
+        ): void => {
+          find(root, "said").firstChild!.nodeValue = `${who} new text`;
+          find(root, "said").title = `${who} new tooltip`;
+          find(root, "typed").setAttribute("value", `${who} new value`);
+          type(find<Field>(root, "typed"), `${who} typed`);
+          type(find<Field>(root, "note"), `${who} typed note`);
+          type(find<Field>(root, "picked"), `${who} other choice`);
+          add(root, `<p>${who} added</p>`);
+          root.append(`${who} bare text`);
+        };
+
+        const ASKED: Array<
+          [string, string, Partial<SessionReplayConfigResponse>]
+        > = [
+          ["by its class", "oneuptime-mask", {}],
+          ["by a mask selector", "customer", { maskSelectors: [".customer"] }],
+        ];
+
+        for (const [asked, className, config] of ASKED) {
+          it.each(EVERY_MODE)(
+            `shows no text and no value ${asked} under %s`,
+            async (mode: SessionReplayMaskingMode): Promise<void> => {
+              const root: ParentNode = place.put(
+                PART.replace(/WHO/g, "Alice"),
+                className,
+              );
+
+              await startRecording(mode, config);
+              change(root, "Alice");
+              await settle();
+              change(
+                place.put(PART.replace(/WHO/g, "Alice"), className),
+                "Alice",
+              );
+              await takeSnapshot();
+
+              const recording: Recording = await endRecording();
+
+              expect(recording.text).not.toContain("Alice");
+              expect(recordedValues(recording, "typed")).toEqual([
+                INPUT_MASK,
+                INPUT_MASK,
+                INPUT_MASK,
+                INPUT_MASK,
+              ]);
+            },
+          );
+        }
+
+        it("leaves the rest of the page as it is", async (): Promise<void> => {
+          const root: ParentNode = place.put(PART.replace(/WHO/g, "Public"));
+
+          place.put(PART.replace(/WHO/g, "Alice"), "oneuptime-mask");
+          await startRecording(DEFAULT_MODE);
+          change(root, "Public");
+          await takeSnapshot();
+
+          const recording: Recording = await endRecording();
+
+          for (const words of [
+            "text",
+            "tooltip",
+            "value",
+            "placeholder",
+            "note",
+            "choice",
+            "button",
+            "new text",
+            "new tooltip",
+            "new value",
+            "typed",
+            "typed note",
+            "other choice",
+            "added",
+            "bare text",
+          ]) {
+            expect(recording.text).toContain(`Public ${words}`);
+          }
+
+          expect(recording.text).toContain("mailto:Public@example.com");
+          expect(recording.text).not.toContain("Alice");
+        });
+      });
+
+      describe("a part of the page where what is entered is ignored", (): void => {
+        const FORM: string = `
+          <p>Why are you leaving?</p>
+          <input id="typed" value="Page value" />
+          <textarea id="note"></textarea>
+          <select id="picked"><option>One</option><option>Two</option></select>
+          <input id="yes" type="radio" name="answer" value="Yes" />
+          <input id="no" type="radio" name="answer" value="No" checked />
+        `;
+
+        const fillIn: (root: ParentNode) => void = (root: ParentNode): void => {
+          type(find<Field>(root, "typed"), "Entered text");
+          type(find<Field>(root, "note"), "Entered note");
+          type(find<Field>(root, "picked"), "Two");
+          tick(root, "yes");
+        };
+
+        it.each(EVERY_MODE)(
+          "does not record it under %s",
+          async (mode: SessionReplayMaskingMode): Promise<void> => {
+            const root: ParentNode = place.put(FORM, "oneuptime-ignore");
+
+            await startRecording(mode);
+            fillIn(root);
+            await takeSnapshot();
+
+            const recording: Recording = await endRecording();
+
+            expect(recordedInputs(recording)).toEqual([]);
+            expect(recording.text).not.toContain("Entered");
+            expect(recordedValues(recording, "typed")).toEqual([
+              INPUT_MASK,
+              INPUT_MASK,
+            ]);
+            expect(recordedAttribute(recording, "yes", "checked")).toEqual([
+              undefined,
+              undefined,
+            ]);
+
+            /* The form itself is recorded, and nothing counts as lost. */
+            expect(recording.text.includes("Why are you leaving?")).toBe(
+              mode !== ALL_TEXT,
+            );
+            expect(
+              recording.envelopes.some(
+                (envelope: SessionReplayChunkEnvelope): boolean => {
+                  return envelope.droppedEvents > 0;
+                },
+              ),
+            ).toBe(false);
+          },
+        );
+
+        it("records it where that is not asked", async (): Promise<void> => {
+          const root: ParentNode = place.put(FORM);
+
+          await startRecording(DEFAULT_MODE);
+          fillIn(root);
+          await takeSnapshot();
+
+          const recording: Recording = await endRecording();
+
+          expect(recordedInputs(recording)).toEqual([
+            { text: "Entered text", isChecked: false },
+            { text: "Entered note", isChecked: false },
+            { text: "Two", isChecked: false },
+            { text: "Yes", isChecked: true },
+            ...(place.isGroupUntold ? [] : [{ text: "No", isChecked: false }]),
+          ]);
+          expect(recordedAttribute(recording, "yes", "checked")).toEqual([
+            undefined,
+            true,
+          ]);
+        });
+      });
     });
   }
+
+  describe("the fields of a view that is put in its own place again", (): void => {
+    const VIEW: string =
+      '<form><input id="city" /><input id="gift" type="checkbox" value="Gift wrap" /></form>';
+
+    const showAgainThenFillIn: (
+      className?: string,
+    ) => Promise<Recording> = async (
+      className: string = "",
+    ): Promise<Recording> => {
+      const root: ParentNode = PLACES[0]!.put(VIEW, className);
+      const view: Element = root.firstElementChild!;
+
+      await startRecording(DEFAULT_MODE);
+
+      /*
+       * What replaceChildren(view) leads to in a browser, which reports it as
+       * one change: rrweb loses the view, and the player does not. jsdom
+       * reports it as two.
+       */
+      (
+        record.mirror as unknown as { removeNodeFromMap: (node: Node) => void }
+      ).removeNodeFromMap(view);
+
+      type(find<Field>(root, "city"), "Marlborough");
+      tick(root, "gift");
+
+      return endRecording();
+    };
+
+    it("are still recorded", async (): Promise<void> => {
+      expect(recordedInputs(await showAgainThenFillIn())).toEqual([
+        { text: "Marlborough", isChecked: false },
+        { text: "Gift wrap", isChecked: true },
+      ]);
+    });
+
+    it("are masked where that is asked", async (): Promise<void> => {
+      expect(
+        recordedInputs(await showAgainThenFillIn("oneuptime-mask")),
+      ).toEqual([
+        { text: INPUT_MASK, isChecked: false },
+        { text: "Gift wrap", isChecked: true },
+      ]);
+    });
+
+    it("are ignored where that is asked", async (): Promise<void> => {
+      expect(
+        recordedInputs(await showAgainThenFillIn("oneuptime-ignore")),
+      ).toEqual([]);
+    });
+  });
 });

@@ -549,6 +549,32 @@ describe("ClickRecorder", (): void => {
       expect(payload?.y).toBe(8);
       expect(payload?.selector).toContain("button.btn.pay");
     });
+
+    it("keeps to what was asked of a part of the page that is gone by then", (): void => {
+      jest.useFakeTimers();
+      makeRecorder(
+        SessionReplayMaskingMode.MaskSensitiveInputsOnly,
+        [".private"],
+        [".vault"],
+      );
+
+      const masked: Element = document.querySelector(".private") as Element;
+      const blocked: HTMLElement = document.createElement("div");
+
+      blocked.className = "vault";
+      blocked.innerHTML = '<b id="balance">Balance</b>';
+      document.body.appendChild(blocked);
+
+      for (const region of [masked, blocked]) {
+        touchEnd(region.firstElementChild as Element, 7, 8);
+        region.innerHTML = "";
+        jest.advanceTimersByTime(1000);
+      }
+
+      expect(clickPayloads()[0]?.text).toBe("•".repeat(16));
+      expect(clickPayloads()[1]?.text).toBeUndefined();
+      expect(clickPayloads()[1]?.selector).toBe("body > div.vault");
+    });
   });
 
   it("listens in the capture phase so a stopped propagation is still seen", (): void => {

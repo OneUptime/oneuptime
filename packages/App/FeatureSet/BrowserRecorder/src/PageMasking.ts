@@ -123,7 +123,7 @@ export function applyPageMasking<TConfig extends SessionReplayConfigResponse>(
  * the others with it, and so does one with an open bracket or quote: what
  * follows it ends up inside. Asked of an element that no selector names.
  */
-function isUsableSelector(selector: string): boolean {
+export function isUsableSelector(selector: string): boolean {
   try {
     const page: DocumentFragment = document.createDocumentFragment();
     const element: Element = page.appendChild(document.createElement("x"));

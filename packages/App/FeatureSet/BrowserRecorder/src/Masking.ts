@@ -2,6 +2,7 @@ import CommonMasking from "Common/Utils/Rum/Masking";
 import UrlScrubber from "Common/Utils/Rum/UrlScrubber";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
 import { SESSION_REPLAY_READABLE_VALUE_PATTERN } from "Common/Types/Rum/SessionReplayReadableProperties";
+import { isUsableSelector } from "./PageMasking";
 
 /*
  * The recorder's masking policy: the browser-side half of
@@ -186,11 +187,27 @@ const CONTACT_HREF_PATTERN: RegExp = /^(mailto|tel|sms|callto|facetime):/i;
 /* Elements whose href is a navigation the player never follows. */
 const LINK_TAGS: Array<string> = ["a", "area"];
 
+/* The attributes that maskAttributeValue looks at, beside every data-*. */
+const READABLE_ATTRIBUTES: Array<string> = [
+  ...TEXT_LIKE_ATTRIBUTES,
+  "value",
+  "content",
+  "srcdoc",
+  "href",
+];
+
 const ABSOLUTE_HTTP_URL_PATTERN: RegExp = /^https?:\/\//i;
 
-/* rrweb-snapshot NodeType.Element, and the DOM's own number for one. */
+/* In an image, the tag is in lower case. */
+const STYLE_TAG_PATTERN: RegExp = /^style$/i;
+
+/* rrweb-snapshot NodeType.Element and NodeType.Text. */
 const SERIALIZED_ELEMENT_NODE: number = 2;
+const SERIALIZED_TEXT_NODE: number = 3;
+
+/* The DOM's own numbers, for nodes that are no instance of this window's. */
 const ELEMENT_NODE: number = 1;
+const SHADOW_ROOT_NODE: number = 11;
 
 /* The form fields, whose value is what they hold now and not their markup. */
 const FIELD_TAGS: Array<string> = ["input", "textarea", "select"];
@@ -198,14 +215,8 @@ const FIELD_TAGS: Array<string> = ["input", "textarea", "select"];
 /* rrweb's list of which node of the page each id in its events stands for. */
 export interface PageNodes {
   getNode: (id: number) => Node | null;
+  getId: (node: Node | null) => number;
 }
-
-/* No page to ask: what is decided by looking at it is decided for privacy. */
-const NO_PAGE: PageNodes = {
-  getNode: (): null => {
-    return null;
-  },
-};
 
 /*
  * The one way to let text through MaskAllText: an element carrying this
@@ -233,15 +244,53 @@ const NO_PAGE: PageNodes = {
  */
 export const UNMASK_CLASS_NAME: string = "oneuptime-unmask";
 
-const MASK_CLASS_NAME: string = "oneuptime-mask";
+/* Every text in it is masked, in every mode, and the value of every field. */
+export const MASK_CLASS_NAME: string = "oneuptime-mask";
+
+/* What the visitor enters in it is not recorded. */
+export const IGNORE_CLASS_NAME: string = "oneuptime-ignore";
 
 const FORM_CONTROL_SELECTOR: string =
   'input, textarea, select, option, [contenteditable]:not([contenteditable="false"])';
 
+/*
+ * What is asked of the recording of one place on the page, by an element
+ * there or by any element around it.
+ */
+interface Region {
+  /* MASK_CLASS_NAME, or a mask selector. */
+  isMasked: boolean;
+
+  /* IGNORE_CLASS_NAME. */
+  isIgnored: boolean;
+}
+
+/* What is known so far of the regions of a page, while one event is read. */
+type Regions = Map<Node, Region>;
+
+const PLAIN_REGION: Region = {
+  isMasked: false,
+  isIgnored: false,
+};
+
+const UNKNOWN_REGION: Region = {
+  isMasked: true,
+  isIgnored: true,
+};
+
+/* Asked of the prototype: a form with a field called "matches" has its own. */
+function isMatch(element: Element, selector: string): boolean {
+  return Element.prototype.matches.call(element, selector);
+}
+
 export default class Masking {
   private readonly maskingMode: SessionReplayMaskingMode;
   private readonly maskSelectors: Array<string>;
-  private readonly page: PageNodes;
+  private readonly page: PageNodes | null;
+
+  /* The mask class and the mask selectors, and all that makes a region. */
+  private readonly maskedSelector: string;
+  private readonly regionSelector: string;
 
   /*
    * Nodes that were EVER sensitive. Never removed from: that is the whole
@@ -252,14 +301,23 @@ export default class Masking {
   /* Those of them that were ever a password, and so are recorded as one. */
   private readonly passwordNodes: WeakSet<Node> = new WeakSet<Node>();
 
+  /*
+   * Given the page, what cannot be found on it is taken to be where
+   * everything is asked for. Without it, only what the mode says of a whole
+   * page is known.
+   */
   public constructor(
     maskingMode: SessionReplayMaskingMode,
     maskSelectors: Array<string>,
-    page: PageNodes = NO_PAGE,
+    page: PageNodes | null = null,
   ) {
     this.maskingMode = maskingMode;
     this.maskSelectors = maskSelectors;
     this.page = page;
+    this.maskedSelector = [`.${MASK_CLASS_NAME}`]
+      .concat(maskSelectors.filter(isUsableSelector))
+      .join(",");
+    this.regionSelector = `.${IGNORE_CLASS_NAME},${this.maskedSelector}`;
   }
 
   public static getMaskInputOptions(): Readonly<MaskInputOptionsShape> {
@@ -296,7 +354,7 @@ export default class Masking {
    * length-oracle bug this module exists to avoid.
    */
   public maskInput = (value: string, element: HTMLElement): string => {
-    const isSensitive: boolean = this.markIfSensitive(element);
+    const isMasked: boolean = this.isFieldMasked(element);
 
     const type: string = (element.getAttribute("type") || "").toLowerCase();
 
@@ -319,62 +377,115 @@ export default class Masking {
       return CommonMasking.maskInputValue();
     }
 
-    if (
-      this.isMaskSensitiveInputsOnly() &&
-      !isSensitive &&
-      !this.matchesMaskSelector(element)
-    ) {
-      return value;
-    }
-
-    return CommonMasking.maskInputValue();
+    return isMasked ? CommonMasking.maskInputValue() : value;
   };
 
   /*
-   * Does this element match one of the application's configured mask
-   * selectors?
-   *
-   * Only consulted in MaskSensitiveInputsOnly. In the two stricter modes
-   * every input is masked anyway, and static text is handled by rrweb
-   * through getMaskTextSelector. Without this, "Additional mask
-   * selectors" would silently do nothing to input VALUES under the
-   * default mode, which is exactly where a customer reaches for it.
+   * Is what this form field holds masked: by what the field is, by the mode,
+   * or by where on the page it is? Without the last, the mask class and
+   * "Additional mask selectors" would do nothing to input VALUES under the
+   * default mode, which is exactly where a customer reaches for them.
    */
-  /*
-   * The application's configured mask selectors. Read by the ClickRecorder,
-   * which has to answer a question closest() cannot: does this element
-   * CONTAIN a masked one?
-   */
-  public getMaskSelectors(): Array<string> {
-    return this.maskSelectors;
+  public isFieldMasked(field: Element, known?: Region): boolean {
+    if (this.markIfSensitive(field) || !this.isMaskSensitiveInputsOnly()) {
+      return true;
+    }
+
+    const region: Region = known || this.regionOf(field);
+
+    return region.isMasked || region.isIgnored;
   }
 
-  public matchesMaskSelector(element: Element): boolean {
-    if (this.maskSelectors.length === 0) {
-      return false;
+  /*
+   * The mask class and the application's mask selectors, as one selector.
+   * Read by the ClickRecorder, which has to answer a question regionOf
+   * cannot: does this element CONTAIN a masked one?
+   */
+  public getMaskedSelector(): string {
+    return this.maskedSelector;
+  }
+
+  /*
+   * What is asked of this place on the page, by the node itself and by all
+   * that is around it.
+   *
+   * It climbs node by node because closest() ends at the shadow root or the
+   * frame it is asked in, and what an element asks holds for those inside it
+   * too. `known` is shared by all the changes that one event tells of, which
+   * are mostly close to each other.
+   *
+   * A node that is not on the page cannot be placed. Nor can one in a form
+   * with a field called "parentNode", which would send the climb in circles:
+   * it ends at the first node it has been at.
+   */
+  private regionOf(node: Node | null, known: Regions = new Map()): Region {
+    const path: Array<Node> = [];
+    let current: Node | null = node;
+    let region: Region = this.page ? UNKNOWN_REGION : PLAIN_REGION;
+
+    while (current && current !== document && !known.has(current)) {
+      known.set(current, region);
+      path.push(current);
+      current = Masking.nodeAround(current);
     }
 
-    for (const selector of this.maskSelectors) {
-      if (!selector) {
-        continue;
-      }
-
-      try {
-        if (element.closest(selector)) {
-          return true;
-        }
-      } catch {
-        /*
-         * A customer-authored selector can be invalid, and closest()
-         * throws on a bad one. Skipping it is right: one broken entry
-         * must not disable the rest of the list, and it must never throw
-         * into the host page from inside rrweb's serializer.
-         */
-        continue;
-      }
+    if (current) {
+      region = known.get(current) || PLAIN_REGION;
     }
 
-    return false;
+    for (const inner of path.reverse()) {
+      region = this.regionIn(inner, region);
+      known.set(inner, region);
+    }
+
+    return region;
+  }
+
+  /* What is asked around a node, without what it asks itself. */
+  private regionAround(node: Node | null, known?: Regions): Region {
+    return node === document
+      ? PLAIN_REGION
+      : this.regionOf(node && Masking.nodeAround(node), known);
+  }
+
+  /* The parent, the host of a shadow root, or the frame a document is in. */
+  private static nodeAround(node: Node): Node | null {
+    if (node.parentNode) {
+      return node.parentNode;
+    }
+
+    if (node.nodeType === SHADOW_ROOT_NODE) {
+      return (node as ShadowRoot).host || null;
+    }
+
+    const view: Window | null = (node as Document).defaultView || null;
+
+    return view && view.frameElement;
+  }
+
+  /* What holds inside a node, given what holds around it. */
+  private regionIn(node: Node, around: Region): Region {
+    const element: Element = node as Element;
+
+    if (
+      node.nodeType !== ELEMENT_NODE ||
+      !isMatch(element, this.regionSelector)
+    ) {
+      return around;
+    }
+
+    return {
+      isMasked: around.isMasked || isMatch(element, this.maskedSelector),
+      isIgnored: around.isIgnored || isMatch(element, `.${IGNORE_CLASS_NAME}`),
+    };
+  }
+
+  /*
+   * Is the text of an element hidden, and of its attributes? MaskAllText is
+   * not asked: it hides every text, but for what isRevealed finds.
+   */
+  public hidesTextOf(element: Element | null): boolean {
+    return this.regionOf(element).isMasked;
   }
 
   /* rrweb's maskTextFn. element is null for detached text nodes. */
@@ -415,7 +526,7 @@ export default class Masking {
       let current: Element | null = element;
 
       while (current) {
-        if (this.isMaskedElement(current)) {
+        if (isMatch(current, this.maskedSelector)) {
           return false;
         }
 
@@ -427,29 +538,6 @@ export default class Masking {
       }
     } catch {
       /* Masked, as everything is when in doubt. */
-    }
-
-    return false;
-  }
-
-  private isMaskedElement(element: Element): boolean {
-    if (element.classList && element.classList.contains(MASK_CLASS_NAME)) {
-      return true;
-    }
-
-    for (const selector of this.maskSelectors) {
-      if (!selector) {
-        continue;
-      }
-
-      try {
-        if (element.matches(selector)) {
-          return true;
-        }
-      } catch {
-        /* A customer's selector that will not parse; see matchesMaskSelector. */
-        continue;
-      }
     }
 
     return false;
@@ -596,7 +684,7 @@ export default class Masking {
       element && element.tagName ? element.tagName.toLowerCase() : "";
 
     if (!this.isSticky(node)) {
-      return this.maskAttributes(tagName, attributes);
+      return this.maskChangedAttributes(element, tagName, attributes);
     }
 
     const kept: Record<string, unknown> = {};
@@ -611,14 +699,32 @@ export default class Masking {
       keptCount++;
     }
 
-    return keptCount > 0 ? this.maskAttributes(tagName, kept) : null;
+    return keptCount > 0
+      ? this.maskChangedAttributes(element, tagName, kept)
+      : null;
+  }
+
+  private maskChangedAttributes(
+    element: Element | null,
+    tagName: string,
+    attributes: Record<string, unknown>,
+  ): Record<string, unknown> {
+    /* Most changes are to a class or a style: no need to look at the page. */
+    return this.maskAttributes(
+      tagName,
+      attributes,
+      this.isMaskAllText() ||
+        (Object.keys(attributes).some(Masking.isReadableAttribute) &&
+          this.hidesTextOf(element)),
+    );
   }
 
   /*
    * Mask the text-like attributes of one element's attribute record under
-   * MaskAllText. Returns the SAME object when nothing changed (so callers
-   * can keep an identity check), a copy otherwise. In the other two modes
-   * page text is recorded verbatim by policy, and so are these.
+   * MaskAllText, and in the other two modes where the page asks for its text
+   * to be masked. Elsewhere those two record page text verbatim by policy,
+   * and so they do these. Returns the SAME object when nothing changed (so
+   * callers can keep an identity check), a copy otherwise.
    *
    * `tagName` is "" when the caller does not know the element (a mutation
    * whose node the mirror no longer has); the tag-specific rules then err
@@ -627,8 +733,9 @@ export default class Masking {
   public maskAttributes(
     tagName: string,
     attributes: Record<string, unknown>,
+    isHidden: boolean = this.isMaskAllText(),
   ): Record<string, unknown> {
-    if (!this.isMaskAllText()) {
+    if (!isHidden) {
       return attributes;
     }
 
@@ -660,6 +767,12 @@ export default class Masking {
     }
 
     return masked || attributes;
+  }
+
+  private static isReadableAttribute(this: void, name: string): boolean {
+    const key: string = name.toLowerCase();
+
+    return READABLE_ATTRIBUTES.includes(key) || key.startsWith("data-");
   }
 
   /*
@@ -769,24 +882,45 @@ export default class Masking {
    * Walk a serialised rrweb node tree - a FullSnapshot's `node`, or the
    * `node` of each mutation `adds` entry - and put right, in place, what
    * rrweb wrote as the page's markup has it: a form field's value, in every
-   * mode, and under MaskAllText the text-like attributes of every element.
+   * mode, and the texts and the text-like attributes that are to be masked.
    * Depth-bounded iteration rather than recursion: a deep document must not
    * blow the stack inside rrweb's emit.
    *
    * Returns how many attributes were rewritten.
    */
-  public sanitiseSerializedNode(root: unknown): number {
+  public sanitiseSerializedNode(root: unknown, known?: Regions): number {
     if (!root || typeof root !== "object") {
       return 0;
     }
 
     let rewritten: number = 0;
-    const stack: Array<Record<string, unknown>> = [
-      root as Record<string, unknown>,
+    const live: Node | null = this.findNode(
+      (root as Record<string, unknown>)["id"],
+    );
+
+    /* Each with the node of the page it is in, and the region that is. */
+    const stack: Array<[Record<string, unknown>, Node | null, Region]> = [
+      [
+        root as Record<string, unknown>,
+        live && live.parentNode,
+        this.regionAround(live, known),
+      ],
     ];
 
     while (stack.length > 0) {
-      const node: Record<string, unknown> = stack.pop()!;
+      const [node, parent, around]: [
+        Record<string, unknown>,
+        Node | null,
+        Region,
+      ] = stack.pop()!;
+
+      if (node["type"] === SERIALIZED_TEXT_NODE) {
+        this.sanitiseText(node, "textContent", parent, around);
+        continue;
+      }
+
+      const element: Node | null = this.findNode(node["id"]);
+      const region: Region = element ? this.regionIn(element, around) : around;
 
       if (
         node["type"] === SERIALIZED_ELEMENT_NODE &&
@@ -800,12 +934,18 @@ export default class Masking {
           typeof node["tagName"] === "string" ? node["tagName"] : "";
 
         if (FIELD_TAGS.includes(tagName)) {
-          rewritten += this.sanitiseField(tagName, node, attributes);
+          rewritten += this.sanitiseField(
+            element as HTMLInputElement | null,
+            node,
+            attributes,
+            region,
+          );
         }
 
         const masked: Record<string, unknown> = this.maskAttributes(
           tagName,
           attributes,
+          this.isMaskAllText() || region.isMasked,
         );
 
         if (masked !== attributes) {
@@ -824,13 +964,43 @@ export default class Masking {
       if (Array.isArray(children)) {
         for (const child of children) {
           if (child && typeof child === "object") {
-            stack.push(child as Record<string, unknown>);
+            stack.push([child as Record<string, unknown>, element, region]);
           }
         }
       }
     }
 
     return rewritten;
+  }
+
+  private findNode(id: unknown): Node | null {
+    return this.page && this.page.getNode(id as number);
+  }
+
+  /*
+   * A text as rrweb tells of it, added or changed. rrweb asks maskText about
+   * those that closest() finds to be in a masked element. That leaves out the
+   * text a shadow root holds itself, which is in no element, and all that
+   * closest() does not see: see regionOf.
+   */
+  private sanitiseText(
+    text: Record<string, unknown>,
+    key: string,
+    parent: Node | null,
+    region: Region,
+  ): void {
+    const isHidden: boolean = this.isMaskAllText()
+      ? !parent || parent.nodeType !== ELEMENT_NODE
+      : region.isMasked;
+
+    /* What a style sheet says is how the page looks. */
+    if (
+      isHidden &&
+      text[key] &&
+      !(parent && STYLE_TAG_PATTERN.test(parent.nodeName))
+    ) {
+      text[key] = CommonMasking.maskText(text[key] as string);
+    }
   }
 
   /*
@@ -854,25 +1024,27 @@ export default class Masking {
    * Returns how many attributes were rewritten.
    */
   private sanitiseField(
-    tagName: string,
+    field: HTMLInputElement | null,
     node: Record<string, unknown>,
     attributes: Record<string, unknown>,
+    region: Region,
   ): number {
-    const field: HTMLInputElement | null = this.page.getNode(
-      node["id"] as number,
-    ) as HTMLInputElement | null;
-
     if (field) {
       this.markIfSensitive(field);
 
       if (this.passwordNodes.has(field)) {
         attributes["type"] = "password";
       }
+
+      /* A tick is entered too: where that is ignored, the page's own stays. */
+      if (region.isIgnored && !field.defaultChecked) {
+        delete attributes["checked"];
+      }
     }
 
     delete attributes[REVEALED_PASSWORD_ATTRIBUTE];
 
-    if (tagName === "textarea") {
+    if (node["tagName"] === "textarea") {
       /* rrweb writes a textarea's text out only when it found no value. */
       node["childNodes"] = [];
     }
@@ -893,10 +1065,11 @@ export default class Masking {
    * how many attributes were rewritten, for tests and diagnostics.
    */
   public sanitiseEventData(data: Record<string, unknown>): number {
+    const known: Regions = new Map<Node, Region>();
     let rewritten: number = 0;
 
     if (data["node"] && typeof data["node"] === "object") {
-      rewritten += this.sanitiseSerializedNode(data["node"]);
+      rewritten += this.sanitiseSerializedNode(data["node"], known);
     }
 
     const adds: unknown = data["adds"];
@@ -906,6 +1079,7 @@ export default class Masking {
         if (add && typeof add === "object") {
           rewritten += this.sanitiseSerializedNode(
             (add as Record<string, unknown>)["node"],
+            known,
           );
         }
       }
@@ -915,7 +1089,17 @@ export default class Masking {
 
     if (Array.isArray(texts)) {
       data["texts"] = texts.filter((text: Record<string, unknown>): boolean => {
-        return !this.isFieldText(text["id"] as number);
+        const node: Node | null = this.findNode(text["id"]);
+        const parent: Node | null = node && node.parentNode;
+
+        this.sanitiseText(text, "value", parent, this.regionOf(parent, known));
+
+        /*
+         * A textarea's text is its value. rrweb reports a change of it as
+         * one, through maskInput; the change of the text node beside it is
+         * the same words with nothing masked.
+         */
+        return !parent || parent.nodeName !== "TEXTAREA";
       });
     }
 
@@ -923,15 +1107,36 @@ export default class Masking {
   }
 
   /*
-   * A textarea's text is its value. rrweb reports a change of it as one,
-   * through maskInput; the change of the text node beside it is the same
-   * words with nothing masked.
+   * Is what this field was given to be recorded? rrweb's own ignoreClass
+   * looks at the field alone, and the class is mostly put around a whole
+   * form.
    */
-  private isFieldText(id: number): boolean {
-    const node: Node | null = this.page.getNode(id);
-    const parent: Node | null = node && node.parentNode;
+  public isInputRecorded(id: number): boolean {
+    const field: Element | null = this.findField(id);
 
-    return parent !== null && parent.nodeName === "TEXTAREA";
+    return field !== null && !this.regionOf(field).isIgnored;
+  }
+
+  /*
+   * rrweb loses a view that the page puts in its own place again
+   * (replaceChildren), while the player keeps it under the id it had. Its
+   * fields are still found among the page's. A field that is nowhere, the
+   * player has not got either.
+   */
+  private findField(id: number): Element | null {
+    const field: Node | null = this.findNode(id);
+
+    if (field || id < 0) {
+      return field as Element | null;
+    }
+
+    return (
+      Array.from(document.querySelectorAll(FIELD_TAGS.join())).find(
+        (candidate: Element): boolean => {
+          return this.page !== null && this.page.getId(candidate) === id;
+        },
+      ) || null
+    );
   }
 
   /*
@@ -994,9 +1199,9 @@ export default class Masking {
        */
       maskAllInputs: false,
       maskInputOptions: MASK_INPUT_OPTIONS,
-      maskTextClass: "oneuptime-mask",
+      maskTextClass: MASK_CLASS_NAME,
       maskTextSelector: this.getMaskTextSelector(),
-      ignoreClass: "oneuptime-ignore",
+      ignoreClass: IGNORE_CLASS_NAME,
     };
   }
 }

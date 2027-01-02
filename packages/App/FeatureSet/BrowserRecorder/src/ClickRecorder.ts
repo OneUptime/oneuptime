@@ -8,7 +8,7 @@ import {
   SessionReplayCustomEventTag,
 } from "Common/Types/Rum/SessionReplayCustomEvents";
 import CommonMasking from "Common/Utils/Rum/Masking";
-import Masking from "./Masking";
+import Masking, { IGNORE_CLASS_NAME } from "./Masking";
 
 /*
  * Every click, as an rrweb type-5 custom event with a structural selector
@@ -37,7 +37,7 @@ import Masking from "./Masking";
  *      child's words, and a click anywhere inside `.oneuptime-block` /
  *      blockSelectors - a region rrweb never serialises - used to ship the
  *      first 40 characters of a region the customer excluded outright. A
- *      target with a masked, blocked or value-bearing descendant is
+ *      target with a masked, ignored, blocked or value-bearing descendant is
  *      labelled from its OWN direct text nodes only, and a click inside a
  *      blocked region is reported against the blocked element itself, so
  *      neither the label nor the selector describes anything inside it.
@@ -71,16 +71,16 @@ const TOUCH_CLICK_GRACE_MS: number = 350;
  */
 const VALUE_BEARING_SELECTOR: string = "input, textarea, select, option";
 
-/* rrweb's block class, and the class the mask selectors are joined with. */
+/* rrweb's block class. */
 const BLOCK_CLASS: string = "oneuptime-block";
-const MASK_CLASS: string = "oneuptime-mask";
 
 /*
  * Descendants whose text must never reach a label through textContent: a
- * masked or blocked subtree, and the controls whose text IS user input
- * (a <select>'s options are text content, unlike an <input>'s value).
+ * blocked subtree, one where what is entered is ignored, and the controls
+ * whose text IS user input (a <select>'s options are text content, unlike an
+ * <input>'s value). Masked ones are the masking's to name.
  */
-const SENSITIVE_DESCENDANT_SELECTOR: string = `.${MASK_CLASS}, .${BLOCK_CLASS}, input, textarea, select`;
+const SENSITIVE_DESCENDANT_SELECTOR: string = `.${BLOCK_CLASS}, .${IGNORE_CLASS_NAME}, input, textarea, select`;
 
 export interface ClickRecorderOptions {
   emitCustomEvent: (tag: string, payload: unknown) => void;
@@ -104,10 +104,7 @@ export interface ClickRecorderOptions {
 }
 
 interface PendingTouch {
-  target: Element | null;
-  x: number;
-  y: number;
-  atUnixMs: number;
+  click: SessionReplayClickPayload;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -223,9 +220,7 @@ export default class ClickRecorder {
      */
     this.cancelPendingTouch();
 
-    const target: Element | null = ClickRecorder.elementOf(event.target);
-
-    this.record(target, event.clientX, event.clientY, Date.now());
+    this.record(this.describeClick(event.target, event));
   }
 
   private handleTouchEnd(event: TouchEvent): void {
@@ -240,21 +235,20 @@ export default class ClickRecorder {
 
     this.cancelPendingTouch();
 
-    const target: Element | null = ClickRecorder.elementOf(event.target);
-    const atUnixMs: number = Date.now();
-
     this.pendingTouch = {
-      target: target,
-      x: touch.clientX,
-      y: touch.clientY,
-      atUnixMs: atUnixMs,
+      /*
+       * Described while what was tapped is on the page: once a menu has
+       * closed over its button, nothing tells any more that the button was
+       * in a masked or a blocked region.
+       */
+      click: this.describeClick(event.target, touch),
       timer: setTimeout((): void => {
         const pending: PendingTouch | null = this.pendingTouch;
 
         this.pendingTouch = null;
 
         if (pending) {
-          this.record(pending.target, pending.x, pending.y, pending.atUnixMs);
+          this.record(pending.click);
         }
       }, TOUCH_CLICK_GRACE_MS),
     };
@@ -267,18 +261,11 @@ export default class ClickRecorder {
     }
   }
 
-  private record(
-    target: Element | null,
-    x: number,
-    y: number,
-    atUnixMs: number,
-  ): void {
-    if (this.recordedInChunk >= SESSION_REPLAY_MAX_CLICK_EVENTS_PER_CHUNK) {
-      this.droppedInChunk++;
-      return;
-    }
-
-    this.recordedInChunk++;
+  private describeClick(
+    at: EventTarget | null,
+    point: { clientX: number; clientY: number },
+  ): SessionReplayClickPayload {
+    const target: Element | null = ClickRecorder.elementOf(at);
 
     /*
      * A click inside a blocked region is reported against the blocked
@@ -294,9 +281,9 @@ export default class ClickRecorder {
 
     const click: SessionReplayClickPayload = {
       selector: subject ? ClickRecorder.buildSelector(subject) : "",
-      x: Math.round(x),
-      y: Math.round(y),
-      atUnixMs: atUnixMs,
+      x: Math.round(point.clientX),
+      y: Math.round(point.clientY),
+      atUnixMs: Date.now(),
     };
 
     const text: string | null =
@@ -305,6 +292,17 @@ export default class ClickRecorder {
     if (text !== null) {
       click.text = text;
     }
+
+    return click;
+  }
+
+  private record(click: SessionReplayClickPayload): void {
+    if (this.recordedInChunk >= SESSION_REPLAY_MAX_CLICK_EVENTS_PER_CHUNK) {
+      this.droppedInChunk++;
+      return;
+    }
+
+    this.recordedInChunk++;
 
     /*
      * Reported BEFORE the click is emitted. The recorder treats it as user
@@ -315,7 +313,7 @@ export default class ClickRecorder {
      * event is about to join, not on the one after it when adding the event
      * happens to close a full chunk.
      */
-    this.options.onClick(atUnixMs, click);
+    this.options.onClick(click.atUnixMs, click);
     this.options.emitCustomEvent(SessionReplayCustomEventTag.Click, click);
   }
 
@@ -363,15 +361,14 @@ export default class ClickRecorder {
     );
 
     /*
-     * Inside a masked region the label is exactly the text rrweb would
-     * have masked in the snapshot, so it gets the same transform - a
-     * length bucket of mask characters, never the words.
+     * A label that is masked in the snapshot gets the same transform here -
+     * a length bucket of mask characters, never the words. So does that of a
+     * field whose value is masked whatever the mode.
      */
-    if (this.isInsideMaskedRegion(target)) {
-      return CommonMasking.maskText(truncated);
-    }
+    const isMasked: boolean =
+      masking.markIfSensitive(target) || masking.hidesTextOf(target);
 
-    return truncated;
+    return isMasked ? CommonMasking.maskText(truncated) : truncated;
   }
 
   /*
@@ -428,9 +425,10 @@ export default class ClickRecorder {
    * whose text is user input?
    */
   private hasProtectedDescendant(target: Element): boolean {
+    const masking: Masking = this.options.masking;
     const selectors: Array<string> = [
       SENSITIVE_DESCENDANT_SELECTOR,
-      ...this.options.masking.getMaskSelectors(),
+      masking.getMaskedSelector(),
       ...this.options.blockSelectors,
     ];
 
@@ -472,30 +470,6 @@ export default class ClickRecorder {
     }
 
     return text;
-  }
-
-  private isInsideMaskedRegion(target: Element): boolean {
-    const masking: Masking = this.options.masking;
-
-    if (masking.matchesMaskSelector(target)) {
-      return true;
-    }
-
-    let node: Element | null = target;
-
-    while (node) {
-      if (
-        masking.isSticky(node) ||
-        Masking.isCurrentlySensitive(node) ||
-        (node.classList && node.classList.contains("oneuptime-mask"))
-      ) {
-        return true;
-      }
-
-      node = node.parentElement;
-    }
-
-    return false;
   }
 
   private static isValueBearing(target: Element): boolean {

@@ -1766,6 +1766,19 @@ export default class Recorder {
       return;
     }
 
+    /*
+     * What is entered where the page asks for it to be ignored. Not counted
+     * as dropped either: it was never to be in the recording.
+     */
+    if (
+      event &&
+      event.type === EVENT_TYPE_INCREMENTAL &&
+      event.data["source"] === SOURCE_INPUT &&
+      !this.masking.isInputRecorded(event.data["id"] as number)
+    ) {
+      return;
+    }
+
     const sanitised: RrwebEvent | null = this.sanitiseEvent(event);
 
     if (!sanitised) {
