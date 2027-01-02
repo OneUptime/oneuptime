@@ -253,44 +253,37 @@ impl PgIdentityStore {
             .await
     }
 
-    pub(super) async fn pg_list_scoped_saml_providers(
+    pub(super) async fn pg_list_scoped_providers(
         &self,
+        tables: &[ProviderTable; 5],
         owner_id: &str,
-    ) -> Result<Vec<SamlProviderConfig>, AuthError> {
+    ) -> Result<Vec<ListedProvider>, AuthError> {
         let Some(owner) = owned_by(owner_id) else {
             return Ok(Vec::new());
         };
         let mut found = Vec::new();
-        for table in scoped(&SAML_TABLES) {
-            let condition = format!(
-                r#""isEnabled" = true AND "{}" = $1"#,
+        for table in scoped(tables) {
+            let columns = r#""_id", "name", "description", "createdAt""#;
+            let sql = format!(
+                r#"SELECT "_id", "name", "description" FROM (
+                     {} AND "isEnabled" = true AND "{}" = $1 ORDER BY "_id" LIMIT $2) listed
+                   ORDER BY "createdAt""#,
+                table.select(columns, ProviderUse::SignIn),
                 table.owner.unwrap_or("_id")
             );
-            found.extend(
-                self.saml_providers(&[table], ProviderUse::SignIn, &condition, Some(owner))
-                    .await?,
-            );
-        }
-        Ok(found)
-    }
-
-    pub(super) async fn pg_list_scoped_oidc_providers(
-        &self,
-        owner_id: &str,
-    ) -> Result<Vec<OidcProviderConfig>, AuthError> {
-        let Some(owner) = owned_by(owner_id) else {
-            return Ok(Vec::new());
-        };
-        let mut found = Vec::new();
-        for table in scoped(&OIDC_TABLES) {
-            let condition = format!(
-                r#""isEnabled" = true AND "{}" = $1"#,
-                table.owner.unwrap_or("_id")
-            );
-            found.extend(
-                self.oidc_providers(&[table], ProviderUse::SignIn, &condition, Some(owner))
-                    .await?,
-            );
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(owner)
+                .bind(i64::from(LIMIT_PER_PROJECT))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
+            for row in rows {
+                found.push(ListedProvider {
+                    id: row.try_get::<Uuid, _>("_id").map_err(failed)?.to_string(),
+                    name: row.try_get("name").map_err(failed)?,
+                    description: row.try_get("description").map_err(failed)?,
+                });
+            }
         }
         Ok(found)
     }

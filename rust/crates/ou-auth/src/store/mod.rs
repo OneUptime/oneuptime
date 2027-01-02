@@ -46,6 +46,17 @@ pub struct DiscoveredProvider {
     pub description: String,
 }
 
+/// A provider as a page that offers it lists it: nothing of how it is set up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedProvider {
+    /// Its ID.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its description.
+    pub description: String,
+}
+
 /// Which of a project's providers a discovery by email looks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiscoveredProtocol {

@@ -26,12 +26,12 @@ use crate::sso_consent::{AskedConsent, ConsentProvider, ProjectSsoConsent};
 use crate::store::{
     ConfirmedEmailChange, CreatePrivateSessionInput, CreateSessionInput, DiscoveredProtocol,
     DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore,
-    InMemoryIdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceDetails, PrivateResourceKind, PrivateSessionClient, PrivateSessionRecord,
-    PrivateSsoBinding, PrivateUserLink, PrivateUserRecord, ProjectSignInRule, ResellerRecord,
-    SamlProviderConfig, SamlSessionSignIn, SessionRenewal, SessionTimes, SignUpInvitationDetails,
-    SsoDomainRecord, StoredPassword, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
-    UserSsoProject, BACKUP_CODES_UNCOUNTED,
+    InMemoryIdentityStore, InvitationRecord, ListedProvider, OidcProviderConfig,
+    PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind, PrivateSessionClient,
+    PrivateSessionRecord, PrivateSsoBinding, PrivateUserLink, PrivateUserRecord, ProjectSignInRule,
+    ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal, SessionTimes,
+    SignUpInvitationDetails, SsoDomainRecord, StoredPassword, TotpAuthenticatorRecord, UserRecord,
+    UserSessionRecord, UserSsoProject, BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -1174,7 +1174,7 @@ impl IdentityStore for TwinStore {
     async fn list_scoped_saml_providers(
         &self,
         owner_id: &str,
-    ) -> Result<Vec<SamlProviderConfig>, AuthError> {
+    ) -> Result<Vec<ListedProvider>, AuthError> {
         self.ready()
             .await?
             .list_scoped_saml_providers(owner_id)
@@ -1184,13 +1184,11 @@ impl IdentityStore for TwinStore {
     async fn list_scoped_oidc_providers(
         &self,
         owner_id: &str,
-    ) -> Result<Vec<OidcProviderConfig>, AuthError> {
-        let found = self
-            .ready()
+    ) -> Result<Vec<ListedProvider>, AuthError> {
+        self.ready()
             .await?
             .list_scoped_oidc_providers(owner_id)
-            .await?;
-        Ok(found.into_iter().map(|p| self.with_endpoint(p)).collect())
+            .await
     }
 
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {

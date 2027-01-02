@@ -789,9 +789,15 @@ impl PgIdentityStore {
         }
         let mut attachments = Vec::new();
         if let Some((projects, column, project_teams, project_column)) = table.attachments {
+            // Only the project's own teams (`GlobalSsoProvisioning`).
             let sql = format!(
-                r#"SELECT "_id", "projectId", "isEnabled" FROM "{projects}"
-                   WHERE "{column}" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt""#
+                r#"SELECT p."projectId", p."isEnabled", ARRAY(
+                     SELECT j."teamId" FROM "{project_teams}" j
+                     JOIN "Team" t ON t."_id" = j."teamId" AND t."projectId" = p."projectId"
+                       AND t."deletedAt" IS NULL
+                     WHERE j."{project_column}" = p."_id") AS "teamIds"
+                   FROM "{projects}" p
+                   WHERE p."{column}" = $1 AND p."deletedAt" IS NULL ORDER BY p."createdAt""#
             );
             let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(provider_id)
@@ -799,32 +805,12 @@ impl PgIdentityStore {
                 .await
                 .map_err(failed)?;
             for row in rows {
-                let attachment_id: Uuid = row.try_get("_id").map_err(failed)?;
                 let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-                // Only the project's own teams (`GlobalSsoProvisioning`).
-                let sql = format!(
-                    r#"SELECT j."teamId" FROM "{project_teams}" j
-                       JOIN "Team" t ON t."_id" = j."teamId" AND t."projectId" = $2
-                       AND t."deletedAt" IS NULL WHERE j."{project_column}" = $1"#
-                );
-                let mut valid_team_ids = Vec::new();
-                for team in sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                    .bind(attachment_id)
-                    .bind(project_id)
-                    .fetch_all(&self.pool)
-                    .await
-                    .map_err(failed)?
-                {
-                    valid_team_ids.push(
-                        team.try_get::<Uuid, _>("teamId")
-                            .map_err(failed)?
-                            .to_string(),
-                    );
-                }
+                let team_ids: Vec<Uuid> = row.try_get("teamIds").map_err(failed)?;
                 attachments.push(GlobalSsoAttachment {
                     project_id: project_id.to_string(),
                     is_enabled: row.try_get("isEnabled").map_err(failed)?,
-                    valid_team_ids,
+                    valid_team_ids: team_ids.iter().map(Uuid::to_string).collect(),
                 });
             }
         }

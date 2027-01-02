@@ -1140,7 +1140,7 @@ impl IdentityStore for InMemoryIdentityStore {
     async fn list_scoped_saml_providers(
         &self,
         owner_id: &str,
-    ) -> Result<Vec<SamlProviderConfig>, AuthError> {
+    ) -> Result<Vec<ListedProvider>, AuthError> {
         let guard = self.inner.read();
         let is_listed = |p: &&SamlProviderConfig| {
             p.owner_id.as_deref() == Some(owner_id) && p.is_enabled && !guard.is_blocked(owner_id)
@@ -1149,14 +1149,18 @@ impl IdentityStore for InMemoryIdentityStore {
             .saml_providers
             .values()
             .filter(is_listed)
-            .cloned()
+            .map(|p| ListedProvider {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                description: p.description.clone(),
+            })
             .collect())
     }
 
     async fn list_scoped_oidc_providers(
         &self,
         owner_id: &str,
-    ) -> Result<Vec<OidcProviderConfig>, AuthError> {
+    ) -> Result<Vec<ListedProvider>, AuthError> {
         let guard = self.inner.read();
         let is_listed = |p: &&OidcProviderConfig| {
             p.owner_id.as_deref() == Some(owner_id) && p.is_enabled && !guard.is_blocked(owner_id)
@@ -1165,7 +1169,11 @@ impl IdentityStore for InMemoryIdentityStore {
             .oidc_providers
             .values()
             .filter(is_listed)
-            .cloned()
+            .map(|p| ListedProvider {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                description: p.description.clone(),
+            })
             .collect())
     }
 

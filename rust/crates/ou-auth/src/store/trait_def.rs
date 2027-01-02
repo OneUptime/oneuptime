@@ -444,16 +444,17 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Lists enabled Global SAML & OIDC providers.
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError>;
     async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError>;
-    /// Lists enabled SAML & OIDC providers owned by `owner_id` (project, status page, dashboard, form):
-    /// none of a blocked project's.
+    /// Lists enabled SAML & OIDC providers owned by `owner_id` (project, status page, dashboard, form),
+    /// as anybody may see them, the first [`LIMIT_PER_PROJECT`](ou_wire::pagination::LIMIT_PER_PROJECT)
+    /// by ID of each: none of a blocked project's.
     async fn list_scoped_saml_providers(
         &self,
         owner_id: &str,
-    ) -> Result<Vec<SamlProviderConfig>, AuthError>;
+    ) -> Result<Vec<ListedProvider>, AuthError>;
     async fn list_scoped_oidc_providers(
         &self,
         owner_id: &str,
-    ) -> Result<Vec<OidcProviderConfig>, AuthError>;
+    ) -> Result<Vec<ListedProvider>, AuthError>;
     /// Finds a single SAML provider by ID, to sign somebody in with: a blocked project's own sign
     /// nobody in, and is not found.
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError>;

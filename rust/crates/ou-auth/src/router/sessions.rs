@@ -434,6 +434,11 @@ pub(super) struct SignInProvider {
     description: String,
 }
 
+/// A listed provider's `_id`, name and description.
+fn listed_row(provider: &ListedProvider) -> (&str, &str, &str) {
+    (&provider.id, &provider.name, &provider.description)
+}
+
 /// A SAML provider's `_id`, name and description.
 pub(super) fn saml_row(provider: &SamlProviderConfig) -> (&str, &str, &str) {
     (&provider.id, &provider.name, &provider.description)
@@ -664,10 +669,10 @@ pub(super) async fn project_sso_providers_in(
         providers.sort_by(by_name);
         providers
     };
-    let mut own = sign_in_providers("ProjectSSO", own_saml.iter().map(saml_row));
+    let mut own = sign_in_providers("ProjectSSO", own_saml.iter().map(listed_row));
     own.extend(sign_in_providers(
         "ProjectOIDC",
-        own_oidc.iter().map(oidc_row),
+        own_oidc.iter().map(listed_row),
     ));
     let reaching_saml = global_saml
         .iter()

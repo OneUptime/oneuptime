@@ -15,6 +15,7 @@ use ou_auth::router::{
 use ou_auth::saml::{GlobalSsoAttachment, SamlNameId};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_testkit::or_skip;
+use ou_wire::pagination::LIMIT_PER_PROJECT;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -1153,6 +1154,102 @@ async fn rotated_encryption_secret_decrypts_oidc_slo_and_saml_signing_key() -> T
         ),
         "expected fail-closed refusal without previous_encryption_secret: {refused:?}"
     );
+    Ok(())
+}
+
+/// A sign-in page lists its providers to whoever opens it. So no more is read of them than it
+/// shows, of no more of them than it lists: nothing of how they are set up, or of the teams they
+/// put people in.
+#[tokio::test]
+async fn a_list_of_providers_reads_only_what_a_page_shows() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let project = Uuid::new_v4().to_string();
+    store.seed_project(&project, &[], None).await?;
+    let oldest = "00000000-0000-4000-8000-000000000001".to_string();
+    let saml = SamlProviderConfig {
+        id: oldest.clone(),
+        owner_id: Some(project.clone()),
+        name: "Okta".to_string(),
+        description: "Our staff".to_string(),
+        is_enabled: true,
+        sign_on_url: "https://idp.example.com/sso".to_string(),
+        sign_out_url: None,
+        sign_out_of_identity_provider: false,
+        issuer_url: "https://idp.example.com".to_string(),
+        public_certificate_pem: "certificate".to_string(),
+        signature_method: None,
+        digest_method: None,
+        default_team_ids: Vec::new(),
+        disable_sign_up_with_sso: false,
+        global_attachments: Vec::new(),
+    };
+    store.seed_saml_provider(&saml).await?;
+    let oidc = OidcProviderConfig {
+        id: oldest.clone(),
+        owner_id: Some(project.clone()),
+        name: "Okta".to_string(),
+        description: "Our staff".to_string(),
+        is_enabled: true,
+        discovery_url: "https://idp.example.com/.well-known/openid-configuration".to_string(),
+        issuer_url: "https://idp.example.com".to_string(),
+        authorization_endpoint: String::new(),
+        client_id: "client".to_string(),
+        client_secret: "secret".to_string(),
+        scopes: "openid email".to_string(),
+        email_claim: "email".to_string(),
+        default_team_ids: Vec::new(),
+        disable_sign_up_with_sso: false,
+        sign_out_of_identity_provider: false,
+        global_attachments: Vec::new(),
+    };
+    store.seed_oidc_provider(&oidc).await?;
+    let mut last = Vec::new();
+    for (table, teams, set_up) in [
+        ("ProjectSSO", "ProjectSsoTeam", "publicCertificate"),
+        ("ProjectOIDC", "ProjectOidcTeam", "clientSecret"),
+    ] {
+        let copies = format!(
+            r#"INSERT INTO "{table}" SELECT (jsonb_populate_record(p, jsonb_build_object(
+                 '_id', gen_random_uuid(), 'createdAt', now() + n * interval '1 second'))).*
+               FROM "{table}" p, generate_series(1, $1) n"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(copies))
+            .bind(i32::try_from(LIMIT_PER_PROJECT)?)
+            .execute(&pool)
+            .await?;
+        let by_id = format!(r#"SELECT max("_id"::text) FROM "{table}""#);
+        last.push(
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(by_id))
+                .fetch_one(&pool)
+                .await?,
+        );
+        for unread in [
+            format!(r#"DROP TABLE "{teams}""#),
+            format!(r#"ALTER TABLE "{table}" DROP COLUMN "{set_up}""#),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(unread))
+                .execute(&pool)
+                .await?;
+        }
+    }
+
+    let saml = store.list_scoped_saml_providers(&project).await?;
+    let saml: Vec<[String; 3]> = saml
+        .into_iter()
+        .map(|provider| [provider.id, provider.name, provider.description])
+        .collect();
+    let oidc = store.list_scoped_oidc_providers(&project).await?;
+    let oidc: Vec<[String; 3]> = oidc
+        .into_iter()
+        .map(|provider| [provider.id, provider.name, provider.description])
+        .collect();
+    for (listed, last) in [saml, oidc].iter().zip(&last) {
+        assert_eq!(listed.len(), LIMIT_PER_PROJECT as usize);
+        let shown = [oldest.as_str(), "Okta", "Our staff"];
+        assert_eq!(listed[0].each_ref().map(String::as_str), shown);
+        assert!(listed.iter().all(|[id, _, _]| id < last));
+    }
     Ok(())
 }
 

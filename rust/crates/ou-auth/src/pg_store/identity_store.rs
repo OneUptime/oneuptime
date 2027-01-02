@@ -1630,15 +1630,15 @@ impl IdentityStore for PgIdentityStore {
     async fn list_scoped_saml_providers(
         &self,
         owner_id: &str,
-    ) -> Result<Vec<SamlProviderConfig>, AuthError> {
-        self.pg_list_scoped_saml_providers(owner_id).await
+    ) -> Result<Vec<ListedProvider>, AuthError> {
+        self.pg_list_scoped_providers(&SAML_TABLES, owner_id).await
     }
 
     async fn list_scoped_oidc_providers(
         &self,
         owner_id: &str,
-    ) -> Result<Vec<OidcProviderConfig>, AuthError> {
-        self.pg_list_scoped_oidc_providers(owner_id).await
+    ) -> Result<Vec<ListedProvider>, AuthError> {
+        self.pg_list_scoped_providers(&OIDC_TABLES, owner_id).await
     }
 
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {
