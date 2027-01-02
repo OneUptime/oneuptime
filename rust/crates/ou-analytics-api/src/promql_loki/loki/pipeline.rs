@@ -167,8 +167,8 @@ pub(super) enum RichLogStage {
     Logfmt,
     LabelFilter(LogQLLabelFilterExpr),
     LineFormat(LineTemplate),
-    Drop(Vec<String>),
-    Keep(Vec<String>),
+    Drop(LabelNames),
+    Keep(LabelNames),
     Decolorize,
 }
 
@@ -656,14 +656,8 @@ pub(super) fn run_rich_pipeline(
             RichLogStage::LineFormat(template) => {
                 body = template.line(&body, &labels, room)?;
             }
-            RichLogStage::Drop(names) => {
-                for n in names {
-                    labels.remove(n);
-                }
-            }
-            RichLogStage::Keep(names) => {
-                labels.retain(|k, _| names.iter().any(|keep| keep == k));
-            }
+            RichLogStage::Drop(names) => labels.retain(|name, _| !names.contains(name)),
+            RichLogStage::Keep(names) => labels.retain(|name, _| names.contains(name)),
             RichLogStage::Decolorize => {
                 body = strip_ansi_escapes(&body);
             }

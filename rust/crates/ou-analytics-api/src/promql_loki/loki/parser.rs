@@ -354,7 +354,7 @@ impl LogQLParser<'_> {
         Err(loki_refusal(self.p.src, start, &refusal))
     }
 
-    fn parse_label_names(&mut self, stage: &str) -> Result<Vec<String>, String> {
+    fn parse_label_names(&mut self, stage: &str) -> Result<LabelNames, String> {
         let mut labels = Vec::new();
         loop {
             labels.push(self.p.parse_ident()?);
@@ -366,7 +366,7 @@ impl LogQLParser<'_> {
                 return Err(loki_refusal(self.p.src, self.p.pos, &refusal));
             }
             if !self.p.consume_str(",") {
-                return Ok(labels);
+                return Ok(LabelNames::of(labels));
             }
         }
     }

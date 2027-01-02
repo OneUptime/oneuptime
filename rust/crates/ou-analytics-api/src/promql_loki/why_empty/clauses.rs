@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+use ou_config::each_once;
+
 use super::wording::labels_not_of;
 use super::Reason;
 use crate::promql_loki::metric_names::METRIC_NAME_LABEL;
@@ -32,7 +34,7 @@ pub(super) fn labels_not_there(expr: &RichPromExpr, picked: &[Picked<'_>]) -> Ve
     clauses.part(expr);
     let missing = clauses.missing.into_iter();
     missing
-        .map(|of| labels_not_of(of.metric, of.missing, of.labels))
+        .map(|of| labels_not_of(of.metric, each_once(of.missing), of.labels))
         .collect()
 }
 
@@ -40,6 +42,7 @@ pub(super) fn labels_not_there(expr: &RichPromExpr, picked: &[Picked<'_>]) -> Ve
 struct NotOf<'a> {
     metric: &'a str,
     labels: &'a BTreeSet<String>,
+    /// As often as they are named.
     missing: Vec<String>,
 }
 
@@ -50,39 +53,55 @@ struct Clauses<'a> {
 
 /// What the series of a part of a query are made of.
 struct Part<'a> {
-    /// The first metric in it, and its labels.
-    metric: Option<(&'a str, &'a BTreeSet<String>)>,
-    /// Those any of its metrics has, and those its functions write. None where that is not known.
-    labels: Option<BTreeSet<&'a str>>,
+    /// The metrics in it and the labels of each, in the order they are written in: each once, as
+    /// a query may name one a hundred thousand times.
+    metrics: Vec<(&'a str, &'a BTreeSet<String>)>,
+    /// The labels that its functions write.
+    written: BTreeSet<&'a str>,
+    /// Whether these are all it is made of.
+    is_known: bool,
 }
 
 impl<'a> Part<'a> {
     /// A number, which has no labels.
-    const NUMBER: Self = Self {
-        metric: None,
-        labels: Some(BTreeSet::new()),
-    };
-    const NOT_KNOWN: Self = Self {
-        metric: None,
-        labels: None,
-    };
+    const NUMBER: Self = Self::of_no_metric(true);
+    const NOT_KNOWN: Self = Self::of_no_metric(false);
 
-    fn and(self, other: Self) -> Self {
-        let labels = self.labels.zip(other.labels);
+    const fn of_no_metric(is_known: bool) -> Self {
         Self {
-            metric: self.metric.or(other.metric),
-            labels: labels.map(|(mut labels, others)| {
-                labels.extend(others);
-                labels
-            }),
+            metrics: Vec::new(),
+            written: BTreeSet::new(),
+            is_known,
         }
     }
 
-    fn with(mut self, written: Option<&'a str>) -> Self {
-        if let Some(labels) = &mut self.labels {
-            labels.extend(written);
+    fn and(mut self, other: Self) -> Self {
+        for (metric, labels) in other.metrics {
+            if !self
+                .metrics
+                .iter()
+                .any(|(_, known)| std::ptr::eq(*known, labels))
+            {
+                self.metrics.push((metric, labels));
+            }
         }
+        self.written.extend(other.written);
+        self.is_known &= other.is_known;
         self
+    }
+
+    fn with(mut self, written: Option<&'a str>) -> Self {
+        self.written.extend(written);
+        self
+    }
+
+    /// Whether any of its metrics has `label`, or a function writes it.
+    fn has(&self, label: &str) -> bool {
+        self.written.contains(label)
+            || self
+                .metrics
+                .iter()
+                .any(|(_, labels)| labels.contains(label))
     }
 }
 
@@ -160,8 +179,8 @@ impl<'a> Clauses<'a> {
             return Part::NOT_KNOWN;
         };
         Part {
-            metric: Some((metric, labels)),
-            labels: Some(labels.iter().map(String::as_str).collect()),
+            metrics: vec![(metric, labels)],
+            ..Part::NUMBER
         }
     }
 
@@ -186,16 +205,15 @@ impl<'a> Clauses<'a> {
 
     /// Notes those of `labels` that no series of `part` has.
     fn look_for(&mut self, labels: impl Iterator<Item = &'a str>, part: &Part<'a>) {
-        let (Some((metric, own)), Some(known)) = (part.metric, &part.labels) else {
+        let Some(&(metric, own)) = part.metrics.first().filter(|_| part.is_known) else {
             return;
         };
         for label in labels {
-            if label == METRIC_NAME_LABEL || known.contains(label) {
+            if label == METRIC_NAME_LABEL || part.has(label) {
                 continue;
             }
             let of_metric = self.missing.iter_mut().find(|of| of.metric == metric);
             match of_metric {
-                Some(of) if of.missing.iter().any(|missing| missing == label) => {}
                 Some(of) => of.missing.push(label.to_string()),
                 None => self.missing.push(NotOf {
                     metric,
@@ -223,8 +241,8 @@ mod tests {
     type NotThere = (String, Vec<String>);
 
     /// The labels that `query` names and its metrics do not have, by metric. `requests` have a job
-    /// and a route, `buckets` those and `le`, `info` a job and a version, and of `many` not all
-    /// points were read.
+    /// and a route, `buckets` those and `le`, `info` a job and a version, `wide` very many, and of
+    /// `many` not all points were read.
     fn not_there(query: &str) -> Result<Vec<NotThere>, Box<dyn std::error::Error>> {
         let labels = |labels: &[&str]| -> BTreeSet<String> {
             labels.iter().map(ToString::to_string).collect()
@@ -233,6 +251,7 @@ mod tests {
             ("requests", Some(labels(&["job", "route"]))),
             ("buckets", Some(labels(&["job", "le", "route"]))),
             ("info", Some(labels(&["job", "version"]))),
+            ("wide", Some((0..5_000).map(|n| format!("w{n}")).collect())),
             ("many", None),
         ];
         let selectors: Vec<VectorSelector> = metrics
@@ -329,6 +348,31 @@ mod tests {
                 .collect();
             assert_eq!(not_there(query)?, told, "{query}");
         }
+        Ok(())
+    }
+
+    /// Each of them is told once, though as many are named as a request has room for.
+    #[test]
+    fn very_many_labels_that_are_not_there_are_told_in_a_moment() -> TestResult {
+        let labels: Vec<String> = (0..60_000).map(|place| format!("zone{place:05}")).collect();
+        let written = labels.join(",");
+        let started = std::time::Instant::now();
+        let told = not_there(&format!("sum by ({written},{written}) (requests)"))?;
+        let took = started.elapsed();
+        assert_eq!(told, [("requests".to_string(), labels)]);
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        Ok(())
+    }
+
+    /// The labels of a metric are not gathered again wherever it is named.
+    #[test]
+    fn a_metric_of_many_labels_is_named_very_often() -> TestResult {
+        let started = std::time::Instant::now();
+        let again = "wide, ".repeat(100_000);
+        let told = not_there(&format!(r#"sort_by_label({again}"w7", "zone")"#))?;
+        let took = started.elapsed();
+        assert_eq!(told, [("wide".to_string(), vec!["zone".to_string()])]);
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
         Ok(())
     }
 

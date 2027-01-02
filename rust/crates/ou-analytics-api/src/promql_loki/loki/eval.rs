@@ -13,7 +13,7 @@ use super::pipeline::{
 };
 use super::source::{LogRange, LogRows, LogSource, LOG_COLUMNS};
 use super::windows::{SeriesTally, Tally, Windows};
-use ou_config::TextRoom;
+use ou_config::{each_once, TextRoom};
 use std::time::Duration;
 
 /// Overall wall-clock deadline shared across all range reads of one LogQL metric query.
@@ -45,31 +45,21 @@ fn is_counted_at_source(range: &LogQLRangeAgg) -> bool {
     })
 }
 
-fn merge_needed_labels(
-    out: &mut BTreeMap<String, Option<Vec<String>>>,
-    name: &str,
-    cols: Option<&[String]>,
-) {
-    match (out.get_mut(name), cols) {
-        (Some(None), _) => {}
-        (Some(existing), None) => *existing = None,
-        (Some(Some(existing)), Some(add)) => {
-            for col in add {
-                if !existing.contains(col) {
-                    existing.push(col.clone());
-                }
-            }
-        }
-        (None, Some(add)) => {
-            out.insert(name.to_string(), Some(add.to_vec()));
-        }
-        (None, None) => {
-            out.insert(name.to_string(), None);
-        }
+/// The labels that the logs of each range are counted by, those of one grouping behind those of
+/// another: none where all of them are needed.
+type NeededLabels = BTreeMap<String, Option<Vec<String>>>;
+
+fn merge_needed_labels(out: &mut NeededLabels, name: &str, labels: Option<&LabelNames>) {
+    let needed = out
+        .entry(name.to_string())
+        .or_insert_with(|| Some(Vec::new()));
+    match (needed.as_mut(), labels) {
+        (Some(needed), Some(labels)) => needed.extend(labels.iter().cloned()),
+        _ => *needed = None,
     }
 }
 
-fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Option<Vec<String>>>) {
+fn collect_needed_labels(expr: &RichPromExpr, out: &mut NeededLabels) {
     match expr {
         RichPromExpr::Aggregation {
             grouping: Some(Grouping::By(cols)),
@@ -93,7 +83,7 @@ fn collect_needed_labels(expr: &RichPromExpr, out: &mut BTreeMap<String, Option<
         } => {
             if let RichPromExpr::VectorSelector(vs) = inner.as_ref() {
                 if let Some(ref name) = vs.selector.metric_name {
-                    merge_needed_labels(out, name, Some(&[]));
+                    merge_needed_labels(out, name, Some(&LabelNames::default()));
                 }
             } else {
                 collect_needed_labels(inner, out);
@@ -142,14 +132,8 @@ fn labels_of_an_absence(stream: &SelectorTest) -> LabelMap {
 fn apply_drop_keep(stages: &[RichLogStage], labels: &mut LabelMap) {
     for st in stages {
         match st {
-            RichLogStage::Drop(names) => {
-                for n in names {
-                    labels.remove(n);
-                }
-            }
-            RichLogStage::Keep(names) => {
-                labels.retain(|k, _| names.iter().any(|keep| keep == k));
-            }
+            RichLogStage::Drop(names) => labels.retain(|name, _| !names.contains(name)),
+            RichLogStage::Keep(names) => labels.retain(|name, _| names.contains(name)),
             _ => {}
         }
     }
@@ -499,6 +483,7 @@ pub(super) async fn answer_logql_metric(
         let read = async {
             if is_counted_at_source(range) {
                 let labels = needed.remove(&range.series_name).flatten();
+                let labels = labels.map(each_once);
                 count_at_source(source, range, &times_ms, labels, room).await
             } else {
                 read_logs(source, range, &times_ms, room).await
@@ -529,4 +514,41 @@ pub(super) async fn answer_logql_metric(
         answer_of(evaluation, &times_ms)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::promql_loki::loki::parser::{parse_logql_ast, LogQLAst};
+    use std::time::Instant;
+
+    /// Two groupings of the same logs are counted together, by the labels that either names: a
+    /// request has room for more than a hundred thousand of them.
+    #[test]
+    fn the_labels_that_groupings_need_are_gathered_in_a_moment() -> Result<(), String> {
+        let named = |from: usize| {
+            let labels = (from..from + 60_000).map(|place| format!("n{place:06}"));
+            labels.collect::<Vec<_>>().join(",")
+        };
+        let logs = r#"count_over_time({app="api"}[5m])"#;
+        let query = format!(
+            "sum by ({}) ({logs}) + sum by ({}) ({logs})",
+            named(0),
+            named(50_000)
+        );
+        let LogQLAst::Metric(query) = parse_logql_ast(&query)? else {
+            return Err("a metric query".to_string());
+        };
+        let started = Instant::now();
+        let mut needed = BTreeMap::new();
+        collect_needed_labels(&query.expr, &mut needed);
+        let counted: Vec<Option<usize>> = needed
+            .into_values()
+            .map(|labels| labels.map(|labels| each_once(labels).len()))
+            .collect();
+        let took = started.elapsed();
+        assert_eq!(counted, [Some(110_000)]);
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        Ok(())
+    }
 }

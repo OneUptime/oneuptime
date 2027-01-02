@@ -518,9 +518,9 @@ impl Evaluation<'_> {
         if call.args.len() < 2 {
             return Err(call.refusal("requires an instant vector and at least one label name"));
         }
-        let mut series = self.vector(call, 0)?;
-        sort_series_by_labels(&mut series, &call.strings(1)?, is_descending);
-        Ok(EvalValue::Vector(series))
+        let series = self.vector(call, 0)?;
+        let sorted = sort_series_by_labels(series, &call.strings(1)?, is_descending);
+        Ok(EvalValue::Vector(sorted))
     }
 
     fn label_join(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {

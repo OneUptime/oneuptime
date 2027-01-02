@@ -5,6 +5,10 @@
 /// How much two names have in common at least to be taken for each other, where 1 is all of it.
 const CLOSE: f64 = 0.6;
 
+/// The longest name that is compared with others, in bytes: each word of one is compared with each
+/// of the other's, and a query may be one name of a million letters.
+const LONGEST_NAME: usize = 256;
+
 /// Words that tell how a metric is counted, not of what: two names that share no other word are
 /// of different things.
 const WORDS_OF_ANY_METRIC: [&str; 9] = [
@@ -27,6 +31,9 @@ pub(super) fn closest<'i, T>(
     name_of: impl Fn(&'i T) -> String,
     most: usize,
 ) -> Vec<&'i T> {
+    if wanted.len() > LONGEST_NAME {
+        return Vec::new();
+    }
     let mut close: Vec<(f64, String, &T)> = items
         .iter()
         .map(|item| {
@@ -197,6 +204,20 @@ mod tests {
         ] {
             assert_eq!(suggested(wanted, &METRICS), names, "{wanted}");
         }
+    }
+
+    /// A query may be one name of a million letters, and a project has thousands of metrics.
+    #[test]
+    fn a_name_of_very_many_words_is_compared_with_none() {
+        let names: Vec<String> = (0..5_000)
+            .map(|place| format!("http_{place}_requests_total"))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(suggested(&"http_requests_".repeat(70_000), &names), [""; 0]);
+        // The longest that are.
+        let longest = format!("{}s", "x".repeat(LONGEST_NAME - 1));
+        let with_typo = format!("y{}", &longest[1..]);
+        assert_eq!(suggested(&longest, &[&with_typo]), [with_typo]);
     }
 
     #[test]

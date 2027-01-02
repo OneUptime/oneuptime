@@ -12,7 +12,7 @@ use std::collections::{btree_map, HashMap};
 
 use super::super::*;
 use super::functions::{absent, change_values, drop_names, Call};
-use super::operators::{is_set_operator, Operator};
+use super::operators::{is_set_operator, labels_to_bring, Operator};
 use super::{EvalValue, Evaluation, PromEvalError};
 
 /// What a number is that is made of series, where they are there: functions take one between zero
@@ -294,20 +294,19 @@ impl Operator<'_> {
         steps: &[i64],
     ) -> Result<Vec<EvalSeries>, PromEvalError> {
         let cardinality = self.matching.map(|matching| &matching.cardinality);
-        let (mut all, one, brought) = match cardinality {
-            Some(MatchCardinality::OneToMany(labels)) => (right, left, labels.as_slice()),
-            Some(MatchCardinality::ManyToOne(labels)) => (left, right, labels.as_slice()),
-            None | Some(MatchCardinality::OneToOne) => (left, right, &[][..]),
+        let (mut all, one, included) = match cardinality {
+            Some(MatchCardinality::OneToMany(labels)) => (right, left, Some(labels)),
+            Some(MatchCardinality::ManyToOne(labels)) => (left, right, Some(labels)),
+            None | Some(MatchCardinality::OneToOne) => (left, right, None),
         };
         let first_one = all.len();
         all.extend(one);
         // The first of those that bring the same labels stands for them all.
-        let mut first_with: HashMap<Vec<&str>, usize> = HashMap::new();
+        let mut first_with: HashMap<Vec<(&String, &String)>, usize> = HashMap::new();
         let stands_for: Vec<usize> = (first_one..all.len())
             .map(|place| {
-                let labels = &all[place].labels;
-                let brought = brought.iter();
-                let brought = brought.map(|name| labels.get(name).map_or("", String::as_str));
+                let included = included.into_iter();
+                let brought = included.flat_map(|names| labels_to_bring(names, &all[place].labels));
                 *first_with.entry(brought.collect()).or_insert(place)
             })
             .collect();
@@ -509,6 +508,37 @@ mod tests {
         let query = "pods * on () group_left (node) (chosen == 1)";
         let refused = not_returned(query, &series);
         assert_eq!(refused, Err(format!("{query}: {TOO_MANY_MATCHES}")));
+        Ok(())
+    }
+
+    /// Of the labels that `group_left` names, those a series has are remembered of it, and no place
+    /// for each of the others: for a thousand series and a hundred thousand labels they take 2 GB.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn labels_that_are_brought_from_no_series_take_no_memory(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let thousand = |name: &str, values: [f64; 2]| {
+            let series = (0..1_000).map(|host| {
+                let labels = [
+                    (METRIC_NAME_LABEL.to_string(), name.to_string()),
+                    ("host".to_string(), host.to_string()),
+                    ("version".to_string(), format!("1.{host}")),
+                ];
+                raw_series(labels.into(), values.into_iter().map(Some))
+            });
+            (name.to_string(), series.collect::<Vec<RawSeries>>())
+        };
+        let series = [thousand("cpu", [1.0, 3.0]), thousand("node", [2.0, 2.0])];
+        let series = SeriesBySelector::named(series.into());
+        let names: Vec<String> = (0..100_000).map(|place| format!("n{place}")).collect();
+        let names = names.join(",");
+        let before = ou_testkit::most_memory_kb()?;
+        let query = format!("cpu > on (host) group_left (version, {names}) node");
+        let not_returned = not_returned(&query, &series)?;
+        assert_eq!(not_returned.len(), 1_000);
+        assert_eq!(not_returned[0], "0 1.0: 0");
+        let taken = ou_testkit::most_memory_kb()? - before;
+        assert!(taken < 300_000, "{taken} kB");
         Ok(())
     }
 

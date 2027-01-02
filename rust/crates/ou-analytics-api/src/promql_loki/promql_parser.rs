@@ -1,5 +1,9 @@
 //! PromQL AST and recursive-descent parser.
 
+use std::collections::BTreeSet;
+
+use ou_config::each_once;
+
 use super::label_matchers::{QueryPatterns, SelectorTest};
 use super::metric_names::{to_promql_label_name, METRIC_NAME_LABEL};
 use super::quoted::{read_quoted, QueryLanguage, QUOTES};
@@ -100,13 +104,43 @@ pub enum PromAggOp {
     CountValues,
 }
 
+/// The labels that a query lists after `by`, `on`, `group_left` and the like, or after a log
+/// query's `keep`: each once, as they are written. A request has room for more than a hundred
+/// thousand of them, and each label of each series is looked up in them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelNames {
+    written: Vec<String>,
+    known: BTreeSet<String>,
+}
+
+impl LabelNames {
+    /// The names as they are written, repeats among them.
+    pub fn of(written: Vec<String>) -> Self {
+        let written = each_once(written);
+        Self {
+            known: written.iter().cloned().collect(),
+            written,
+        }
+    }
+
+    /// Whether `name` is listed.
+    pub fn contains(&self, name: &str) -> bool {
+        self.known.contains(name)
+    }
+
+    /// Each name, in the order they are written in.
+    pub fn iter(&self) -> std::slice::Iter<'_, String> {
+        self.written.iter()
+    }
+}
+
 /// Grouping modifier (`by (l1, ...)` or `without (l1, ...)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Grouping {
     /// Keep only listed labels.
-    By(Vec<String>),
+    By(LabelNames),
     /// Drop listed labels.
-    Without(Vec<String>),
+    Without(LabelNames),
 }
 
 /// Vector matching cardinality modifier (`group_left` / `group_right`).
@@ -115,9 +149,9 @@ pub enum MatchCardinality {
     /// Default 1:1 matching.
     OneToOne,
     /// Many-to-one (`group_left(include_labels...)`).
-    ManyToOne(Vec<String>),
+    ManyToOne(LabelNames),
     /// One-to-many (`group_right(include_labels...)`).
-    OneToMany(Vec<String>),
+    OneToMany(LabelNames),
 }
 
 /// Vector matching modifier on binary operations (`on(...)` / `ignoring(...)` + `group_left`/`group_right`).
@@ -126,7 +160,7 @@ pub struct VectorMatching {
     /// `true` for `on(...)`, `false` for `ignoring(...)`.
     pub on: bool,
     /// Label list for `on` or `ignoring`.
-    pub labels: Vec<String>,
+    pub labels: LabelNames,
     /// Cardinality (`OneToOne`, `ManyToOne`, `OneToMany`).
     pub cardinality: MatchCardinality,
 }
@@ -622,14 +656,14 @@ impl<'a> PromParser<'a> {
             let extra = if self.peek_char() == Some('(') {
                 self.parse_label_list()?
             } else {
-                Vec::new()
+                LabelNames::default()
             };
             MatchCardinality::ManyToOne(extra)
         } else if self.consume_keyword("group_right") {
             let extra = if self.peek_char() == Some('(') {
                 self.parse_label_list()?
             } else {
-                Vec::new()
+                LabelNames::default()
             };
             MatchCardinality::OneToMany(extra)
         } else {
@@ -651,7 +685,7 @@ impl<'a> PromParser<'a> {
 
     /// The labels in brackets after `by`, `without`, `on`, `ignoring`, `group_left` or
     /// `group_right`.
-    fn parse_label_list(&mut self) -> Result<Vec<String>, String> {
+    fn parse_label_list(&mut self) -> Result<LabelNames, String> {
         if !self.consume_str("(") {
             return Err("expected '(' before label list".to_string());
         }
@@ -681,7 +715,7 @@ impl<'a> PromParser<'a> {
                 return Err("expected ',' or ')' in label list".to_string());
             }
         }
-        Ok(labels)
+        Ok(LabelNames::of(labels))
     }
 
     pub(super) fn peek_binary_op(&mut self) -> Option<(BinaryOp, u8, bool, usize)> {

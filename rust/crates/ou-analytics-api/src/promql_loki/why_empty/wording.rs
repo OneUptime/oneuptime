@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use ou_config::each_once;
+
 use super::closeness::closest;
 use super::{Reason, HOUR_MS, MINUTE_MS};
 use crate::promql_loki::label_matchers::{CompiledMatcher, SelectorTest};
@@ -84,11 +86,10 @@ fn drops_bucket_label(expr: &RichPromExpr) -> bool {
             ..
         } => drops_bucket_label(expr),
         RichPromExpr::Aggregation { grouping, expr, .. } => {
-            let is_named = |labels: &[String]| labels.iter().any(|label| label == BUCKET_LABEL);
             let is_kept = match grouping {
                 None => false,
-                Some(Grouping::By(labels)) => is_named(labels),
-                Some(Grouping::Without(labels)) => !is_named(labels),
+                Some(Grouping::By(labels)) => labels.contains(BUCKET_LABEL),
+                Some(Grouping::Without(labels)) => !labels.contains(BUCKET_LABEL),
             };
             !is_kept || drops_bucket_label(expr)
         }
@@ -104,6 +105,9 @@ fn drops_bucket_label(expr: &RichPromExpr) -> bool {
 
 /// The most labels of a metric that are told: how many more it has is told too.
 const MOST_LABELS: usize = 5;
+/// How many of the labels that are missing are looked for among those a metric has: a query may
+/// name a hundred thousand.
+const MOST_LOOKED_FOR: usize = 20;
 
 /// The reason if `test` asks for a value of a label that `metric` does not have, whose series have
 /// `labels`.
@@ -112,12 +116,9 @@ pub(super) fn missing_labels(
     test: &SelectorTest,
     labels: &BTreeSet<String>,
 ) -> Option<Reason> {
-    let mut missing: Vec<String> = Vec::new();
-    for CompiledMatcher { label, .. } in test.of_labels().filter(|test| !test.accepts_none()) {
-        if !labels.contains(label) && !missing.contains(label) {
-            missing.push(label.clone());
-        }
-    }
+    let asked = test.of_labels().filter(|test| !test.accepts_none());
+    let asked = asked.map(|CompiledMatcher { label, .. }| label.clone());
+    let missing = each_once(asked.filter(|label| !labels.contains(label)));
     (!missing.is_empty()).then(|| labels_not_of(metric, missing, labels))
 }
 
@@ -129,7 +130,7 @@ pub(super) fn labels_not_of(
 ) -> Reason {
     let labels: Vec<String> = labels.iter().cloned().collect();
     let mut told: Vec<&String> = Vec::new();
-    for missing in &missing {
+    for missing in missing.iter().take(MOST_LOOKED_FOR) {
         told.extend(closest(missing, &labels, String::clone, MOST_LABELS));
     }
     // What describes who sent it comes after what it is of.

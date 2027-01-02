@@ -528,12 +528,12 @@ pub(super) fn project_group_labels(
         None => BTreeMap::new(),
         Some(Grouping::By(keep)) => labels
             .iter()
-            .filter(|(k, _)| keep.iter().any(|allowed| allowed == *k))
+            .filter(|(k, _)| keep.contains(k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         Some(Grouping::Without(drop)) => labels
             .iter()
-            .filter(|(k, _)| *k != "__name__" && !drop.iter().any(|d| d == *k))
+            .filter(|(k, _)| *k != "__name__" && !drop.contains(k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
     }
@@ -716,29 +716,56 @@ pub(super) fn compare_label_maps(a: &LabelMap, b: &LabelMap) -> std::cmp::Orderi
     a.len().cmp(&b.len())
 }
 
+/// The order of two series by what each has of the labels they are sorted by: the place of a label
+/// among those, and its value. A label that a series does not have comes before every value of it.
+fn compare_sorted_by(a: &[(usize, String)], b: &[(usize, String)]) -> Ordering {
+    for ((place_a, value_a), (place_b, value_b)) in a.iter().zip(b) {
+        // The one whose next label is the earlier has one that the other does not have.
+        let order = place_b.cmp(place_a);
+        let order = order.then_with(|| compare_natural_label_values(value_a, value_b));
+        if order.is_ne() {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
 /// Sorts evaluated series by the listed label names in natural order (falling back
 /// to full label-set order), matching Prometheus `sort_by_label` / `sort_by_label_desc`.
 pub(super) fn sort_series_by_labels(
-    series: &mut [EvalSeries],
+    series: Vec<EvalSeries>,
     label_names: &[&str],
     descending: bool,
-) {
-    series.sort_by(|a, b| {
-        for lbl in label_names {
-            let va = a.labels.get(*lbl).map(String::as_str).unwrap_or("");
-            let vb = b.labels.get(*lbl).map(String::as_str).unwrap_or("");
-            let ord = compare_natural_label_values(va, vb);
-            if ord != std::cmp::Ordering::Equal {
-                return if descending { ord.reverse() } else { ord };
-            }
-        }
-        let tie = compare_label_maps(&a.labels, &b.labels);
+) -> Vec<EvalSeries> {
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    for (place, name) in label_names.iter().enumerate() {
+        places.entry(name).or_insert(place);
+    }
+    // A query may name a hundred thousand, of which a series has few.
+    let sorted_by = |series: &EvalSeries| {
+        let labels = series.labels.iter().filter(|(_, value)| !value.is_empty());
+        let named = labels.filter_map(|(name, value)| {
+            let place = places.get(name.as_str())?;
+            Some((*place, value.clone()))
+        });
+        let mut named: Vec<(usize, String)> = named.collect();
+        named.sort_unstable();
+        named
+    };
+    let mut series: Vec<(Vec<(usize, String)>, EvalSeries)> = series
+        .into_iter()
+        .map(|series| (sorted_by(&series), series))
+        .collect();
+    series.sort_by(|(a, of_a), (b, of_b)| {
+        let order =
+            compare_sorted_by(a, b).then_with(|| compare_label_maps(&of_a.labels, &of_b.labels));
         if descending {
-            tie.reverse()
+            order.reverse()
         } else {
-            tie
+            order
         }
     });
+    series.into_iter().map(|(_, series)| series).collect()
 }
 
 #[cfg(test)]
@@ -856,7 +883,7 @@ mod tests {
             let of_path = |n: u32| series(&[("path", &format!("/{n}/{name}"))], points(n));
             (0..1_000).map(of_path).collect()
         };
-        let by_path = Grouping::By(vec!["path".to_string()]);
+        let by_path = Grouping::By(LabelNames::of(vec!["path".to_string()]));
         let room = TextRoom::of_megabytes(8);
 
         let before = ou_testkit::most_memory_kb()?;
@@ -943,7 +970,7 @@ mod tests {
         let input = [s1, s2, s3];
 
         let steps = [1000];
-        let by_job = Grouping::By(vec!["job".into()]);
+        let by_job = Grouping::By(LabelNames::of(vec!["job".into()]));
         for (op, grouping, count, series) in [
             (PromAggOp::Topk, None, 2.0, 2),
             (PromAggOp::Bottomk, Some(&by_job), 1.0, 2),
@@ -972,7 +999,7 @@ mod tests {
             PromAggOp::Stddev,
             PromAggOp::Quantile,
         ] {
-            let without = Grouping::Without(vec!["inst".into()]);
+            let without = Grouping::Without(LabelNames::of(vec!["inst".into()]));
             let answers = eval_aggregation(op, Some(&without), &[pt(1000, 0.5)], &input, &steps);
             assert_eq!(answers.len(), 2, "agg {op:?}");
         }

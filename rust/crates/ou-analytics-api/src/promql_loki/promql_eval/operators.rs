@@ -191,7 +191,7 @@ impl Operator<'_> {
         all.extend(one);
 
         // The results of each series of the "many" side, by the series it matched.
-        let mut results: Vec<Vec<(usize, Vec<SamplePoint>)>> = vec![Vec::new(); first_one];
+        let mut results: Vec<BTreeMap<usize, Vec<SamplePoint>>> = vec![BTreeMap::new(); first_one];
         let mut groups = GroupedSeries::of(&all, steps, |labels| self.compared_labels(labels));
         while let Some((_, at_steps)) = groups.next_group() {
             for ((&ts_ms, values), has_many) in steps.iter().zip(at_steps).zip(&has_many) {
@@ -229,12 +229,8 @@ impl Operator<'_> {
                         ));
                     }
                     is_matched = true;
-                    let sample = SamplePoint { ts_ms, value };
-                    let results = &mut results[place];
-                    match results.iter_mut().find(|(matched, _)| *matched == partner) {
-                        Some((_, samples)) => samples.push(sample),
-                        None => results.push((partner, vec![sample])),
-                    }
+                    let samples = results[place].entry(partner).or_default();
+                    samples.push(SamplePoint { ts_ms, value });
                 }
             }
         }
@@ -280,19 +276,25 @@ impl Operator<'_> {
                 labels.retain(|name, _| matching.labels.contains(name) == matching.on);
             }
             MatchCardinality::ManyToOne(included) | MatchCardinality::OneToMany(included) => {
-                for name in included {
-                    match one.get(name).filter(|value| !value.is_empty()) {
-                        Some(value) => {
-                            self.room.take(value.len())?;
-                            labels.insert(name.clone(), value.clone())
-                        }
-                        None => labels.remove(name),
-                    };
+                labels.retain(|name, _| !included.contains(name));
+                for (name, value) in labels_to_bring(included, one) {
+                    self.room.take(value.len())?;
+                    labels.insert(name.clone(), value.clone());
                 }
             }
         }
         Ok(labels)
     }
+}
+
+/// The labels of `series` that `group_left (...)` or `group_right (...)` takes from it, those it
+/// `names`. One without a value is none.
+pub(super) fn labels_to_bring<'l>(
+    names: &'l LabelNames,
+    series: &'l LabelMap,
+) -> impl Iterator<Item = (&'l String, &'l String)> {
+    let with_value = series.iter().filter(|(_, value)| !value.is_empty());
+    with_value.filter(|(name, _)| names.contains(name))
 }
 
 /// Labels as Prometheus writes them: `up{instance="a", job="api"}`.

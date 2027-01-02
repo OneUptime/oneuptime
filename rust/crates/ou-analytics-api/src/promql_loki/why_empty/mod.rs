@@ -276,7 +276,9 @@ impl Asker<'_> {
     ) -> Result<Vec<Reason>, PromEvalError> {
         let mut looks: Vec<Look<'_>> = Vec::new();
         each_selector(expr, query_ms, |look| {
-            if look.is_needed && !looks.contains(&look) {
+            // One more than are looked at tells that there are more.
+            let is_wanted = look.is_needed && looks.len() <= MOST_SELECTORS;
+            if is_wanted && !looks.contains(&look) {
                 looks.push(look);
             }
         });
