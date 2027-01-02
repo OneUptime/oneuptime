@@ -6,7 +6,9 @@
 //! currency whose cloud said what its costs came to in them.
 
 use super::records::Window;
-use super::writer::{amounts_of, has_points_in_usd, point_amount, read_stored, SeriesPoint};
+use super::writer::{
+    amounts_of, has_points_in_usd, point_amount, read_stored, SeriesPoint, StoredSums,
+};
 use crate::cloud_budgets::costs::{
     add_days, add_months, days_in_month, find_anomalies, is_usd, project_month_cost,
     start_of_month, CostBasis, DailyServiceTotals, DailyTotals, CLOUD_COST_USD,
@@ -364,7 +366,14 @@ pub async fn summarize(
     if cloud_account_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let points = read_stored(client, project_id, cloud_account_ids, summary_window(now)).await?;
+    let points = read_stored(
+        client,
+        project_id,
+        cloud_account_ids,
+        summary_window(now),
+        StoredSums::OfServices,
+    )
+    .await?;
     Ok(summarize_points(&points, cloud_account_ids, now))
 }
 

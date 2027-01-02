@@ -96,10 +96,9 @@ pub(super) async fn find_retired_reads(
 pub(super) async fn find_read_collector_queues(
     clickhouse: Option<&ClickHouseClient>,
     project_id: Uuid,
-    payloads: &[Value],
+    names: Vec<String>,
     now: DateTime<Utc>,
 ) -> (CollectorQueues, Option<String>) {
-    let names = split_messaging_metric_names(payloads);
     if names.is_empty() {
         return (CollectorQueues::default(), None);
     }
@@ -285,14 +284,16 @@ pub(super) async fn run_aws_read(
     // A queue or topic a collector delivered lately is the collector's (`CloudCollectorQueues`):
     // the read leaves its series out of what it writes, per queue and per metric, and keeps them
     // for the resources' readings below.
+    let messaging = split_messaging_metric_names(read.payloads.iter().map(MetricsPayload::to_json));
     let collector =
-        find_read_collector_queues(clickhouse, connection.project_id, &read.payloads, now).await;
+        find_read_collector_queues(clickhouse, connection.project_id, messaging, now).await;
     if let Some(warning) = &collector.1 {
         read.warnings.push(warning.clone());
     }
     let mut points_left_to_collectors: usize = 0;
     for payload in &read.payloads {
-        let (to_write, left_out) = without_streamed_metrics(payload, &streamed, &aws_coverage);
+        let payload = payload.to_json();
+        let (to_write, left_out) = without_streamed_metrics(&payload, &streamed, &aws_coverage);
         points_left_to_streams += left_out;
         let Some(to_write) = to_write else {
             continue;
@@ -310,11 +311,11 @@ pub(super) async fn run_aws_read(
     // What each resource's newest metrics say of it - its readings and the severity of what its
     // rules find - merging the read's payloads with any settled AWS streamed readings. Never
     // fails the read.
-    readings::write_from_payloads_with_streamed(
+    readings::write_collected_with_streamed(
         pool,
         connection.project_id,
         connection.connection_id,
-        &read.payloads,
+        readings::collect(read.payloads.iter().map(MetricsPayload::to_json)),
         aws_streamed
             .map(|loaded| loaded.readings)
             .unwrap_or_default(),
@@ -1271,7 +1272,7 @@ mod coverage_push_tests {
         assert_eq!(payload_connection_id(&json!({}), "cloudConnectionId"), None);
 
         // find_read_collector_queues: empty payloads -> no warning; messaging metric without CH -> warning
-        let (_, w_empty) = find_read_collector_queues(None, sample_id, &[], now).await;
+        let (_, w_empty) = find_read_collector_queues(None, sample_id, Vec::new(), now).await;
         assert!(w_empty.is_none());
         let sb_payload = json!({
             "resourceMetrics": [{
@@ -1291,7 +1292,13 @@ mod coverage_push_tests {
                 }]
             }]
         });
-        let (_, w_no_ch) = find_read_collector_queues(None, sample_id, &[sb_payload], now).await;
+        let (_, w_no_ch) = find_read_collector_queues(
+            None,
+            sample_id,
+            split_messaging_metric_names([sb_payload]),
+            now,
+        )
+        .await;
         assert_eq!(w_no_ch.as_deref(), Some(COLLECTOR_QUEUES_UNKNOWN_WARNING));
 
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

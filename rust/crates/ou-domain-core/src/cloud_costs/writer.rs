@@ -524,16 +524,31 @@ fn day_start(day: NaiveDate) -> String {
     format_clickhouse_datetime(Utc.from_utc_datetime(&day.and_time(NaiveTime::MIN)))
 }
 
+/// Which stored sums are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredSums {
+    /// Each resource's own.
+    OfResources,
+    /// Every resource's together: an account with thousands of them has more rows of its own ones
+    /// over two months than one query may answer with.
+    OfServices,
+}
+
 /// `buildStoredSumsStatement`: the stored sums of some accounts' series over a window - one row
 /// per account, day and series, with its sum on each basis, in its currency and in US dollars.
 pub fn stored_sums_statement(
     project_id: Uuid,
     cloud_account_ids: &[String],
     window: Window,
+    sums: StoredSums,
 ) -> Statement {
+    let resource = match sums {
+        StoredSums::OfResources => "resourceId",
+        StoredSums::OfServices => "''",
+    };
     let mut statement = Statement::new();
     statement.push_sql(&format!(
-        "SELECT toString(cloudAccountId) AS accountRowId, any(accountId) AS cloudAccountName, toString(toDate(day, 'UTC')) AS dayText, service AS serviceName, region AS regionName, resourceId AS resourceKey, currency AS currencyCode, tags AS tagMap, sum(cost) AS total, sum(amortizedCost) AS amortizedTotal, sum(netCost) AS netTotal, sum(costInUsd) AS totalInUsd, sum(amortizedCostInUsd) AS amortizedTotalInUsd, sum(netCostInUsd) AS netTotalInUsd FROM {COST_TABLE} WHERE projectId = "
+        "SELECT toString(cloudAccountId) AS accountRowId, any(accountId) AS cloudAccountName, toString(toDate(day, 'UTC')) AS dayText, service AS serviceName, region AS regionName, {resource} AS resourceKey, currency AS currencyCode, tags AS tagMap, sum(cost) AS total, sum(amortizedCost) AS amortizedTotal, sum(netCost) AS netTotal, sum(costInUsd) AS totalInUsd, sum(amortizedCostInUsd) AS amortizedTotalInUsd, sum(netCostInUsd) AS netTotalInUsd FROM {COST_TABLE} WHERE projectId = "
     ));
     statement.push_text_param(&project_id.to_string(), ParamOptions::plain());
     statement.push_sql(" AND has(");
@@ -696,10 +711,11 @@ pub async fn read_stored(
     project_id: Uuid,
     cloud_account_ids: &[String],
     window: Window,
+    sums: StoredSums,
 ) -> Result<Vec<SeriesPoint>, String> {
     let rows = client
         .query_statement_json_values(
-            &stored_sums_statement(project_id, cloud_account_ids, window),
+            &stored_sums_statement(project_id, cloud_account_ids, window, sums),
             &read_settings(),
         )
         .await
@@ -739,7 +755,14 @@ pub async fn write(
             records_without_account: without_account,
         });
     }
-    let stored = read_stored(client, target.project_id, &cloud_account_ids, window).await?;
+    let stored = read_stored(
+        client,
+        target.project_id,
+        &cloud_account_ids,
+        window,
+        StoredSums::OfResources,
+    )
+    .await?;
     let deltas = compute_deltas(&points, &stored, window, bases);
     if !deltas.is_empty() {
         let mut body = String::new();
@@ -942,8 +965,15 @@ mod tests {
         assert_eq!(points[0].amount_in_usd, Some(5.0));
         assert_eq!(points[0].net_amount_in_usd, Some(0.0));
         assert_eq!(points[0].tags.get("team").map(String::as_str), Some("web"));
-        let statement = stored_sums_statement(Uuid::nil(), &["row".to_string()], window());
-        assert!(statement.sql.contains("GROUP BY accountRowId"));
+        for (sums, resource) in [
+            (StoredSums::OfResources, "resourceId AS resourceKey"),
+            (StoredSums::OfServices, "'' AS resourceKey"),
+        ] {
+            let statement =
+                stored_sums_statement(Uuid::nil(), &["row".to_string()], window(), sums);
+            assert!(statement.sql.contains("GROUP BY accountRowId"));
+            assert!(statement.sql.contains(resource), "{sums:?}");
+        }
         let target = WriteTarget {
             project_id: Uuid::nil(),
             connection_id: Uuid::nil(),

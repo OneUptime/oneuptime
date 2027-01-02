@@ -51,9 +51,9 @@ use super::aws_cloudwatch::{
 };
 use super::aws_inventory::{active_regions, HELD_REGIONS};
 use super::payload::{
-    build_metrics_payloads, connection_resource_attributes, count_points, kvlist_attribute,
+    connection_resource_attributes, count_points, kvlist_attribute, metrics_payloads,
     string_attribute, CloudMetric, CloudMetricDatapointSet, CloudMetricGroup, CloudMetricPoint,
-    OtlpAttribute,
+    MetricsPayload, OtlpAttribute,
 };
 use super::resource_sync::HeldRow;
 use super::windows::{metric_window, metric_window_policy, AWS_METRIC_DELAY_MS};
@@ -121,7 +121,7 @@ pub struct CloudReadResult {
     /// resources are found from their metrics.
     pub completely_listed_accounts: Vec<String>,
     /// The metrics it read, as ingest request bodies.
-    pub payloads: Vec<Value>,
+    pub payloads: Vec<MetricsPayload>,
     /// The datapoints in them.
     pub points_written: usize,
     /// The row identifiers of the resources it wrote datapoints of: they are seen.
@@ -1675,8 +1675,8 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         accounts,
         resources,
         completely_listed_accounts: Vec::new(),
-        payloads: build_metrics_payloads(&groups),
         points_written: count_points(&groups),
+        payloads: metrics_payloads(groups),
         reported: acc.reported,
         request_count: budget.used(),
         warnings,

@@ -39,6 +39,7 @@ pub(super) use crate::cloud_reads::lanes::{
     is_inventory_due, run_changes_with_audit, run_inventory, CloudAuditSink, InventoryLaneOutcome,
     LaneAsk, ReadEnd,
 };
+pub(super) use crate::cloud_reads::payload::MetricsPayload;
 pub(super) use crate::cloud_reads::readings;
 pub(super) use crate::cloud_reads::resource_sync::{
     self, load_held, resource_budget_warning, SyncResult,

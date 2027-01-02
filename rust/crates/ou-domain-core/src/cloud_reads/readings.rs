@@ -26,6 +26,7 @@ use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use ou_telemetry::otlp_codec::{decode_metrics_json, flatten_attributes, OtlpMetricData};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -128,12 +129,14 @@ fn datapoint_time_ms(time_unix_nano: u64) -> Option<i64> {
 /// its resource; one read as its fullest part - an Ops Agent's disk use - reads the highest of
 /// them. A datapoint whose resource cannot be told is left out, as the ingest leaves its
 /// resource.
-pub fn collect(payloads: &[Value]) -> HashMap<String, Collected> {
+pub fn collect<P: Borrow<Value>>(
+    payloads: impl IntoIterator<Item = P>,
+) -> HashMap<String, Collected> {
     let mut collected: HashMap<String, Collected> = HashMap::new();
     // Per resource and reading, the split series already summed into its newest value.
     let mut summed_series: HashMap<String, HashSet<String>> = HashMap::new();
     for payload in payloads {
-        let Ok(request) = decode_metrics_json(payload.to_string().as_bytes()) else {
+        let Ok(request) = decode_metrics_json(payload.borrow().to_string().as_bytes()) else {
             continue;
         };
         for resource_metrics in &request.resource_metrics {
@@ -455,17 +458,16 @@ pub async fn write_from_payloads(
     .await
 }
 
-/// What a read's payloads AND a streaming AWS account's `CloudStreamReadings` say of each
-/// resource, merged and written (`mergeCollectedReadings` + `CloudResourceReadingsWriter.write`).
-pub async fn write_from_payloads_with_streamed(
+/// What a read's payloads were found to say ([`collect`]) and a streaming AWS account's
+/// readings, merged and written (`mergeCollectedReadings` + `CloudResourceReadingsWriter.write`).
+pub async fn write_collected_with_streamed(
     pool: &PgPool,
     project_id: Uuid,
     connection_id: Uuid,
-    payloads: &[Value],
+    from_read: HashMap<String, Collected>,
     streamed: HashMap<String, StreamedCollectedReadings>,
     written_at: DateTime<Utc>,
 ) -> WriteResult {
-    let from_read = collect(payloads);
     let collected = if streamed.is_empty() {
         from_read
     } else {
@@ -996,7 +998,7 @@ mod tests {
         let err_res = write(&closed, Uuid::new_v4(), Uuid::new_v4(), &from_s, now).await;
         assert_eq!(err_res.written, 0);
 
-        // 6. Real PG write_from_payloads_with_streamed & write_from_payloads
+        // 6. Real PG write_collected_with_streamed & write_from_payloads
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -1031,7 +1033,7 @@ mod tests {
         .bind(format!("cr-{}", rid.simple()))
         .execute(&pool)
         .await?;
-        let wr = write_from_payloads_with_streamed(&pool, pid, cid, &[], s_map, now).await;
+        let wr = write_collected_with_streamed(&pool, pid, cid, HashMap::new(), s_map, now).await;
         assert_eq!(wr.written, 1);
         let wr2 = write_from_payloads(&pool, pid, cid, &[sqs_payload], now).await;
         assert_eq!(wr2.written, 0);

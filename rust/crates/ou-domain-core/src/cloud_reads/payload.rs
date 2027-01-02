@@ -173,13 +173,28 @@ fn to_resource_metrics(group: &CloudMetricGroup) -> Value {
     })
 }
 
-/// The groups as ingest request bodies (`{"resourceMetrics": [...]}`), at most
-/// [`MAX_DATAPOINTS_PER_PAYLOAD`] datapoints each - a group is never split, so one bigger than
-/// that is a request of its own. Groups with no datapoint are left out
-/// (`buildMetricsPayloads`).
-pub fn build_metrics_payloads(groups: &[CloudMetricGroup]) -> Vec<Value> {
+/// The groups of one ingest request. They are written as JSON only when it is sent: a datapoint
+/// takes 16 bytes here and over a kilobyte as JSON values, and a read can hold 200,000 of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricsPayload {
+    groups: Vec<CloudMetricGroup>,
+}
+
+impl MetricsPayload {
+    /// The ingest request's body (`{"resourceMetrics": [...]}`).
+    pub fn to_json(&self) -> Value {
+        json!({
+            "resourceMetrics": self.groups.iter().map(to_resource_metrics).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// The groups as ingest requests, at most [`MAX_DATAPOINTS_PER_PAYLOAD`] datapoints each - a
+/// group is never split, so one bigger than that is a request of its own. Groups with no
+/// datapoint are left out (`buildMetricsPayloads`).
+pub fn metrics_payloads(groups: Vec<CloudMetricGroup>) -> Vec<MetricsPayload> {
     let mut payloads = Vec::new();
-    let mut current: Vec<Value> = Vec::new();
+    let mut current: Vec<CloudMetricGroup> = Vec::new();
     let mut current_points = 0usize;
     for group in groups {
         let points = group.point_count();
@@ -187,14 +202,16 @@ pub fn build_metrics_payloads(groups: &[CloudMetricGroup]) -> Vec<Value> {
             continue;
         }
         if !current.is_empty() && current_points + points > MAX_DATAPOINTS_PER_PAYLOAD {
-            payloads.push(json!({ "resourceMetrics": std::mem::take(&mut current) }));
+            payloads.push(MetricsPayload {
+                groups: std::mem::take(&mut current),
+            });
             current_points = 0;
         }
-        current.push(to_resource_metrics(group));
+        current.push(group);
         current_points += points;
     }
     if !current.is_empty() {
-        payloads.push(json!({ "resourceMetrics": current }));
+        payloads.push(MetricsPayload { groups: current });
     }
     payloads
 }
@@ -207,6 +224,13 @@ pub fn count_points(groups: &[CloudMetricGroup]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn json_of(groups: Vec<CloudMetricGroup>) -> Vec<Value> {
+        metrics_payloads(groups)
+            .iter()
+            .map(MetricsPayload::to_json)
+            .collect()
+    }
 
     fn group(points: usize) -> CloudMetricGroup {
         CloudMetricGroup {
@@ -232,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_group_is_written_as_the_cloudwatch_receivers_write_it() {
-        let payloads = build_metrics_payloads(&[group(1)]);
+        let payloads = json_of(vec![group(1)]);
         assert_eq!(
             payloads,
             vec![json!({
@@ -267,7 +291,7 @@ mod tests {
 
     #[test]
     fn payloads_hold_two_thousand_points_and_a_group_is_never_split() {
-        let payloads = build_metrics_payloads(&[group(1500), group(600), group(0), group(2500)]);
+        let payloads = json_of(vec![group(1500), group(600), group(0), group(2500)]);
         let sizes: Vec<usize> = payloads
             .iter()
             .map(|payload| payload["resourceMetrics"].as_array().map_or(0, Vec::len))

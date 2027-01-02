@@ -30,6 +30,7 @@ use ou_db_ch::{
     QuerySettings, Statement,
 };
 use serde_json::Value;
+use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashSet};
 use uuid::Uuid;
 
@@ -206,9 +207,18 @@ fn metrics_of(payload: &Value) -> impl Iterator<Item = &Value> {
 /// The stored names of the metrics a read wrote split queue and topic series of: what the
 /// collector's are looked up by. Empty when it wrote none, and nothing is looked up
 /// (`getSplitMessagingMetricNames`).
-pub fn split_messaging_metric_names(payloads: &[Value]) -> Vec<String> {
+pub fn split_messaging_metric_names<P: Borrow<Value>>(
+    payloads: impl IntoIterator<Item = P>,
+) -> Vec<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
-    for metric in payloads.iter().flat_map(metrics_of) {
+    for payload in payloads {
+        add_split_names(payload.borrow(), &mut names);
+    }
+    names.into_iter().collect()
+}
+
+fn add_split_names(payload: &Value, names: &mut BTreeSet<String>) {
+    for metric in metrics_of(payload) {
         let name = metric.get("name").and_then(Value::as_str).unwrap_or("");
         let Some(shape) = shape_of(metric) else {
             continue;
@@ -226,7 +236,6 @@ pub fn split_messaging_metric_names(payloads: &[Value]) -> Vec<String> {
             names.insert(name.to_string());
         }
     }
-    names.into_iter().collect()
 }
 
 /// What becomes of one datapoint (`placeOf`).

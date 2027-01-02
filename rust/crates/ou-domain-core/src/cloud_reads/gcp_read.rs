@@ -39,8 +39,8 @@ use super::gcp_split::{
     GCP_SPLIT_LEARN_LOOK_BACK_SECONDS,
 };
 use super::payload::{
-    build_metrics_payloads, connection_resource_attributes, count_points, string_attribute,
-    CloudMetric, CloudMetricDatapointSet, CloudMetricGroup, CloudMetricPoint, OtlpAttribute,
+    connection_resource_attributes, count_points, metrics_payloads, string_attribute, CloudMetric,
+    CloudMetricDatapointSet, CloudMetricGroup, CloudMetricPoint, OtlpAttribute,
 };
 use super::windows::{metric_window, metric_window_policy, MetricWindow, GCP_METRIC_DELAY_MS};
 use crate::cloud_connections::CloudAddedMetric;
@@ -1372,8 +1372,8 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
         accounts_read: accounts_read.into_iter().collect(),
         resources,
         completely_listed_accounts: Vec::new(),
-        payloads: build_metrics_payloads(&groups),
         points_written: count_points(&groups),
+        payloads: metrics_payloads(groups),
         reported,
         request_count: budget.used(),
         warnings,

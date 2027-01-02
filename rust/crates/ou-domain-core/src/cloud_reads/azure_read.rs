@@ -40,7 +40,7 @@ use super::azure_metrics::{
     type_additions, with_resource_additions, CallGroup, ResourceToRead, SelectedMetric,
     AZURE_MAX_RESOURCES_WITH_METRICS,
 };
-use super::payload::{build_metrics_payloads, count_points, CloudMetricGroup};
+use super::payload::{count_points, metrics_payloads, CloudMetricGroup};
 use crate::cloud_connections::CloudAddedMetric;
 use crate::cloud_costs::azure_pacing::read_rate_limit;
 use crate::cloud_costs::records::ReadBudget;
@@ -722,8 +722,8 @@ async fn read(ask: AzureReadAsk<'_>) -> Result<CloudReadResult, CloudError> {
             })
             .collect(),
         completely_listed_accounts,
-        payloads: build_metrics_payloads(&groups),
         points_written: count_points(&groups),
+        payloads: metrics_payloads(groups),
         reported,
         request_count: budget.used(),
         warnings,

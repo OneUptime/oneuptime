@@ -6,10 +6,10 @@ import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
 import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
 import {
-  MAX_COVERAGE_QUESTIONS,
   MONITOR_RECOMMENDATION_COVERAGE_PATH,
   MonitorRecommendationCoverageQuestion,
   getCoverageQuestions,
+  splitCoverageQuestions,
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCoverageQuestions";
 import {
   MonitorRecommendation,
@@ -38,7 +38,7 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 export default class MonitorRecommendationCoverageApi {
   /*
    * The monitor that covers each question, by its key: asked in requests
-   * of at most MAX_COVERAGE_QUESTIONS, one after another. A request that
+   * the server takes (splitCoverageQuestions), one after another. A request that
    * fails fails the answer - a page that showed a part of it would offer a
    * covered recommendation again.
    */
@@ -47,21 +47,14 @@ export default class MonitorRecommendationCoverageApi {
   ): Promise<Map<string, ObjectID>> {
     const covered: Map<string, ObjectID> = new Map<string, ObjectID>();
 
-    for (
-      let start: number = 0;
-      start < questions.length;
-      start += MAX_COVERAGE_QUESTIONS
-    ) {
+    for (const batch of splitCoverageQuestions(questions)) {
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.post<JSONObject>({
           url: URL.fromString(APP_API_URL.toString())
             .addRoute(new Monitor().getCrudApiPath()!)
             .addRoute(MONITOR_RECOMMENDATION_COVERAGE_PATH),
           data: {
-            questions: questions.slice(
-              start,
-              start + MAX_COVERAGE_QUESTIONS,
-            ) as unknown as Array<JSONObject>,
+            questions: batch as unknown as Array<JSONObject>,
           },
           headers: ModelAPI.getCommonHeaders(),
         });
