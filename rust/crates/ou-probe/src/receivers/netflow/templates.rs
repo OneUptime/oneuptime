@@ -40,6 +40,9 @@ const MAX_WAITING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WAITING_SETS_PER_TEMPLATE: usize = 32;
 /// What holding a set takes beside its data, so that very small ones count too.
 const BYTES_PER_WAITING_SET: usize = 128;
+/// How many flows are read at once of what has waited. A flow takes many times the bytes that its
+/// record has, and no device's records are so short that it had more of them waiting.
+const MAX_WAITED_FLOWS: usize = 250_000;
 
 /// The length of a field whose records each say how long theirs is (RFC 7011, section 7).
 const VARIABLE_LENGTH: u16 = 0xffff;
@@ -231,6 +234,9 @@ impl TemplateDecoder {
         // At the end, as what the datagram says of the exporter holds for this data too.
         if are_templates_announced {
             for (template, set) in self.waiting.take(exporter, &state.templates, now) {
+                if decoded.flows.len() >= MAX_WAITED_FLOWS {
+                    break;
+                }
                 state.read_data(template, &set.data, set.export, &mut decoded);
             }
         }
@@ -334,10 +340,14 @@ fn take_template(rest: &mut &[u8], version: u16, number: u16) -> Option<Announce
             element &= !ENTERPRISE_BIT;
             is_read = rest.try_get_u32().ok()? == IANA;
         }
-        fields.push(Field {
-            element: is_read.then_some(element),
-            length,
-        });
+        // No record has a byte of a field without a length. With the others alone, going through a
+        // set takes no more steps than it has bytes.
+        if length > 0 {
+            fields.push(Field {
+                element: is_read.then_some(element),
+                length,
+            });
+        }
     }
     Some(Announcement::Template(id, fields))
 }
@@ -718,8 +728,8 @@ impl WaitingData {
         true
     }
 
-    /// Takes out what waits for a template that is now among those of `exporter`: option data
-    /// first, as what it says, such as a sampling rate, holds for the flows after it.
+    /// Takes out what waits for the templates that `exporter` has announced now: option data first,
+    /// as what it says, such as a sampling rate, holds for the flows after it.
     fn take(
         &mut self,
         exporter: Exporter,
@@ -727,11 +737,13 @@ impl WaitingData {
         now: DateTime<Utc>,
     ) -> Vec<(u16, WaitingSet)> {
         self.drop_old(now);
-        let of_exporter = (exporter, 0, 0)..=(exporter, u16::MAX, u64::MAX);
-        let mut known: Vec<_> = self
-            .sets
-            .range(of_exporter)
-            .filter_map(|(place, _)| Some((!templates.get(&place.1)?.is_options, *place)))
+        let announced = templates.iter().filter(|(_, it)| it.announced_at == now);
+        let mut known: Vec<_> = announced
+            .flat_map(|(&id, template)| {
+                let of_template = (exporter, id, 0)..=(exporter, id, u64::MAX);
+                let places = self.sets.range(of_template).map(|(place, _)| *place);
+                places.map(|place| (!template.is_options, place))
+            })
             .collect();
         known.sort_unstable();
         known
@@ -764,6 +776,7 @@ impl WaitingData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     const SOME_FIELDS: [(u16, u16); 3] = [(SOURCE_IPV4, 4), (DESTINATION_IPV4, 4), (PACKETS, 1)];
     /// A flow of 7 packets by a template of `SOME_FIELDS`.
@@ -801,25 +814,34 @@ mod tests {
         }
     }
 
-    /// Reads a datagram of `exporter` with `sets` and says how many flows it brought, and how
-    /// many data sets wait.
-    fn read(
+    /// Reads a datagram of `exporter` with `sets`.
+    fn decode(
         decoder: &mut TemplateDecoder,
         exporter: Exporter,
         sets: &[Vec<u8>],
         now: DateTime<Utc>,
-    ) -> Option<(usize, usize)> {
+    ) -> Option<Decoded> {
         let sets = sets.concat();
         let sender = (exporter.address, exporter.port);
         let domain = exporter.domain.to_be_bytes();
-        let decoded = if exporter.version == IPFIX {
+        if exporter.version == IPFIX {
             let length = u16::try_from(16 + sets.len()).unwrap_or(u16::MAX);
             let header = [&[0, 10][..], &length.to_be_bytes(), &[0; 8], &domain].concat();
             decoder.decode_ipfix(&[header, sets].concat(), sender, now)
         } else {
             let header = [&[0, 9][..], &[0; 14], &domain].concat();
             decoder.decode_v9(&[header, sets].concat(), sender, now)
-        }?;
+        }
+    }
+
+    /// The same, and says how many flows it brought, and how many data sets wait.
+    fn read(
+        decoder: &mut TemplateDecoder,
+        exporter: Exporter,
+        sets: &[Vec<u8>],
+        now: DateTime<Utc>,
+    ) -> Option<(usize, usize)> {
+        let decoded = decode(decoder, exporter, sets, now)?;
         Some((decoded.flows.len(), decoded.waiting_for_template))
     }
 
@@ -859,6 +881,115 @@ mod tests {
         let decoder = &mut TemplateDecoder::default();
         assert_eq!(read(decoder, router(1), &sets, at(0)), Some((0, 1)));
         assert_eq!(decoder.templates, 0);
+    }
+
+    /// How many fields are kept of each of an exporter's templates.
+    fn kept_fields(decoder: &TemplateDecoder, exporter: Exporter) -> Vec<usize> {
+        let state = decoder.exporters.get(&exporter);
+        let templates = state.into_iter().flat_map(|state| state.templates.values());
+        templates.map(|template| template.fields.len()).collect()
+    }
+
+    /// A template may have fields that no record has a byte of, such as what an option is about.
+    /// Kept, each of them would be gone through with every record, however short the records are.
+    #[test]
+    fn a_field_without_a_byte_is_read_past_and_not_kept() {
+        let body =
+            |numbers: &[u16]| -> Vec<u8> { numbers.iter().flat_map(|n| n.to_be_bytes()).collect() };
+        let v9 = router(1);
+        let ipfix = Exporter {
+            version: IPFIX,
+            ..v9
+        };
+
+        // `SOME_FIELDS`, with fields of no bytes before, between and behind them.
+        let fields = [
+            &[PACKETS, 0, 61, 0, SOURCE_IPV4, 4, 61, 0][..],
+            &[DESTINATION_IPV4, 4, PACKETS, 1, PACKETS, 0],
+        ]
+        .concat();
+        // A vendor's field has the vendor's number behind it.
+        let and_a_vendor_s = [&fields[..], &[ENTERPRISE_BIT | 7, 0, 0, 9]].concat();
+        for (exporter, number, count, fields) in [
+            (v9, V9_TEMPLATES, 7, fields),
+            (ipfix, IPFIX_TEMPLATES, 8, and_a_vendor_s),
+        ] {
+            let version = exporter.version;
+            let announced = set(number, &body(&[&[256, count], &fields[..]].concat()));
+            let decoder = &mut TemplateDecoder::default();
+            let decoded = decode(decoder, exporter, &[announced, set(256, &RECORD)], at(0));
+            let flows: Vec<_> = decoded
+                .iter()
+                .flat_map(|decoded| &decoded.flows)
+                .map(|flow| (flow.source, flow.destination, flow.packets))
+                .collect();
+            let [from, to] = [[10, 0, 0, 1], [10, 0, 0, 2]].map(IpAddr::from);
+            assert_eq!(flows, [(from, to, 7)], "version {version}");
+            assert_eq!(kept_fields(decoder, exporter), [3], "version {version}");
+        }
+
+        // An option that says of the device itself, with no byte for which, that it takes 1 of 100.
+        for (exporter, number, counts) in [
+            (v9, V9_OPTION_TEMPLATES, [4, 8]),
+            (ipfix, IPFIX_OPTION_TEMPLATES, [3, 1]),
+        ] {
+            let version = exporter.version;
+            let fields = [1, 0, SAMPLING_INTERVAL, 4, 61, 0];
+            let sets = [
+                set(number, &body(&[&[257], &counts[..], &fields].concat())),
+                set(257, &[0, 0, 0, 100]),
+            ];
+            let decoder = &mut TemplateDecoder::default();
+            assert_eq!(read(decoder, exporter, &sets, at(0)), Some((0, 0)));
+            let state = decoder.exporters.get(&exporter);
+            let rate = state.and_then(|state| state.itself.sampling_rate);
+            assert_eq!(rate, Some(100), "version {version}");
+            assert_eq!(kept_fields(decoder, exporter), [1], "version {version}");
+        }
+    }
+
+    /// A flow takes many times the bytes that its record has, so what has waited is not all read at
+    /// once however short its records are.
+    #[test]
+    fn what_has_waited_is_read_up_to_a_number_of_flows() -> Result<(), String> {
+        let decoder = &mut TemplateDecoder::default();
+        let records = vec![1; 60_000];
+        let templates = [256, 257].map(|id| template(id, &[(PACKETS, 1)]));
+        for id in [256, 257] {
+            for _ in 0..MAX_WAITING_SETS_PER_TEMPLATE {
+                let waits = read(decoder, router(1), &[set(id, &records)], at(0));
+                assert_eq!(waits, Some((0, 1)));
+            }
+        }
+        let (flows, _) = read(decoder, router(1), &templates, at(1)).ok_or("not read")?;
+        let most = MAX_WAITED_FLOWS + records.len();
+        assert!((MAX_WAITED_FLOWS..most).contains(&flows), "{flows}");
+        // Nothing of it waits on.
+        assert!(decoder.waiting.sets.is_empty());
+        assert_eq!(read(decoder, router(1), &templates, at(2)), Some((0, 0)));
+        Ok(())
+    }
+
+    /// Each announcement went through all that waits for the exporter's other templates: with so
+    /// much of it, for minutes.
+    #[test]
+    fn an_announcement_looks_only_at_what_waits_for_its_templates() {
+        let decoder = &mut TemplateDecoder::default();
+        let others: Vec<_> = (300..4300).map(|id| set(id, &[])).collect();
+        for _ in 0..8 {
+            read(decoder, router(1), &others, at(0));
+        }
+        let waiting = decoder.waiting.sets.len();
+        assert_eq!(waiting, 8 * others.len());
+
+        let announced = [template(256, &SOME_FIELDS)];
+        let begun = Instant::now();
+        for number in 0..10_000 {
+            assert_eq!(read(decoder, router(1), &announced, at(1)), Some((0, 0)));
+            let took = begun.elapsed();
+            assert!(took < Duration::from_secs(20), "{number} took {took:?}");
+        }
+        assert_eq!(decoder.waiting.sets.len(), waiting);
     }
 
     #[test]
