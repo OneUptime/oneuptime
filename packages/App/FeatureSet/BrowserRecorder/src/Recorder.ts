@@ -361,14 +361,6 @@ export interface RecorderDecisions {
 export type SessionChangeListener = (sessionId: string, tabId: string) => void;
 
 /*
- * Re-scanning the document for sensitive fields is a full querySelectorAll,
- * so it is rate limited. 1s is short enough that a dynamically inserted
- * password field is marked long before a user can type into it, and long
- * enough that a page mutating continuously does not pay for a scan per batch.
- */
-const SENSITIVE_RESCAN_INTERVAL_MS: number = 1000;
-
-/*
  * User-agent patterns, hoisted to module scope. Named constants rather than
  * inline literals so the matching order is readable in one place, and so the
  * regexes are compiled once instead of on every chunk-0 envelope.
@@ -521,7 +513,6 @@ export default class Recorder {
    * could no longer tell a closed tab from one still recording.
    */
   private hasSentFinalChunk: boolean = false;
-  private lastSensitiveScanAtMs: number = 0;
   private droppedEvents: number = 0;
 
   /*
@@ -1152,8 +1143,14 @@ export default class Recorder {
       this.onBfcacheRestore(event.timeStamp);
     };
 
+    /*
+     * While nothing is observed - a page still loading, a pause the page
+     * asked for - a password is known by having been focused before it was
+     * shown. Recorded fields need no listener: see Masking.sanitiseField.
+     */
     this.focusInListener = (event: Event): void => {
-      const target: EventTarget | null = event.target;
+      /* The field itself, which event.target is not when a shadow root has it. */
+      const target: EventTarget | undefined = event.composedPath()[0];
 
       if (target && target instanceof Element) {
         this.masking.markIfSensitive(target);
@@ -1913,11 +1910,10 @@ export default class Recorder {
       /*
        * A fresh snapshot means the DOM may be entirely new, so anything
        * sensitive in it has to be marked before the next mutation arrives.
-       * The snapshot's own attributes (alt, title, aria-label, hrefs, the
-       * value of an emptied field...) go through the masking walk here:
+       * The walk does that, and the snapshot's own attributes (alt, title,
+       * aria-label, hrefs, the value of an emptied field...) go through it:
        * rrweb has no hook for them.
        */
-      this.rescanSensitiveFields(true);
       this.masking.sanitiseEventData(data);
       return event;
     }
@@ -1931,7 +1927,6 @@ export default class Recorder {
     if (source === SOURCE_MUTATION) {
       this.sanitiseMutation(data);
       this.masking.sanitiseEventData(data);
-      this.rescanSensitiveFields(false);
       return event;
     }
 
@@ -2011,20 +2006,6 @@ export default class Recorder {
     } catch {
       return null;
     }
-  }
-
-  private rescanSensitiveFields(force: boolean): void {
-    const now: number = Date.now();
-
-    if (
-      !force &&
-      now - this.lastSensitiveScanAtMs < SENSITIVE_RESCAN_INTERVAL_MS
-    ) {
-      return;
-    }
-
-    this.lastSensitiveScanAtMs = now;
-    this.masking.markSensitiveFieldsIn(this.documentRef);
   }
 
   private notifyDetectorsOf(event: RrwebEvent): void {

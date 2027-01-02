@@ -23,6 +23,10 @@ import { SESSION_REPLAY_READABLE_VALUE_PATTERN } from "Common/Types/Rum/SessionR
  *      playback cannot even see that the field became a text input — which
  *      matters because a viewer who sees "type changed to text" alongside a
  *      masked value knows they are looking at a password field.
+ *   3. A field is looked at when it is written into the recording, wherever
+ *      on the page it sits: nothing can be recorded of a field before that,
+ *      so there is no field whose reveal comes too early to be known. No
+ *      listener or scan has to have run first.
  *
  * WeakSet rather than a Map keyed on rrweb node id: node ids are recycled
  * when a node is removed and re-added, and a WeakSet lets a detached node
@@ -44,11 +48,13 @@ import { SESSION_REPLAY_READABLE_VALUE_PATTERN } from "Common/Types/Rum/SessionR
  * appear next to a masked value knows exactly which field is the password,
  * which is the fact rule 2 above exists to hide.
  */
+const REVEALED_PASSWORD_ATTRIBUTE: string = "data-rr-is-password";
+
 const SUPPRESSED_STICKY_ATTRIBUTES: Array<string> = [
   "type",
   "value",
   "placeholder",
-  "data-rr-is-password",
+  REVEALED_PASSWORD_ATTRIBUTE,
 ];
 
 /*
@@ -182,8 +188,9 @@ const LINK_TAGS: Array<string> = ["a", "area"];
 
 const ABSOLUTE_HTTP_URL_PATTERN: RegExp = /^https?:\/\//i;
 
-/* rrweb-snapshot NodeType.Element. */
+/* rrweb-snapshot NodeType.Element, and the DOM's own number for one. */
 const SERIALIZED_ELEMENT_NODE: number = 2;
+const ELEMENT_NODE: number = 1;
 
 /* The form fields, whose value is what they hold now and not their markup. */
 const FIELD_TAGS: Array<string> = ["input", "textarea", "select"];
@@ -241,6 +248,9 @@ export default class Masking {
    * point of the word sticky.
    */
   private readonly stickyNodes: WeakSet<Node> = new WeakSet<Node>();
+
+  /* Those of them that were ever a password, and so are recorded as one. */
+  private readonly passwordNodes: WeakSet<Node> = new WeakSet<Node>();
 
   public constructor(
     maskingMode: SessionReplayMaskingMode,
@@ -451,6 +461,10 @@ export default class Masking {
    * match.
    */
   public markIfSensitive(element: HTMLElement | Element): boolean {
+    if (Masking.isPassword(element)) {
+      this.passwordNodes.add(element);
+    }
+
     if (this.stickyNodes.has(element)) {
       return true;
     }
@@ -486,11 +500,11 @@ export default class Masking {
       return false;
     }
 
-    const type: string = (element.getAttribute("type") || "").toLowerCase();
-
-    if (CommonMasking.isAlwaysSensitiveInputType(type)) {
+    if (Masking.isPassword(element)) {
       return true;
     }
+
+    const type: string = (element.getAttribute("type") || "").toLowerCase();
 
     /*
      * Sticky as well as masked: a hidden field later mutated to type="text"
@@ -507,13 +521,24 @@ export default class Masking {
   }
 
   /*
+   * A password field, shown or not: rrweb leaves its own attribute on one
+   * whose type the page changed (see SUPPRESSED_STICKY_ATTRIBUTES).
+   */
+  private static isPassword(element: Element): boolean {
+    return (
+      CommonMasking.isAlwaysSensitiveInputType(
+        element.getAttribute("type") || "",
+      ) || element.hasAttribute(REVEALED_PASSWORD_ATTRIBUTE)
+    );
+  }
+
+  /*
    * Pre-mark every currently sensitive field in a document.
    *
-   * Run at init and after each full snapshot, so a node is already in the
-   * sticky set BEFORE a show-password toggle can mutate it. Without this
-   * pass we would only learn a field was a password when rrweb happens to
-   * call maskInputFn on it, which for an untouched empty field may be
-   * after the toggle has already fired.
+   * Run at init, for the time until rrweb takes its first snapshot: on a
+   * page that is still loading that can be a while, and a password shown
+   * and typed in it meanwhile must not be a text field by then. From the
+   * snapshot on, a field is marked as it is recorded (sanitiseField).
    */
   public markSensitiveFieldsIn(root: ParentNode): number {
     let marked: number = 0;
@@ -554,19 +579,21 @@ export default class Masking {
     node: Node | null,
     attributes: Record<string, unknown>,
   ): Record<string, unknown> | null {
-    if (node && node instanceof Element) {
+    /* By its type: an element in a frame is no instance of this Element. */
+    const element: Element | null =
+      node && node.nodeType === ELEMENT_NODE ? (node as Element) : null;
+
+    if (element) {
       /*
        * Mark before filtering: a node whose type is being mutated TO
        * something sensitive must become sticky on the way in, not only on
        * the way out.
        */
-      this.markIfSensitive(node);
+      this.markIfSensitive(element);
     }
 
     const tagName: string =
-      node && node instanceof Element && node.tagName
-        ? node.tagName.toLowerCase()
-        : "";
+      element && element.tagName ? element.tagName.toLowerCase() : "";
 
     if (!this.isSticky(node)) {
       return this.maskAttributes(tagName, attributes);
@@ -818,6 +845,12 @@ export default class Masking {
    * recorded empty. So is one the page no longer has: what it holds cannot
    * be told.
    *
+   * This is also where a field is first looked at, whether it has a value to
+   * ask maskInput about or not, so that a password is known to be one before
+   * the visitor can have it shown. One that is being shown is recorded as
+   * the password field it was: the change of its type is not in the stream,
+   * and a later snapshot does not tell of it either.
+   *
    * Returns how many attributes were rewritten.
    */
   private sanitiseField(
@@ -828,6 +861,16 @@ export default class Masking {
     const field: HTMLInputElement | null = this.page.getNode(
       node["id"] as number,
     ) as HTMLInputElement | null;
+
+    if (field) {
+      this.markIfSensitive(field);
+
+      if (this.passwordNodes.has(field)) {
+        attributes["type"] = "password";
+      }
+    }
+
+    delete attributes[REVEALED_PASSWORD_ATTRIBUTE];
 
     if (tagName === "textarea") {
       /* rrweb writes a textarea's text out only when it found no value. */

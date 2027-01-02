@@ -29,6 +29,9 @@ const INIT_OPTIONS: RecorderInitOptions = {
 };
 
 const EVENT_TYPE_FULL_SNAPSHOT: number = 2;
+const EVENT_TYPE_INCREMENTAL: number = 3;
+const SOURCE_MUTATION: number = 0;
+const SOURCE_INPUT: number = 5;
 
 const INPUT_MASK: string = "•••";
 
@@ -293,6 +296,25 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
     return found;
   };
 
+  /* An attribute of an element, each time it was put into the recording. */
+  const recordedAttribute: (
+    recording: Recording,
+    id: string,
+    name: string,
+  ) => Array<unknown> = (
+    recording: Recording,
+    id: string,
+    name: string,
+  ): Array<unknown> => {
+    return recordedElements(recording)
+      .filter((element: SerializedElement): boolean => {
+        return element.attributes?.["id"] === id;
+      })
+      .map((element: SerializedElement): unknown => {
+        return element.attributes?.[name];
+      });
+  };
+
   /* What a field shows when it is played back, each time it was recorded. */
   const recordedValues: (recording: Recording, id: string) => Array<unknown> = (
     recording: Recording,
@@ -312,6 +334,48 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
                 })
                 .join("")
             : "")
+        );
+      });
+  };
+
+  /* What each input event says was typed or picked. */
+  const recordedInputs: (
+    recording: Recording,
+  ) => Array<Record<string, unknown>> = (
+    recording: Recording,
+  ): Array<Record<string, unknown>> => {
+    return recording.events
+      .filter((event: RecordedEvent): boolean => {
+        return (
+          event.type === EVENT_TYPE_INCREMENTAL &&
+          event.data["source"] === SOURCE_INPUT
+        );
+      })
+      .map((event: RecordedEvent): Record<string, unknown> => {
+        return { text: event.data["text"], isChecked: event.data["isChecked"] };
+      });
+  };
+
+  /* The names of every attribute a change was recorded of. */
+  const changedAttributes: (recording: Recording) => Array<string> = (
+    recording: Recording,
+  ): Array<string> => {
+    return recording.events
+      .filter((event: RecordedEvent): boolean => {
+        return (
+          event.type === EVENT_TYPE_INCREMENTAL &&
+          event.data["source"] === SOURCE_MUTATION
+        );
+      })
+      .flatMap((event: RecordedEvent): Array<string> => {
+        return (
+          event.data["attributes"] as Array<{
+            attributes: Record<string, unknown>;
+          }>
+        ).flatMap(
+          (change: { attributes: Record<string, unknown> }): Array<string> => {
+            return Object.keys(change.attributes);
+          },
         );
       });
   };
@@ -418,6 +482,63 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
             expect(recordedValues(recording, "amount")).toEqual([""]);
           },
         );
+      });
+
+      describe("a password shown before it was typed", (): void => {
+        const FORM: string =
+          '<input id="secret" type="password" /><input id="city" type="text" />';
+
+        const showThenType: (root: ParentNode) => Promise<void> = async (
+          root: ParentNode,
+        ): Promise<void> => {
+          const field: HTMLInputElement = find<HTMLInputElement>(
+            root,
+            "secret",
+          );
+
+          await settle();
+          field.type = "text";
+          await settle();
+          type(field, "shown-then-typed");
+          type(find<Field>(root, "city"), "Marlborough");
+          await takeSnapshot();
+        };
+
+        for (const addedLater of [false, true]) {
+          it.each(EVERY_MODE)(
+            `stays masked under %s, in a form ${
+              addedLater ? "added later" : "that was there"
+            }`,
+            async (mode: SessionReplayMaskingMode): Promise<void> => {
+              let root: ParentNode | null = addedLater ? null : place.put(FORM);
+
+              await startRecording(mode);
+              root = root || place.put(FORM);
+              await showThenType(root);
+
+              const recording: Recording = await endRecording();
+
+              expect(recording.text).not.toContain("shown-then");
+              expect(recordedInputs(recording)).toContainEqual({
+                text: INPUT_MASK,
+                isChecked: false,
+              });
+
+              /* Nor does the recording tell which field was the password. */
+              expect(changedAttributes(recording)).toEqual([]);
+              expect(recording.text).not.toContain("data-rr-is-password");
+              expect(recordedAttribute(recording, "secret", "type")).toEqual([
+                "password",
+                "password",
+              ]);
+
+              /* The field beside it is recorded as the mode says. */
+              expect(recording.text.includes("Marlborough")).toBe(
+                mode === DEFAULT_MODE,
+              );
+            },
+          );
+        }
       });
     });
   }
