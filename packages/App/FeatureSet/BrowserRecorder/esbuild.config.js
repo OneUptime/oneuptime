@@ -235,8 +235,14 @@ const FORBIDDEN_IN_BUNDLE = [
  * it: recorder.js 363675 bytes raw / 109360 gzip; before it 360114 /
  * 107963, which had left 334 bytes of headroom. The loader carries none of
  * it. Same rule.
+ *
+ * Raised from 16.5 KB to 17.5 KB for loader.js on 2027-01-02: consent can be
+ * withdrawn on a page the loader leaves without a recorder as well
+ * (src/Withdrawal.ts). Measured after: loader.js 17024 bytes raw /
+ * 6324 gzip; before it 16106 / 5954. recorder.js, 364413 / 109644
+ * with its part of it, stays within the raise above.
  */
-const LOADER_MAX_BYTES = 16.5 * 1024;
+const LOADER_MAX_BYTES = 17.5 * 1024;
 const RECORDER_MAX_BYTES = 357 * 1024;
 
 /*
@@ -347,6 +353,7 @@ const RECORDER_MAX_BYTES = 357 * 1024;
  * Raised from 107 KB to 109 KB on 2027-01-02 for what each masking mode
  * promises (the raw budget's note above says what it is). Measured after all
  * of it: recorder.js 109360 gzip; before it 107963. Same rule.
+ * The loader's budget holds the withdrawal of consent, at 6324.
  */
 const LOADER_MAX_GZIP_BYTES = 6.5 * 1024;
 const RECORDER_MAX_GZIP_BYTES = 109 * 1024;

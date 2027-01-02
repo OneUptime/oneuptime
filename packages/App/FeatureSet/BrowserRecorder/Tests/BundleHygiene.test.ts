@@ -252,7 +252,11 @@ describe("bundle hygiene", (): void => {
     /* A distinctive rrweb internal that would appear if it were bundled. */
     expect(loaderBundle).not.toContain("rrweb");
     expect(loaderBundle).not.toContain("takeFullSnapshot");
-    expect(loaderBundle.length).toBeLessThan(16.5 * 1024);
+    /*
+     * Raised from 16.5 KB to 17.5 KB on 2027-01-02: consent can be withdrawn
+     * on a page the loader leaves without a recorder as well.
+     */
+    expect(loaderBundle.length).toBeLessThan(17.5 * 1024);
   });
 
   it("contains the recorder itself", (): void => {

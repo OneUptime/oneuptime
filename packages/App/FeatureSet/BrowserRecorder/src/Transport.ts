@@ -150,6 +150,9 @@ interface QueuedChunk {
    */
   attempts: number;
 
+  /* Transport.discards when the chunk was handed over: see isDiscarded. */
+  discards: number;
+
   /*
    * Where the chunk stands with the offline store:
    *
@@ -351,6 +354,10 @@ export default class Transport {
    */
   private retryQueue: Array<QueuedChunk> = [];
 
+  /* How often the queue was discarded, and the request that is out now. */
+  private discards: number = 0;
+  private request: AbortController | null = null;
+
   /*
    * Property 4 above: the operation in flight, if any. A send that finds
    * nothing in flight starts synchronously (the recorder fires send() from a
@@ -517,6 +524,7 @@ export default class Transport {
       envelope: envelope,
       payload: payload,
       attempts: 0,
+      discards: this.discards,
     };
 
     const result: Promise<boolean> =
@@ -800,6 +808,7 @@ export default class Transport {
           envelope: chunk.envelope,
           payload: chunk.payload,
           attempts: 0,
+          discards: this.discards,
         };
       },
     );
@@ -1290,6 +1299,12 @@ export default class Transport {
       },
     );
     const primary: PreparedChunk = batch[0]!;
+
+    /* All of a batch was waiting in one queue, or is the one new chunk. */
+    if (this.isDiscarded(primary.chunk)) {
+      return "chunk-rejected";
+    }
+
     let body: PayloadBytes;
 
     if (batch.length === 1) {
@@ -1319,6 +1334,8 @@ export default class Transport {
         }, CHUNK_POST_TIMEOUT_MS)
       : null;
 
+    this.request = controller;
+
     try {
       const fetchInit: RequestInit = {
         method: "POST",
@@ -1334,6 +1351,10 @@ export default class Transport {
 
       response = await fetch(this.options.url, fetchInit);
     } catch {
+      if (this.isDiscarded(primary.chunk)) {
+        return "chunk-rejected";
+      }
+
       /*
        * The request never reached a server (or timed out). Offline (property 7)
        * when the browser says so or the endpoint has answered before; otherwise
@@ -1358,6 +1379,8 @@ export default class Transport {
       this.recordRetryableFailure(chunks);
       return "halt";
     } finally {
+      this.request = null;
+
       if (timeout !== null) {
         clearTimeout(timeout);
       }
@@ -1949,7 +1972,11 @@ export default class Transport {
    * in ONE transaction (which is what a pagehide handler needs).
    */
   private enqueueForRetry(...chunks: Array<QueuedChunk>): void {
-    this.retryQueue.push(...chunks);
+    this.retryQueue.push(
+      ...chunks.filter((chunk: QueuedChunk): boolean => {
+        return !this.isDiscarded(chunk);
+      }),
+    );
 
     let queuedChars: number = 0;
 
@@ -2041,9 +2068,15 @@ export default class Transport {
       return 0;
     }
 
+    const discards: number = this.discards;
     const restored: Array<OfflineChunk> = await store.takeAll();
 
-    if (restored.length === 0 || this.disabled) {
+    if (
+      restored.length === 0 ||
+      this.disabled ||
+      /* Consent was withdrawn while they were being read. */
+      discards !== this.discards
+    ) {
       return 0;
     }
 
@@ -2063,6 +2096,7 @@ export default class Transport {
           envelope: chunk.envelope,
           payload: chunk.payload,
           attempts: 0,
+          discards: discards,
           stored: "claimed",
         };
       }),
@@ -2171,8 +2205,13 @@ export default class Transport {
    * buffer and not for the part of the buffer that had already been handed to
    * the transport. Nothing will ever upload those chunks, so retaining them
    * is pure liability.
+   *
+   * What is being sent at this moment is not in the queue. Its request is
+   * ended, and it is not put back: see isDiscarded.
    */
   public discardQueue(): void {
+    this.discards++;
+    this.request?.abort();
     this.retryQueue = [];
     this.backoffUntilUnixMs = 0;
     this.cancelDrain();
@@ -2182,6 +2221,15 @@ export default class Transport {
      * the same consent, and nothing will upload it either.
      */
     this.options.offlineStore?.clear();
+  }
+
+  /*
+   * Was the queue discarded since this chunk was handed over? While it is
+   * being prepared or sent a chunk is in no queue, and during an outage that
+   * is most of the time.
+   */
+  private isDiscarded(chunk: QueuedChunk): boolean {
+    return chunk.discards !== this.discards;
   }
 
   private disable(reason: string): void {

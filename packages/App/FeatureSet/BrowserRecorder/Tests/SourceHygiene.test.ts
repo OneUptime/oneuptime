@@ -1,3 +1,5 @@
+import { forgetVisitor } from "../src/Withdrawal";
+
 /*
  * Source-level invariants.
  *
@@ -30,6 +32,9 @@ const nodePath: PathModule = require("path") as PathModule;
 const SOURCE_DIRECTORY: string = nodePath.join(__dirname, "..", "src");
 
 const RRWEB_IMPORT: RegExp = /from\s+["']rrweb["']/;
+
+/* What the recorder keeps something under in the browser's storage. */
+const STORAGE_KEY: RegExp = /(?<=")oneuptime\.(?:replay|analytics)\.\w+(?=")/g;
 
 /*
  * These files explain their own rules at length in prose, so every scan runs
@@ -99,6 +104,7 @@ describe("source hygiene", (): void => {
       "RouteRecorder.ts",
       "SessionId.ts",
       "Transport.ts",
+      "Withdrawal.ts",
     ];
 
     const landing: Array<string> = ["ClickRecorder.ts", "DecisionBeacon.ts"];
@@ -112,6 +118,32 @@ describe("source hygiene", (): void => {
     });
 
     expect(unexpected).toEqual([]);
+  });
+
+  /*
+   * A visitor who withdraws consent is forgotten: nothing that a module of
+   * this package keeps in the browser may be left out of it.
+   */
+  it("deletes everything it keeps when consent is withdrawn", (): void => {
+    const keys: Array<string> = sources.flatMap(
+      (source: { contents: string }): Array<string> => {
+        return source.contents.match(STORAGE_KEY) || [];
+      },
+    );
+
+    expect(keys).toContain("oneuptime.replay.visitor");
+
+    for (const key of keys) {
+      /* One of them has the id of the tab behind it. */
+      window.localStorage.setItem(
+        key.endsWith(".chunkIndex") ? `${key}.tab` : key,
+        "kept",
+      );
+    }
+
+    forgetVisitor();
+
+    expect(Object.keys(window.localStorage)).toEqual([]);
   });
 
   /*

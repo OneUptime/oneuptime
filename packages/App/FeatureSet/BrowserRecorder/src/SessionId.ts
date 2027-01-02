@@ -5,6 +5,7 @@ import SessionIdentity, {
 } from "Common/Utils/Rum/SessionIdentity";
 import UrlScrubber from "Common/Utils/Rum/UrlScrubber";
 import { SESSION_REPLAY_MAX_USER_REF_LENGTH } from "Common/Types/Rum/SessionReplay";
+import { forgetIds } from "./Withdrawal";
 
 /*
  * Browser-side session and tab identity.
@@ -659,27 +660,15 @@ export default class SessionId {
    * the same session id when they come back.
    */
   public static clearAll(): void {
-    SessionId.removeLocalStorage(SESSION_STORAGE_KEY);
-    SessionId.removeLocalStorage(RELOAD_LOG_STORAGE_KEY);
-    SessionId.removeSessionStorage(TAB_STORAGE_KEY);
-
     /*
      * The visitor id goes with the session. It is the one token built to
-     * survive rotation, which is exactly why it must not survive THIS: a
-     * user who withdraws consent must not be re-linked to their earlier
-     * recordings the moment they come back. The "removes everything" test
-     * asserts localStorage is empty afterwards, and this is what keeps it
-     * true now that there is a second key.
+     * survive rotation, which is exactly why it must not survive THIS. And
+     * who the session belonged to: nothing the user identified themselves
+     * with before the withdrawal stays in the browser for a later session to
+     * pick up. The "removes everything" test asserts that storage is empty
+     * afterwards.
      */
-    SessionId.removeLocalStorage(VISITOR_STORAGE_KEY);
-
-    /*
-     * And who the session belonged to. A withdrawn consent forgets the
-     * session, so it forgets whose it was: nothing the user identified
-     * themselves with before the withdrawal stays in the browser for a
-     * later session to pick up.
-     */
-    SessionId.removeLocalStorage(USER_STORAGE_KEY);
+    forgetIds();
 
     /*
      * The in-memory high-water marks go too. clearAll is "forget this
@@ -689,24 +678,6 @@ export default class SessionId {
      * anchors do not expect.
      */
     SessionId.highWaterChunkIndex.clear();
-
-    try {
-      const keys: Array<string> = [];
-
-      for (let i: number = 0; i < window.sessionStorage.length; i++) {
-        const key: string | null = window.sessionStorage.key(i);
-
-        if (key && key.startsWith(CHUNK_INDEX_STORAGE_KEY)) {
-          keys.push(key);
-        }
-      }
-
-      for (const key of keys) {
-        SessionId.removeSessionStorage(key);
-      }
-    } catch {
-      /* See writeLocalStorage. */
-    }
   }
 
   private static readStoredSession(): StoredSessionState | null {
@@ -824,14 +795,6 @@ export default class SessionId {
     }
   }
 
-  private static removeLocalStorage(key: string): void {
-    try {
-      window.localStorage.removeItem(key);
-    } catch {
-      /* See writeLocalStorage. */
-    }
-  }
-
   private static readSessionStorage(key: string): string | null {
     try {
       return window.sessionStorage.getItem(key);
@@ -843,14 +806,6 @@ export default class SessionId {
   private static writeSessionStorage(key: string, value: string): void {
     try {
       window.sessionStorage.setItem(key, value);
-    } catch {
-      /* See writeLocalStorage. */
-    }
-  }
-
-  private static removeSessionStorage(key: string): void {
-    try {
-      window.sessionStorage.removeItem(key);
     } catch {
       /* See writeLocalStorage. */
     }

@@ -18,6 +18,7 @@ import {
   EarlyErrorRecord,
   installEarlyErrorBuffer,
 } from "./EarlyErrors";
+import { watchForWithdrawal } from "./Withdrawal";
 
 /*
  * The loader stub. This - not the recorder - is what a customer pastes into
@@ -38,6 +39,9 @@ import {
  *   config fetch fails     -> do nothing (fail closed)
  *   enabled false          -> do nothing
  *   directive "stop"       -> do nothing
+ *
+ * ...but for one thing: a visitor who withdraws consent on such a page is
+ * forgotten all the same (standDown).
  *
  * It deliberately imports neither rrweb nor the Recorder, so none of that
  * code is downloaded, parsed or executed on a page that is not recording.
@@ -106,6 +110,7 @@ export async function load(): Promise<void> {
       "No usable init options on this page. Nothing will be recorded.",
     );
 
+    standDown();
     return;
   }
 
@@ -122,6 +127,7 @@ export async function load(): Promise<void> {
       stage: "before-config-fetch",
     });
 
+    standDown();
     return;
   }
 
@@ -137,6 +143,18 @@ export async function load(): Promise<void> {
   const earlyErrors: EarlyErrorBuffer = installEarlyErrorBuffer();
 
   await loadWithPolicy(options, earlyErrors, "");
+}
+
+/*
+ * No recorder will run on this page. The errors kept for one are let go, and
+ * a consent that is withdrawn here is honoured without it.
+ */
+function standDown(earlyErrors?: EarlyErrorBuffer): void {
+  if (earlyErrors) {
+    earlyErrors.discard();
+  }
+
+  watchForWithdrawal();
 }
 
 /*
@@ -166,7 +184,7 @@ async function loadWithPolicy(
      * fetchConfig has already logged which of the five reasons it was; the
      * same build again follows the artifact-load-failed line that says why.
      */
-    earlyErrors.discard();
+    standDown(earlyErrors);
     return;
   }
 
@@ -189,7 +207,7 @@ async function loadWithPolicy(
       policyRespectsDoNotTrack: config.respectDoNotTrack,
     });
 
-    earlyErrors.discard();
+    standDown(earlyErrors);
     return;
   }
 
@@ -199,7 +217,7 @@ async function loadWithPolicy(
       "The server told this recorder to stand down. Nothing is recorded.",
     );
 
-    earlyErrors.discard();
+    standDown(earlyErrors);
     return;
   }
 
@@ -216,7 +234,7 @@ async function loadWithPolicy(
       { samplePercentage: config.samplePercentage },
     );
 
-    earlyErrors.discard();
+    standDown(earlyErrors);
     return;
   }
 
@@ -388,7 +406,7 @@ function loadArtifact(
       { recorderVersion: config.recorderVersion },
     );
 
-    earlyErrors.discard();
+    standDown(earlyErrors);
     return;
   }
 
@@ -437,7 +455,7 @@ function loadArtifact(
         { url: url },
       );
 
-      earlyErrors.discard();
+      standDown(earlyErrors);
     }
   };
 
@@ -468,7 +486,7 @@ function loadArtifact(
       return;
     }
 
-    earlyErrors.discard();
+    standDown(earlyErrors);
   };
 
   const parent: Node =
@@ -525,6 +543,8 @@ function reportLoaderThrew(error: unknown): void {
     "The loader threw. This is a recorder bug; please report it.",
     { error: String(error) },
   );
+
+  standDown();
 }
 
 /* Self-starting: the stub is a side effect, not a library. */

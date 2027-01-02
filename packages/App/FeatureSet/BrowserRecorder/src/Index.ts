@@ -28,6 +28,13 @@ import Recorder, {
 import ProductAnalytics, {
   ProductAnalyticsStopReason,
 } from "./ProductAnalytics";
+import {
+  COMMAND_QUEUE_GLOBAL,
+  PRERENDERING_CHANGE_EVENT,
+  forgetVisitor,
+  isPrerendering,
+  watchForWithdrawal,
+} from "./Withdrawal";
 
 /*
  * Entry point for the mutable `latest` artifact, bundled as an IIFE under the global
@@ -44,10 +51,11 @@ import ProductAnalytics, {
  */
 
 /*
- * Commands queued by the page before the artifact finished loading. The
- * pattern every analytics snippet uses, and it matters here: the host page's
- * consent banner may resolve before a ~50 KB script does, and dropping that
- * grant would mean recording a session we are never allowed to upload.
+ * COMMAND_QUEUE_GLOBAL is the array of commands queued by the page before the
+ * artifact finished loading. The pattern every analytics snippet uses, and it
+ * matters here: the host page's consent banner may resolve before a ~50 KB
+ * script does, and dropping that grant would mean recording a session we are
+ * never allowed to upload.
  *
  * Entries are arrays: [command, ...arguments], e.g. ["identify", ref,
  * traits], ["track", name, properties], ["metric", name, value,
@@ -61,13 +69,9 @@ import ProductAnalytics, {
  * than wait for the global - so a queue nobody reads again after load is a
  * RequireExplicit session that records forever and uploads nothing.
  */
-const COMMAND_QUEUE_GLOBAL: string = "OneUptimeReplayQueue";
 
 /* Set by the loader so a directly loaded artifact does not double-start. */
 const BOOTSTRAP_FLAG_GLOBAL: string = "__ONEUPTIME_SESSION_REPLAY_STARTED__";
-
-/* Fired at the document when the visitor opens a prerendered page. */
-const PRERENDERING_CHANGE_EVENT: string = "prerenderingchange";
 
 export type SessionReplayTraits = Record<string, string | number | boolean>;
 
@@ -231,6 +235,12 @@ export interface SessionReplayDiagnostics {
 }
 
 let activeRecorder: Recorder | null = null;
+
+/*
+ * The one that stop() ended. It still uploads what was waiting for the
+ * connection, so a consent that is withdrawn then is withdrawn from it.
+ */
+let stoppedRecorder: Recorder | null = null;
 let bootstrapDecision: SessionReplayBootstrapDecision = "not-started";
 
 /* Product analytics events, beside the recorder; null while they are off. */
@@ -264,21 +274,6 @@ function markStarted(): boolean {
   globalRecord[BOOTSTRAP_FLAG_GLOBAL] = true;
 
   return true;
-}
-
-/*
- * Whether the browser is prerendering this page: running it before anybody
- * has opened it (speculation rules, or Chrome's address bar guessing where
- * the visitor is going).
- */
-function isPrerendering(): boolean {
-  try {
-    return (
-      (document as unknown as Record<string, unknown>)["prerendering"] === true
-    );
-  } catch {
-    return false;
-  }
 }
 
 /*
@@ -379,6 +374,7 @@ export function bootstrap(
     );
 
     bootstrapDecision = "privacy-signal";
+    watchForWithdrawal();
     return;
   }
 
@@ -389,6 +385,7 @@ export function bootstrap(
     );
 
     bootstrapDecision = "directive-stop";
+    watchForWithdrawal();
     return;
   }
 
@@ -467,6 +464,7 @@ function startRecorder(
     );
 
     bootstrapDecision = "cancelled-before-start";
+    watchForWithdrawal();
     return;
   }
 
@@ -559,6 +557,7 @@ export async function start(initOptions?: RecorderInitOptions): Promise<void> {
       "start() found no init options. Nothing will be recorded.",
     );
 
+    watchForWithdrawal();
     return;
   }
 
@@ -572,6 +571,7 @@ export async function start(initOptions?: RecorderInitOptions): Promise<void> {
       "No usable policy. start() will not record anything.",
     );
 
+    watchForWithdrawal();
     return;
   }
 
@@ -625,23 +625,29 @@ export function grantConsent(): void {
 }
 
 export function revokeConsent(): void {
-  if (activeRecorder) {
-    debugLog("api-revoke-consent", "revokeConsent() called.");
+  if (!activeRecorder && queueUntilOpened(["revokeConsent"])) {
+    return;
+  }
 
-    /*
-     * The recorder stays: it keeps recording into memory under a withdrawn
-     * consent (nothing uploads), so a later grantConsent() continues on a
-     * fresh session instead of hitting "no recorder running" for the rest
-     * of the page's life.
-     */
-    activeRecorder.revokeConsent();
+  debugLog("api-revoke-consent", "revokeConsent() called.");
 
-    /* Product analytics drops what it held, and holds nothing until a grant. */
-    if (activeAnalytics) {
-      activeAnalytics.forget();
-    }
+  /*
+   * The recorder stays: it keeps recording into memory under a withdrawn
+   * consent (nothing uploads), so a later grantConsent() continues on a
+   * fresh session instead of hitting "no recorder running" for the rest
+   * of the page's life.
+   */
+  const recorder: Recorder | null = activeRecorder || stoppedRecorder;
+
+  if (recorder) {
+    recorder.revokeConsent();
   } else {
-    queueUntilOpened(["revokeConsent"]);
+    forgetVisitor();
+  }
+
+  /* Product analytics drops what it held, and holds nothing until a grant. */
+  if (activeAnalytics) {
+    activeAnalytics.forget();
   }
 }
 
@@ -798,6 +804,7 @@ export function stop(): void {
     debugLog("api-stop", "stop() called.");
 
     activeRecorder.stop();
+    stoppedRecorder = activeRecorder;
     activeRecorder = null;
 
     if (activeAnalytics) {

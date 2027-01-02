@@ -749,6 +749,127 @@ describe("Transport offline mode", (): void => {
    * other request, so the page's last chunks go to IndexedDB instead - from
    * inside the handler - and the next page of the application sends them.
    */
+  /*
+   * A chunk that is being sent is in no queue. During an outage that is where
+   * the whole backlog is for most of the time: a request takes up to
+   * CHUNK_POST_TIMEOUT_MS to fail.
+   */
+  describe("what was being sent when the queue was discarded", (): void => {
+    interface HeldRequest {
+      indexes: Array<number>;
+      fail: () => void;
+      succeed: () => void;
+    }
+
+    /* Requests that neither fail nor succeed until the test says so. */
+    const holdRequests: () => Array<HeldRequest> = (): Array<HeldRequest> => {
+      const requests: Array<HeldRequest> = [];
+
+      globalRecord["fetch"] = jest
+        .fn()
+        .mockImplementation(
+          (_url: string, init: Record<string, unknown>): Promise<Response> => {
+            return new Promise<Response>(
+              (
+                resolve: (response: Response) => void,
+                reject: (error: Error) => void,
+              ): void => {
+                const fail: () => void = (): void => {
+                  reject(new TypeError("Failed to fetch"));
+                };
+
+                (init["signal"] as AbortSignal).addEventListener("abort", fail);
+                requests.push({
+                  indexes: framesOfBody(init["body"] as Uint8Array).map(
+                    (frame: {
+                      envelope: SessionReplayChunkEnvelope;
+                    }): number => {
+                      return frame.envelope.chunkIndex;
+                    },
+                  ),
+                  fail: fail,
+                  succeed: (): void => {
+                    resolve(respond(202));
+                  },
+                });
+              },
+            );
+          },
+        );
+
+      return requests;
+    };
+
+    it("is not sent again when its request fails, nor is what was behind it", async (): Promise<void> => {
+      const transport: Transport = makeTransport(true);
+
+      setBrowserOnline(false);
+
+      for (
+        let index: number = 0;
+        index <= MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST;
+        index++
+      ) {
+        await transport.send(testEnvelope({ chunkIndex: index }), "[{}]");
+      }
+
+      await settle();
+
+      const requests: Array<HeldRequest> = holdRequests();
+
+      setBrowserOnline(true);
+      transport.resume();
+      await settle();
+      expect(requests).toHaveLength(1);
+
+      const behind: Promise<boolean> = transport.send(
+        testEnvelope({ chunkIndex: 20 }),
+        "[{}]",
+      );
+
+      transport.discardQueue();
+      await settle();
+
+      /* Nobody waits for the answer to what nobody wants sent. */
+      expect(await behind).toBe(false);
+      expect(requests).toHaveLength(1);
+      expect(transport.getQueueDepth()).toBe(0);
+      expect(transport.getRetryDueAtUnixMs()).toBe(0);
+      expect(transport.isOffline()).toBe(false);
+      expect(await storedIndexes()).toEqual([]);
+
+      /* A chunk recorded after that goes out at once. */
+      const next: Promise<boolean> = transport.send(
+        testEnvelope({ chunkIndex: 0 }),
+        "[{}]",
+      );
+
+      await settle();
+      expect(requests[1]?.indexes).toEqual([0]);
+      requests[1]?.succeed();
+      expect(await next).toBe(true);
+      await settle();
+    });
+
+    it("is not sent when the offline store hands it over too late", async (): Promise<void> => {
+      new OfflineStore(SCOPE).put([
+        { envelope: testEnvelope({ chunkIndex: 3 }), payload: "[{}]" },
+      ]);
+      await settle();
+
+      const network: FakeNetwork = installNetwork();
+      const transport: Transport = makeTransport(true);
+      const restored: Promise<number> = transport.restorePersisted();
+
+      transport.discardQueue();
+
+      expect(await restored).toBe(0);
+      await settle();
+      expect(network.postedIndexes()).toEqual([]);
+      expect(await storedIndexes()).toEqual([]);
+    });
+  });
+
   describe("a page closed while offline", (): void => {
     const pageExit: (transport: Transport) => boolean = (
       transport: Transport,
