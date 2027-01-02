@@ -24,6 +24,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use data_encoding::BASE32_NOPAD;
 use ou_db_pg::relation_id::read_consistent;
+use ou_db_pg::session_audit::SIGN_IN_LINK_METHOD;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
     OnCreate, OnDelete, OnFind, OnUpdate, PgRow, PgService, UpdateBy, UserType,
@@ -355,7 +356,7 @@ fn sign_in_again_confirmed_at_ms(
             return None;
         }
     }
-    if method == "SignInLink" {
+    if method == SIGN_IN_LINK_METHOD {
         return created_at_ms;
     }
     None
@@ -1013,7 +1014,7 @@ mod tests {
         link_sess.insert("createdAt".to_string(), json!(now.to_rfc3339()));
         link_sess.insert(
             "additionalInfo".to_string(),
-            json!({ "signInMethod": "SignInLink" }),
+            json!({ "signInMethod": "Sign-in link" }),
         );
         service
             .create_with(
@@ -1039,7 +1040,7 @@ mod tests {
         );
         old_sess.insert(
             "additionalInfo".to_string(),
-            json!({ "signInMethod": "SignInLink" }),
+            json!({ "signInMethod": "Sign-in link" }),
         );
         service
             .create_with(
