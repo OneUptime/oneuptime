@@ -13,6 +13,7 @@ use super::large_clouds::{self, CloudChoice};
 use super::{kind, regional, REGION_ATTRIBUTE};
 use crate::inventory::container_host::{parse_id, InventoryWriteError};
 use crate::inventory::snapshot::text_label;
+use crate::kept_names::in_a_key;
 use crate::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpMetric,
     OtlpMetricData, ResourceMetrics, ScopeMetrics,
@@ -1346,8 +1347,9 @@ async fn work_out(
     let cache = server_cache();
     let cache_key = |(source, exporter_host): &StateKey| {
         format!(
-            "{STATE_NAMESPACE}-{cloud_id}:{}|{exporter_host}",
-            source.name()
+            "{STATE_NAMESPACE}-{cloud_id}:{}|{}",
+            source.name(),
+            in_a_key(exporter_host)
         )
     };
     let mut states = States::new();

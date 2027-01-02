@@ -46,6 +46,7 @@ mod merged_exceptions;
 mod metric_catalog;
 mod metric_rows;
 mod metrickit_call_stack;
+mod names_in_the_shared_cache;
 mod nested_filters;
 mod node_surfaces;
 mod openstack_traces;

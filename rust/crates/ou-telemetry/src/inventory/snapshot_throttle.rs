@@ -15,6 +15,7 @@
 //! off, as Node's was under its tests.
 
 use super::js::{js_number, js_number_to_json, js_string_cmp};
+use crate::kept_names::in_a_key;
 use crate::ttl_cache::TtlCache;
 use chrono::{DateTime, Utc};
 use fred::prelude::{Client, ClientLike, KeysInterface, LuaInterface};
@@ -209,7 +210,7 @@ fn claim_seen_l1(window_ms: u64) -> Duration {
 }
 
 fn cache_key(namespace: &str, entity_key: &str) -> String {
-    format!("{namespace}:{entity_key}")
+    format!("{namespace}:{}", in_a_key(entity_key))
 }
 
 fn valkey_key(cache_key: &str) -> String {

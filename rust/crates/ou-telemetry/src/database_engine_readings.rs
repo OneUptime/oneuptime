@@ -13,6 +13,7 @@ use crate::inventory::heartbeat;
 use crate::inventory::snapshot_throttle::{
     compute_fingerprint, with_jitter, FingerprintPart, SnapshotThrottle,
 };
+use crate::kept_names::in_a_key;
 use crate::otlp_codec::{AnyValue, KeyValue, NumberValue, ScopeMetrics};
 use crate::ttl_cache::TtlCache;
 use chrono::{DateTime, Utc};
@@ -264,7 +265,7 @@ pub async fn record_engine_readings(
     if values.is_empty() {
         return Recorded::NotWritten;
     }
-    let gate_key = format!("{database_id}:{instance}");
+    let gate_key = format!("{database_id}:{}", in_a_key(instance));
     {
         let mut memo = MEMO.lock();
         if memo.get(&gate_key, Instant::now()).is_some() {

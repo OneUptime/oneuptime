@@ -12,6 +12,7 @@ use super::container_host::{parse_id, InventoryWriteError};
 use super::heartbeat;
 use super::js::js_number_to_string;
 use super::short_text;
+use crate::kept_names::in_a_key;
 use crate::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpMetric,
     OtlpMetricData, ResourceMetrics, ScopeMetrics,
@@ -738,7 +739,10 @@ async fn record_push_and_find_silent_nodes(
 ) -> Result<Option<(Vec<String>, usize)>, InventoryWriteError> {
     let cache = server_cache();
     let now_ms = Utc::now().timestamp_millis();
-    let key = |node: &str| format!("{LIVENESS_NAMESPACE}-{project_id}:{cluster_id}:{node}");
+    let key = |node: &str| {
+        let node = in_a_key(node);
+        format!("{LIVENESS_NAMESPACE}-{project_id}:{cluster_id}:{node}")
+    };
     let Ok(previous) = cache.get(&key(self_node)).await else {
         return Ok(None);
     };

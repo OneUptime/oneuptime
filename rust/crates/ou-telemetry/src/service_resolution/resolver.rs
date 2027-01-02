@@ -13,6 +13,8 @@ pub struct TelemetryServiceResolver {
     unresolved_services: LocalCacheBackend,
     resource_resolutions: LocalCacheBackend,
     container_names: LocalCacheBackend,
+    /// The room the shared cache has for them.
+    container_name_room: CacheRoom,
     fleet_names: LocalCacheBackend,
     /// `cloudAppIdMemo`.
     pub(crate) cloud_app_ids: LocalCacheBackend,
@@ -96,6 +98,12 @@ impl TelemetryServiceResolver {
             unresolved_services: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
             resource_resolutions: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
             container_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
+            container_name_room: CacheRoom::new(
+                "container names",
+                MAX_CONTAINER_NAME_BYTES_PER_PROJECT,
+                MAX_CONTAINER_NAME_BYTES,
+                &[CONTAINER_NAME_CACHE_TTL, MORE_CONTAINER_NAMES_CACHE_TTL],
+            ),
             fleet_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             cloud_app_ids: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             monitored_resource_ids: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
@@ -810,6 +818,7 @@ impl TelemetryServiceResolver {
             resource.identifier.clone()
         };
         let names = self.names_of(project_id, resource.kind.table().table).await;
+        let identity = in_a_key(&identity);
         let key = format!("{names}:{}:{identity}", resource.kind.cache_prefix());
         let shared_key = format!("{RESOURCE_RESOLUTION_CACHE_NAMESPACE}-{key}");
         (key, shared_key)
@@ -987,10 +996,7 @@ impl TelemetryServiceResolver {
         subscope: Option<&str>,
         window: Duration,
     ) -> bool {
-        let fence_key = match subscope {
-            Some(sub) => format!("otel-maintenance-fence-{scope}:{entity_id}:{sub}"),
-            None => format!("otel-maintenance-fence-{scope}:{entity_id}"),
-        };
+        let fence_key = fence_key(scope, entity_id, subscope);
         if self
             .maintenance_fences
             .get(&fence_key)
@@ -1022,9 +1028,19 @@ impl TelemetryServiceResolver {
     /// Lets go of a fence whose maintenance failed, so that the next batch does it
     /// (`releaseMaintenanceFences`).
     pub(crate) async fn release_maintenance_fence(&self, scope: &str, entity_id: &str) {
-        let fence_key = format!("otel-maintenance-fence-{scope}:{entity_id}");
+        let fence_key = fence_key(scope, entity_id, None);
         let _ = self.shared.delete(&fence_key).await;
         let _ = self.maintenance_fences.delete(&fence_key).await;
+    }
+
+    /// Tells the other servers the `name` of a container, for its logs. Whether that is done with:
+    /// so it is where there is no room for the name.
+    async fn share_container_name(&self, project_id: &str, key: &str, name: &str) -> bool {
+        let room = &self.container_name_room;
+        match room.time_for(project_id, key, name, Instant::now()) {
+            Some(ttl) => self.shared.set(key, name.to_string(), ttl).await.is_ok(),
+            None => true,
+        }
     }
 
     /// The service a resource is from, as Node's `getServiceNameFromAttributes` reads it once
@@ -1088,21 +1104,20 @@ impl TelemetryServiceResolver {
         let namespace = runtime.cache_namespace();
         // The shared cache's key (`GlobalCache`'s `<namespace>-<key>`), and this process's.
         let keys = |id: &str| {
+            let id = in_a_key(id);
             (
                 format!("{namespace}-{project_id}:{id}"),
                 format!("{namespace}:{project_id}:{id}"),
             )
         };
 
-        if let (Some(id), Some(name)) = (container_id, container_name) {
+        if let (Some(id), Some(name)) = (container_id, container_name.map(kept_name)) {
             let (shared_key, memo_key) = keys(id);
             let memoed = self.container_names.get(&memo_key).await.ok().flatten();
             if memoed.as_deref() != Some(name)
                 && self
-                    .shared
-                    .set(&shared_key, name.to_string(), CONTAINER_NAME_CACHE_TTL)
+                    .share_container_name(project_id, &shared_key, name)
                     .await
-                    .is_ok()
             {
                 let _ = self
                     .container_names
@@ -1338,6 +1353,15 @@ pub fn rum_client_kind_of_resource(attributes: &[KeyValue]) -> Option<RumClientK
         return Some(RumClientKind::Mobile);
     }
     None
+}
+
+/// The key of a fence, in the shared cache and in this process's.
+fn fence_key(scope: &str, entity_id: &str, subscope: Option<&str>) -> String {
+    let entity_id = in_a_key(entity_id);
+    match subscope {
+        Some(sub) => format!("otel-maintenance-fence-{scope}:{entity_id}:{sub}"),
+        None => format!("otel-maintenance-fence-{scope}:{entity_id}"),
+    }
 }
 
 /// The first text value of `key` that is not white space alone, trimmed (Node's

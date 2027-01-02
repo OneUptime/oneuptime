@@ -21,6 +21,7 @@
 
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
 use crate::auto_create_budget::AutoCreateBudget;
+use crate::cache_room::CacheRoom;
 use crate::change_detection::ChangeDetector;
 use crate::correlation::{entity_key, EntityType};
 use crate::database_servers::{
@@ -38,6 +39,7 @@ use crate::inventory::heartbeat as resource_heartbeat;
 use crate::inventory::openstack::links as openstack_links;
 use crate::inventory::snapshot_throttle::with_jitter;
 use crate::inventory::xcp_ng;
+use crate::kept_names::{in_a_key, kept_name};
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
 use crate::retention_edition::RetentionOverrides;
@@ -170,6 +172,13 @@ pub const DOCKER_CONTAINER_NAME_CACHE_NAMESPACE: &str = "docker-container-name";
 pub const PODMAN_CONTAINER_NAME_CACHE_NAMESPACE: &str = "podman-container-name";
 /// How long the shared cache keeps a container's name.
 pub const CONTAINER_NAME_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long it keeps the names of the containers a project has no more room for: their metrics
+/// say them again long before.
+const MORE_CONTAINER_NAMES_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+/// What the names of a project's containers take of the shared cache at most, some 60,000 of them.
+const MAX_CONTAINER_NAME_BYTES_PER_PROJECT: usize = 16 * 1024 * 1024;
+/// What those of all projects take at most.
+const MAX_CONTAINER_NAME_BYTES: usize = 48 * 1024 * 1024;
 /// How long this process remembers a container's name.
 const CONTAINER_NAME_MEMO_TTL: Duration = Duration::from_secs(60);
 /// How many container names this process remembers.

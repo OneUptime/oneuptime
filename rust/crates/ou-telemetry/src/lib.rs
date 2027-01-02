@@ -17,6 +17,7 @@ pub mod billing_admission;
 pub mod budget_ceiling;
 pub mod budget_gate;
 pub mod cache_generations;
+mod cache_room;
 mod change_detection;
 pub mod cloud_connection_service;
 pub mod cloud_health_catalog;

@@ -15,6 +15,7 @@
 
 use crate::apple_crash_report::{is_apple_app_frame, AppleCrashReport, AppleCrashThread};
 use crate::apple_symbols::is_js_space;
+use crate::kept_names::{in_a_key, kept_name};
 use crate::swift_demangle::js_trim;
 use serde::{Deserialize, Serialize};
 
@@ -197,7 +198,8 @@ pub struct AppleCrashSignatureInput<'a> {
 }
 
 /// A report's signature, or none when it cannot be matched at all: no crashed thread with a
-/// frame whose offset is known (Node's `buildAppleCrashSignature`).
+/// frame whose offset is known (Node's `buildAppleCrashSignature`). It is kept in the server's
+/// cache, with so much of each name as is kept of any.
 pub fn build_apple_crash_signature(
     input: AppleCrashSignatureInput<'_>,
 ) -> Option<AppleCrashSignature> {
@@ -209,7 +211,7 @@ pub fn build_apple_crash_signature(
             break;
         };
         frames.push(AppleCrashSignatureFrame {
-            binary: frame.binary_name.clone(),
+            binary: kept_name(&frame.binary_name).to_string(),
             offset,
             is_app: is_apple_app_frame(input.report, frame),
         });
@@ -218,17 +220,21 @@ pub fn build_apple_crash_signature(
         return None;
     }
     let from_type = read_apple_exception_type(input.exception_type.unwrap_or_default());
+    let signal = text(input.signal_name)
+        .or(from_type.signal)
+        .or_else(|| named(input.report.signal.as_ref()));
+    let mach_exception = text(input.mach_exception_name)
+        .or(from_type.mach_exception)
+        .or_else(|| named(input.report.mach_exception.as_ref()));
+    let exception_name = text(input.objc_exception_name).or(from_type.exception_name);
+    let kept = |name: String| kept_name(&name).to_string();
     Some(AppleCrashSignature {
         reporter: input.reporter,
-        install: js_trim(input.install).to_string(),
+        install: in_a_key(js_trim(input.install)).into_owned(),
         time: input.time_ms,
-        signal: text(input.signal_name)
-            .or(from_type.signal)
-            .or_else(|| named(input.report.signal.as_ref())),
-        mach_exception: text(input.mach_exception_name)
-            .or(from_type.mach_exception)
-            .or_else(|| named(input.report.mach_exception.as_ref())),
-        exception_name: text(input.objc_exception_name).or(from_type.exception_name),
+        signal: signal.map(kept),
+        mach_exception: mach_exception.map(kept),
+        exception_name: exception_name.map(kept),
         frames,
     })
 }
@@ -532,6 +538,36 @@ mod tests {
             build_apple_crash_signature(input(&report, "SIGABRT")).ok_or("no signature")?;
         assert_eq!(signature.frames.len(), MAX_SIGNATURE_FRAMES);
         assert_eq!(signature.frames[0].offset, 20000);
+        Ok(())
+    }
+
+    /// A signature is kept in the cache that all projects share, whatever a sender calls things.
+    #[test]
+    fn a_signature_takes_as_much_room_as_a_real_one_however_long_its_names_are(
+    ) -> Result<(), String> {
+        let long = "n".repeat(100_000);
+        let report = parse_apple_crash_report(&kscrash(
+            "SIGABRT",
+            &format!("Thread 0 Crashed:\n0   {long} \t0x0000000100042000 0x100004000 + 253952"),
+        ))
+        .ok_or("no report")?;
+        let signature = build_apple_crash_signature(AppleCrashSignatureInput {
+            install: &long,
+            signal_name: Some(&long),
+            mach_exception_name: Some(&long),
+            objc_exception_name: Some(&long),
+            ..input(&report, "SIGABRT")
+        })
+        .ok_or("no signature")?;
+        let stored = serde_json::to_string(&signature).map_err(|error| error.to_string())?;
+        assert!(stored.len() < 4_000, "{} bytes", stored.len());
+        // Two installs are two, however long their ids are alike.
+        let other = build_apple_crash_signature(AppleCrashSignatureInput {
+            install: &format!("{long}2"),
+            ..input(&report, "SIGABRT")
+        })
+        .ok_or("no signature")?;
+        assert_ne!(signature.install, other.install);
         Ok(())
     }
 

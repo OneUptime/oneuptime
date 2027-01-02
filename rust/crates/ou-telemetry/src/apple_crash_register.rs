@@ -10,15 +10,16 @@
 //! server's cache, and each new report is compared with them under a short lock on that install
 //! ([`pair_or_record`]), so two of its reports read at once by two workers still pair, and each
 //! report pairs once. A report that repeats one is not recorded: nothing pairs with a duplicate.
-//! Kept for twice the match window after the last report. When the cache or the lock cannot be
-//! had, nothing pairs: the crash is counted as every crash was before, twice at worst, never
-//! lost.
+//! Kept for twice the match window after the last report, as far as the cache that all projects
+//! share has room for them. When the cache, its room or the lock cannot be had, nothing pairs: the
+//! crash is counted as every crash was before, twice at worst, never lost.
 
 use crate::apple_crash_match::{
     build_apple_crash_signature, find_apple_crash_partner, AppleCrashReporter, AppleCrashSignature,
     AppleCrashSignatureInput, MATCH_WINDOW_MS,
 };
 use crate::apple_crash_report::{parse_apple_crash_report, AppleCrashReport};
+use crate::cache_room::CacheRoom;
 use crate::exception::OccurrenceFingerprints;
 use crate::mobile_app_telemetry::read_stored_app_install;
 use crate::server_cache::server_cache;
@@ -27,7 +28,8 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::ServerCache;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 /// The attribute MetricKit's crash names its signal in (`METRICKIT_SIGNAL_NAME`).
 pub const METRICKIT_SIGNAL_NAME: &str = "metrickit.diagnostic.crash.exception.signal.name";
@@ -99,6 +101,22 @@ pub const APPLE_CRASH_REGISTER_TTL_SECONDS: u64 = (2 * MATCH_WINDOW_MS as u64).d
 
 /// How long a report waits for another of its install's to be compared (`LOCK_TIMEOUT_MS`).
 const LOCK_TIMEOUT: Duration = Duration::from_millis(5000);
+
+/// What the reports of a project's installs take of the shared cache at most, some 30,000 of them.
+const MAX_BYTES_PER_PROJECT: usize = 64 * 1024 * 1024;
+/// What those of all projects take at most.
+const MAX_BYTES: usize = 192 * 1024 * 1024;
+
+/// The room the shared cache has for them.
+static ROOM: LazyLock<CacheRoom> = LazyLock::new(|| {
+    let kept_for = Duration::from_secs(APPLE_CRASH_REGISTER_TTL_SECONDS);
+    CacheRoom::new(
+        "iOS crash reports",
+        MAX_BYTES_PER_PROJECT,
+        MAX_BYTES,
+        &[kept_for],
+    )
+});
 
 /// An iOS crash report an install sent lately (Node's `RegisteredAppleCrash`), as the register
 /// keeps it in the cache.
@@ -200,7 +218,9 @@ pub async fn pair_or_record(
             return None;
         }
     };
-    let paired = pair_or_record_locked(cache.as_ref(), &key, signature, occurrence, now_ms).await;
+    let room = (&*ROOM, project_id);
+    let paired =
+        pair_or_record_locked(cache.as_ref(), room, &key, signature, occurrence, now_ms).await;
     // The lock runs out on its own.
     let _ = semaphore.release(&lock).await;
     match paired {
@@ -214,8 +234,10 @@ pub async fn pair_or_record(
     }
 }
 
+/// As [`pair_or_record`], with the room there is for the reports of this project.
 async fn pair_or_record_locked(
     cache: &dyn ServerCache,
+    (room, project_id): (&CacheRoom, &str),
     key: &str,
     signature: &AppleCrashSignature,
     occurrence: RegisteredAppleCrash,
@@ -249,19 +271,22 @@ async fn pair_or_record_locked(
     let kept = entries
         .len()
         .saturating_sub(MAX_REGISTERED_CRASHES_PER_INSTALL);
-    cache
-        .set(
-            &cache_key,
-            serde_json::to_string(&entries[kept..])?,
-            Duration::from_secs(APPLE_CRASH_REGISTER_TTL_SECONDS),
-        )
-        .await?;
+    let kept = serde_json::to_string(&entries[kept..])?;
+    let has_room = room
+        .time_for(project_id, &cache_key, &kept, Instant::now())
+        .is_some();
+    // That two are a pair is kept in any case, or the first would pair once more.
+    if has_room || partner.is_some() {
+        let kept_for = Duration::from_secs(APPLE_CRASH_REGISTER_TTL_SECONDS);
+        cache.set(&cache_key, kept, kept_for).await?;
+    }
     Ok(partner)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apple_crash_match::AppleCrashSignatureFrame;
 
     const KSCRASH_REPORT: &str = "Incident Identifier: 9A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D\n\
         Process:         MyApp [4521]\n\
@@ -395,6 +420,57 @@ mod tests {
             paired_with: None,
             recorded_at,
         }
+    }
+
+    /// A report with no room is counted on its own, and so is its pair. What was kept before goes
+    /// on pairing, each report once.
+    #[tokio::test]
+    async fn a_report_there_is_no_room_for_is_counted_on_its_own(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let cache = ou_cache::LocalCacheBackend::new(100);
+        let kept_for = Duration::from_secs(APPLE_CRASH_REGISTER_TTL_SECONDS);
+        // Room for one report of a project, which takes some 500 bytes.
+        let room = CacheRoom::new("iOS crash reports", 800, 1_600, &[kept_for]);
+        let report = |project: &'static str, install: &'static str, reporter, id: &str| {
+            let mut reported = entry(id, 5);
+            reported.signature = AppleCrashSignature {
+                reporter,
+                install: install.to_string(),
+                frames: (1..=3)
+                    .map(|offset| AppleCrashSignatureFrame {
+                        binary: "MyApp".to_string(),
+                        offset,
+                        is_app: true,
+                    })
+                    .collect(),
+                ..reported.signature
+            };
+            let (cache, room) = (&cache, &room);
+            async move {
+                let key = register_key(project, "app", install);
+                let signature = reported.signature.clone();
+                let pair =
+                    pair_or_record_locked(cache, (room, project), &key, &signature, reported, 5)
+                        .await?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+                    pair.map(|pair| pair.occurrence_id),
+                )
+            }
+        };
+        use AppleCrashReporter::{KsCrash, MetricKit};
+        let none = None::<String>;
+        assert_eq!(report("shop", "phone", KsCrash, "first").await?, none);
+        assert_eq!(report("shop", "tablet", KsCrash, "second").await?, none);
+        assert_eq!(report("shop", "tablet", MetricKit, "its pair").await?, none);
+        // Another project has its own room.
+        assert_eq!(report("news", "phone", KsCrash, "third").await?, none);
+        let pair = report("news", "phone", MetricKit, "its pair").await?;
+        assert_eq!(pair.as_deref(), Some("third"));
+
+        let pair = report("shop", "phone", MetricKit, "its pair").await?;
+        assert_eq!(pair.as_deref(), Some("first"));
+        assert_eq!(report("shop", "phone", MetricKit, "another").await?, none);
+        Ok(())
     }
 
     #[test]
