@@ -30,7 +30,7 @@ use crate::daily_usage::AiDailyUsageCall;
 use crate::governance::{get_daily_usage_lanes, is_autonomous_ai_feature, AI_DISABLED_MESSAGE};
 use crate::llm::{
     js_substring, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig,
-    LLMReplyReasoning, LLMToolCall, LLMToolDefinition, LlmError, LlmType, StopReason,
+    LLMReplyReasoning, LLMToolCall, LLMToolDefinition, LLMUsage, LlmError, LlmType, StopReason,
 };
 use crate::llm_connections::error::redact;
 use crate::llm_provider_choice::{
@@ -473,10 +473,19 @@ impl CallFailure {
                 LlmError::InvalidConfig(message)
                 | LlmError::SsrfBlocked(message)
                 | LlmError::Unanswered(message)
+                | LlmError::UnusableAnswer { message, .. }
                 | LlmError::ProviderHttp { message, .. },
             ) => message.clone(),
             Self::Llm(error) => error.to_string(),
             Self::Db(error) => error.to_string(),
+        }
+    }
+
+    /// What the provider counted for an answer that could not be used.
+    fn usage(&self) -> Option<&LLMUsage> {
+        match self {
+            Self::Llm(LlmError::UnusableAnswer { usage, .. }) => Some(usage),
+            _ => None,
         }
     }
 
@@ -497,6 +506,7 @@ impl CallFailure {
                 LlmError::InvalidConfig(_)
                 | LlmError::SsrfBlocked(_)
                 | LlmError::Unanswered(_)
+                | LlmError::UnusableAnswer { .. }
                 | LlmError::ProviderHttp { .. },
             ) => DbError::BadData(message),
             Self::Llm(_) => DbError::Failed(message),
@@ -1123,10 +1133,20 @@ impl AiService {
                 record_content,
             }),
         );
-        let response = self
-            .answer(request, &completion_request)
-            .await
-            .map_err(CallFailure::Llm)?;
+        let answered = self.answer(request, &completion_request).await;
+        let response = match answered.map_err(CallFailure::Llm) {
+            Ok(response) => response,
+            Err(failure) => {
+                // An answer that cannot be used took its tokens all the same.
+                if let Some(usage) = failure.usage() {
+                    if let Err(error) = self.book(request, &call, Some(usage), log).await {
+                        let project_id = request.project_id;
+                        tracing::error!(%project_id, %error, "AI: could not charge for an answer that could not be used");
+                    }
+                }
+                return Err(failure);
+            }
+        };
         log.status = LlmLogStatus::Success;
         if let Some(model_name) = response
             .model_name
@@ -1135,22 +1155,14 @@ impl AiService {
         {
             log.model_name = Some(js_substring(model_name, MODEL_NAME_LENGTH));
         }
-        let usage = response.usage.clone().unwrap_or_default();
-        log.total_tokens = whole(usage.total_tokens);
-        log.completion_tokens = whole(usage.completion_tokens);
-        log.cached_input_tokens = whole(usage.cached_input_tokens.unwrap_or(0));
-        log.cache_creation_tokens = whole(usage.cache_creation_tokens.unwrap_or(0));
         log.response_preview = Some(if request.store_content_previews {
             js_substring(&response.content, RESPONSE_PREVIEW_LENGTH)
         } else {
             LLM_LOG_PREVIEW_NOT_KEPT.to_string()
         });
-        finish(log, call.started_at);
-        if call.should_bill && response.usage.is_some() {
-            self.bill(request, call.cost_per_million_tokens, log)
-                .await
-                .map_err(CallFailure::Db)?;
-        }
+        self.book(request, &call, response.usage.as_ref(), log)
+            .await
+            .map_err(CallFailure::Db)?;
         let effective_model = response
             .model_name
             .as_deref()
@@ -1166,6 +1178,40 @@ impl AiService {
                 record_content,
             }),
         );
+        let llm_log_id = self
+            .logs
+            .create_log(log.clone())
+            .await
+            .map_err(CallFailure::Db)?;
+        self.telemetry.record_metrics(build_gen_ai_metric_record(
+            &format!("{:?}", completion_request.llm_provider_config.llm_type),
+            effective_model,
+            GenAiMetricOutcome::Success,
+            log.duration_ms.unwrap_or(0),
+            response.usage.clone(),
+        ));
+        Ok(answer_of(response, llm_log_id, log.clone()))
+    }
+
+    /// Books on `log` what an answer to `call` took, as its provider counted it: its tokens, its
+    /// charge and the day's count. A provider that counted nothing is charged nothing.
+    async fn book(
+        &self,
+        request: &AiLogRequest,
+        call: &Call<'_>,
+        usage: Option<&LLMUsage>,
+        log: &mut LlmLogRecord,
+    ) -> Result<(), DbError> {
+        let tokens = usage.cloned().unwrap_or_default();
+        log.total_tokens = whole(tokens.total_tokens);
+        log.completion_tokens = whole(tokens.completion_tokens);
+        log.cached_input_tokens = whole(tokens.cached_input_tokens.unwrap_or(0));
+        log.cache_creation_tokens = whole(tokens.cache_creation_tokens.unwrap_or(0));
+        finish(log, call.started_at);
+        if call.should_bill && usage.is_some() {
+            self.bill(request, call.cost_per_million_tokens, log)
+                .await?;
+        }
         // Counted in today's usage before its AI Log is written, so the next check counts it.
         self.usage
             .counter()
@@ -1188,19 +1234,7 @@ impl AiService {
                 ),
             })
             .await;
-        let llm_log_id = self
-            .logs
-            .create_log(log.clone())
-            .await
-            .map_err(CallFailure::Db)?;
-        self.telemetry.record_metrics(build_gen_ai_metric_record(
-            &format!("{:?}", completion_request.llm_provider_config.llm_type),
-            effective_model,
-            GenAiMetricOutcome::Success,
-            log.duration_ms.unwrap_or(0),
-            response.usage.clone(),
-        ));
-        Ok(answer_of(response, llm_log_id, log.clone()))
+        Ok(())
     }
 
     /// What the model answers `call`, which `request` asks for.
@@ -1720,7 +1754,7 @@ impl ProjectLlm for AiService {
             model_name_for_error.as_deref(),
             GenAiMetricOutcome::Error,
             log.duration_ms.unwrap_or(0),
-            None,
+            failure.usage().cloned(),
         ));
         self.logs.create_log(log).await?;
         Err(if !request.store_error_details {

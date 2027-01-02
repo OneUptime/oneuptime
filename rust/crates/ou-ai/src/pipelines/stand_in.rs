@@ -71,6 +71,7 @@ impl ProjectLlm for StandInProjectLlm {
                 LlmError::InvalidConfig(_)
                 | LlmError::SsrfBlocked(_)
                 | LlmError::Unanswered(_)
+                | LlmError::UnusableAnswer { .. }
                 | LlmError::ProviderHttp { .. } => DbError::BadData(error.to_string()),
                 _ => DbError::Failed(error.to_string()),
             })?;

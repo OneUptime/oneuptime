@@ -16,6 +16,7 @@ use ou_ai::governance::{
     AI_ALERT_INVESTIGATION_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_INVESTIGATION_FEATURE,
     WORKFLOW_AI_FEATURE,
 };
+use ou_ai::llm::REASONING_WITHOUT_ANSWER_ERROR;
 use ou_ai::llm_provider_choice::{LlmProviderFallbackReason, LlmProviderSource};
 use ou_ai::run_queue::INSUFFICIENT_AI_BALANCE;
 use ou_ai::service::{
@@ -30,13 +31,13 @@ use ou_ai::store::memory::InMemoryProject;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus, LlmProviderRecord, ProjectAiRow};
 use ou_ai::usage::{AiUsage, BOTH_SUBJECTS_MESSAGE};
 use ou_ai::{
-    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMUsage, LlmCompletionBackend,
-    LlmError, LlmType, StopReason,
+    parse_provider_response, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMUsage,
+    LlmCompletionBackend, LlmError, LlmType, StopReason,
 };
 use ou_db_pg::DbError;
 use ou_runtime::{job_time, StartupGate};
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::billing::{local_guard, project as billed_project, Charger};
@@ -1022,6 +1023,212 @@ async fn a_billed_call_is_charged_its_tokens_as_counted_in_memory() -> TestResul
 async fn a_billed_call_is_charged_its_tokens_as_counted_on_postgres() -> TestResult {
     let stores = ou_testkit::or_skip!(Stores::postgres().await?);
     a_billed_call_is_charged_its_tokens_as_counted(&stores).await
+}
+
+/// What each kind of provider sends when its answer cannot be used, with the 1,000,000 tokens it
+/// counted, or without: the words a person is told, and how many of the tokens it read from its
+/// prompt cache.
+fn answers_of_no_use(is_counted: bool) -> Vec<(LlmType, String, &'static str, u64)> {
+    let used = |mut answer: Value, usage: Value| {
+        if let (Some(answer), Some(usage), true) =
+            (answer.as_object_mut(), usage.as_object(), is_counted)
+        {
+            answer.extend(usage.clone());
+        }
+        answer
+    };
+    let of_openai = |answer: Value| {
+        let usage = json!({
+            "prompt_tokens": 900_000, "completion_tokens": 100_000, "total_tokens": 1_000_000,
+            "prompt_tokens_details": { "cached_tokens": 400_000 },
+        });
+        used(answer, json!({ "usage": usage }))
+    };
+    let choice = |message: Value, finish_reason: &str| {
+        let choice = json!({ "message": message, "finish_reason": finish_reason });
+        of_openai(json!({ "choices": [choice] })).to_string()
+    };
+    let streamed = |pieces: &[Value]| -> String {
+        let events = pieces.iter().map(|piece| format!("data: {piece}\n\n"));
+        events.chain(["data: [DONE]\n\n".to_string()]).collect()
+    };
+    let of_anthropic = |answer: Value| {
+        let usage = json!({
+            "input_tokens": 500_000, "cache_read_input_tokens": 400_000, "output_tokens": 100_000,
+        });
+        used(answer, json!({ "usage": usage })).to_string()
+    };
+    let of_ollama = |answer: Value| {
+        let usage = json!({ "prompt_eval_count": 900_000, "eval_count": 100_000 });
+        used(answer, usage).to_string()
+    };
+    let thought = json!({ "content": "", "reasoning_content": "Hm." });
+    let (openai, cached) = (LlmType::OpenAI, 400_000);
+    vec![
+        (
+            openai,
+            choice(json!({ "content": "<think>Hm.</think>" }), "stop"),
+            REASONING_WITHOUT_ANSWER_ERROR,
+            cached,
+        ),
+        (
+            openai,
+            choice(thought.clone(), "stop"),
+            REASONING_WITHOUT_ANSWER_ERROR,
+            cached,
+        ),
+        (
+            openai,
+            choice(json!({ "content": null, "refusal": "No." }), "stop"),
+            "OpenAI declined this request: No.",
+            cached,
+        ),
+        (
+            openai,
+            choice(json!({ "content": "" }), "content_filter"),
+            "OpenAI's content filter stopped this response.",
+            cached,
+        ),
+        (
+            openai,
+            of_openai(json!({ "choices": [] })).to_string(),
+            "No response from OpenAI",
+            cached,
+        ),
+        (
+            openai,
+            streamed(&[
+                json!({ "choices": [{ "delta": thought, "finish_reason": "stop" }] }),
+                of_openai(json!({ "choices": [] })),
+            ]),
+            REASONING_WITHOUT_ANSWER_ERROR,
+            cached,
+        ),
+        (
+            openai,
+            streamed(&[
+                json!({ "choices": [{ "delta": { "content": "The dis" } }] }),
+                of_openai(json!({ "error": { "message": "overloaded" } })),
+            ]),
+            "OpenAI sent an error in its streamed answer. overloaded",
+            cached,
+        ),
+        (
+            LlmType::Anthropic,
+            of_anthropic(json!({ "stop_reason": "refusal", "content": [] })),
+            "Anthropic declined this request: the model's safety classifiers stopped it. Rephrase the request, or choose a different Claude model for this provider.",
+            cached,
+        ),
+        (
+            LlmType::Anthropic,
+            of_anthropic(json!({ "stop_reason": "end_turn", "content": [] })),
+            "No response from Anthropic",
+            cached,
+        ),
+        (
+            LlmType::Anthropic,
+            of_anthropic(json!({
+                "stop_reason": "end_turn", "content": [{ "type": "thinking", "thinking": "Hm." }]
+            })),
+            "No text content in Anthropic response",
+            cached,
+        ),
+        (
+            LlmType::Ollama,
+            of_ollama(json!({ "message": { "content": "", "thinking": "Hm." } })),
+            REASONING_WITHOUT_ANSWER_ERROR,
+            0,
+        ),
+        (LlmType::Ollama, of_ollama(json!({})), "No response from Ollama", 0),
+    ]
+}
+
+/// An answer that cannot be used took its tokens all the same: its AI Log says how many, and the
+/// project pays for them as for any other's.
+async fn an_answer_of_no_use_is_charged_its_tokens(stores: &Stores) -> TestResult {
+    stores
+        .add_project(PROJECT, &billed_project(10_000, false))
+        .await?;
+    stores.add_provider(&global_provider(100)).await?;
+    let model = Model::new();
+    let service = service_of(stores, &model, true, None);
+    let mut left = 10_000;
+    for is_counted in [true, false] {
+        for (llm_type, body, told, cached) in answers_of_no_use(is_counted) {
+            model.answer(parse_provider_response(
+                llm_type,
+                "acme-model",
+                body.as_bytes(),
+                true,
+            ));
+            let answer = service.execute_with_logging(ask("AI Chat")).await;
+            assert_eq!(refusal(answer), told, "{body}");
+
+            let logs = stores.logs_of(PROJECT).await?;
+            let log = logs.last().ok_or("no AI Log")?;
+            assert_eq!(log.status, LlmLogStatus::Error, "{body}");
+            assert_eq!(log.status_message.as_deref(), Some(told), "{body}");
+            let counted = (
+                log.total_tokens,
+                log.completion_tokens,
+                log.cached_input_tokens,
+            );
+            // What came from the cache counts a tenth.
+            let (tokens, cents) = match (is_counted, cached) {
+                (false, _) => ((0, 0, 0), 0),
+                (true, 0) => ((1_000_000, 100_000, 0), 100),
+                (true, _) => ((1_000_000, 100_000, 400_000), 64),
+            };
+            assert_eq!(counted, tokens, "{body}");
+            assert_eq!(log.cost_in_usd_cents, cents, "{body}");
+            // A provider that counted nothing is charged nothing.
+            assert_eq!(log.was_billed, is_counted, "{body}");
+            left -= cents;
+            assert_eq!(balance(stores).await?, left, "{body}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_of_no_use_is_charged_its_tokens_in_memory() -> TestResult {
+    an_answer_of_no_use_is_charged_its_tokens(&Stores::memory()).await
+}
+
+#[tokio::test]
+async fn an_answer_of_no_use_is_charged_its_tokens_on_postgres() -> TestResult {
+    let stores = ou_testkit::or_skip!(Stores::postgres().await?);
+    an_answer_of_no_use_is_charged_its_tokens(&stores).await
+}
+
+/// On the project's own provider nothing is charged, and the tokens count toward its daily limit.
+#[tokio::test]
+async fn an_answer_of_no_use_counts_toward_the_daily_limit() -> TestResult {
+    let stores = Stores::memory();
+    let limited = with_ai(ProjectAiRow {
+        ai_daily_token_limit: Some(1_500_000),
+        ..ProjectAiRow::default()
+    });
+    stores.add_project(PROJECT, &limited).await?;
+    stores.add_provider(&own_provider()).await?;
+    let model = Model::new();
+    let service = service_of(&stores, &model, false, None);
+    let only_thought = json!({
+        "choices": [{ "message": { "content": "<think>Hm.</think>" }, "finish_reason": "stop" }],
+        "usage": { "prompt_tokens": 1_000_000, "completion_tokens": 0, "total_tokens": 1_000_000 },
+    });
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        let body = only_thought.to_string();
+        let answer = parse_provider_response(LlmType::OpenAI, "gpt-test", body.as_bytes(), true);
+        model.answer(answer);
+        told.push(refusal(service.execute_with_logging(ask("AI Chat")).await));
+    }
+    assert_eq!(told[..2], [REASONING_WITHOUT_ANSWER_ERROR; 2]);
+    let limit = "This project has reached its daily AI token limit: 2,000,000 of 1,500,000 tokens used today.";
+    assert!(told[2].starts_with(limit), "{}", told[2]);
+    assert_eq!(model.sent().len(), 2);
+    Ok(())
 }
 
 #[tokio::test]

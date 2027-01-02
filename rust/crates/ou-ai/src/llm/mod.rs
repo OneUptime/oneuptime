@@ -468,6 +468,15 @@ pub enum LlmError {
     /// in these words. Or the server stopped before the answer came.
     #[error("{0}")]
     Unanswered(String),
+    /// The same, where the provider counted what its answer took: the call is charged for it, and
+    /// counts toward the project's daily limits, as any other.
+    #[error("{message}")]
+    UnusableAnswer {
+        /// Why there is nothing to use, in Node's words.
+        message: String,
+        /// What the answer took.
+        usage: LLMUsage,
+    },
 }
 
 #[cfg(test)]

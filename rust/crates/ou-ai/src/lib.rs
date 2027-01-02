@@ -466,6 +466,7 @@ impl From<LlmError> for AiError {
             LlmError::InvalidConfig(m)
             | LlmError::SsrfBlocked(m)
             | LlmError::Unanswered(m)
+            | LlmError::UnusableAnswer { message: m, .. }
             | LlmError::ProviderHttp { message: m, .. } => Self::BadData(m),
             // Node's `APIException`: why the provider gave nothing is the person's to read.
             other => Self::Failed(other.to_string()),

@@ -562,7 +562,9 @@ fn explain(error: &LlmError, llm_type: LlmType, model: LlmProviderTestedModel) -
         LlmError::SsrfBlocked(message) | LlmError::Transport(message) => {
             describe_no_answer(message, object)
         }
-        LlmError::InvalidConfig(message) | LlmError::Unanswered(message) => {
+        LlmError::InvalidConfig(message)
+        | LlmError::Unanswered(message)
+        | LlmError::UnusableAnswer { message, .. } => {
             if message.trim().is_empty() {
                 LLM_PROVIDER_TEST_UNKNOWN_FAILURE.to_string()
             } else {

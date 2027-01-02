@@ -10,6 +10,7 @@ use std::time::Duration;
 pub(super) fn to_answer(
     model_name: &str,
     answer: ProviderAnswer,
+    usage: Option<LLMUsage>,
 ) -> Result<LLMCompletionResponse, LlmError> {
     let reading = ModelReasoning::read(&answer.text);
     let had_reasoning = reading.had_reasoning || answer.had_separate_reasoning;
@@ -35,7 +36,7 @@ pub(super) fn to_answer(
         content: reading.answer,
         tool_calls: answer.tool_calls,
         stop_reason: Some(answer.stop_reason),
-        usage: answer.usage,
+        usage,
         model_name: Some(model_name.to_string()),
         reasoning,
     })
@@ -53,20 +54,33 @@ pub fn parse_provider_response(
 ) -> Result<LLMCompletionResponse, LlmError> {
     // Node's HTTP client reads the body as UTF-8 text, a bad byte as U+FFFD.
     let text = String::from_utf8_lossy(body);
-    let answer = match llm_type {
-        LlmType::Anthropic => parse_anthropic_response(&text),
-        LlmType::Ollama => parse_ollama_response(&text),
+    // A body that is no JSON has nothing in it.
+    let root = || serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+    let (usage, answer) = match llm_type {
+        LlmType::Anthropic => {
+            let root = root();
+            (anthropic_usage(&root), parse_anthropic_response(&root))
+        }
+        LlmType::Ollama => {
+            let root = root();
+            (ollama_usage(&root), parse_ollama_response(&root))
+        }
         LlmType::OpenAI
         | LlmType::AzureOpenAI
         | LlmType::Groq
         | LlmType::Mistral
-        | LlmType::OpenAICompatible => parse_openai_response(
-            &provider_name(llm_type),
-            &text,
-            include_provider_error_details,
-        ),
-    }?;
-    to_answer(requested_model, answer)
+        | LlmType::OpenAICompatible => {
+            let body = OpenAiBody::read(&text);
+            let provider = provider_name(llm_type);
+            let answer = parse_openai_response(&provider, &body, include_provider_error_details);
+            (openai_usage(&body.root), answer)
+        }
+    };
+    let answer = answer.and_then(|answer| to_answer(requested_model, answer, usage.clone()));
+    answer.map_err(|refused| match (refused, usage) {
+        (LlmError::Unanswered(message), Some(usage)) => LlmError::UnusableAnswer { message, usage },
+        (refused, _) => refused,
+    })
 }
 
 /// `LLMService.buildOpenAICompatibleModelsUrl`: where an OpenAI-compatible server
@@ -745,39 +759,51 @@ pub(super) fn is_truthy(value: &Value) -> bool {
     }
 }
 
-/// Node's `parseOpenAIResponse`; a body that is no JSON is read as a
-/// streamed answer if it is one (`readOpenAIAnswerBody`), and an answer
-/// without a choice is "No response from <provider>".
-pub(super) fn parse_openai_response(
+/// The body of an answer on OpenAI's wire (`readOpenAIAnswerBody`): a body that is no JSON is read
+/// as a streamed answer if it is one, and else has nothing in it.
+#[derive(Default)]
+struct OpenAiBody {
+    root: Value,
+    /// The error its stream ended with.
+    stream_error: Option<String>,
+}
+
+impl OpenAiBody {
+    fn read(text: &str) -> Self {
+        if let Ok(root) = serde_json::from_str(text) {
+            return Self {
+                root,
+                ..Self::default()
+            };
+        }
+        LLMStreamedAnswer::read(text).map_or_else(Self::default, |streamed| Self {
+            root: Value::Object(streamed.body),
+            stream_error: streamed.error_message,
+        })
+    }
+}
+
+/// Node's `parseOpenAIResponse`; an answer without a choice is "No response from <provider>".
+fn parse_openai_response(
     provider: &str,
-    text: &str,
+    body: &OpenAiBody,
     include_provider_error_details: bool,
 ) -> Result<ProviderAnswer, LlmError> {
-    let root = match serde_json::from_str::<Value>(text) {
-        Ok(root) => root,
-        Err(_) => match LLMStreamedAnswer::read(text) {
-            Some(streamed) => {
-                if let Some(err) = streamed.error_message {
-                    // The provider's words (scrubbed) only where its errors
-                    // may be shown.
-                    let words: String = if include_provider_error_details {
-                        js_substring(&scrub_internal_addresses(&err), 500)
-                    } else {
-                        String::new()
-                    };
-                    return Err(LlmError::Unanswered(
-                        format!("{provider} sent an error in its streamed answer. {words}")
-                            .trim_end_matches(is_js_white_space)
-                            .to_string(),
-                    ));
-                }
-                Value::Object(streamed.body)
-            }
-            None => Value::Null,
-        },
-    };
-
-    let Some(choice) = root
+    if let Some(error) = &body.stream_error {
+        // The provider's words (scrubbed) only where its errors may be shown.
+        let words: String = if include_provider_error_details {
+            js_substring(&scrub_internal_addresses(error), 500)
+        } else {
+            String::new()
+        };
+        return Err(LlmError::Unanswered(
+            format!("{provider} sent an error in its streamed answer. {words}")
+                .trim_end_matches(is_js_white_space)
+                .to_string(),
+        ));
+    }
+    let Some(choice) = body
+        .root
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|choices| choices.first())
@@ -876,7 +902,22 @@ pub(super) fn parse_openai_response(
         _ => StopReason::Stop,
     };
 
-    let usage = root.get("usage").and_then(Value::as_object).map(|u| {
+    // Node: reasoning tokens in the usage mean the model reasoned.
+    let details = (body.root.get("usage")).and_then(|usage| usage.get("completion_tokens_details"));
+    let reasoning_tokens = token_count(details.and_then(|details| details.get("reasoning_tokens")));
+
+    Ok(ProviderAnswer {
+        text: raw_content,
+        had_separate_reasoning: had_separate_reasoning || reasoning_tokens.is_some(),
+        separate_reasoning: external_reasoning,
+        tool_calls,
+        stop_reason,
+    })
+}
+
+/// What an answer on OpenAI's wire took, as its `usage` counts it.
+fn openai_usage(root: &Value) -> Option<LLMUsage> {
+    root.get("usage").and_then(Value::as_object).map(|u| {
         let prompt_tokens = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
         let completion_tokens = u
             .get("completion_tokens")
@@ -896,21 +937,6 @@ pub(super) fn parse_openai_response(
             cached_input_tokens,
             cache_creation_tokens,
         }
-    });
-    // Node: reasoning tokens in the usage mean the model reasoned.
-    let reasoning_tokens = token_count(
-        root.get("usage")
-            .and_then(|u| u.get("completion_tokens_details"))
-            .and_then(|d| d.get("reasoning_tokens")),
-    );
-
-    Ok(ProviderAnswer {
-        text: raw_content,
-        had_separate_reasoning: had_separate_reasoning || reasoning_tokens.is_some(),
-        separate_reasoning: external_reasoning,
-        tool_calls,
-        stop_reason,
-        usage,
     })
 }
 
@@ -995,16 +1021,14 @@ pub(super) fn describe_anthropic_refusal(root: &Value) -> String {
     format!("Anthropic declined this request: the model's safety classifiers stopped it{category}. Rephrase the request, or choose a different Claude model for this provider.")
 }
 
-/// Node's `parseAnthropicResponse`; a body that is no JSON has no content.
-pub(super) fn parse_anthropic_response(text: &str) -> Result<ProviderAnswer, LlmError> {
-    let root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
-
+/// Node's `parseAnthropicResponse`.
+fn parse_anthropic_response(root: &Value) -> Result<ProviderAnswer, LlmError> {
     let anthropic_stop_reason = root
         .get("stop_reason")
         .and_then(Value::as_str)
         .unwrap_or("");
     if anthropic_stop_reason == "refusal" {
-        return Err(LlmError::Unanswered(describe_anthropic_refusal(&root)));
+        return Err(LlmError::Unanswered(describe_anthropic_refusal(root)));
     }
 
     // Node's getAnthropicContentBlocks: the blocks that are objects (an array
@@ -1080,8 +1104,19 @@ pub(super) fn parse_anthropic_response(text: &str) -> Result<ProviderAnswer, Llm
         StopReason::Stop
     };
 
+    Ok(ProviderAnswer {
+        text: joined_text,
+        separate_reasoning: thinking_parts,
+        had_separate_reasoning: had_thinking,
+        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
+        stop_reason,
+    })
+}
+
+/// What an answer of Anthropic's took.
+fn anthropic_usage(root: &Value) -> Option<LLMUsage> {
     // Anthropic reports input_tokens WITHOUT cached tokens — add cache_read + cache_creation back.
-    let usage = root.get("usage").and_then(Value::as_object).map(|u| {
+    root.get("usage").and_then(Value::as_object).map(|u| {
         let count = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or(0);
         let (base_in, cache_read, cache_create) = (
             count("input_tokens"),
@@ -1099,22 +1134,12 @@ pub(super) fn parse_anthropic_response(text: &str) -> Result<ProviderAnswer, Llm
             cached_input_tokens: (cache_read > 0).then_some(cache_read),
             cache_creation_tokens: (cache_create > 0).then_some(cache_create),
         }
-    });
-
-    Ok(ProviderAnswer {
-        text: joined_text,
-        separate_reasoning: thinking_parts,
-        had_separate_reasoning: had_thinking,
-        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
-        stop_reason,
-        usage,
     })
 }
 
-/// Node's Ollama branch: no message (or a body that is no JSON) is "No
-/// response from Ollama"; a message that is no object reads as an empty one.
-pub(super) fn parse_ollama_response(text: &str) -> Result<ProviderAnswer, LlmError> {
-    let root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+/// Node's Ollama branch: no message is "No response from Ollama"; a message that is no object
+/// reads as an empty one.
+fn parse_ollama_response(root: &Value) -> Result<ProviderAnswer, LlmError> {
     let message = root
         .get("message")
         .filter(|message| is_truthy(message))
@@ -1136,12 +1161,23 @@ pub(super) fn parse_ollama_response(text: &str) -> Result<ProviderAnswer, LlmErr
         _ => StopReason::Stop,
     };
 
+    Ok(ProviderAnswer {
+        text: raw_content.to_string(),
+        had_separate_reasoning: !thinking.is_empty(),
+        separate_reasoning: thinking,
+        tool_calls,
+        stop_reason,
+    })
+}
+
+/// What an answer of Ollama's took. It has no count of what it did not count.
+fn ollama_usage(root: &Value) -> Option<LLMUsage> {
     let prompt_tokens = root
         .get("prompt_eval_count")
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let completion_tokens = root.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
-    let usage = if prompt_tokens > 0 || completion_tokens > 0 {
+    if prompt_tokens > 0 || completion_tokens > 0 {
         Some(LLMUsage {
             prompt_tokens,
             completion_tokens,
@@ -1151,16 +1187,7 @@ pub(super) fn parse_ollama_response(text: &str) -> Result<ProviderAnswer, LlmErr
         })
     } else {
         None
-    };
-
-    Ok(ProviderAnswer {
-        text: raw_content.to_string(),
-        had_separate_reasoning: !thinking.is_empty(),
-        separate_reasoning: thinking,
-        tool_calls,
-        stop_reason,
-        usage,
-    })
+    }
 }
 
 /// Node's Ollama branch: every call kept and named by its place

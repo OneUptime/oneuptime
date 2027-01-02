@@ -168,6 +168,12 @@ impl LLMStreamedAnswer {
     }
 
     pub(super) fn add_chunk(msg: &mut StreamedMessage, chunk: &Map<String, Value>) {
+        // Read first: an event with an error can say what the answer took until then.
+        if let Some(usage @ Value::Object(_)) = chunk.get("usage") {
+            msg.read_chunk = true;
+            msg.usage = Some(usage.clone());
+        }
+
         if let Some(err_val) = chunk.get("error") {
             let extracted = match err_val {
                 Value::String(s) if !s.is_empty() => Some(s.clone()),
@@ -193,11 +199,6 @@ impl LLMStreamedAnswer {
             .filter(|s| !s.is_empty())
         {
             msg.model = Some(model.to_string());
-        }
-
-        if let Some(usage @ Value::Object(_)) = chunk.get("usage") {
-            msg.read_chunk = true;
-            msg.usage = Some(usage.clone());
         }
 
         let Some(Value::Array(choices)) = chunk.get("choices") else {

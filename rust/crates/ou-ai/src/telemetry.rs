@@ -677,9 +677,11 @@ impl LlmCallTelemetry {
             CallFailure::Llm(LlmError::AnswerTooLarge { .. }) => {
                 "LLMProviderAnswerTooLargeException".to_string()
             }
-            CallFailure::Llm(LlmError::InvalidConfig(_) | LlmError::Unanswered(_)) => {
-                "BadDataException".to_string()
-            }
+            CallFailure::Llm(
+                LlmError::InvalidConfig(_)
+                | LlmError::Unanswered(_)
+                | LlmError::UnusableAnswer { .. },
+            ) => "BadDataException".to_string(),
             CallFailure::Llm(LlmError::Transport(_) | LlmError::RedirectRefused(_)) => {
                 "APIException".to_string()
             }

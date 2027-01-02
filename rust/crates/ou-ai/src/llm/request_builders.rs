@@ -828,7 +828,6 @@ pub(super) struct ProviderAnswer {
     pub(super) had_separate_reasoning: bool,
     pub(super) tool_calls: Option<Vec<LLMToolCall>>,
     pub(super) stop_reason: StopReason,
-    pub(super) usage: Option<LLMUsage>,
 }
 
 #[cfg(test)]
