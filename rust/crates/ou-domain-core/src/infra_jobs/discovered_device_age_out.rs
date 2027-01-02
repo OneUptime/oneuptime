@@ -12,8 +12,8 @@
 //!
 //! Hourly, and a bounded amount of work a run: the projects due a page at a time, at most
 //! [`MAX_AGE_OUT_BATCHES_PER_PROJECT`] batches of [`AGE_OUT_BATCH_SIZE`] each, and no new
-//! project or batch once [`age_out_time_budget`] is spent. Every statement is Node's, word for
-//! word, past the records' hooks: OneUptime's own bookkeeping.
+//! project or batch once [`age_out_time_budget`] is spent. Every statement is Node's, past the
+//! records' hooks: OneUptime's own bookkeeping.
 
 use super::error_message;
 use async_trait::async_trait;
@@ -62,8 +62,13 @@ pub fn age_out_time_budget() -> Duration {
 /// Projects that remove devices and hold at least one live device last seen before their own
 /// cut-off, after `after` when it is given, in id order (`buildDueProjectsStatement`), with
 /// its parameters numbered as Node numbers them: `$1` the time, `$2` the shortest choice,
-/// then `after`, then the limit.
+/// then `after`, then the limit. Days that are no choice count as the longest one: any number
+/// may be stored, and a cut-off PostgreSQL has no date for would fail the whole page.
 fn due_projects_statement(after: bool) -> String {
+    let [.., longest] = DISCOVERED_DEVICE_RETENTION_CHOICES_IN_DAYS;
+    let cut_off = format!(
+        r#"$1::timestamptz - make_interval(days => LEAST(p."discoveredDeviceRetentionInDays", {longest})::int)"#
+    );
     let mut filters = vec![
         r#"p."deletedAt" IS NULL"#.to_string(),
         r#"p."discoveredDeviceRetentionInDays" >= $2"#.to_string(),
@@ -83,8 +88,8 @@ WHERE {filters}
     FROM "NetworkEndpoint" e
     WHERE e."projectId" = p."_id"
       AND e."deletedAt" IS NULL
-      AND e."coarseLastSeenAt" < $1::timestamptz - make_interval(days => p."discoveredDeviceRetentionInDays"::int)
-      AND e."lastSeenAt" < $1::timestamptz - make_interval(days => p."discoveredDeviceRetentionInDays"::int)
+      AND e."coarseLastSeenAt" < {cut_off}
+      AND e."lastSeenAt" < {cut_off}
   )
 ORDER BY p."_id" ASC
 LIMIT {limit}"#,

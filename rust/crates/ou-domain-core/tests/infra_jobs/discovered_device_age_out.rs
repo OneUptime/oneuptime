@@ -302,6 +302,32 @@ async fn each_project_goes_by_its_own_days_and_never_or_a_deleted_project_keeps_
     Ok(())
 }
 
+/// A number of days no project can choose, as an edit of the database may leave it, keeps that
+/// project's devices. Every other project loses the ones it no longer sees.
+#[tokio::test]
+async fn days_that_are_no_choice_hold_up_no_other_project() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut rows = keyless(&db).await?;
+    let now = Utc::now();
+    let mut devices = Vec::new();
+    for retention in [i32::MAX, 30] {
+        let (project, switch) = project_with_switch(&mut rows, retention, now).await?;
+        let not_seen = Endpoint {
+            seen: Some(days(366)),
+            ..ENDPOINT
+        };
+        devices.push(insert_endpoint(&mut rows, project, switch, now, not_seen).await?);
+    }
+    let summary = run(&pool, &move || now, Duration::minutes(8)).await?;
+    assert_eq!((summary.removed, summary.projects), (1, 1));
+    let mut left = Vec::new();
+    for device in devices {
+        left.push(listed(&pool, device).await?);
+    }
+    assert_eq!(left, [true, false]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_monitored_device_stays_however_either_side_wrote_its_mac() -> TestResult {
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

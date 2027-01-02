@@ -472,6 +472,51 @@ async fn what_limited_a_deleted_resource_goes_once_its_telemetry_is_gone() -> Te
     Ok(())
 }
 
+/// A project that keeps its resolved incidents for more days than there are keeps them, and the
+/// projects after it lose the ones they chose to, in the same run.
+#[tokio::test]
+async fn more_days_than_there_are_keep_everything_and_hold_up_no_other_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut incidents = Vec::new();
+    // Projects are gone through by ID.
+    for (project, days) in [(1, i32::MAX), (2, 30)] {
+        let incident: Uuid = sqlx::query_scalar(
+            r#"WITH project AS (
+                   INSERT INTO "Project" (_id, version, name, slug, "incidentRetentionInDays")
+                   VALUES ($1, 1, 'Retention', 'retention-' || $1, $2) RETURNING _id
+               ), state AS (
+                   INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order",
+                       "isResolvedState")
+                   SELECT 1, _id, 'Resolved', 'resolved', '#00ff00', 3, true FROM project
+                   RETURNING _id
+               ), severity AS (
+                   INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+                   SELECT 1, _id, 'Critical', 'critical', '#ff0000', 1 FROM project RETURNING _id
+               )
+               INSERT INTO "Incident" (version, "projectId", title, slug,
+                   "currentIncidentStateId", "incidentSeverityId", "createdAt")
+               SELECT 1, project._id, 'An old one', 'old-' || $1, state._id, severity._id,
+                   now() - interval '40 days'
+               FROM project, state, severity RETURNING _id"#,
+        )
+        .bind(Uuid::from_u128(project))
+        .bind(days)
+        .fetch_one(&pool)
+        .await?;
+        incidents.push(incident);
+    }
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let job = "Incident:DeleteResolvedIncidents";
+    let run = run_job(&deps, job, JobDeadline::none()).await?;
+    assert_eq!(run.records_processed, 1);
+    let mut left = Vec::new();
+    for incident in incidents {
+        left.push(exists(&pool, "Incident", incident).await?);
+    }
+    assert_eq!(left, [true, false]);
+    Ok(())
+}
+
 /// Node's windows: where billing is off, only the windows every installation keeps and the
 /// server's own lengths apply; the monitors' status history length shortens OneUptime Cloud's
 /// three years of a monitor's feed, while the other kinds never shorten a table's own window.

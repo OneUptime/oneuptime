@@ -719,7 +719,7 @@ async fn purge_resolved_records(
                     Vec::new()
                 };
 
-                let cutoff = now - ChronoDuration::days(effective_days);
+                let cutoff = ou_tz::earlier(now, ChronoDuration::try_days(effective_days));
                 let project_ctx = ProjectRetentionCtx {
                     deps,
                     kind,
