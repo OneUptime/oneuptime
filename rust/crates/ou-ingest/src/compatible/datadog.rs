@@ -386,6 +386,7 @@ mod tests {
     use crate::node_fixtures::{self, TestResult};
     use crate::wire::ProtoWriter;
     use axum::http::HeaderValue;
+    use std::time::{Duration, Instant};
 
     /// Requests to Datadog's intake, and what the last Node server's own code made of them.
     const NODE: &str = include_str!("../../tests/fixtures/node_datadog_intake.json");
@@ -545,6 +546,30 @@ mod tests {
                 return Err("a text".into());
             };
             assert!(*text == lists, "{route:?}: {} bytes", text.len());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tags_are_read_in_a_time_that_grows_with_their_number() -> TestResult {
+        let numbers: Vec<String> = (0..300_000).map(|number| number.to_string()).collect();
+        let keyed = numbers.iter().map(|number| format!("team:{number}"));
+        let tags: Vec<String> = keyed.chain(numbers.iter().cloned()).collect();
+        let sent = [&tags[..], &tags[..]].concat().join(",");
+        let body = json!([{ "message": "paid", "ddtags": sent }]).to_string();
+        let started = Instant::now();
+        let read = logs::logs_to_otlp(body.as_bytes(), &[], None, Utc::now())
+            .map_err(|refusal| refusal.status().to_string())?;
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+        let log = &read.resource_logs[0].scope_logs[0].log_records[0];
+        let all = AnyValue::String(numbers.join(","));
+        for key in ["team", "datadog.tags"] {
+            let said = log.attributes.iter().find(|said| said.key == key);
+            assert!(said.is_some_and(|said| said.value == all), "{key}");
         }
         Ok(())
     }
