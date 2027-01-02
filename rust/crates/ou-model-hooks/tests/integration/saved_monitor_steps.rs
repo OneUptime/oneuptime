@@ -358,3 +358,42 @@ async fn a_query_that_is_gone_is_compared_by_no_new_condition() -> TestResult {
     assert_eq!(without_query(&world, made).await?, ["Above 5"]);
     Ok(())
 }
+
+/// A monitor has at most 100 steps, whoever writes them. One that has more from before is renamed,
+/// turned off and deleted as any other, and its steps can be cut down.
+#[tokio::test]
+async fn a_monitor_with_too_many_steps_is_refused_and_one_from_before_stays_in_hand() -> TestResult
+{
+    let world = ou_testkit::or_skip!(World::with_monitors().await?);
+    let key = world.as_api_key();
+    let steps = |count: usize| {
+        let mut steps = one_step(json!({}));
+        let list = &mut steps["value"]["monitorStepsInstanceArray"];
+        *list = json!(vec![list[0].clone(); count]);
+        steps
+    };
+    let refused = "A monitor can have at most 100 steps, and this one has 101. Split the checks across more monitors.";
+    let made = world.make_monitor("Ping", steps(101)).await;
+    assert_eq!(refusal(made), refused);
+
+    let monitor = json!({
+        "name": "Shops", "slug": "shops", "monitorType": "Ping", "monitorSteps": steps(101),
+        "currentMonitorStatusId": world.insert("MonitorStatus", json!({
+            "name": "Offline", "slug": "offline", "color": "#e74c3c", "priority": 2,
+            "isOfflineState": true,
+        })).await?,
+    });
+    let monitors = [world.insert("Monitor", monitor).await?];
+    let write = |data: Value| world.update("Monitor", &monitors, data, &key);
+    write(json!({"name": "All shops"})).await?;
+    write(json!({"disableActiveMonitoring": true})).await?;
+    assert_eq!(
+        refusal(write(json!({"monitorSteps": steps(101)})).await),
+        refused
+    );
+    write(json!({"monitorSteps": steps(100)})).await?;
+    let names = world.stored("Monitor", "name", &monitors).await?;
+    assert_eq!(names, [json!("All shops")]);
+    assert_eq!(world.delete("Monitor", &monitors, &key).await?, 1);
+    Ok(())
+}
