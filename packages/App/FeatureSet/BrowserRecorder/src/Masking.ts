@@ -212,6 +212,9 @@ const SHADOW_ROOT_NODE: number = 11;
 /* The form fields, whose value is what they hold now and not their markup. */
 const FIELD_TAGS: Array<string> = ["input", "textarea", "select"];
 
+/* Ticked rather than typed into: their value is one the page wrote. */
+const TICKED_INPUT_TYPES: Array<string> = ["radio", "checkbox"];
+
 /* rrweb's list of which node of the page each id in its events stands for. */
 export interface PageNodes {
   getNode: (id: number) => Node | null;
@@ -250,8 +253,11 @@ export const MASK_CLASS_NAME: string = "oneuptime-mask";
 /* What the visitor enters in it is not recorded. */
 export const IGNORE_CLASS_NAME: string = "oneuptime-ignore";
 
-const FORM_CONTROL_SELECTOR: string =
-  'input, textarea, select, option, [contenteditable]:not([contenteditable="false"])';
+/* An element the visitor writes in, with no field of a form in it. */
+const EDITOR_SELECTOR: string =
+  '[contenteditable]:not([contenteditable="false"])';
+
+const FORM_CONTROL_SELECTOR: string = "input, textarea, select, option";
 
 /*
  * What is asked of the recording of one place on the page, by an element
@@ -263,6 +269,9 @@ interface Region {
 
   /* IGNORE_CLASS_NAME. */
   isIgnored: boolean;
+
+  /* An editor: the text in it is what the visitor wrote. */
+  isWritten: boolean;
 }
 
 /* What is known so far of the regions of a page, while one event is read. */
@@ -271,11 +280,13 @@ type Regions = Map<Node, Region>;
 const PLAIN_REGION: Region = {
   isMasked: false,
   isIgnored: false,
+  isWritten: false,
 };
 
 const UNKNOWN_REGION: Region = {
   isMasked: true,
   isIgnored: true,
+  isWritten: true,
 };
 
 /* Asked of the prototype: a form with a field called "matches" has its own. */
@@ -302,6 +313,12 @@ export default class Masking {
   private readonly passwordNodes: WeakSet<Node> = new WeakSet<Node>();
 
   /*
+   * Elements that were ever an editor. One that is locked, while it is saved
+   * or for good, still holds what was written in it.
+   */
+  private readonly editors: WeakSet<Node> = new WeakSet<Node>();
+
+  /*
    * Given the page, what cannot be found on it is taken to be where
    * everything is asked for. Without it, only what the mode says of a whole
    * page is known.
@@ -317,7 +334,7 @@ export default class Masking {
     this.maskedSelector = [`.${MASK_CLASS_NAME}`]
       .concat(maskSelectors.filter(isUsableSelector))
       .join(",");
-    this.regionSelector = `.${IGNORE_CLASS_NAME},${this.maskedSelector}`;
+    this.regionSelector = `.${IGNORE_CLASS_NAME},[contenteditable],${this.maskedSelector}`;
   }
 
   public static getMaskInputOptions(): Readonly<MaskInputOptionsShape> {
@@ -430,7 +447,7 @@ export default class Masking {
     }
 
     if (current) {
-      region = known.get(current) || PLAIN_REGION;
+      region = known.get(current) || this.regionIn(current, PLAIN_REGION);
     }
 
     for (const inner of path.reverse()) {
@@ -465,27 +482,75 @@ export default class Masking {
 
   /* What holds inside a node, given what holds around it. */
   private regionIn(node: Node, around: Region): Region {
+    if (node.nodeType !== ELEMENT_NODE) {
+      /* A frame can be an editor as a whole, and so can the page. */
+      return (node as Document).designMode === "on"
+        ? { ...around, isWritten: true }
+        : around;
+    }
+
     const element: Element = node as Element;
 
-    if (
-      node.nodeType !== ELEMENT_NODE ||
-      !isMatch(element, this.regionSelector)
-    ) {
+    if (!this.editors.has(element) && !isMatch(element, this.regionSelector)) {
       return around;
     }
 
     return {
       isMasked: around.isMasked || isMatch(element, this.maskedSelector),
       isIgnored: around.isIgnored || isMatch(element, `.${IGNORE_CLASS_NAME}`),
+      isWritten: around.isWritten || this.isEditor(element),
     };
   }
 
+  private isEditor(element: Element): boolean {
+    if (isMatch(element, EDITOR_SELECTOR)) {
+      this.editors.add(element);
+    }
+
+    return this.editors.has(element);
+  }
+
   /*
-   * Is the text of an element hidden, and of its attributes? MaskAllText is
-   * not asked: it hides every text, but for what isRevealed finds.
+   * Is the text of a region hidden? MaskAllText is not asked: it hides every
+   * text, but for what isRevealed finds.
    */
-  public hidesTextOf(element: Element | null): boolean {
-    return this.regionOf(element).isMasked;
+  private isTextHidden(region: Region): boolean {
+    return region.isMasked || (region.isWritten && this.hidesWriting(region));
+  }
+
+  /* What is written in an editor is as private as what is typed in a field. */
+  private hidesWriting(region: Region): boolean {
+    return region.isIgnored || !this.isMaskSensitiveInputsOnly();
+  }
+
+  /* Is the text that an element holds hidden? See isTextHidden. */
+  public hidesTextOf(element: Element): boolean {
+    return this.isTextHidden(this.regionOf(element));
+  }
+
+  /*
+   * Are the texts in an element's own attributes hidden? An editor's are the
+   * page's words, and not among what the visitor wrote.
+   */
+  public hidesAttributesOf(element: Element | null): boolean {
+    const around: Region = this.regionAround(element);
+
+    return (
+      this.isTextHidden(around) ||
+      (element !== null && this.regionIn(element, around).isMasked)
+    );
+  }
+
+  /* Is there something the visitor wrote, and the mode hides, in an element? */
+  public hasHiddenWritingIn(element: Element): boolean {
+    return (
+      !this.isMaskSensitiveInputsOnly() &&
+      Array.from(element.querySelectorAll("*")).some(
+        (inner: Element): boolean => {
+          return this.isEditor(inner);
+        },
+      )
+    );
   }
 
   /* rrweb's maskTextFn. element is null for detached text nodes. */
@@ -515,7 +580,11 @@ export default class Masking {
     try {
       const revealed: Element | null = element.closest(`.${UNMASK_CLASS_NAME}`);
 
-      if (!revealed || element.closest(FORM_CONTROL_SELECTOR)) {
+      if (
+        !revealed ||
+        element.closest(FORM_CONTROL_SELECTOR) ||
+        this.regionOf(element).isWritten
+      ) {
         return false;
       }
 
@@ -715,7 +784,7 @@ export default class Masking {
       attributes,
       this.isMaskAllText() ||
         (Object.keys(attributes).some(Masking.isReadableAttribute) &&
-          this.hidesTextOf(element)),
+          this.hidesAttributesOf(element)),
     );
   }
 
@@ -942,11 +1011,11 @@ export default class Masking {
           );
         }
 
-        const masked: Record<string, unknown> = this.maskAttributes(
-          tagName,
-          attributes,
-          this.isMaskAllText() || region.isMasked,
-        );
+        const isHidden: boolean =
+          this.isMaskAllText() || region.isMasked || this.isTextHidden(around);
+        const masked: Record<string, unknown> = isHidden
+          ? this.maskAttributes(tagName, attributes, true)
+          : attributes;
 
         if (masked !== attributes) {
           for (const key of Object.keys(masked)) {
@@ -991,7 +1060,7 @@ export default class Masking {
   ): void {
     const isHidden: boolean = this.isMaskAllText()
       ? !parent || parent.nodeType !== ELEMENT_NODE
-      : region.isMasked;
+      : this.isTextHidden(region);
 
     /* What a style sheet says is how the page looks. */
     if (
@@ -1015,6 +1084,9 @@ export default class Masking {
    * recorded empty. So is one the page no longer has: what it holds cannot
    * be told.
    *
+   * Nor does rrweb ask about the value of a box or a circle to tick. It is an
+   * answer the page wrote, as private as one that is typed.
+   *
    * This is also where a field is first looked at, whether it has a value to
    * ask maskInput about or not, so that a password is known to be one before
    * the visitor can have it shown. One that is being shown is recorded as
@@ -1029,11 +1101,20 @@ export default class Masking {
     attributes: Record<string, unknown>,
     region: Region,
   ): number {
+    let value: unknown = "";
+
     if (field) {
-      this.markIfSensitive(field);
+      const isMasked: boolean = this.isFieldMasked(field, region);
 
       if (this.passwordNodes.has(field)) {
         attributes["type"] = "password";
+      }
+
+      if (field.value) {
+        value =
+          isMasked && TICKED_INPUT_TYPES.includes(field.type)
+            ? CommonMasking.maskInputValue()
+            : attributes["value"];
       }
 
       /* A tick is entered too: where that is ignored, the page's own stays. */
@@ -1049,11 +1130,11 @@ export default class Masking {
       node["childNodes"] = [];
     }
 
-    if (!attributes["value"] || (field && field.value)) {
+    if (!attributes["value"] || attributes["value"] === value) {
       return 0;
     }
 
-    attributes["value"] = "";
+    attributes["value"] = value;
 
     return 1;
   }
@@ -1107,14 +1188,26 @@ export default class Masking {
   }
 
   /*
-   * Is what this field was given to be recorded? rrweb's own ignoreClass
-   * looks at the field alone, and the class is mostly put around a whole
-   * form.
+   * What a field was given. rrweb asks maskInput about what is typed and what
+   * is picked from a list. A box or a circle that is ticked, and the others
+   * of its group, it tells of with the value the page wrote.
+   *
+   * Returns false for a field where what is entered is ignored: nothing is
+   * to be recorded of it. rrweb's own ignoreClass looks at the field alone,
+   * and the class is mostly put around a whole form.
    */
-  public isInputRecorded(id: number): boolean {
-    const field: Element | null = this.findField(id);
+  public sanitiseInput(data: Record<string, unknown>): boolean {
+    const field: Element | null = this.findField(data["id"] as number);
 
-    return field !== null && !this.regionOf(field).isIgnored;
+    if (!field || this.regionOf(field).isIgnored) {
+      return false;
+    }
+
+    if (data["text"] && this.isFieldMasked(field)) {
+      data["text"] = CommonMasking.maskInputValue();
+    }
+
+    return true;
   }
 
   /*

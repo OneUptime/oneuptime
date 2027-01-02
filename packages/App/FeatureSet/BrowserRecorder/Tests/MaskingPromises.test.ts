@@ -30,6 +30,7 @@ const INIT_OPTIONS: RecorderInitOptions = {
 
 const EVENT_TYPE_FULL_SNAPSHOT: number = 2;
 const EVENT_TYPE_INCREMENTAL: number = 3;
+const EVENT_TYPE_CUSTOM: number = 5;
 const SOURCE_MUTATION: number = 0;
 const SOURCE_INPUT: number = 5;
 
@@ -162,6 +163,7 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
       recorder = null;
     }
 
+    document.designMode = "off";
     jest.restoreAllMocks();
   });
 
@@ -380,6 +382,28 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
       });
   };
 
+  const clicks: (recording: Recording, field: string) => Array<unknown> = (
+    recording: Recording,
+    field: string,
+  ): Array<unknown> => {
+    return recording.events
+      .filter((event: RecordedEvent): boolean => {
+        return (
+          event.type === EVENT_TYPE_CUSTOM &&
+          event.data["tag"] === "oneuptime.click"
+        );
+      })
+      .map((event: RecordedEvent): unknown => {
+        return (event.data["payload"] as Record<string, unknown>)[field];
+      });
+  };
+
+  const clickLabels: (recording: Recording) => Array<unknown> = (
+    recording: Recording,
+  ): Array<unknown> => {
+    return clicks(recording, "text");
+  };
+
   type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 
   const find: <TElement extends Element = HTMLElement>(
@@ -420,6 +444,12 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
 
     template.innerHTML = html;
     root.append(document.importNode(template.content, true));
+  };
+
+  const click: (element: Element) => void = (element: Element): void => {
+    element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, composed: true }),
+    );
   };
 
   for (const place of PLACES) {
@@ -668,6 +698,7 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
           <select id="picked"><option>One</option><option>Two</option></select>
           <input id="yes" type="radio" name="answer" value="Yes" />
           <input id="no" type="radio" name="answer" value="No" checked />
+          <div id="editor" contenteditable="true">Page text</div>
         `;
 
         const fillIn: (root: ParentNode) => void = (root: ParentNode): void => {
@@ -675,6 +706,7 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
           type(find<Field>(root, "note"), "Entered note");
           type(find<Field>(root, "picked"), "Two");
           tick(root, "yes");
+          find(root, "editor").firstChild!.nodeValue = "Entered in the editor";
         };
 
         it.each(EVERY_MODE)(
@@ -729,14 +761,190 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
             { text: "Yes", isChecked: true },
             ...(place.isGroupUntold ? [] : [{ text: "No", isChecked: false }]),
           ]);
+          expect(recording.text).toContain("Entered in the editor");
           expect(recordedAttribute(recording, "yes", "checked")).toEqual([
             undefined,
             true,
           ]);
         });
       });
+
+      describe("an answer that is ticked", (): void => {
+        const QUESTION: string = `
+          <input id="yes" type="radio" name="answer" value="Answer yes" />
+          <input id="no" type="radio" name="answer" value="Answer no" checked />
+          <input id="terms" type="checkbox" value="Answer terms" />
+        `;
+
+        const answer: (
+          mode: SessionReplayMaskingMode,
+          className?: string,
+        ) => Promise<Recording> = async (
+          mode: SessionReplayMaskingMode,
+          className: string = "",
+        ): Promise<Recording> => {
+          const root: ParentNode = place.put(QUESTION, className);
+
+          await startRecording(mode);
+          tick(root, "yes");
+          tick(root, "terms");
+          await takeSnapshot();
+          place.put(QUESTION, className);
+
+          return endRecording();
+        };
+
+        it.each([
+          [INPUTS_ONLY, ""],
+          [ALL_TEXT, ""],
+          [DEFAULT_MODE, "oneuptime-mask"],
+        ])(
+          "is recorded as ticked and not as what it says under %s %s",
+          async (
+            mode: SessionReplayMaskingMode,
+            className: string,
+          ): Promise<void> => {
+            const recording: Recording = await answer(mode, className);
+
+            expect(recording.text).not.toContain("Answer");
+            expect(recordedInputs(recording)).toEqual([
+              { text: INPUT_MASK, isChecked: true },
+              ...(place.isGroupUntold
+                ? []
+                : [{ text: INPUT_MASK, isChecked: false }]),
+              { text: INPUT_MASK, isChecked: true },
+            ]);
+            expect(recordedValues(recording, "yes")).toEqual([
+              INPUT_MASK,
+              INPUT_MASK,
+              INPUT_MASK,
+            ]);
+            expect(recordedAttribute(recording, "yes", "checked")).toEqual([
+              undefined,
+              true,
+              undefined,
+            ]);
+          },
+        );
+
+        it("is recorded whole in the default mode", async (): Promise<void> => {
+          const recording: Recording = await answer(DEFAULT_MODE);
+
+          expect(recordedInputs(recording)).toEqual([
+            { text: "Answer yes", isChecked: true },
+            ...(place.isGroupUntold
+              ? []
+              : [{ text: "Answer no", isChecked: false }]),
+            { text: "Answer terms", isChecked: true },
+          ]);
+          expect(recordedValues(recording, "terms")).toEqual([
+            "Answer terms",
+            "Answer terms",
+            "Answer terms",
+          ]);
+        });
+      });
+
+      describe("what is written in an editor", (): void => {
+        const LETTER: string = `
+          <div class="oneuptime-unmask">
+            <p>Your letter</p>
+            <div id="editor" contenteditable="true" aria-label="Letter to us"><p id="line" title="Written tooltip">Written before</p></div>
+          </div>
+        `;
+
+        const write: (root: ParentNode) => void = (root: ParentNode): void => {
+          find(root, "line").firstChild!.nodeValue = "Written now";
+          add(find(root, "editor"), "<p>Written <b>below</b></p>");
+          find(root, "editor").append("Written at the end");
+        };
+
+        const writeTwice: (
+          mode: SessionReplayMaskingMode,
+        ) => Promise<Recording> = async (
+          mode: SessionReplayMaskingMode,
+        ): Promise<Recording> => {
+          const root: ParentNode = place.put(LETTER);
+
+          await startRecording(mode);
+          write(root);
+          await settle();
+
+          /* Locked, as while it is saved, and then for good. */
+          find(root, "editor").setAttribute("contenteditable", "false");
+          await takeSnapshot();
+          find(root, "editor").removeAttribute("contenteditable");
+          await takeSnapshot();
+
+          write(place.put(LETTER));
+
+          return endRecording();
+        };
+
+        it("is hidden where no typed value is recorded", async (): Promise<void> => {
+          const recording: Recording = await writeTwice(INPUTS_ONLY);
+
+          expect(recording.text).not.toContain("Written");
+
+          /* The words of the page around it are not the visitor's. */
+          expect(recording.text).toContain("Your letter");
+          expect(recordedAttribute(recording, "editor", "aria-label")).toEqual([
+            "Letter to us",
+            "Letter to us",
+            "Letter to us",
+            "Letter to us",
+          ]);
+        });
+
+        it("is hidden among words that may be shown", async (): Promise<void> => {
+          const recording: Recording = await writeTwice(ALL_TEXT);
+
+          expect(recording.text).not.toContain("Written");
+          expect(recording.text).toContain("Your letter");
+        });
+
+        it("is recorded in the default mode", async (): Promise<void> => {
+          const recording: Recording = await writeTwice(DEFAULT_MODE);
+
+          for (const words of [
+            "before",
+            "tooltip",
+            "now",
+            "below",
+            "at the end",
+          ]) {
+            expect(recording.text).toMatch(
+              new RegExp(`Written ${words}|"${words}"`),
+            );
+          }
+        });
+      });
     });
   }
+
+  it.each([
+    ["a frame", 2],
+    ["the page", 0],
+  ])(
+    "hides what is written where %s is an editor as a whole",
+    async (_name: string, index: number): Promise<void> => {
+      const root: ParentNode = PLACES[index]!.put(
+        '<p id="line">Written before</p>',
+      );
+      const line: HTMLElement = find(root, "line");
+
+      line.ownerDocument.designMode = "on";
+      await startRecording(INPUTS_ONLY);
+      line.firstChild!.nodeValue = "Written now";
+
+      const recording: Recording = await endRecording();
+
+      expect(recording.text).not.toContain("Written");
+
+      /* The page around a frame is not what the visitor wrote. */
+      expect(recording.text.includes("Your account")).toBe(index === 2);
+    },
+  );
 
   describe("the fields of a view that is put in its own place again", (): void => {
     const VIEW: string =
@@ -779,7 +987,7 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
         recordedInputs(await showAgainThenFillIn("oneuptime-mask")),
       ).toEqual([
         { text: INPUT_MASK, isChecked: false },
-        { text: "Gift wrap", isChecked: true },
+        { text: INPUT_MASK, isChecked: true },
       ]);
     });
 
@@ -787,6 +995,67 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
       expect(
         recordedInputs(await showAgainThenFillIn("oneuptime-ignore")),
       ).toEqual([]);
+    });
+  });
+
+  describe("a click in a part of the page with an editor", (): void => {
+    const CARD: string = `
+      <div id="card">Letter <div id="editor" contenteditable="true"><b id="word">Written</b> text</div></div>
+      <div id="named" contenteditable="true" aria-label="Reply">Written reply</div>
+    `;
+
+    const clickAround: (
+      mode: SessionReplayMaskingMode,
+      className?: string,
+    ) => Promise<Array<unknown>> = async (
+      mode: SessionReplayMaskingMode,
+      className: string = "",
+    ): Promise<Array<unknown>> => {
+      const root: ParentNode = PLACES[0]!.put(CARD, className);
+
+      await startRecording(mode);
+
+      for (const id of ["card", "editor", "word", "named"]) {
+        click(find(root, id));
+      }
+
+      /* Once it is locked, it is no editor to look at. */
+      find(root, "editor").removeAttribute("contenteditable");
+      click(find(root, "card"));
+
+      return clickLabels(await endRecording());
+    };
+
+    it("is not labelled with what was written where that is hidden", async (): Promise<void> => {
+      const masked: string = "••••••••••••••••";
+
+      expect(await clickAround(INPUTS_ONLY)).toEqual([
+        "Letter",
+        masked,
+        "••••",
+        "Reply",
+        "Letter",
+      ]);
+    });
+
+    it("is labelled with it in the default mode", async (): Promise<void> => {
+      expect(await clickAround(DEFAULT_MODE)).toEqual([
+        "Letter Written text",
+        "Written text",
+        "Written",
+        "Reply",
+        "Letter Written text",
+      ]);
+    });
+
+    it("is not labelled with it where what is entered is ignored", async (): Promise<void> => {
+      const labels: Array<unknown> = await clickAround(
+        DEFAULT_MODE,
+        "oneuptime-ignore",
+      );
+
+      expect(labels[1]).toBe("••••••••••••••••");
+      expect(labels[2]).toBe("••••");
     });
   });
 });

@@ -1774,7 +1774,7 @@ export default class Recorder {
       event &&
       event.type === EVENT_TYPE_INCREMENTAL &&
       event.data["source"] === SOURCE_INPUT &&
-      !this.masking.isInputRecorded(event.data["id"] as number)
+      !this.masking.sanitiseInput(event.data)
     ) {
       return;
     }

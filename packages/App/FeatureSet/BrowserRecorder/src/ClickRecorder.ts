@@ -28,9 +28,10 @@ import Masking, { IGNORE_CLASS_NAME } from "./Masking";
  *      under the guise of a selector.
  *   2. The LABEL goes through the same masking as page text. Under
  *      MaskAllText it is omitted outright; under the relaxed modes it is
- *      replaced by the text mask whenever the target sits inside a masked
- *      or sensitive region, and a form control's typed value is never used
- *      as a label in any mode.
+ *      replaced by the text mask whenever the recording masks the text it
+ *      was read from (Masking.hidesTextOf: a masked region, an editor where
+ *      typed values are masked), and a form control's typed value is never
+ *      used as a label in any mode.
  *   3. BLOCKED regions have no label at all, and DESCENDANTS decide as much
  *      as ancestors. textContent concatenates every descendant, so a click
  *      on a card whose child is `.oneuptime-mask` used to ship the masked
@@ -78,7 +79,7 @@ const BLOCK_CLASS: string = "oneuptime-block";
  * Descendants whose text must never reach a label through textContent: a
  * blocked subtree, one where what is entered is ignored, and the controls
  * whose text IS user input (a <select>'s options are text content, unlike an
- * <input>'s value). Masked ones are the masking's to name.
+ * <input>'s value). Masked ones and editors are the masking's to name.
  */
 const SENSITIVE_DESCENDANT_SELECTOR: string = `.${BLOCK_CLASS}, .${IGNORE_CLASS_NAME}, input, textarea, select`;
 
@@ -333,8 +334,9 @@ export default class ClickRecorder {
     let raw: string = "";
 
     const ariaLabel: string | null = target.getAttribute("aria-label");
+    const isAriaLabel: boolean = Boolean(ariaLabel && ariaLabel.trim());
 
-    if (ariaLabel && ariaLabel.trim()) {
+    if (ariaLabel && isAriaLabel) {
       raw = ariaLabel;
     } else if (!ClickRecorder.isValueBearing(target)) {
       /*
@@ -366,7 +368,10 @@ export default class ClickRecorder {
      * field whose value is masked whatever the mode.
      */
     const isMasked: boolean =
-      masking.markIfSensitive(target) || masking.hidesTextOf(target);
+      masking.markIfSensitive(target) ||
+      (isAriaLabel
+        ? masking.hidesAttributesOf(target)
+        : masking.hidesTextOf(target));
 
     return isMasked ? CommonMasking.maskText(truncated) : truncated;
   }
@@ -447,7 +452,7 @@ export default class ClickRecorder {
       }
     }
 
-    return false;
+    return masking.hasHiddenWritingIn(target);
   }
 
   /* The element's own direct text nodes, with no descendant's text in them. */
