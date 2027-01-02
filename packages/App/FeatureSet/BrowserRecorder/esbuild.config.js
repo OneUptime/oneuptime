@@ -226,9 +226,18 @@ const FORBIDDEN_IN_BUNDLE = [
  * a 25s AbortController timeout on uploads, retry/throttle jitter, and
  * pauses ProductAnalytics route polling while hidden. Measured after:
  * recorder.js 358691 bytes raw / 107444 gzip; loader.js 15514 raw / 5750 gzip.
+ *
+ * Raised from 352 KB to 357 KB for recorder.js on 2027-01-02 for what each
+ * masking mode promises, held wherever on the page something is entered or
+ * is asked to be masked, and whichever way it gets into the recording
+ * (src/Masking.ts: shadow roots and frames, attributes, editors, ticked
+ * answers, lists, emptied fields, an error's stack). Measured after all of
+ * it: recorder.js 363675 bytes raw / 109360 gzip; before it 360114 /
+ * 107963, which had left 334 bytes of headroom. The loader carries none of
+ * it. Same rule.
  */
 const LOADER_MAX_BYTES = 16.5 * 1024;
-const RECORDER_MAX_BYTES = 352 * 1024;
+const RECORDER_MAX_BYTES = 357 * 1024;
 
 /*
  * Gzip budgets, which are the numbers a customer's browser actually pays.
@@ -334,9 +343,13 @@ const RECORDER_MAX_BYTES = 352 * 1024;
  * 359291 bytes raw / 107655 gzip; before it 358653 / 107434, which had left
  * 86 bytes of headroom. The raw budget still holds it and the loader is
  * unchanged. Same rule.
+ *
+ * Raised from 107 KB to 109 KB on 2027-01-02 for what each masking mode
+ * promises (the raw budget's note above says what it is). Measured after all
+ * of it: recorder.js 109360 gzip; before it 107963. Same rule.
  */
 const LOADER_MAX_GZIP_BYTES = 6.5 * 1024;
-const RECORDER_MAX_GZIP_BYTES = 107 * 1024;
+const RECORDER_MAX_GZIP_BYTES = 109 * 1024;
 
 function isInside(directory, candidate) {
   const withSeparator = directory.endsWith(path.sep)

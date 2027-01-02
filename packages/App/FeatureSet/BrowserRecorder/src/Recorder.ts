@@ -739,6 +739,7 @@ export default class Recorder {
     this.masking = new Masking(
       this.config.maskingMode,
       this.config.maskSelectors,
+      record.mirror,
     );
 
     this.consent = new Consent(this.config.consentMode);
@@ -1912,8 +1913,9 @@ export default class Recorder {
       /*
        * A fresh snapshot means the DOM may be entirely new, so anything
        * sensitive in it has to be marked before the next mutation arrives.
-       * The snapshot's own attributes (alt, title, aria-label, hrefs...) go
-       * through the masking walk here: rrweb has no hook for them.
+       * The snapshot's own attributes (alt, title, aria-label, hrefs, the
+       * value of an emptied field...) go through the masking walk here:
+       * rrweb has no hook for them.
        */
       this.rescanSensitiveFields(true);
       this.masking.sanitiseEventData(data);

@@ -168,11 +168,13 @@ describe("bundle hygiene", (): void => {
      * replay policy's page rules and readable event properties (2026-11-19,
      * issues #7502, #7501, #8019: 106688 gzip after, 106391 before), 107 KB
      * since a selector the browser cannot read hides all it could mean
-     * (2026-12-25, issue #17862: 107655 gzip after, 107434 before);
+     * (2026-12-25, issue #17862: 107655 gzip after, 107434 before), 109 KB
+     * since what a masking mode promises holds everywhere on the page
+     * (2027-01-02: 109360 gzip after, 107963 before);
      * esbuild.config.js carries the measurements and the itemised reasons.
      * Asserted here as well as there on purpose - see the loader note below.
      */
-    expect(recorderGzip).toBeLessThanOrEqual(107 * 1024);
+    expect(recorderGzip).toBeLessThanOrEqual(109 * 1024);
     expect(loaderGzip).toBeGreaterThan(0);
 
     /*
@@ -282,7 +284,11 @@ describe("bundle hygiene", (): void => {
      * 25s AbortController upload timeout, retry/throttle jitter, and pausing
      * ProductAnalytics route polling while hidden.
      */
-    expect(recorderBundle.length).toBeLessThan(352 * 1024);
+    /*
+     * Raised from 352 KB to 357 KB raw on 2027-01-02 for what each masking
+     * mode promises, held everywhere on the page.
+     */
+    expect(recorderBundle.length).toBeLessThan(357 * 1024);
   });
 
   /*

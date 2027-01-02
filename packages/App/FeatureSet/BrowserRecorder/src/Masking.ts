@@ -185,6 +185,21 @@ const ABSOLUTE_HTTP_URL_PATTERN: RegExp = /^https?:\/\//i;
 /* rrweb-snapshot NodeType.Element. */
 const SERIALIZED_ELEMENT_NODE: number = 2;
 
+/* The form fields, whose value is what they hold now and not their markup. */
+const FIELD_TAGS: Array<string> = ["input", "textarea", "select"];
+
+/* rrweb's list of which node of the page each id in its events stands for. */
+export interface PageNodes {
+  getNode: (id: number) => Node | null;
+}
+
+/* No page to ask: what is decided by looking at it is decided for privacy. */
+const NO_PAGE: PageNodes = {
+  getNode: (): null => {
+    return null;
+  },
+};
+
 /*
  * The one way to let text through MaskAllText: an element carrying this
  * class, and the text inside it, unless something closer asks for masking.
@@ -219,6 +234,7 @@ const FORM_CONTROL_SELECTOR: string =
 export default class Masking {
   private readonly maskingMode: SessionReplayMaskingMode;
   private readonly maskSelectors: Array<string>;
+  private readonly page: PageNodes;
 
   /*
    * Nodes that were EVER sensitive. Never removed from: that is the whole
@@ -229,9 +245,11 @@ export default class Masking {
   public constructor(
     maskingMode: SessionReplayMaskingMode,
     maskSelectors: Array<string>,
+    page: PageNodes = NO_PAGE,
   ) {
     this.maskingMode = maskingMode;
     this.maskSelectors = maskSelectors;
+    this.page = page;
   }
 
   public static getMaskInputOptions(): Readonly<MaskInputOptionsShape> {
@@ -647,9 +665,10 @@ export default class Masking {
      * A submit or button input's value is the button's LABEL, not something
      * the user typed, which is why rrweb-snapshot skips maskInputValue for
      * those two types (rrweb.js:1014) - and why nothing else masked
-     * `<input type="submit" value="Continue as alice@example.com">`. Every
-     * other input value is rrweb's maskInputFn to mask, and it does; an
-     * absent type is a text input, so it is left alone here.
+     * `<input type="submit" value="Continue as alice@example.com">`. What
+     * any other input holds is maskInput's to decide, asked by rrweb or by
+     * sanitiseField below; an absent type is a text input, so it is left
+     * alone here.
      */
     if (
       key === "value" &&
@@ -721,15 +740,16 @@ export default class Masking {
 
   /*
    * Walk a serialised rrweb node tree - a FullSnapshot's `node`, or the
-   * `node` of each mutation `adds` entry - and mask the text-like
-   * attributes of every element in place. Depth-bounded iteration rather
-   * than recursion: a deep document must not blow the stack inside rrweb's
-   * emit.
+   * `node` of each mutation `adds` entry - and put right, in place, what
+   * rrweb wrote as the page's markup has it: a form field's value, in every
+   * mode, and under MaskAllText the text-like attributes of every element.
+   * Depth-bounded iteration rather than recursion: a deep document must not
+   * blow the stack inside rrweb's emit.
    *
    * Returns how many attributes were rewritten.
    */
   public sanitiseSerializedNode(root: unknown): number {
-    if (!this.isMaskAllText() || !root || typeof root !== "object") {
+    if (!root || typeof root !== "object") {
       return 0;
     }
 
@@ -751,6 +771,10 @@ export default class Masking {
         ] as Record<string, unknown>;
         const tagName: string =
           typeof node["tagName"] === "string" ? node["tagName"] : "";
+
+        if (FIELD_TAGS.includes(tagName)) {
+          rewritten += this.sanitiseField(tagName, node, attributes);
+        }
 
         const masked: Record<string, unknown> = this.maskAttributes(
           tagName,
@@ -783,16 +807,49 @@ export default class Masking {
   }
 
   /*
-   * The two event shapes the recorder hands over. A FullSnapshot carries
-   * `data.node`; a mutation carries `data.adds[]`, each with a `node`.
-   * Everything else is left alone. Returns how many attributes were
-   * rewritten, for tests and diagnostics.
+   * A serialised form field, made to say what the field holds now.
+   *
+   * rrweb copies the markup's attributes first and puts what maskInput made
+   * of the live value over `value` only while there is a live value. So a
+   * field the visitor had emptied - and a date or a number the browser could
+   * not read, which it shows as empty - went out with the value the page was
+   * written with, past maskInput and in every mode, and an emptied textarea
+   * with the text it was written with. Such a field is empty, and is
+   * recorded empty. So is one the page no longer has: what it holds cannot
+   * be told.
+   *
+   * Returns how many attributes were rewritten.
    */
-  public sanitiseEventData(data: Record<string, unknown>): number {
-    if (!this.isMaskAllText()) {
+  private sanitiseField(
+    tagName: string,
+    node: Record<string, unknown>,
+    attributes: Record<string, unknown>,
+  ): number {
+    const field: HTMLInputElement | null = this.page.getNode(
+      node["id"] as number,
+    ) as HTMLInputElement | null;
+
+    if (tagName === "textarea") {
+      /* rrweb writes a textarea's text out only when it found no value. */
+      node["childNodes"] = [];
+    }
+
+    if (!attributes["value"] || (field && field.value)) {
       return 0;
     }
 
+    attributes["value"] = "";
+
+    return 1;
+  }
+
+  /*
+   * The two event shapes the recorder hands over. A FullSnapshot carries
+   * `data.node`; a mutation carries `data.adds[]`, each with a `node`, and
+   * the `data.texts[]` that changed. Everything else is left alone. Returns
+   * how many attributes were rewritten, for tests and diagnostics.
+   */
+  public sanitiseEventData(data: Record<string, unknown>): number {
     let rewritten: number = 0;
 
     if (data["node"] && typeof data["node"] === "object") {
@@ -811,7 +868,27 @@ export default class Masking {
       }
     }
 
+    const texts: unknown = data["texts"];
+
+    if (Array.isArray(texts)) {
+      data["texts"] = texts.filter((text: Record<string, unknown>): boolean => {
+        return !this.isFieldText(text["id"] as number);
+      });
+    }
+
     return rewritten;
+  }
+
+  /*
+   * A textarea's text is its value. rrweb reports a change of it as one,
+   * through maskInput; the change of the text node beside it is the same
+   * words with nothing masked.
+   */
+  private isFieldText(id: number): boolean {
+    const node: Node | null = this.page.getNode(id);
+    const parent: Node | null = node && node.parentNode;
+
+    return parent !== null && parent.nodeName === "TEXTAREA";
   }
 
   /*
