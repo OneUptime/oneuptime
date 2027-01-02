@@ -5953,3 +5953,71 @@ fn sign_in_secrets_are_refused_for_every_caller_except_root(
     }
     Ok(())
 }
+
+/// A record says who made it and who changed it last, by their ID and as the person they are, with
+/// their name. Who is refused the one is refused the other: in what a read shows, in what it
+/// compares, and in what it leaves out by itself.
+#[test]
+fn who_made_a_record_is_read_by_who_reads_their_id() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let mut asked = 0;
+    let mut refused = 0;
+    for table in ou_schema_ir::pg_tables() {
+        for (id, person) in [
+            ("createdByUserId", "createdByUser"),
+            ("lastModifiedByUserId", "lastModifiedByUser"),
+        ] {
+            if find_column(table, id).is_none() || find_relation(table, person).is_none() {
+                continue;
+            }
+            for &permission in table.read_permissions() {
+                let reader = user_with_perms(P1, vec![UserPermission::allow(permission)]);
+                let read = |filter: Value, select: Value| {
+                    let (filter, select) = (object(filter), object(select));
+                    let op = DatabaseRequestType::Read;
+                    rbac.check_query_permissions(
+                        table,
+                        &filter,
+                        Some(&select),
+                        None,
+                        &reader,
+                        op,
+                        None,
+                    )
+                    .is_ok()
+                };
+                // A record read through another one takes a permission to read that one too.
+                if !read(json!({}), json!({ "_id": true })) {
+                    continue;
+                }
+                let named = json!({ "_id": true, "name": true });
+                let of = format!("{} of {} for {permission}", person, table.table_name);
+                let reads_id = read(json!({}), json!({ id: true }));
+                assert_eq!(
+                    read(json!({}), json!({ person: named.clone() })),
+                    reads_id,
+                    "{of}"
+                );
+                assert_eq!(
+                    read(json!({ person: { "name": "Ada" } }), json!({ "_id": true })),
+                    read(json!({ id: U1 }), json!({ "_id": true })),
+                    "a filter by {of}"
+                );
+                let both = object(json!({ id: true, person: named }));
+                let kept = rbac.without_unreadable_columns(table, &both, &reader);
+                assert_eq!(
+                    (kept.contains_key(id), kept.contains_key(person)),
+                    (reads_id, reads_id),
+                    "{of}"
+                );
+                asked += 1;
+                refused += usize::from(!reads_id);
+            }
+        }
+    }
+    assert!(
+        asked > 2_000 && refused > 50,
+        "{asked} asked, {refused} refused"
+    );
+    Ok(())
+}
