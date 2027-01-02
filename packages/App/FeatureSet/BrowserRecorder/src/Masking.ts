@@ -119,7 +119,7 @@ const MASK_INPUT_OPTIONS: Readonly<MaskInputOptionsShape> = Object.freeze({
 
 /* Selector for fields whose sensitivity we can decide without an attribute. */
 const ALWAYS_SENSITIVE_SELECTOR: string =
-  'input[type="password"], input[type="hidden"], input[autocomplete*="password"], input[autocomplete*="cc-"], input[autocomplete*="one-time-code"]';
+  'input[type="password"], input[type="hidden"], [autocomplete*="password"], [autocomplete*="cc-"], [autocomplete*="one-time-code"]';
 
 /*
  * Attribute masking under MaskAllText.
@@ -257,6 +257,9 @@ export const IGNORE_CLASS_NAME: string = "oneuptime-ignore";
 const EDITOR_SELECTOR: string =
   '[contenteditable]:not([contenteditable="false"])';
 
+/* In a list a page draws itself, a copy of the option that is picked. */
+const PICKED_OPTION_SELECTOR: string = "selectedcontent";
+
 const FORM_CONTROL_SELECTOR: string = "input, textarea, select, option";
 
 /*
@@ -334,7 +337,7 @@ export default class Masking {
     this.maskedSelector = [`.${MASK_CLASS_NAME}`]
       .concat(maskSelectors.filter(isUsableSelector))
       .join(",");
-    this.regionSelector = `.${IGNORE_CLASS_NAME},[contenteditable],${this.maskedSelector}`;
+    this.regionSelector = `.${IGNORE_CLASS_NAME},[contenteditable],${PICKED_OPTION_SELECTOR},${this.maskedSelector}`;
   }
 
   public static getMaskInputOptions(): Readonly<MaskInputOptionsShape> {
@@ -495,8 +498,15 @@ export default class Masking {
       return around;
     }
 
+    const list: Element | null = isMatch(element, PICKED_OPTION_SELECTOR)
+      ? element.closest("select")
+      : null;
+
     return {
-      isMasked: around.isMasked || isMatch(element, this.maskedSelector),
+      isMasked:
+        around.isMasked ||
+        isMatch(element, this.maskedSelector) ||
+        (list !== null && this.isFieldMasked(list)),
       isIgnored: around.isIgnored || isMatch(element, `.${IGNORE_CLASS_NAME}`),
       isWritten: around.isWritten || this.isEditor(element),
     };
@@ -653,7 +663,8 @@ export default class Masking {
       ? element.tagName.toLowerCase()
       : "";
 
-    if (tagName !== "input" && tagName !== "textarea") {
+    /* A list as well as what is typed: a card's expiry is often two lists. */
+    if (!FIELD_TAGS.includes(tagName)) {
       return false;
     }
 
@@ -726,7 +737,9 @@ export default class Masking {
   }
 
   /*
-   * Strip attributes that would leak a sticky sensitive field's state.
+   * Strip attributes that would leak a sticky sensitive field's state, or
+   * which option of a masked list is picked: a page can write that into its
+   * markup, and rrweb leaves it out of a snapshot only.
    *
    * Returns a NEW attribute record, or null when nothing survives, so the
    * caller can drop the mutation entry entirely rather than emit an empty
@@ -752,7 +765,16 @@ export default class Masking {
     const tagName: string =
       element && element.tagName ? element.tagName.toLowerCase() : "";
 
-    if (!this.isSticky(node)) {
+    const list: Element | null =
+      element && tagName === "option" ? element.closest("select") : null;
+    const suppressed: Array<string> =
+      list && this.isFieldMasked(list)
+        ? ["selected"]
+        : this.isSticky(node)
+          ? SUPPRESSED_STICKY_ATTRIBUTES
+          : [];
+
+    if (suppressed.length === 0) {
       return this.maskChangedAttributes(element, tagName, attributes);
     }
 
@@ -760,7 +782,7 @@ export default class Masking {
     let keptCount: number = 0;
 
     for (const key of Object.keys(attributes)) {
-      if (SUPPRESSED_STICKY_ATTRIBUTES.includes(key.toLowerCase())) {
+      if (suppressed.includes(key.toLowerCase())) {
         continue;
       }
 

@@ -278,7 +278,8 @@ export default class ClickRecorder {
     const blockedRoot: Element | null = target
       ? this.findBlockedRoot(target)
       : null;
-    const subject: Element | null = blockedRoot || target;
+    const subject: Element | null =
+      blockedRoot || (target && this.maskedListAround(target)) || target;
 
     const click: SessionReplayClickPayload = {
       selector: subject ? ClickRecorder.buildSelector(subject) : "",
@@ -288,7 +289,7 @@ export default class ClickRecorder {
     };
 
     const text: string | null =
-      target && !blockedRoot ? this.readLabel(target) : null;
+      subject && !blockedRoot ? this.readLabel(subject) : null;
 
     if (text !== null) {
       click.text = text;
@@ -396,6 +397,19 @@ export default class ClickRecorder {
     return outermost;
   }
 
+  /*
+   * The list an option belongs to, when what is picked from it is masked. A
+   * list that shows its options open is clicked on the option itself, whose
+   * id, classes and aria-label say what was picked; the click is reported
+   * against the list instead.
+   */
+  private maskedListAround(target: Element): Element | null {
+    const list: Element | null =
+      target.nodeName === "OPTION" ? target.closest("select") : null;
+
+    return list && this.options.masking.isFieldMasked(list) ? list : null;
+  }
+
   private isBlocked(node: Element): boolean {
     if (node.classList && node.classList.contains(BLOCK_CLASS)) {
       return true;
@@ -488,10 +502,13 @@ export default class ClickRecorder {
   /*
    * The selector this module would send for a click on `target`, for
    * other modules that name an element (the INP target). A target inside
-   * a blocked region is described as the blocked element itself.
+   * a blocked region is described as the blocked element itself, and a
+   * masked list's option as the list.
    */
   public describeTarget(target: Element): string {
-    return ClickRecorder.buildSelector(this.findBlockedRoot(target) || target);
+    return ClickRecorder.buildSelector(
+      this.findBlockedRoot(target) || this.maskedListAround(target) || target,
+    );
   }
 
   /*

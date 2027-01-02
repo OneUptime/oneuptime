@@ -404,6 +404,12 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
     return clicks(recording, "text");
   };
 
+  const clickSelectors: (recording: Recording) => Array<unknown> = (
+    recording: Recording,
+  ): Array<unknown> => {
+    return clicks(recording, "selector");
+  };
+
   type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 
   const find: <TElement extends Element = HTMLElement>(
@@ -590,6 +596,50 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
             },
           );
         }
+      });
+
+      describe("a card's expiry date picked from a list", (): void => {
+        it("is masked in the default mode", async (): Promise<void> => {
+          const list: (id: string, token: string) => string = (
+            id: string,
+            token: string,
+          ): string => {
+            return `<select id="${id}" autocomplete="${token}"><option value="${id}-11">11</option><option value="${id}-12" selected>12</option></select>`;
+          };
+          const root: ParentNode = place.put(
+            list("month", "billing cc-exp-month") +
+              list("size", "off") +
+              "<p>Pick one</p>",
+          );
+
+          await startRecording(DEFAULT_MODE);
+          type(find<Field>(root, "month"), "month-11");
+          type(find<Field>(root, "size"), "size-11");
+
+          /* The page writes what is picked into its markup as well. */
+          for (const id of ["month", "size"]) {
+            find(root, id).firstElementChild!.setAttribute("selected", "");
+          }
+
+          await takeSnapshot();
+
+          const recording: Recording = await endRecording();
+
+          /* It is told of one of the two lists. */
+          expect(changedAttributes(recording)).toEqual(["selected"]);
+          expect(recordedInputs(recording)).toEqual([
+            { text: INPUT_MASK, isChecked: false },
+            { text: "size-11", isChecked: false },
+          ]);
+          expect(recordedValues(recording, "month")).toEqual([
+            INPUT_MASK,
+            INPUT_MASK,
+          ]);
+          expect(recordedValues(recording, "size")).toEqual([
+            "size-12",
+            "size-11",
+          ]);
+        });
       });
 
       describe("a part of the page that is asked to be masked", (): void => {
@@ -998,6 +1048,33 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
     });
   });
 
+  it("hides the copy of an option that a list shows as picked, where its value is hidden", async (): Promise<void> => {
+    const root: ParentNode = PLACES[0]!.put(`
+      <select id="month" autocomplete="cc-exp-month"><option>11</option></select>
+      <select id="size"><option>L</option></select>
+    `);
+
+    await startRecording(DEFAULT_MODE);
+
+    /* By hand: the parser of the tests' browser leaves a list's button out. */
+    for (const [id, words] of [
+      ["month", "November"],
+      ["size", "Large"],
+    ]) {
+      const button: HTMLElement = document.createElement("button");
+      const picked: HTMLElement = document.createElement("selectedcontent");
+
+      picked.textContent = words!;
+      button.append(picked);
+      find(root, id!).prepend(button);
+    }
+
+    const recording: Recording = await endRecording();
+
+    expect(recording.text).not.toContain("November");
+    expect(recording.text).toContain("Large");
+  });
+
   describe("a click in a part of the page with an editor", (): void => {
     const CARD: string = `
       <div id="card">Letter <div id="editor" contenteditable="true"><b id="word">Written</b> text</div></div>
@@ -1056,6 +1133,47 @@ describe("what a masking mode promises holds everywhere on the page", (): void =
 
       expect(labels[1]).toBe("••••••••••••••••");
       expect(labels[2]).toBe("••••");
+    });
+  });
+
+  describe("what is picked from a list that shows its options", (): void => {
+    const LISTS: string = `
+      <select id="month" autocomplete="cc-exp-month" aria-label="Expiry month" size="2">
+        <option class="november" aria-label="November">11</option>
+      </select>
+      <select id="size" size="2"><option class="large">L</option></select>
+    `;
+
+    const pickFromBoth: (
+      mode: SessionReplayMaskingMode,
+    ) => Promise<Recording> = async (
+      mode: SessionReplayMaskingMode,
+    ): Promise<Recording> => {
+      const root: ParentNode = PLACES[0]!.put(LISTS);
+
+      await startRecording(mode);
+      click(find(root, "month").firstElementChild!);
+      click(find(root, "size").firstElementChild!);
+
+      return endRecording();
+    };
+
+    it("is not told by the click where it is masked", async (): Promise<void> => {
+      const recording: Recording = await pickFromBoth(DEFAULT_MODE);
+
+      expect(clickSelectors(recording)).toEqual([
+        "select#month",
+        "select#size > option.large",
+      ]);
+      /* Masked as well: what it labels is a field of a payment card. */
+      expect(clickLabels(recording)).toEqual(["••••••••••••••••", undefined]);
+    });
+
+    it("is not told where no field's value is recorded", async (): Promise<void> => {
+      expect(clickSelectors(await pickFromBoth(INPUTS_ONLY))).toEqual([
+        "select#month",
+        "select#size",
+      ]);
     });
   });
 });
