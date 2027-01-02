@@ -15,6 +15,7 @@ use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use ou_wire::{bytes_of_buffer, hold_bytes};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -619,6 +620,84 @@ async fn a_list_is_put_in_order_in_one_transaction() -> TestResult {
         "The escalation rule to move it to is not in the same list. Reload to see the list as it is now, and move it to the place of a escalation rule in its list."
     );
     assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
+    Ok(())
+}
+
+/// Many moves of one list at the same time, while somebody else holds a row of it: they wait for
+/// their turn, and the requests of everybody else still get a connection of the same pool.
+#[tokio::test]
+async fn moves_that_wait_for_their_list_leave_the_pool_to_other_requests() -> TestResult {
+    let (db, others) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&others).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(db.url())
+        .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool, None)),
+        PgServiceConfig::default(),
+    ));
+    let rules = table("OnCallDutyPolicyEscalationRule")?;
+    let root = InteractionProps::root();
+    let ids: Vec<Uuid> = (0..12).map(|_| Uuid::new_v4()).collect();
+    for (order, id) in (1i32..).zip(&ids) {
+        sqlx::query("INSERT INTO \"OnCallDutyPolicyEscalationRule\" (_id, version, \"projectId\", \"onCallDutyPolicyId\", name, \"order\") VALUES ($1, 1, $2, $3, $4, $5)")
+            .bind(id)
+            .bind(Uuid::parse_str(PROJECT)?)
+            .bind(Uuid::parse_str(POLICY)?)
+            .bind(format!("Rule {order}"))
+            .bind(order)
+            .execute(&others)
+            .await?;
+    }
+
+    let mut holder = others.begin().await?;
+    sqlx::query("SELECT 1 FROM \"OnCallDutyPolicyEscalationRule\" WHERE _id = $1 FOR UPDATE")
+        .bind(ids[0])
+        .execute(&mut *holder)
+        .await?;
+    let moves: Vec<_> = ids
+        .iter()
+        .skip(1)
+        .map(|id| {
+            let (service, root) = (Arc::clone(&service), root.clone());
+            let (id, first) = (*id, ids[0]);
+            tokio::spawn(async move { service.move_in_list(rules, id, first, &root).await })
+        })
+        .collect();
+    let waiting = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+            .fetch_one(&others)
+            .await
+    };
+    while waiting().await? == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Long enough for each of them to have come to the list.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let policies = table("OnCallDutyPolicy")?;
+    let policy = Uuid::parse_str(POLICY)?;
+    let asked = service.find_one_by_id(policies, policy, None, &root);
+    let answered = tokio::time::timeout(Duration::from_secs(1), asked).await;
+    assert!(
+        matches!(&answered, Ok(Ok(Some(_)))),
+        "another request found no connection: {answered:?}"
+    );
+    assert_eq!(waiting().await?, 1);
+
+    // Once the row is let go, each of them has its turn.
+    holder.rollback().await?;
+    for moved in moves {
+        moved.await??;
+    }
+    let orders: Vec<i32> = sqlx::query_scalar(
+        "SELECT \"order\" FROM \"OnCallDutyPolicyEscalationRule\" ORDER BY \"order\"",
+    )
+    .fetch_all(&others)
+    .await?;
+    assert_eq!(orders, (1..=12).collect::<Vec<i32>>());
     Ok(())
 }
 

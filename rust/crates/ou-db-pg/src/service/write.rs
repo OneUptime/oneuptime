@@ -43,11 +43,40 @@ use crate::unknown_choices::unknown_choices_sent;
 use crate::writes_with_record::WritesWithRecord;
 use chrono::{SecondsFormat, Utc};
 use futures::future::BoxFuture;
+use ou_runtime::keyed_limiter::{KeyedLimiter, KeyedLimits, KeyedSlot};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 use uuid::Uuid;
+
+/// The moves of rows in their lists that go on in this process: of a project, one at a time. The
+/// next ones wait for their turn here, where they hold nothing. Waiting for the rows of a list
+/// takes a connection each, out of the pool that the requests of every project share.
+static MOVES: LazyLock<Arc<KeyedLimiter>> = LazyLock::new(|| {
+    KeyedLimiter::new(KeyedLimits {
+        max_running: 8,
+        max_running_per_key: 1,
+        max_waiting: 1_000,
+        max_waiting_per_key: 200,
+        max_wait: Duration::from_secs(30),
+    })
+});
+
+/// The turn of a move in a list of `project` (of `table`, where its rows have no project), once it
+/// has come.
+async fn turn_to_move(
+    project: Option<&str>,
+    table: &PgTableDescriptor,
+) -> Result<KeyedSlot, DbError> {
+    let turn = MOVES.acquire(project.unwrap_or(table.table_name)).await;
+    turn.map_err(|_| DbError::TooManyRequestsWithRetryAfter {
+        message: "Too many requests are changing the order of this project's lists at once. Try again in a few seconds.".to_string(),
+        retry_after_secs: 5,
+    })
+}
 
 /// A row an update wrote.
 struct WrittenRow {
@@ -1336,6 +1365,8 @@ impl PgService {
                 }
             }
         }
+        let project = Self::tenant_of_row(table, &target_row);
+        let _turn = turn_to_move(project.as_deref(), table).await?;
         let held = self
             .executor
             .lock_list(&LockListExecRequest {
@@ -1346,13 +1377,14 @@ impl PgService {
             .await?;
         let changed = move_of_held_list(held.places(), table, spec, (id, place_of_id))?;
         // The number each of them had, for the audit log.
+        let numbers: HashMap<String, Option<i64>> = held
+            .places()
+            .iter()
+            .map(|(id, number, _)| (id.to_ascii_lowercase(), *number))
+            .collect();
         let numbers_before: Vec<Value> = changed
             .iter()
-            .map(|row| {
-                let mut places = held.places().iter();
-                let place = places.find(|place| place.0.eq_ignore_ascii_case(&row.id));
-                json!(place.and_then(|place| place.1))
-            })
+            .map(|row| json!(numbers.get(&row.id.to_ascii_lowercase()).copied().flatten()))
             .collect();
 
         // Node's onBeforeMoveInList - inside the move's transaction, the list held - and
@@ -1369,9 +1401,7 @@ impl PgService {
                     .await?;
             }
             // The list is in the moved row's project, which its reads there are kept to.
-            let record_tenants: Vec<String> = Self::tenant_of_row(table, &target_row)
-                .into_iter()
-                .collect();
+            let record_tenants: Vec<String> = project.into_iter().collect();
             self.config
                 .replica_router
                 .mark_write(props, table.table_name, &record_tenants)
