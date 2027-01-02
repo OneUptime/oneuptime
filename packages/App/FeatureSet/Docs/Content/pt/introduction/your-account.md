@@ -135,7 +135,7 @@ Quando um administrador exige a autenticação de dois fatores e você ainda nã
 - **App autenticador**: escaneie o código QR, digite o código de 6 dígitos que seu app mostra e clique em **Verificar e entrar**. Em um celular, toque em **Adicionar ao app autenticador** em vez de escanear.
 - **Chave de segurança**: clique em **Registrar chave de segurança** e siga as instruções do navegador. Toque em uma chave USB ou NFC, ou use a impressão digital, o rosto ou o bloqueio de tela do seu celular ou computador.
 
-Se você ainda não tem códigos de backup, o OneUptime os mostra então uma única vez, e você está conectado. **Escolher outra forma** volta à escolha. Um navegador que não consegue registrar uma chave de segurança, como um em uma página sem HTTPS, oferece só o app autenticador.
+O OneUptime mostra então seus códigos de backup uma única vez, e você está conectado. Os códigos que você criou antes param de funcionar. **Escolher outra forma** volta à escolha. Um navegador que não consegue registrar uma chave de segurança, como um em uma página sem HTTPS, oferece só o app autenticador.
 
 > [!TIP]
 > Seus códigos de backup estão acabando? **Gerar novos códigos** na mesma página dá a você um conjunto novo, e os códigos antigos param de funcionar na hora.

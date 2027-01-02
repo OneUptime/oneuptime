@@ -304,6 +304,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<(), AuthError>;
     /// Marks the authenticator app `id` of the account as verified, when it is still there: one
     /// that was removed since it was read stays removed. Says whether it was there.
+    ///
+    /// With the first app or key of an account, the backup codes from before it end: whoever made
+    /// them knew the password alone, and they would sign in past the new second step.
     async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError>;
     /// Removes the account's unverified authenticator apps, as a finished
     /// enrolment does (`UserTotpAuthService.deleteBy` where `isVerified: false`).
@@ -339,7 +342,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         }
         Ok(Some(SpentBackupCode { left: left.ok() }))
     }
-    /// Keeps a key that was just registered.
+    /// Keeps a key that was just registered. The account's first one ends the backup codes from
+    /// before it, as [`Self::confirm_totp_authenticator`] says.
     async fn save_webauthn_credential(
         &self,
         cred: StoredWebAuthnCredential,

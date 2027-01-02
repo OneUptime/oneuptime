@@ -24,6 +24,7 @@
 mod consents_from_before;
 mod helpers;
 mod identity_store;
+mod second_steps;
 mod sso_consent;
 mod sso_private;
 

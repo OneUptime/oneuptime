@@ -135,7 +135,7 @@ When an administrator requires two-factor authentication and you have nothing se
 - **Authenticator app**: scan the QR code, enter the 6-digit code your app shows, and click **Verify and Sign In**. On a phone, tap **Add to Authenticator App** instead of scanning.
 - **Security key**: click **Register Security Key** and follow your browser's prompt. Touch a USB or NFC key, or use your phone's or computer's fingerprint, face or screen lock.
 
-If you have no backup codes yet, OneUptime then shows them once, and you are signed in. **Choose another way** goes back to the choice. A browser that cannot register a security key, such as one on a page without HTTPS, offers only the authenticator app.
+OneUptime then shows your backup codes once, and you are signed in. Codes you made earlier stop working. **Choose another way** goes back to the choice. A browser that cannot register a security key, such as one on a page without HTTPS, offers only the authenticator app.
 
 > [!TIP]
 > Running low on backup codes? **Regenerate codes** on the same page gives you a new set, and the old codes stop working at once.

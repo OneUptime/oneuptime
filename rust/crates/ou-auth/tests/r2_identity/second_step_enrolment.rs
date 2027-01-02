@@ -15,10 +15,13 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
-use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, totp_otp_url};
+use ou_auth::crypto_tokens::{
+    generate_backup_codes, generate_totp_code, generate_totp_secret, totp_otp_url,
+};
 use ou_auth::passkeys::{
     is_valid_b64url_32, ChallengeStore, InMemoryChallengeStore, StoredWebAuthnCredential,
 };
+use ou_auth::reauthentication::reauthentication_confirmed_key;
 use ou_auth::router::{
     build_identity_router, GlobalAuthSettings, IdentityStore, InvitationRecord,
     TotpAuthenticatorRecord, UserRecord,
@@ -38,6 +41,8 @@ const SSO_MANAGED: &str = "Your organization signs you in with single sign-on (S
 
 const APP_GONE: &str =
     "This authenticator is no longer set up for your account. Go back and sign in again.";
+const WRONG_BACKUP_CODE: &str =
+    "That backup code is not right, or it was already used. Each backup code works once.";
 
 const KEY_OPTIONS: &str = "/api/identity/security-key-enrolment-options";
 const KEY_ANSWER: &str = "/api/identity/verify-security-key-enrolment";
@@ -100,6 +105,45 @@ fn credentials(proof: Proof, email: &str, link: &str) -> Value {
 
 fn is_signed_in(headers: &HeaderMap, answer: &Value) -> bool {
     headers.contains_key(header::SET_COOKIE) || answer["_miscData"]["accessToken"].is_string()
+}
+
+/// What a sign-in by `proof` offers the account at `email` to set up: the app's ID, and the secret
+/// that the code it shows stands for.
+async fn offered_app(
+    app: &App,
+    proof: Proof,
+    email: &str,
+    link: &str,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let route = match proof {
+        Proof::Password => "/api/identity/login",
+        Proof::Link => "/api/identity/login-with-magic-link",
+    };
+    let ask = json!({ "data": credentials(proof, email, link) });
+    let (status, headers, answer) = app.post(route, ask).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    let offered = &answer["_miscData"];
+    let id = offered["twoFactorAuthId"].as_str().ok_or("no app")?;
+    let address = offered["twoFactorOtpUrl"].as_str().ok_or("no address")?;
+    let address = url::Url::parse(address)?;
+    let secret = address.query_pairs().find(|(name, _)| name == "secret");
+    let (_, secret) = secret.ok_or("no secret")?;
+    Ok((id.to_string(), secret.into_owned()))
+}
+
+/// Sends the code that `secret` shows now to `route`, for the app `id`, as whoever `proved` who
+/// they are does.
+async fn send_code(
+    app: &App,
+    route: &str,
+    mut proved: Value,
+    (id, secret): (&str, &str),
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    let now = u64::try_from(Utc::now().timestamp())?;
+    proved["twoFactorAuthId"] = json!(id);
+    proved["code"] = json!(generate_totp_code(secret, now)?);
+    app.post(route, json!({ "data": proved })).await
 }
 
 /// Asks each enrolment of `email` as whoever holds `proof` would - a key of
@@ -446,6 +490,145 @@ async fn single_sign_on_that_manages_a_sign_in_sets_up_no_second_step() -> TestR
     Ok(())
 }
 
+/// What the profile answers `user`, whose password signs them in, once they have confirmed it's
+/// them and added a security key.
+async fn add_key_in_profile(
+    app: &App,
+    user: &UserRecord,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let sign_in = json!({ "data": credentials(Proof::Password, &user.email, "") });
+    let (status, _, answer) = app.post("/api/identity/login", sign_in).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let token = answer["_miscData"]["accessToken"].as_str();
+    let bearer = format!("Bearer {}", token.ok_or("not signed in")?);
+    for session in app.store.list_user_sessions(&user.id).await? {
+        let key = reauthentication_confirmed_key(&session.id);
+        let now = Utc::now().timestamp_millis();
+        let confirmed = json!({ "userId": user.id, "confirmedAt": now }).to_string();
+        let lasts = std::time::Duration::from_secs(600);
+        app.state.challenges.set(&key, confirmed, lasts).await?;
+    }
+    let ask = |step: &str, body: Value| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/user-webauthn/{step}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, &bearer)
+            .body(Body::from(body.to_string()))
+    };
+    let request = ask("generate-registration-options", json!({}))?;
+    let (status, _, answer) = app.send(request).await?;
+    let answer: Value = serde_json::from_slice(&answer)?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let challenge = answer["challenge"].as_str().ok_or("challenge")?;
+    let credential = SecurityKey::new()?.register(challenge);
+    let request = ask("verify-registration", json!({ "credential": credential }))?;
+    let (status, _, answer) = app.send(request).await?;
+    let answer: Value = serde_json::from_slice(&answer)?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(answer)
+}
+
+/// Gives `user` backup codes, as they are shown.
+async fn seed_codes(
+    app: &App,
+    user: &UserRecord,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let codes = generate_backup_codes(&user.id, SECRET);
+    let (shown, hashes): (Vec<String>, Vec<String>) = codes.into_iter().unzip();
+    app.store.add_backup_codes(&user.id, &hashes).await?;
+    Ok(shown)
+}
+
+/// Signs in to the account at `email` with its password and a backup `code`.
+async fn recover(
+    app: &App,
+    email: &str,
+    code: &str,
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    let mut data = credentials(Proof::Password, email, "");
+    data["backupCode"] = json!(code);
+    let route = "/api/identity/verify-backup-code";
+    app.post(route, json!({ "data": data })).await
+}
+
+/// Backup codes sign nobody in to an account without an app or a key. Those made before the first
+/// one were made while the password alone opened it, by whoever knew that: they end as it gets one,
+/// wherever it does, and its owner is shown new ones.
+async fn codes_from_before_a_first_second_step_end_with_it() -> TestResult {
+    let app = App::new()?;
+    for (first, email) in [
+        ("an app at sign-in", ADA),
+        ("a key at sign-in", "grace@example.com"),
+        ("a key in the profile", "joan@example.com"),
+    ] {
+        let (is_at_sign_in, link) = (first != "a key in the profile", Uuid::new_v4().to_string());
+        let person = seed_account(&app, email, is_at_sign_in, &link).await?;
+        let earlier = seed_codes(&app, &person).await?;
+        let proved = || credentials(Proof::Password, email, "");
+        let answer = match first {
+            "an app at sign-in" => {
+                let (id, secret) = offered_app(&app, Proof::Password, email, "").await?;
+                let (status, _, answer) =
+                    send_code(&app, APP_CODE, proved(), (&id, &secret)).await?;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                answer["_miscData"].clone()
+            }
+            "a key at sign-in" => {
+                let (status, _, answer) =
+                    app.post(KEY_OPTIONS, json!({ "data": proved() })).await?;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                let challenge = answer["options"]["challenge"].as_str().ok_or("challenge")?;
+                let mut data = proved();
+                data["credential"] = SecurityKey::new()?.register(challenge);
+                let (status, _, answer) = app.post(KEY_ANSWER, json!({ "data": data })).await?;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                answer["_miscData"].clone()
+            }
+            _ => add_key_in_profile(&app, &person).await?,
+        };
+        assert_eq!(answer.get("hasBackupCodes"), None, "{first}");
+        let shown: Vec<String> = serde_json::from_value(answer["backupCodes"].clone())?;
+        assert_eq!(shown.len(), 10, "{first}");
+        let kept = app.store.count_unused_backup_codes(&person.id).await?;
+        assert_eq!(kept, 10, "{first}");
+
+        // Who adds a key in the profile turns two-factor authentication on apart.
+        let mut account = app.account(email).await?;
+        account.enable_two_factor_auth = true;
+        app.store.upsert_user(account).await?;
+        let (status, headers, answer) = recover(&app, email, &earlier[0]).await?;
+        assert!(!is_signed_in(&headers, &answer), "{answer}");
+        let wrong = (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": WRONG_BACKUP_CODE }),
+        );
+        assert_eq!((status, answer), wrong, "{first}");
+        let (status, headers, answer) = recover(&app, email, &shown[0]).await?;
+        assert_eq!(status, StatusCode::OK, "{first}: {answer}");
+        assert!(is_signed_in(&headers, &answer), "{first}: {answer}");
+    }
+    Ok(())
+}
+
+/// A key that is added to an app leaves the backup codes alone: its owner has them on paper.
+async fn codes_stay_when_another_second_step_is_added() -> TestResult {
+    let app = App::new()?;
+    let ada = seed_account(&app, ADA, false, "a link").await?;
+    seed_app(&app, &ada, &Uuid::new_v4().to_string(), true).await?;
+    let codes = seed_codes(&app, &ada).await?;
+    let answer = add_key_in_profile(&app, &ada).await?;
+    assert_eq!(answer, json!({ "backupCodes": [] }));
+    let mut account = app.account(ADA).await?;
+    account.enable_two_factor_auth = true;
+    app.store.upsert_user(account).await?;
+    let (status, headers, answer) = recover(&app, ADA, &codes[0]).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    assert_eq!(app.store.count_unused_backup_codes(&ada.id).await?, 9);
+    Ok(())
+}
+
 /// Only a server reached over HTTPS can run the phone's passkey prompt; a
 /// security key in the browser is another matter (it may be on localhost).
 async fn a_phones_passkey_needs_https() -> TestResult {
@@ -569,6 +752,8 @@ ou_auth::twin_tests!(
     an_app_removed_while_it_is_set_up_does_not_come_back,
     a_sign_in_link_asks_a_master_admin_single_sign_on_made_for_a_second_step,
     single_sign_on_that_manages_a_sign_in_sets_up_no_second_step,
+    codes_from_before_a_first_second_step_end_with_it,
+    codes_stay_when_another_second_step_is_added,
     a_phones_passkey_needs_https,
     the_mobile_app_sets_up_a_passkey_and_is_signed_in,
     without_the_apps_hand_off_a_security_key_is_asked_for,

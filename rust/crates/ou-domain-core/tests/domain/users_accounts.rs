@@ -27,6 +27,7 @@ use ou_domain_core::{
     CoreDomainConfig, ProjectRecord, UserRecord, UserTotpAuthenticator, UserWebAuthnCredential,
 };
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -1132,6 +1133,54 @@ async fn a_code_verifies_the_app_it_names_once_its_owner_confirmed_its_them() ->
     validate(json!({ "id": APP, "code": "123456" }))
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "User email not found");
+    Ok(())
+}
+
+/// Backup codes alone are no second step. Those an account has from before its first one were made
+/// while the password alone opened it, by whoever knew that: they end as it gets one, and its owner
+/// is shown new ones. Another app leaves them alone.
+#[tokio::test]
+async fn codes_from_before_a_first_app_end_with_it() -> TestResult {
+    let fx = Fixture::new()?;
+    let secret = generate_totp_secret();
+    let mut milo = milo();
+    milo.backup_code_hashes = vec!["from before".to_string()];
+    milo.backup_codes_total_count = 1;
+    setting_up_an_app(&fx, milo, &secret)?;
+    fx.post("/api/user/reauthentication")
+        .by_member()
+        .json(json!({ "password": PASSWORD }))
+        .send()
+        .await?
+        .assert_ok();
+    let validate = |id: &str, code: String| {
+        let body = json!({ "id": id, "code": code });
+        fx.post(VALIDATE_TOTP).by_member().json(body).send()
+    };
+    let reply = validate(APP, totp_now(&fx, &secret)?).await?;
+    reply.assert_ok();
+    let shown: Vec<String> = serde_json::from_value(reply.json["backupCodes"].clone())?;
+    let secret_key = &fx.state.config.encryption_secret;
+    let hashes: BTreeSet<String> = shown
+        .iter()
+        .map(|code| hash_backup_code(code, MEMBER, secret_key))
+        .collect();
+    let mut saved = user(&fx, MEMBER).await?;
+    let kept = saved.backup_code_hashes.clone();
+    assert_eq!((shown.len(), kept.len()), (10, 10));
+    assert_eq!(BTreeSet::from_iter(kept.clone()), hashes);
+
+    let (tablet, secret) = (MASTERS_APP, generate_totp_secret());
+    saved.totp_authenticators.push(UserTotpAuthenticator {
+        id: tablet.to_string(),
+        ..authenticator(&secret, false)
+    });
+    fx.store.insert_user(saved);
+    let reply = validate(tablet, totp_now(&fx, &secret)?).await?;
+    assert_eq!(reply.json, json!({ "backupCodes": [] }));
+    let still = user(&fx, MEMBER).await?;
+    assert!(still.totp_authenticators.iter().all(|app| app.is_verified));
+    assert_eq!(still.backup_code_hashes, kept);
     Ok(())
 }
 

@@ -135,7 +135,7 @@ Verlangt ein Administrator die Zwei-Faktor-Authentifizierung und haben Sie noch 
 - **Authenticator-App**: Scannen Sie den QR-Code, geben Sie den sechsstelligen Code ein, den Ihre App zeigt, und klicken Sie auf **Bestätigen und anmelden**. Auf einem Smartphone tippen Sie statt zu scannen auf **Zur Authenticator-App hinzufügen**.
 - **Sicherheitsschlüssel**: Klicken Sie auf **Sicherheitsschlüssel registrieren** und folgen Sie der Aufforderung Ihres Browsers. Berühren Sie einen USB- oder NFC-Schlüssel, oder nutzen Sie den Fingerabdruck, das Gesicht oder die Displaysperre Ihres Smartphones oder Computers.
 
-Haben Sie noch keine Backup-Codes, zeigt OneUptime sie Ihnen danach einmal, und Sie sind angemeldet. **Andere Methode wählen** führt zurück zur Auswahl. Ein Browser, der keinen Sicherheitsschlüssel registrieren kann, etwa auf einer Seite ohne HTTPS, bietet nur die Authenticator-App an.
+Danach zeigt OneUptime Ihnen einmal Ihre Backup-Codes, und Sie sind angemeldet. Früher erstellte Codes funktionieren nicht mehr. **Andere Methode wählen** führt zurück zur Auswahl. Ein Browser, der keinen Sicherheitsschlüssel registrieren kann, etwa auf einer Seite ohne HTTPS, bietet nur die Authenticator-App an.
 
 > [!TIP]
 > Gehen Ihnen die Backup-Codes aus? **Codes neu erzeugen** auf derselben Seite gibt Ihnen einen neuen Satz, und die alten Codes funktionieren sofort nicht mehr.

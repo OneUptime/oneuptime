@@ -135,7 +135,7 @@ Når en administrator krever tofaktorautentisering og du ikke har satt opp noe e
 - **Autentiseringsapp**: Skann QR-koden, skriv inn den sekssifrede koden appen viser, og klikk på **Bekreft og logg inn**. På en telefon trykker du på **Legg til i autentiseringsapp** i stedet for å skanne.
 - **Sikkerhetsnøkkel**: Klikk på **Registrer sikkerhetsnøkkel**, og følg nettleserens veiledning. Berør en USB- eller NFC-nøkkel, eller bruk fingeravtrykk, ansikt eller skjermlås på telefonen eller datamaskinen.
 
-Har du ingen reservekoder ennå, viser OneUptime dem deretter én gang, og du er pålogget. **Velg en annen måte** går tilbake til valget. En nettleser som ikke kan registrere en sikkerhetsnøkkel, for eksempel på en side uten HTTPS, tilbyr bare autentiseringsappen.
+Deretter viser OneUptime reservekodene dine én gang, og du er pålogget. Koder du har laget tidligere, slutter å virke. **Velg en annen måte** går tilbake til valget. En nettleser som ikke kan registrere en sikkerhetsnøkkel, for eksempel på en side uten HTTPS, tilbyr bare autentiseringsappen.
 
 > [!TIP]
 > Holder reservekodene på å ta slutt? **Generer nye koder** på samme side gir deg et nytt sett, og de gamle kodene slutter å virke med en gang.

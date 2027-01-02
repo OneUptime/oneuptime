@@ -486,15 +486,11 @@ async fn an_enrolment_is_offered_and_finished_as_node_does() -> TestResult {
     }
     assert!(misc.get("hasBackupCodes").is_none(), "{misc}");
 
-    // Over HTTP there is no passkey prompt; an account holding backup codes
-    // already is told it has some.
+    // Over HTTP there is no passkey prompt.
     let app = App::with_config(AuthConfig::new(HOST, HttpProtocol::Http, SECRET))?;
     let mut grace = user("grace@example.com", &password())?;
     grace.enable_two_factor_auth = true;
-    let grace = app.store.upsert_user(grace).await?;
-    let codes = generate_backup_codes(&grace.id, SECRET);
-    let hashes: Vec<String> = codes.iter().map(|(_, hash)| hash.clone()).collect();
-    app.store.add_backup_codes(&grace.id, &hashes).await?;
+    app.store.upsert_user(grace).await?;
     let (_, _, answer) = app
         .post("/api/identity/login", credentials("grace@example.com"))
         .await?;
@@ -507,19 +503,6 @@ async fn an_enrolment_is_offered_and_finished_as_node_does() -> TestResult {
             "twoFactorOtpUrl"
         ]
     );
-    let pending = app.store.list_totp_authenticators(&grace.id).await?;
-    let pending = pending.first().ok_or("no pending authenticator")?;
-    let mut finish = json!({ "data": {
-        "email": "grace@example.com",
-        "password": password(),
-        "twoFactorAuthId": pending.id,
-    } });
-    finish["data"]["code"] = json!(code_now(&pending.secret)?);
-    let (status, _, answer) = app.post(step, finish).await?;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    let (_, misc) = split(answer);
-    assert_eq!(misc["hasBackupCodes"], json!(true), "{misc}");
-    assert!(misc.get("backupCodes").is_none(), "{misc}");
     Ok(())
 }
 

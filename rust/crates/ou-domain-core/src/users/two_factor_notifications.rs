@@ -17,8 +17,9 @@ use ou_workers::user_notifications::DeliveryChannel;
 /// `UserTotpAuthAPI` `POST /user-totp-auth/validate`): the app named by its
 /// `id`, from its owner's session, on an account whose sign-in single
 /// sign-on does not manage, once the session confirmed it's them. It mints
-/// the account's backup codes when it has none, and shows them this once.
-/// Two-factor authentication is turned on apart, as in Node.
+/// the account's backup codes when it has none, or with its first second
+/// step, and shows them this once. Two-factor authentication is turned on
+/// apart, as in Node.
 pub(super) async fn validate_totp(
     State(state): State<Arc<CoreDomainState>>,
     ClientPeer(peer): ClientPeer,
@@ -63,8 +64,11 @@ pub(super) async fn validate_totp(
     if let Some(refusal) = refusal {
         return Err(DomainError::BadData(refusal.to_string()));
     }
-    // Codes that are there stay: they are on a list the person printed.
-    let generated = if user.backup_code_hashes.is_empty() {
+    // Codes that are there stay: they are on a list the person printed. Those from before the
+    // account's first second step end: whoever made them knew the password alone, and they would
+    // sign in past the new app.
+    let is_first_step = verified_two_factor_method_count(&user) == 0;
+    let generated = if is_first_step || user.backup_code_hashes.is_empty() {
         generate_backup_codes(&user.id, &state.config.encryption_secret)
     } else {
         Vec::new()

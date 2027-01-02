@@ -23,8 +23,8 @@ const LISTED: [(&str, &str, &str); 9] = [
         "is built for tests alone",
     ),
     (
-        "crates/ou-auth/src/pg_store/identity_store.rs",
-        "confirm_totp_authenticator",
+        "crates/ou-auth/src/pg_store/second_steps.rs",
+        "pg_confirm_totp_authenticator",
         "clears twoFactorOtpUrl to an empty string once the app is confirmed, which is no secret",
     ),
     (

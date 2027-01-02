@@ -1,8 +1,8 @@
 //! `IdentityStore` trait implementation for [`InMemoryIdentityStore`].
 
 use super::in_memory::{
-    insert_account, remove_other_ways_in, save_account, write_account, BackupCodeRecord,
-    ConsentRow, InMemoryInvitationMeta,
+    end_codes_before_first_step, insert_account, remove_other_ways_in, save_account, write_account,
+    BackupCodeRecord, ConsentRow, InMemoryInvitationMeta,
 };
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
@@ -669,6 +669,7 @@ impl IdentityStore for InMemoryIdentityStore {
         cred: StoredWebAuthnCredential,
     ) -> Result<(), AuthError> {
         let mut inner = self.inner.write();
+        end_codes_before_first_step(&mut inner, &cred.user_id);
         let credentials = &mut inner.webauthn;
         match credentials.iter_mut().find(|kept| kept.id == cred.id) {
             Some(kept) => *kept = cred,
@@ -728,10 +729,12 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError> {
         let mut inner = self.inner.write();
-        let mut apps = inner.totp_authenticators.iter_mut();
-        let Some(app) = apps.find(|app| app.id == id && app.user_id == user_id) else {
+        let mut apps = inner.totp_authenticators.iter();
+        let Some(app) = apps.position(|app| app.id == id && app.user_id == user_id) else {
             return Ok(false);
         };
+        end_codes_before_first_step(&mut inner, user_id);
+        let app = &mut inner.totp_authenticators[app];
         app.is_verified = true;
         app.otp_url.clear();
         Ok(true)

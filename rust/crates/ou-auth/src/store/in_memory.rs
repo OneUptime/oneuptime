@@ -198,6 +198,16 @@ pub(super) fn remove_other_ways_in(state: &mut MemState, user_id: &str, own_app:
     state.backup_codes.retain(|code| code.user_id != user_id);
 }
 
+/// Removes the backup codes of the account `user_id` while it has no second step, for the caller to
+/// give it one.
+pub(super) fn end_codes_before_first_step(state: &mut MemState, user_id: &str) {
+    let mut apps = state.totp_authenticators.iter();
+    let has_app = apps.any(|app| app.user_id == user_id && app.is_verified);
+    if !has_app && state.webauthn.iter().all(|key| key.user_id != user_id) {
+        state.backup_codes.retain(|code| code.user_id != user_id);
+    }
+}
+
 /// Thread-safe in-memory `IdentityStore` test implementation (production servers use
 /// `PgIdentityStore`).
 #[derive(Default, Clone)]

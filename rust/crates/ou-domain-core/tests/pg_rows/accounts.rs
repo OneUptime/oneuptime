@@ -237,7 +237,7 @@ async fn a_change_of_an_account_writes_what_it_is_about_and_nothing_else() -> Te
             vec![
                 "UserTotpAuth.isVerified",
                 "UserTotpAuth.twoFactorOtpUrl",
-                "UserTwoFactorBackupCode 2 -> 5",
+                "UserTwoFactorBackupCode 2 -> 3",
             ],
         ),
         (
@@ -288,7 +288,9 @@ async fn a_change_of_an_account_writes_what_it_is_about_and_nothing_else() -> Te
                     urls.iter().all(String::is_empty),
                     "confirmed apps must clear twoFactorOtpUrl: {urls:?}"
                 );
-                assert_eq!(user.backup_code_hashes.len(), 4, "the unused one is there");
+                let mut kept = user.backup_code_hashes;
+                kept.sort_unstable();
+                assert_eq!(kept, hashes, "in place of those from before");
             }
             AccountChange::BackupCodes(_) => {
                 let mut kept = user.backup_code_hashes;

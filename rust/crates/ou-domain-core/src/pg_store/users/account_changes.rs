@@ -81,13 +81,17 @@ pub(super) async fn write(
             app_id,
             first_codes,
         } => {
+            if !hold_account(write, id).await? {
+                return Ok(false);
+            }
             let app = sqlx::query(
                 r#"UPDATE "UserTotpAuth" SET "isVerified" = true, "twoFactorOtpUrl" = '',
                      "version" = "version" + 1, "updatedAt" = now()
                    WHERE "_id" = $2 AND "userId" = $1 AND "deletedAt" IS NULL"#,
             );
             let is_confirmed = wrote_a_row(write, app.bind(id).bind(id_of(app_id))).await?;
-            if is_confirmed {
+            if is_confirmed && !first_codes.hashes.is_empty() {
+                remove_rows(write, id, "UserTwoFactorBackupCode").await?;
                 add_backup_codes(write, id, first_codes).await?;
             }
             Ok(is_confirmed)

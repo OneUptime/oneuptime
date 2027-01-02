@@ -135,7 +135,7 @@ Cuando un administrador exige la autenticación de dos factores y aún no tienes
 - **Aplicación de autenticación**: escanea el código QR, introduce el código de 6 dígitos que muestra tu aplicación y haz clic en **Verificar e iniciar sesión**. En un teléfono, toca **Añadir a la aplicación de autenticación** en lugar de escanear.
 - **Llave de seguridad**: haz clic en **Registrar llave de seguridad** y sigue las indicaciones de tu navegador. Toca una llave USB o NFC, o usa la huella dactilar, el rostro o el bloqueo de pantalla de tu teléfono o tu ordenador.
 
-Si aún no tienes códigos de respaldo, OneUptime te los muestra entonces una sola vez, y ya has iniciado sesión. **Elegir otro método** vuelve a la elección. Un navegador que no puede registrar una llave de seguridad, como uno en una página sin HTTPS, solo ofrece la aplicación de autenticación.
+OneUptime te muestra entonces tus códigos de respaldo una sola vez, y ya has iniciado sesión. Los códigos que creaste antes dejan de funcionar. **Elegir otro método** vuelve a la elección. Un navegador que no puede registrar una llave de seguridad, como uno en una página sin HTTPS, solo ofrece la aplicación de autenticación.
 
 > [!TIP]
 > ¿Te quedan pocos códigos de respaldo? **Regenerar códigos** en la misma página te da un juego nuevo, y los códigos anteriores dejan de funcionar al instante.

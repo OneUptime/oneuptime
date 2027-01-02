@@ -135,7 +135,7 @@ Når en administrator kræver tofaktorgodkendelse, og du endnu ikke har opsat no
 - **Godkendelsesapp**: Scan QR-koden, indtast den 6-cifrede kode, din app viser, og klik på **Bekræft og log ind**. På en telefon kan du i stedet for at scanne trykke på **Tilføj til godkendelsesapp**.
 - **Sikkerhedsnøgle**: Klik på **Registrer sikkerhedsnøgle**, og følg din browsers vejledning. Rør ved en USB- eller NFC-nøgle, eller brug din telefons eller computers fingeraftryk, ansigt eller skærmlås.
 
-Har du endnu ingen backupkoder, viser OneUptime dem derefter én gang, og du er logget ind. **Vælg en anden måde** går tilbage til valget. En browser, der ikke kan registrere en sikkerhedsnøgle, fx på en side uden HTTPS, tilbyder kun godkendelsesappen.
+Derefter viser OneUptime dine backupkoder én gang, og du er logget ind. Koder, du har lavet tidligere, holder op med at virke. **Vælg en anden måde** går tilbage til valget. En browser, der ikke kan registrere en sikkerhedsnøgle, fx på en side uden HTTPS, tilbyder kun godkendelsesappen.
 
 > [!TIP]
 > Er du ved at løbe tør for backupkoder? **Generér nye koder** på samme side giver dig et nyt sæt, og de gamle koder holder op med at virke med det samme.

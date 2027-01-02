@@ -304,7 +304,7 @@ pub enum AccountChange<'a> {
     AuthenticatorConfirmed {
         /// The app's ID.
         app_id: &'a str,
-        /// The backup codes made with it: none for an account that has some.
+        /// The backup codes made with it, in place of every one they had: none where those stay.
         first_codes: BackupCodeSet<'a>,
     },
     /// New backup codes, in place of every one they had.

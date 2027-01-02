@@ -135,7 +135,7 @@ Quand un administrateur exige l'authentification à deux facteurs et que vous n'
 - **Application d'authentification** : scannez le code QR, saisissez le code à 6 chiffres affiché par votre application et cliquez sur **Vérifier et se connecter**. Sur un téléphone, appuyez sur **Ajouter à l'application d'authentification** au lieu de scanner.
 - **Clé de sécurité** : cliquez sur **Enregistrer la clé de sécurité** et suivez les instructions de votre navigateur. Touchez une clé USB ou NFC, ou utilisez l'empreinte digitale, le visage ou le verrouillage d'écran de votre téléphone ou de votre ordinateur.
 
-Si vous n'avez pas encore de codes de secours, OneUptime vous les affiche alors une seule fois, et vous êtes connecté. **Choisir une autre méthode** revient au choix. Un navigateur qui ne peut pas enregistrer de clé de sécurité, par exemple sur une page sans HTTPS, ne propose que l'application d'authentification.
+OneUptime vous affiche alors vos codes de secours une seule fois, et vous êtes connecté. Les codes que vous aviez créés auparavant cessent de fonctionner. **Choisir une autre méthode** revient au choix. Un navigateur qui ne peut pas enregistrer de clé de sécurité, par exemple sur une page sans HTTPS, ne propose que l'application d'authentification.
 
 > [!TIP]
 > Il vous reste peu de codes de secours ? **Régénérer les codes** sur la même page vous donne un nouveau jeu, et les anciens codes cessent aussitôt de fonctionner.

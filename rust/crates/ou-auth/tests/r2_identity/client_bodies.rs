@@ -495,7 +495,7 @@ impl SecurityKey {
         let key = EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).map_err(|_| "key")?;
         Ok(Self {
             key,
-            id: b"client-bodies-key".to_vec(),
+            id: uuid::Uuid::new_v4().as_bytes().to_vec(),
         })
     }
 

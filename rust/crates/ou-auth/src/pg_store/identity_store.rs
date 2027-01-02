@@ -1116,39 +1116,7 @@ impl IdentityStore for PgIdentityStore {
         &self,
         cred: StoredWebAuthnCredential,
     ) -> Result<(), AuthError> {
-        let (Some(id), Some(user)) = (id_of(&cred.id), id_of(&cred.user_id)) else {
-            return Err(AuthError::BadData(
-                "A security key's IDs must be UUIDs.".to_string(),
-            ));
-        };
-        // As `UserWebAuthnService` writes them: the key in standard base64,
-        // the counter and the transports as text.
-        let public_key = URL_SAFE_NO_PAD
-            .decode(cred.public_key_cose_b64.as_bytes())
-            .map_or(cred.public_key_cose_b64.clone(), |key| STANDARD.encode(key));
-        sqlx::query(
-            r#"INSERT INTO "UserWebAuthn" ("_id", "userId", "name", "credentialId", "publicKey",
-               "counter", "transports", "isVerified", "isPasskey", "version",
-               "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8, 1, $9, now(), now())
-               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
-               "counter" = EXCLUDED."counter", "transports" = EXCLUDED."transports",
-               "isPasskey" = EXCLUDED."isPasskey", "version" = "UserWebAuthn"."version" + 1,
-               "updatedAt" = now()"#,
-        )
-        .bind(id)
-        .bind(user)
-        .bind(&cred.name)
-        .bind(&cred.credential_id)
-        .bind(public_key)
-        .bind(cred.counter.to_string())
-        .bind(serde_json::to_string(&cred.transports).unwrap_or_default())
-        .bind(cred.is_passkey)
-        .bind(SYSTEM_ACTOR)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(())
+        self.pg_save_webauthn_credential(cred).await
     }
 
     async fn set_webauthn_counter(&self, id: &str, counter: u32) -> Result<bool, AuthError> {
@@ -1250,17 +1218,7 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError> {
-        let confirmed = sqlx::query(
-            r#"UPDATE "UserTotpAuth" SET "isVerified" = true, "twoFactorOtpUrl" = '',
-                 "version" = "version" + 1, "updatedAt" = now()
-               WHERE "_id" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id_of(id))
-        .bind(id_of(user_id))
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(confirmed.rows_affected() == 1)
+        self.pg_confirm_totp_authenticator(user_id, id).await
     }
 
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {

@@ -133,6 +133,9 @@ impl UserStore for InMemoryCoreStore {
                     return Ok(false);
                 };
                 app.is_verified = true;
+                if !first_codes.hashes.is_empty() {
+                    remove_backup_codes(user);
+                }
                 add_backup_codes(user, first_codes);
             }
             AccountChange::BackupCodes(codes) => {
