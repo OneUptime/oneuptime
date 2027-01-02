@@ -10,9 +10,12 @@
 //! done, with why, and the page in OneUptime where the person makes it. Any other write of the
 //! same records goes on: an issue assigned or reopened, a rule renamed, a step that waits.
 //!
-//! The list and its words are Common's; `RustAlwaysAskGuard.test.ts` fails when they differ.
+//! The list and its words are Node's, as `tests/fixtures/node_always_ask_changes.json` holds them.
 
 use ou_db_pg::stored_boolean::to_stored_boolean;
+use ou_db_pg::unwrap_typed_wire_scalar;
+use ou_model_hooks::security_playbook::playbook_action;
+use ou_model_hooks::security_playbook_steps::{parse_steps, PlaybookAction};
 use serde_json::{Map, Value};
 
 use crate::catalog::McpOperation;
@@ -867,22 +870,11 @@ fn does_label_say_production(name: &str) -> bool {
             .any(|word| PRODUCTION_WORDS.contains(&word))
 }
 
-/// The playbook actions that wait for a person's approval unless someone turns that off
-/// (`isStepGuardedByApproval`), each with whether it does when a step does not say: one that cuts
-/// somebody or something off does (`isDisruptive`), a response on a data store does not.
-const GUARDED_PLAYBOOK_ACTIONS: [(&str, bool); 12] = [
-    ("Suspend Okta User", true),
-    ("End Okta Sessions", true),
-    ("Contain CrowdStrike Host", true),
-    ("Isolate Defender Device", true),
-    ("Quarantine NeuVector Workload", true),
-    ("Disable Entra ID User", true),
-    ("Sign Out Entra ID User", true),
-    ("Suspend Google Workspace User", true),
-    ("Sign Out Google Workspace User", true),
-    ("Block Address", true),
-    ("Block Data Store Public Access", false),
-    ("Revoke Data Store Sharing", false),
+/// The responses on a data store, whose steps are guarded by an approval as those that cut somebody
+/// or something off are (`isStepGuardedByApproval`).
+const DATA_STORE_RESPONSES: [&str; 2] = [
+    "Block Data Store Public Access",
+    "Revoke Data Store Sharing",
 ];
 
 /// A playbook's step that is guarded by an approval and runs with nobody's.
@@ -890,47 +882,28 @@ const GUARDED_PLAYBOOK_ACTIONS: [(&str, bool); 12] = [
 struct UnapprovedStep {
     id: String,
     action: &'static str,
-    config: Value,
+    config: Map<String, Value>,
 }
 
 /// The guarded steps of `value` that run with nobody's approval, as the playbook's service reads
-/// its steps (`parseSecurityPlaybookSteps`); `None` for what it would refuse as no list of steps.
+/// its steps ([`parse_steps`]), typed or not; `None` for what it would refuse as no list of steps.
 fn unapproved_steps(value: Option<&Value>) -> Option<Vec<UnapprovedStep>> {
-    let parsed;
-    let steps = match value {
-        None | Some(Value::Null) => return Some(Vec::new()),
-        Some(Value::String(text)) if text.trim().is_empty() => return Some(Vec::new()),
-        Some(Value::String(text)) => {
-            parsed = serde_json::from_str::<Value>(text).ok()?;
-            match &parsed {
-                Value::Null => return Some(Vec::new()),
-                other => other.as_array()?,
-            }
-        }
-        Some(other) => other.as_array()?,
-    };
-    let mut unapproved = Vec::new();
-    for step in steps {
-        step.get("action").and_then(Value::as_str)?;
-        let guarded = GUARDED_PLAYBOOK_ACTIONS
-            .iter()
-            .find(|(action, _)| step["action"] == *action);
-        let Some(&(action, waits_unless_told)) = guarded else {
-            continue;
-        };
-        let waits = match step.get("requiresApproval") {
-            Some(Value::Bool(requires)) => *requires,
-            _ => waits_unless_told,
-        };
-        if !waits {
-            unapproved.push(UnapprovedStep {
-                id: step["id"].as_str().unwrap_or_default().trim().to_string(),
-                action,
-                config: step.get("config").cloned().unwrap_or(Value::Null),
-            });
-        }
-    }
-    Some(unapproved)
+    let value = value.map(unwrap_typed_wire_scalar).transpose().ok()?;
+    let steps = parse_steps(value.as_ref(), playbook_action).ok()?;
+    let unapproved = steps.into_iter().filter_map(|step| {
+        let PlaybookAction {
+            action,
+            is_disruptive,
+            ..
+        } = *step.action;
+        let is_guarded = is_disruptive || DATA_STORE_RESPONSES.contains(&action);
+        (is_guarded && !step.requires_approval).then_some(UnapprovedStep {
+            id: step.id,
+            action,
+            config: step.config,
+        })
+    });
+    Some(unapproved.collect())
 }
 
 /// Whether a playbook's write lets a guarded step run with nobody's approval where it did not
@@ -945,9 +918,7 @@ fn lets_a_guarded_step_run_unapproved(written: &Columns, stored: Option<&Columns
             let Some(steps) = unapproved_steps(Some(steps)) else {
                 return false;
             };
-            let is_kept = |step: &UnapprovedStep| {
-                !step.id.is_empty() && held.iter().flatten().any(|held| held == step)
-            };
+            let is_kept = |step: &UnapprovedStep| held.iter().flatten().any(|held| held == step);
             if !steps.iter().all(is_kept) {
                 return true;
             }

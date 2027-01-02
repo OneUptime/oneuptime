@@ -1,14 +1,17 @@
 //! The changes OneUptime asks a person before in every mode, as Node's `AIAlwaysAskChanges.ts`
-//! says them: which writes of its records make each, and what an agent that sends one is told.
-//! `RustAlwaysAskGuard.test.ts` holds the fixture to the TypeScript.
+//! said them: which writes of its records make each, and what an agent that sends one is told.
 
+use crate::pg_stores::{call_tool, mcp_server_with, seed_api_key, seed_project_and_user};
 use crate::tools_do_what_they_say::{call, rpc, state};
+use ou_db_pg::{PgHookRegistry, PgServiceConfig};
 use ou_mcp::always_ask::{
     asks_in_every_mode_refusal, find_always_ask_changes, AlwaysAskCondition, AlwaysAskPage,
-    ALWAYS_ASK_CHANGES,
+    ALWAYS_ASK_CHANGES, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX,
 };
 use ou_mcp::{build_router, McpOperation};
+use ou_model_hooks::security_playbook::{SecurityPlaybookHooks, PLAYBOOK_ACTIONS};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -85,6 +88,99 @@ fn a_write_makes_the_changes_node_finds_in_it() -> TestResult {
                 .map(|each| each.change.name)
                 .collect();
         assert_eq!(json!(found), asked["found"], "{asked}");
+    }
+    Ok(())
+}
+
+/// The steps of a playbook that blocks an address, with a person's approval or without, in every
+/// form the API takes them in: a list, the text of one, with any white space around it, and typed.
+fn steps_in_every_form(waits: bool) -> [Value; 4] {
+    let steps = json!([{ "action": "Block Address", "requiresApproval": waits }]);
+    let text = steps.to_string();
+    [
+        steps,
+        json!(text),
+        json!(format!("\u{feff}{text}\u{a0}")),
+        json!({ "_type": "Name", "value": text }),
+    ]
+}
+
+/// A playbook's steps are judged as the playbook saves them, whatever form they are sent in.
+#[test]
+fn a_playbooks_steps_are_judged_in_every_form_the_api_takes() -> TestResult {
+    for write in [McpOperation::Create, McpOperation::Update] {
+        for waits in [false, true] {
+            for steps in steps_in_every_form(waits) {
+                let written = json!({ "name": "Contain", "steps": steps });
+                let written = written.as_object().ok_or("no columns")?;
+                let held = json!({ "steps": [] });
+                let found =
+                    find_always_ask_changes("SecurityPlaybook", write, written, held.as_object());
+                assert_eq!(found.is_empty(), waits, "{write:?} {steps}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The same over the API, on a PostgreSQL database of the test's own: an agent saves no playbook
+/// whose containment waits for nobody, though its key's owner could; one that waits is saved.
+#[tokio::test]
+async fn pg_an_agent_saves_no_playbook_whose_containment_waits_for_nobody() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project, _, _) =
+        seed_project_and_user(&pool, "Contains", "contains", "dev@contains.test").await?;
+    let key = seed_api_key(&pool, project, &[("ProjectOwner", None, false)]).await?;
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("SecurityPlaybook", Arc::new(SecurityPlaybookHooks))?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let app = mcp_server_with(config, &pool);
+    let mut saved: i64 = 0;
+    for waits in [false, true] {
+        for steps in steps_in_every_form(waits) {
+            let playbook = json!({ "name": "Contain", "steps": steps });
+            let answer = call_tool(&app, &key, "create_security_playbook", playbook).await?;
+            let refused = answer["structuredContent"]["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX));
+            assert_eq!(refused, !waits, "{steps} {answer}");
+            saved += i64::from(waits);
+            let playbooks: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "SecurityPlaybook""#)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(playbooks, saved, "{steps} {answer}");
+        }
+    }
+    Ok(())
+}
+
+/// The actions whose steps wait for a person's approval are the playbook's own: each that cuts
+/// somebody or something off, and each response on a data store.
+#[test]
+fn every_containment_a_playbook_runs_is_asked_about() -> TestResult {
+    for action in PLAYBOOK_ACTIONS {
+        let config = json!({ "connectionId": "550e8400-e29b-41d4-a716-446655440000" });
+        let steps =
+            json!([{ "action": action.action, "config": config, "requiresApproval": false }]);
+        let written = json!({ "steps": steps });
+        let written = written.as_object().ok_or("no columns")?;
+        let found =
+            find_always_ask_changes("SecurityPlaybook", McpOperation::Create, written, None);
+        let is_response_on_a_store = matches!(
+            action.action,
+            "Block Data Store Public Access" | "Revoke Data Store Sharing"
+        );
+        assert_eq!(
+            !found.is_empty(),
+            action.is_disruptive || is_response_on_a_store,
+            "{}",
+            action.action
+        );
     }
     Ok(())
 }
