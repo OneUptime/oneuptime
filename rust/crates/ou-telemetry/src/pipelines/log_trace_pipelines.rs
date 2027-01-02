@@ -641,7 +641,7 @@ impl TracePipelineService {
     pub fn process(
         span: &mut SpanItemV3,
         pipelines: &[CompiledPipeline<TracePipeline>],
-        price_overrides: &[LlmModelPrice],
+        price_overrides: &LlmPriceOverrides,
     ) {
         Self::process_within(LONGEST_FOR_A_RECORD, span, pipelines, price_overrides);
     }
@@ -651,7 +651,7 @@ impl TracePipelineService {
     pub fn process_span(
         span: &mut SpanItemV3,
         pipelines: &[TracePipeline],
-        price_overrides: &[LlmModelPrice],
+        price_overrides: &LlmPriceOverrides,
     ) {
         Self::process(span, &Self::compile(pipelines.to_vec()), price_overrides);
     }
@@ -660,7 +660,7 @@ impl TracePipelineService {
         longest: Duration,
         span: &mut SpanItemV3,
         pipelines: &[CompiledPipeline<TracePipeline>],
-        price_overrides: &[LlmModelPrice],
+        price_overrides: &LlmPriceOverrides,
     ) {
         let mut room = RoomForRules::for_up_to(longest, bytes_of_span_alone(span));
         for compiled in pipelines {

@@ -8,7 +8,7 @@
 //! counted this way, from each model's sums apart: the AI Logs group them by model, and the
 //! running count of a day in Valkey keeps them by model (`daily_usage`).
 
-use ou_telemetry::LlmModelPriceService;
+use ou_telemetry::{LlmModelPriceService, LlmPriceOverrides};
 
 /// A fraction a token is counted at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub fn count_all(sums: &[AiTokenUsageSum]) -> u64 {
 pub fn cache_weights(model_name: Option<&str>) -> AiTokenCacheWeights {
     let name = model_name.map(str::trim).unwrap_or_default();
     let price = (!name.is_empty())
-        .then(|| LlmModelPriceService::find_price(name, &[]))
+        .then(|| LlmModelPriceService::find_price(name, &LlmPriceOverrides::default()))
         .flatten();
     let Some(price) = price else {
         return DEFAULT_CACHE_TOKEN_WEIGHTS;

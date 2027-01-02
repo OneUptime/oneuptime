@@ -28,7 +28,7 @@ use ou_db_ch::{
     TimeoutOverflowMode,
 };
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
-use ou_telemetry::pipelines::{LlmModelPrice, LlmModelPriceService};
+use ou_telemetry::pipelines::{LlmModelPriceService, LlmPriceOverrides};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -112,13 +112,13 @@ pub struct WriteTarget {
     pub retention_in_days: i64,
     /// For a provider that names no cost (`costIsEstimated`): the project's own prices its
     /// tokens are priced at before the list prices (`projectPriceOverrides`).
-    pub price_overrides: Option<Vec<LlmModelPrice>>,
+    pub price_overrides: Option<LlmPriceOverrides>,
 }
 
 /// What a day of a model's tokens cost at list price, or the project's own
 /// (`LlmUsageCost.estimateDailyCostUsd`): none for a model with no price, or no tokens - never a
 /// guess. Every input token counts, cached ones included; a cached one at its cache price.
-pub fn estimate_daily_cost_usd(record: &UsageRecord, overrides: &[LlmModelPrice]) -> Option<f64> {
+pub fn estimate_daily_cost_usd(record: &UsageRecord, overrides: &LlmPriceOverrides) -> Option<f64> {
     let count = |value: f64| {
         if value.is_finite() && value > 0.0 {
             value
@@ -201,7 +201,7 @@ fn series_key(point: &SeriesPoint) -> (i64, String, Vec<String>) {
 /// project's first; none for one that reports what it charged.
 pub fn to_series_points(
     records: &[UsageRecord],
-    estimated_at: Option<&[LlmModelPrice]>,
+    estimated_at: Option<&LlmPriceOverrides>,
 ) -> Vec<SeriesPoint> {
     let mut points: Vec<SeriesPoint> = Vec::new();
     let mut at: HashMap<(i64, String, Vec<String>), usize> = HashMap::new();
@@ -602,7 +602,7 @@ pub async fn write(
     now: DateTime<Utc>,
     bucket: UsageBucket,
 ) -> Result<WriteSummary, String> {
-    let desired = to_series_points(records, target.price_overrides.as_deref());
+    let desired = to_series_points(records, target.price_overrides.as_ref());
     let stored_rows = stores
         .clickhouse
         .query_statement_json_values(
@@ -732,6 +732,7 @@ pub async fn read_usage_totals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_telemetry::pipelines::LlmModelPrice;
 
     fn day(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)
@@ -845,30 +846,31 @@ mod tests {
         let mut used = record("gpt-4o", 1_000_000.0, None);
         used.output_tokens = 500_000.0;
         used.cache_read_tokens = 200_000.0;
-        let list = estimate_daily_cost_usd(&used, &[]);
+        let none = LlmPriceOverrides::default();
+        let list = estimate_daily_cost_usd(&used, &none);
         assert_eq!(
             list,
-            LlmModelPriceService::compute_cost_usd("gpt-4o", 1_000_000, 500_000, 200_000, 0, &[])
+            LlmModelPriceService::compute_cost_usd("gpt-4o", 1_000_000, 500_000, 200_000, 0, &none)
         );
         assert!(list.is_some_and(|cost| cost > 0.0), "{list:?}");
         // The project's own price first; it prices cached tokens as input.
-        let own = [LlmModelPrice {
+        let own = LlmPriceOverrides::new(vec![LlmModelPrice {
             model_prefix: "gpt-4o".into(),
             input_price_per_million: 1.0,
             output_price_per_million: 2.0,
             cache_read_price_per_million: None,
             cache_write_price_per_million: None,
             long_prompt: None,
-        }];
+        }]);
         assert_eq!(estimate_daily_cost_usd(&used, &own), Some(2.0));
         // Never a guess: no price, or no tokens.
         assert_eq!(
-            estimate_daily_cost_usd(&record("zz-unknown-model", 10.0, None), &[]),
+            estimate_daily_cost_usd(&record("zz-unknown-model", 10.0, None), &none),
             None
         );
         let mut idle = record("gpt-4o", 0.0, None);
         idle.output_tokens = 0.0;
-        assert_eq!(estimate_daily_cost_usd(&idle, &[]), None);
+        assert_eq!(estimate_daily_cost_usd(&idle, &none), None);
 
         let points = to_series_points(std::slice::from_ref(&used), Some(&own));
         let cost = points

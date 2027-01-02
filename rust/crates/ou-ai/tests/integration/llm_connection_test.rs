@@ -1762,7 +1762,7 @@ async fn an_azure_subscription_is_read_with_its_tokens_priced() -> RouteResult {
         500,
         0,
         0,
-        &[],
+        &ou_telemetry::pipelines::LlmPriceOverrides::default(),
     )
     .ok_or("gpt-4o-mini has no list price")?;
     assert_eq!(cost.len(), 2, "{stored:?}");

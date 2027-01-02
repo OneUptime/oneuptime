@@ -10,7 +10,7 @@ use ou_db_pg::testing::ToldWorkflows;
 use ou_telemetry::otlp_codec::{
     span_to_row, AnyValue, KeyValue, OtlpSpan, RowMaterializeContext, ScalarEntityKeys,
 };
-use ou_telemetry::pipelines::LlmModelPriceService;
+use ou_telemetry::pipelines::{LlmModelPriceService, LlmPriceOverrides};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::executors::llm_budgets::{
     utc_day_start, LLM_BUDGET_ID_ATTRIBUTE, LLM_BUDGET_MODEL_ATTRIBUTE, LLM_BUDGET_NAME_ATTRIBUTE,
@@ -645,7 +645,7 @@ fn provider_on_arrival(reported: &str, address: &str) -> String {
         now: Utc::now(),
     };
     let mut row = span_to_row(&span, None, None, &context);
-    LlmModelPriceService::enrich_span(&mut row, &[]);
+    LlmModelPriceService::enrich_span(&mut row, &LlmPriceOverrides::default());
     row.llm_system.unwrap_or_default()
 }
 

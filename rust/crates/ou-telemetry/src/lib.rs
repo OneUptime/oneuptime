@@ -232,13 +232,14 @@ pub use pipelines::{
     log_severity_number_from_text, normalize_log_severity, parse_key_value_pairs, scrub_hash_token,
     scrub_mask_value, should_drop_by_sampling, CategoryRule, CompiledDropFilter, CompiledFilter,
     CompiledGrok, CompiledScrubRule, DropFilterAction, DropFilterRule, LlmModelPrice,
-    LlmModelPriceService, LogDropFilterService, LogPipeline, LogPipelineProcessor,
-    LogPipelineService, LogScrubRuleService, MetricFilterCheckOn, MetricFilterCombinator,
-    MetricFilterConditionType, MetricPipelineRule, MetricPipelineRuleService,
-    MetricPipelineRuleType, MetricRuleFilter, RowFieldLookup, ScrubActionType, ScrubFieldsTarget,
-    ScrubPatternType, ScrubRule, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars,
-    SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService,
-    TracePipeline, TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
+    LlmModelPriceService, LlmPriceOverrides, LogDropFilterService, LogPipeline,
+    LogPipelineProcessor, LogPipelineService, LogScrubRuleService, MetricFilterCheckOn,
+    MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
+    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, RowFieldLookup,
+    ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubRuleStore,
+    ScrubRulesUnreadableError, ScrubSidecars, SeverityMapping, SpanKindMapping, SpanNameMapping,
+    SpanStatusMapping, TraceDropFilterService, TracePipeline, TracePipelineProcessor,
+    TracePipelineService, TraceScrubRuleService,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use pipelines::{compile_grok_pattern, evaluate_filter, InMemoryScrubRuleStore};

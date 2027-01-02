@@ -15,11 +15,11 @@ use ou_telemetry::pipelines::{
     compile_scrub_rules, evaluate_filter, is_openstack_default_drop_filter,
     is_reserved_metric_name, parse_key_value_pairs, scrub_hash_token, scrub_mask_value,
     should_drop_by_sampling, CategoryRule, DropFilterAction, DropFilterRule,
-    InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService, LogDropFilterService, LogPipeline,
-    LogPipelineProcessor, LogPipelineService, LogScrubRuleService, MetricFilterCheckOn,
-    MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
-    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, RowFieldLookup,
-    ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
+    InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService, LlmPriceOverrides,
+    LogDropFilterService, LogPipeline, LogPipelineProcessor, LogPipelineService,
+    LogScrubRuleService, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
+    MetricPipelineRule, MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter,
+    RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
     SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService,
     TracePipeline, TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
     SCRUB_REDACTED_TEXT,
@@ -915,7 +915,7 @@ fn log_and_trace_pipelines_all_five_processors_each() -> TestResult {
             },
         ],
     }];
-    TracePipelineService::process_span(&mut span, &trace_pipelines, &[]);
+    TracePipelineService::process_span(&mut span, &trace_pipelines, &LlmPriceOverrides::default());
     assert_eq!(span.name.as_deref(), Some("AI Chat"));
     assert_eq!(span.status_code, Some(2));
     assert_eq!(span.kind.as_deref(), Some("SPAN_KIND_SERVER"));
@@ -1159,18 +1159,19 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
     ));
 
     // Built-in pricing & project custom override tie-breaking
-    let p_builtin = LlmModelPriceService::find_price("gpt-4o-2024-08-06", &[])
-        .ok_or("expected gpt-4o built-in")?;
+    let p_builtin =
+        LlmModelPriceService::find_price("gpt-4o-2024-08-06", &LlmPriceOverrides::default())
+            .ok_or("expected gpt-4o built-in")?;
     assert!(p_builtin.input_price_per_million > 0.0);
 
-    let custom = vec![LlmModelPrice {
+    let custom = LlmPriceOverrides::new(vec![LlmModelPrice {
         model_prefix: "gpt-4o".into(),
         input_price_per_million: 1.0,
         output_price_per_million: 2.0,
         cache_read_price_per_million: Some(0.5),
         cache_write_price_per_million: Some(1.5),
         long_prompt: None,
-    }];
+    }]);
     let p_ov = LlmModelPriceService::find_price("gpt-4o", &custom).ok_or("expected override")?;
     assert!((p_ov.input_price_per_million - 1.0).abs() < 1e-9);
 
@@ -1206,7 +1207,7 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
             ("gen_ai.prompt.0.content", "How do I configure OTLP?"),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut span, &[]);
+    LlmModelPriceService::enrich_span(&mut span, &LlmPriceOverrides::default());
     assert!(span.is_llm_span);
     assert_eq!(span.llm_system.as_deref(), Some("anthropic"));
     assert_eq!(span.llm_operation.as_deref(), Some("chat"));
@@ -1223,7 +1224,7 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
     // A chat is an answer, whichever agent and tool it names.
     assert_eq!(span.llm_call_kind, "answer");
     // The question is read off the row as it is stored, after scrub rules and pipelines.
-    TracePipelineService::process_span(&mut span, &[], &[]);
+    TracePipelineService::process_span(&mut span, &[], &LlmPriceOverrides::default());
     assert_eq!(span.llm_user_message_preview, "How do I configure OTLP?");
 
     // Claude Code traces beta bare usage keys + Claude Opus 4.8 pricing (Telemetry.spec.ts:299).
@@ -1239,7 +1240,7 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
             ("cache_creation_tokens", "2100"),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut cc_span, &[]);
+    LlmModelPriceService::enrich_span(&mut cc_span, &LlmPriceOverrides::default());
     assert!(cc_span.is_llm_span);
     assert_eq!(cc_span.llm_input_tokens, 50_112);
     assert_eq!(cc_span.llm_output_tokens, 640);
@@ -1264,8 +1265,8 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
             ),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut conv_span, &[]);
-    TracePipelineService::process_span(&mut conv_span, &[], &[]);
+    LlmModelPriceService::enrich_span(&mut conv_span, &LlmPriceOverrides::default());
+    TracePipelineService::process_span(&mut conv_span, &[], &LlmPriceOverrides::default());
     assert_eq!(conv_span.llm_user_message_preview, "And in June?");
 
     // Span with only downstream `gen_ai.user` / `llm.user` / `end_user_id` must NOT populate `llm_user_id`
@@ -1280,7 +1281,7 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
             ("end_user_id", "customer-789"),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut span_no_staff, &[]);
+    LlmModelPriceService::enrich_span(&mut span_no_staff, &LlmPriceOverrides::default());
     assert!(span_no_staff.is_llm_span);
     assert_eq!(span_no_staff.llm_user_id, None);
 
@@ -1549,7 +1550,7 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
             ],
         },
     ];
-    TracePipelineService::process_span(&mut sp_edge, &tp, &[]);
+    TracePipelineService::process_span(&mut sp_edge, &tp, &LlmPriceOverrides::default());
     assert_eq!(sp_edge.name.as_deref(), Some("renamed-span"));
     assert_eq!(sp_edge.kind.as_deref(), Some("SPAN_KIND_PRODUCER"));
     assert_eq!(sp_edge.status_code, Some(1));
@@ -1669,11 +1670,18 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
         LlmModelPriceService::normalized_candidates("publishers/google/models/gemini-2.5-pro@2025");
     assert!(c_v.iter().any(|c| c.starts_with("gemini-2.5-pro")));
     assert_eq!(
-        LlmModelPriceService::compute_cost_usd("gpt-4o", 0, 0, 0, 0, &[]),
+        LlmModelPriceService::compute_cost_usd("gpt-4o", 0, 0, 0, 0, &LlmPriceOverrides::default()),
         None
     );
     assert_eq!(
-        LlmModelPriceService::compute_cost_usd("unknown-model-zzz", 10, 10, 0, 0, &[]),
+        LlmModelPriceService::compute_cost_usd(
+            "unknown-model-zzz",
+            10,
+            10,
+            0,
+            0,
+            &LlmPriceOverrides::default()
+        ),
         None
     );
 
@@ -1697,12 +1705,12 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
             ("gen_ai.input.messages", &input_msgs),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut az_llm, &[]);
+    LlmModelPriceService::enrich_span(&mut az_llm, &LlmPriceOverrides::default());
     assert_eq!(az_llm.llm_system.as_deref(), Some("azure.ai.openai"));
     assert_eq!(az_llm.llm_call_kind, "embedding");
     // An embedding gives no answer that could be cut off.
     assert!(az_llm.llm_issues.is_empty());
-    TracePipelineService::process_span(&mut az_llm, &[], &[]);
+    TracePipelineService::process_span(&mut az_llm, &[], &LlmPriceOverrides::default());
     assert_eq!(az_llm.llm_user_message_preview.len(), 300);
 
     // Bedrock / Vertex provider aliases & tool/agent call kinds
@@ -1719,7 +1727,7 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
                 ("gen_ai.request.model", "claude-sonnet-4"),
             ],
         );
-        LlmModelPriceService::enrich_span(&mut s, &[]);
+        LlmModelPriceService::enrich_span(&mut s, &LlmPriceOverrides::default());
         assert_eq!(s.llm_system.as_deref(), Some(expected_prov));
         assert_eq!(s.llm_call_kind, kind);
     }
@@ -1858,7 +1866,7 @@ fn remaining_processor_branches() -> TestResult {
             },
         ],
     }];
-    TracePipelineService::process_span(&mut sp_abs, &tp_abs, &[]);
+    TracePipelineService::process_span(&mut sp_abs, &tp_abs, &LlmPriceOverrides::default());
     assert!(!sp_abs.attributes.contains_key("cat"));
 
     // 4. MetricPipelineRuleService: missing attribute_key on Attribute filter, invalid regex, non-matching rule
@@ -1906,14 +1914,14 @@ fn remaining_processor_branches() -> TestResult {
     ));
     assert!(!LlmModelPriceService::builtin_prefix_matches("", "gpt-5"));
 
-    let bad_overrides = vec![LlmModelPrice {
+    let bad_overrides = LlmPriceOverrides::new(vec![LlmModelPrice {
         model_prefix: "gpt-4o".into(),
         input_price_per_million: -5.0,
         output_price_per_million: 1.0,
         cache_read_price_per_million: None,
         cache_write_price_per_million: None,
         long_prompt: None,
-    }];
+    }]);
     // Negative override ignored -> falls back to built-in!
     assert!(LlmModelPriceService::find_price("gpt-4o", &bad_overrides).is_some());
 
@@ -1926,7 +1934,7 @@ fn remaining_processor_branches() -> TestResult {
             ("gen_ai.usage.cost", "0.42"),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut sp_ret, &[]);
+    LlmModelPriceService::enrich_span(&mut sp_ret, &LlmPriceOverrides::default());
     assert_eq!(sp_ret.llm_system.as_deref(), Some("azure.ai.openai"));
     assert_eq!(sp_ret.llm_call_kind, "retrieval");
     assert!((sp_ret.llm_cost - 0.42).abs() < 1e-9);
@@ -1941,7 +1949,7 @@ fn remaining_processor_branches() -> TestResult {
                 ("gen_ai.operation.name", operation),
             ],
         );
-        LlmModelPriceService::enrich_span(&mut sp_other, &[]);
+        LlmModelPriceService::enrich_span(&mut sp_other, &LlmPriceOverrides::default());
         assert_eq!(sp_other.llm_call_kind, "other");
     }
 
@@ -2128,7 +2136,7 @@ fn pipelines_final_branch_coverage_polish() -> TestResult {
     .is_some());
 
     // 6. LLM: override with longer prefix beats shorter override, and equal prefix beats built-in
-    let two_ovs = vec![
+    let two_ovs = LlmPriceOverrides::new(vec![
         LlmModelPrice {
             model_prefix: "gpt-4".into(),
             input_price_per_million: 10.0,
@@ -2145,14 +2153,14 @@ fn pipelines_final_branch_coverage_polish() -> TestResult {
             cache_write_price_per_million: None,
             long_prompt: None,
         },
-    ];
+    ]);
     let p = LlmModelPriceService::find_price("gpt-4o-mini-2024", &two_ovs)
         .ok_or("expected longest override")?;
     assert_eq!(p.model_prefix, "gpt-4o-mini");
 
     // Non-LLM span untouched
     let mut plain_span = make_span("GET /ok", "SPAN_KIND_SERVER", &[("http.method", "GET")]);
-    LlmModelPriceService::enrich_span(&mut plain_span, &[]);
+    LlmModelPriceService::enrich_span(&mut plain_span, &LlmPriceOverrides::default());
     assert!(!plain_span.is_llm_span);
 
     Ok(())
@@ -2272,7 +2280,7 @@ fn pipelines_complete_operator_processor_and_scrub_polish() -> TestResult {
             },
         ],
     }];
-    TracePipelineService::process_span(&mut sp2, &tp2, &[]);
+    TracePipelineService::process_span(&mut sp2, &tp2, &LlmPriceOverrides::default());
     assert!(!sp2.attributes.contains_key("s"));
     assert_eq!(sp2.attributes.get("t").map(String::as_str), Some("v"));
 
@@ -2330,7 +2338,7 @@ fn pipelines_complete_operator_processor_and_scrub_polish() -> TestResult {
             ("gen_ai.usage.cost", "NaN"),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut sp_nan, &[]);
+    LlmModelPriceService::enrich_span(&mut sp_nan, &LlmPriceOverrides::default());
     assert_eq!(sp_nan.llm_input_tokens, 0);
     assert_eq!(sp_nan.llm_cost, 0.0);
 
@@ -2369,14 +2377,14 @@ fn pipelines_final_98_percent_polish() -> TestResult {
     assert!(sp_none.name.is_none());
 
     // 3. LLM: shorter custom override loses to longer built-in catalog entry (`gpt-4o-mini` vs custom `gpt-4`)
-    let short_ov = vec![LlmModelPrice {
+    let short_ov = LlmPriceOverrides::new(vec![LlmModelPrice {
         model_prefix: "gpt-4".into(),
         input_price_per_million: 99.0,
         output_price_per_million: 99.0,
         cache_read_price_per_million: None,
         cache_write_price_per_million: None,
         long_prompt: None,
-    }];
+    }]);
     let chosen = LlmModelPriceService::find_price("gpt-4o-mini", &short_ov)
         .ok_or("expected longer builtin")?;
     assert_eq!(chosen.model_prefix, "gpt-4o-mini");
@@ -2407,7 +2415,7 @@ fn pipelines_final_98_percent_polish() -> TestResult {
             ("gen_ai.usage.total_tokens", "600"),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut sp_resp_only, &[]);
+    LlmModelPriceService::enrich_span(&mut sp_resp_only, &LlmPriceOverrides::default());
     assert_eq!(
         sp_resp_only.llm_request_model.as_deref(),
         Some("claude-3-5-sonnet-20241022")
@@ -2646,11 +2654,11 @@ fn llm_prices_are_looked_up_as_nodes_llm_cost_catalog_looks_them_up() {
         cache_write_price_per_million: cache.map(|(_, write)| write),
         long_prompt: None,
     };
-    let overrides = vec![
+    let overrides = LlmPriceOverrides::new(vec![
         price("jamba", 2.0, 8.0, None),
         price("my-model", 1.0, 2.0, Some((0.1, 5.0))),
         price(" MODÈLE ", 3.0, 3.0, None),
-    ];
+    ]);
     // "ai21." is a routing prefix, as "anthropic." is.
     assert_eq!(
         LlmModelPriceService::compute_cost_usd("ai21.jamba-1-5-large", 1000, 100, 0, 0, &overrides),
@@ -2665,7 +2673,7 @@ fn llm_prices_are_looked_up_as_nodes_llm_cost_catalog_looks_them_up() {
     // On equal length an override beats a built-in entry, even one found
     // for an earlier candidate ("gpt-4o" matches the first, the override
     // "gpt-4x" the last segment).
-    let tie = vec![price("gpt-4x", 7.0, 7.0, None)];
+    let tie = LlmPriceOverrides::new(vec![price("gpt-4x", 7.0, 7.0, None)]);
     assert_eq!(
         LlmModelPriceService::compute_cost_usd("gpt-4o/gpt-4x", 1000, 0, 0, 0, &tie),
         Some(0.007)
@@ -2822,7 +2830,7 @@ fn filters_scrubs_processors_and_metric_rules_take_their_less_trodden_paths() ->
             ("gen_ai.usage.total_cost", "0.5"),
         ],
     );
-    LlmModelPriceService::enrich_span(&mut llm, &[]);
+    LlmModelPriceService::enrich_span(&mut llm, &LlmPriceOverrides::default());
     assert_eq!(llm.llm_request_model.as_deref(), Some("gpt-4o"));
     assert_eq!(llm.llm_input_tokens, 120);
     assert!((llm.llm_cost - 0.5).abs() < 1e-9);
@@ -3346,7 +3354,7 @@ fn a_key_targeted_rule_keeps_the_records_own_session_and_conversation_ids() {
         span_value(&chat, "ai.telemetry.metadata.sessionId"),
         SCRUB_REDACTED_TEXT
     );
-    LlmModelPriceService::enrich_span(&mut chat, &[]);
+    LlmModelPriceService::enrich_span(&mut chat, &LlmPriceOverrides::default());
     assert_eq!(chat.llm_conversation_id, "chat-7");
 
     // A span that is no AI call has no conversation id: langfuse.session.id is hidden.
@@ -5446,8 +5454,8 @@ fn a4_t4_03_row_field_lookup_exposes_all_log_span_and_llm_fields() {
     span.is_entry_span = true;
     span.trace_state = Some("vendor=1".into());
     span.status_code = Some(2);
-    LlmModelPriceService::enrich_span(&mut span, &[]);
-    TracePipelineService::process_span(&mut span, &[], &[]);
+    LlmModelPriceService::enrich_span(&mut span, &LlmPriceOverrides::default());
+    TracePipelineService::process_span(&mut span, &[], &LlmPriceOverrides::default());
 
     assert_eq!(span.get_field("projectId"), "proj-42");
     assert_eq!(span.get_field("primaryEntityId"), "svc-ai");

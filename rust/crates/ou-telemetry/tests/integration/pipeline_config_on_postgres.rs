@@ -22,9 +22,9 @@ use ou_telemetry::otlp_http::{
 use ou_telemetry::pipeline_config::PgPipelineConfigProvider;
 use ou_telemetry::pipelines::{
     CategoryRule, DropFilterAction, DropFilterRule, InMemoryScrubRuleStore, LlmModelPrice,
-    LogPipelineProcessor, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
-    MetricPipelineRuleType, MetricRuleFilter, SeverityMapping, SpanKindMapping, SpanNameMapping,
-    SpanStatusMapping, TracePipelineProcessor,
+    LlmPriceOverrides, LogPipelineProcessor, MetricFilterCheckOn, MetricFilterCombinator,
+    MetricFilterConditionType, MetricPipelineRuleType, MetricRuleFilter, SeverityMapping,
+    SpanKindMapping, SpanNameMapping, SpanStatusMapping, TracePipelineProcessor,
 };
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
 use ou_telemetry::telemetry_config::{TelemetryConfigKind, TelemetryConfigVersions};
@@ -725,17 +725,18 @@ async fn traces_get_their_pipelines_drop_filters_and_model_prices() -> TestResul
     // Trimmed and in lower case, in the order of their prefixes.
     assert_eq!(
         config.llm_price_overrides,
-        vec![
+        LlmPriceOverrides::new(vec![
             price_of("alpha-1", 2.5, 10.0),
             price_of("beta-2", 3.0, 15.75)
-        ]
+        ])
     );
     assert!(config.log_pipelines.is_empty() && config.metric_rules.is_empty());
 
     // The rest of the signals carry none of it.
     for signal in [BudgetSignal::Profiles, BudgetSignal::SecurityEvents] {
         let none = provider.get_project_config(project, signal).await?;
-        assert!(none.trace_pipelines.is_empty() && none.llm_price_overrides.is_empty());
+        assert!(none.trace_pipelines.is_empty());
+        assert_eq!(none.llm_price_overrides, LlmPriceOverrides::default());
     }
     Ok(())
 }

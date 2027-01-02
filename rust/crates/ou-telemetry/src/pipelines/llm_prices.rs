@@ -4,7 +4,8 @@
 use crate::llm_calls::claude_model_version;
 use ou_config::js::{trim, utf16_len};
 use serde::Deserialize;
-use std::sync::LazyLock;
+use std::iter::successors;
+use std::sync::{Arc, LazyLock};
 
 /// The list prices of `LlmCostCatalog.ts`, written there by
 /// `Scripts/RustCodegen/GenerateLlmModelPrices.js`.
@@ -96,6 +97,68 @@ impl LlmModelPrice {
 /// The list prices of the models OneUptime knows.
 pub fn builtin_llm_pricing_catalog() -> &'static [LlmModelPrice] {
     &LIST_PRICES
+}
+
+/// The prices that a project set itself (`sanitizeOverrides`), ready to be looked up: made once,
+/// when they are read, and shared by all the calls that they price. A project may have thousands.
+///
+/// Each keeps its prefix, trimmed and lowercased, and its input and output prices if both are
+/// finite and not negative - and nothing else, so its cached tokens are priced as input.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LlmPriceOverrides(Arc<[PriceOverride]>);
+
+#[derive(Debug, PartialEq)]
+struct PriceOverride {
+    price: LlmModelPrice,
+    /// Which has the longest of the other prefixes that its own starts with.
+    shorter: Option<usize>,
+}
+
+impl LlmPriceOverrides {
+    /// Of `prices` with the same prefix the first one counts.
+    pub fn new(prices: Vec<LlmModelPrice>) -> Self {
+        let usable = |price: f64| price.is_finite() && price >= 0.0;
+        let mut prices: Vec<LlmModelPrice> = prices
+            .into_iter()
+            .map(|price| LlmModelPrice {
+                model_prefix: trim(&price.model_prefix).to_lowercase(),
+                input_price_per_million: price.input_price_per_million,
+                output_price_per_million: price.output_price_per_million,
+                ..LlmModelPrice::default()
+            })
+            .filter(|price| {
+                !price.model_prefix.is_empty()
+                    && usable(price.input_price_per_million)
+                    && usable(price.output_price_per_million)
+            })
+            .collect();
+        prices.sort_by(|a, b| a.model_prefix.cmp(&b.model_prefix));
+        prices.dedup_by(|later, first| later.model_prefix == first.model_prefix);
+        let mut sorted: Vec<PriceOverride> = Vec::with_capacity(prices.len());
+        for price in prices {
+            let shorter = Self::longest_start(&sorted, sorted.len(), &price.model_prefix);
+            sorted.push(PriceOverride { price, shorter });
+        }
+        Self(sorted.into())
+    }
+
+    /// The price with the longest prefix that `name` starts with.
+    fn find(&self, name: &str) -> Option<&LlmModelPrice> {
+        let before = |own: &PriceOverride| own.price.model_prefix.as_str() <= name;
+        let count = self.0.partition_point(before);
+        let found = self.0.get(Self::longest_start(&self.0, count, name)?)?;
+        Some(&found.price)
+    }
+
+    /// Which of the first `count` of `sorted`, which come before `name`, has the longest prefix
+    /// that `name` starts with. All that is sorted between a prefix and a name that starts with it
+    /// starts with it too, so it is the last of them or one that the last one starts with.
+    fn longest_start(sorted: &[PriceOverride], count: usize, name: &str) -> Option<usize> {
+        successors(count.checked_sub(1), |at| sorted.get(*at)?.shorter).find(|at| {
+            let own = sorted.get(*at);
+            own.is_some_and(|own| name.starts_with(&own.price.model_prefix))
+        })
+    }
 }
 
 /// What a cloud or a gateway writes before a model's name (`us.anthropic.claude-...`).
@@ -222,20 +285,18 @@ impl LlmModelPriceService {
     /// built-in catalog, as Node's `findPriceForModel`: the longest prefix
     /// wins (in UTF-16 units); on equal length, a project override beats a
     /// built-in entry.
-    pub fn find_price(model: &str, overrides: &[LlmModelPrice]) -> Option<LlmModelPrice> {
-        let overrides = Self::sanitize_overrides(overrides);
+    pub fn find_price(model: &str, overrides: &LlmPriceOverrides) -> Option<LlmModelPrice> {
         let mut best: Option<(&LlmModelPrice, bool)> = None;
         for cand in Self::normalized_candidates(model) {
-            for entry in &overrides {
-                if cand.starts_with(&entry.model_prefix)
-                    && best.is_none_or(|(b, is_override)| {
-                        let (len, best_len) =
-                            (utf16_len(&entry.model_prefix), utf16_len(&b.model_prefix));
-                        len > best_len || (len == best_len && !is_override)
-                    })
-                {
-                    best = Some((entry, true));
-                }
+            let longest = overrides.find(&cand).filter(|entry| {
+                best.is_none_or(|(b, is_override)| {
+                    let (len, best_len) =
+                        (utf16_len(&entry.model_prefix), utf16_len(&b.model_prefix));
+                    len > best_len || (len == best_len && !is_override)
+                })
+            });
+            if let Some(entry) = longest {
+                best = Some((entry, true));
             }
             for entry in builtin_llm_pricing_catalog() {
                 if Self::builtin_prefix_matches(&entry.model_prefix, &cand)
@@ -250,28 +311,6 @@ impl LlmModelPriceService {
         best.map(|(price, _)| price.clone())
     }
 
-    /// Node's `sanitizeOverrides`: an override keeps its prefix, trimmed and
-    /// lowercased, and its input and output prices if both are finite and
-    /// not negative - and nothing else, so its cached tokens are priced as
-    /// input.
-    fn sanitize_overrides(overrides: &[LlmModelPrice]) -> Vec<LlmModelPrice> {
-        let usable = |price: f64| price.is_finite() && price >= 0.0;
-        overrides
-            .iter()
-            .map(|ov| LlmModelPrice {
-                model_prefix: trim(&ov.model_prefix).to_lowercase(),
-                input_price_per_million: ov.input_price_per_million,
-                output_price_per_million: ov.output_price_per_million,
-                ..LlmModelPrice::default()
-            })
-            .filter(|ov| {
-                !ov.model_prefix.is_empty()
-                    && usable(ov.input_price_per_million)
-                    && usable(ov.output_price_per_million)
-            })
-            .collect()
-    }
-
     /// Computes estimated USD cost rounded to 8 decimal places, or `None` if model unknown/0 tokens.
     pub fn compute_cost_usd(
         model: &str,
@@ -279,7 +318,7 @@ impl LlmModelPriceService {
         output_tokens: i32,
         cache_read_tokens: i32,
         cache_write_tokens: i32,
-        overrides: &[LlmModelPrice],
+        overrides: &LlmPriceOverrides,
     ) -> Option<f64> {
         let cr = cache_read_tokens.max(0) as f64;
         let cw = cache_write_tokens.max(0) as f64;

@@ -339,9 +339,10 @@ mod tests {
                 categories: category(),
             }],
         }]);
-        TracePipelineService::process_within(NO_TIME, &mut read, &pipelines, &[]);
+        let no_prices = LlmPriceOverrides::default();
+        TracePipelineService::process_within(NO_TIME, &mut read, &pipelines, &no_prices);
         assert_eq!(read.attributes, attributes());
-        TracePipelineService::process(&mut read, &pipelines, &[]);
+        TracePipelineService::process(&mut read, &pipelines, &no_prices);
         assert_eq!(
             read.attributes.get("about").map(String::as_str),
             Some("people")

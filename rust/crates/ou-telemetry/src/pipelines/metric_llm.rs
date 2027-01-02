@@ -515,7 +515,7 @@ impl LlmModelPriceService {
     /// rules and pipelines can change its texts: what a call did and what went wrong with its
     /// answer are read off the call itself. The preview of the question is not among them, since
     /// it repeats a text (see [`TracePipelineService::process_span`]).
-    pub fn enrich_span(span: &mut SpanItemV3, overrides: &[LlmModelPrice]) {
+    pub fn enrich_span(span: &mut SpanItemV3, overrides: &LlmPriceOverrides) {
         span.is_llm_span = is_llm_span_attributes(&span.attributes);
         if !span.is_llm_span {
             return;

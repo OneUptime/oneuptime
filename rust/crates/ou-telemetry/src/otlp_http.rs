@@ -68,7 +68,7 @@ pub(super) use crate::otlp_codec::{
 };
 pub(super) use crate::pipelines::{
     is_reserved_metric_name, with_own_phone_and_ssn_patterns, CompiledDropFilter, DropFilterRule,
-    LlmModelPrice, LlmModelPriceService, LogDropFilterService, LogPipeline, LogPipelineService,
+    LlmModelPriceService, LlmPriceOverrides, LogDropFilterService, LogPipeline, LogPipelineService,
     LogScrubRuleService, MetricPipelineRule, MetricPipelineRuleService, ScrubRuleStore,
     ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService, TracePipeline,
     TracePipelineService, TraceScrubRuleService,
@@ -177,8 +177,8 @@ pub struct ProjectPipelineConfig {
     /// Metric pipeline rules (service-scoped + project-wide).
     pub metric_rules: Vec<MetricPipelineRule>,
     /// Project custom LLM model price overrides.
-    pub llm_price_overrides: Vec<LlmModelPrice>,
-    /// The memory for all of them.
+    pub llm_price_overrides: LlmPriceOverrides,
+    /// The memory for all of them but the prices, which all batches share.
     pub memory: HeldRules,
     /// Retention days for ClickHouse TTL (defaults to 15 when `<= 0`).
     pub retention_days: i64,

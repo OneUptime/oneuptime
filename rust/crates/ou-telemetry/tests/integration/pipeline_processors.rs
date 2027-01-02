@@ -12,11 +12,11 @@ use ou_telemetry::otlp_codec::{
 use ou_telemetry::pipelines::{
     log_severity_number_from_text, normalize_log_severity, normalize_target_prefix,
     parse_key_value_pairs, resolve_key_value_parser_options, CategoryRule, DropFilterAction,
-    DropFilterRule, LogDropFilterService, LogPipeline, LogPipelineProcessor, LogPipelineService,
-    MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
-    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, SeverityMapping,
-    SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
-    TracePipelineProcessor, TracePipelineService,
+    DropFilterRule, LlmPriceOverrides, LogDropFilterService, LogPipeline, LogPipelineProcessor,
+    LogPipelineService, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
+    MetricPipelineRule, MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter,
+    SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService,
+    TracePipeline, TracePipelineProcessor, TracePipelineService,
 };
 use serde_json::Value;
 
@@ -480,7 +480,7 @@ fn trace_remappers_leave_a_span_without_their_source_alone() {
                 }],
             },
         ]),
-        &[],
+        &LlmPriceOverrides::default(),
     );
     assert_eq!((row.name.as_deref(), row.kind.as_deref()), (None, None));
 
@@ -511,7 +511,7 @@ fn trace_remappers_leave_a_span_without_their_source_alone() {
                 }],
             },
         ]),
-        &[],
+        &LlmPriceOverrides::default(),
     );
     assert_eq!(row.name.as_deref(), Some("renamed"));
     assert_eq!(row.kind.as_deref(), Some("SPAN_KIND_SERVER"));
@@ -529,7 +529,7 @@ fn trace_remappers_leave_a_span_without_their_source_alone() {
             preserve_source: false,
             override_on_conflict: true,
         }]),
-        &[],
+        &LlmPriceOverrides::default(),
     );
     assert_eq!(row.attributes, attributes(&[("a", "1")]));
 }
@@ -565,7 +565,7 @@ fn a_category_without_conditions_takes_what_no_other_took() {
             ("GET /help", "Everything else"),
         ] {
             let mut row = span(Some(text), None, &[]);
-            TracePipelineService::process_span(&mut row, &of_spans, &[]);
+            TracePipelineService::process_span(&mut row, &of_spans, &LlmPriceOverrides::default());
             assert_eq!(row.attributes["area"], area, "the span {text}");
             let mut row = log(text, &[]);
             LogPipelineService::process_log(&mut row, &of_logs);
@@ -923,7 +923,11 @@ fn a_processor_reads_an_attribute_that_the_resource_sent() {
         }],
     });
     let mut row = span(Some("GET"), Some("SPAN_KIND_CLIENT"), &sent);
-    TracePipelineService::process_span(&mut row, &trace_pipeline(pipelines), &[]);
+    TracePipelineService::process_span(
+        &mut row,
+        &trace_pipeline(pipelines),
+        &LlmPriceOverrides::default(),
+    );
     assert_eq!(row.name.as_deref(), Some("GET /orders"));
     assert_eq!(row.kind.as_deref(), Some("SPAN_KIND_SERVER"));
     assert_eq!(
@@ -957,7 +961,7 @@ fn a_processor_reads_an_attribute_that_the_resource_sent() {
                 preserve_source,
                 override_on_conflict: false,
             }]),
-            &[],
+            &LlmPriceOverrides::default(),
         );
         assert_eq!(row.attributes, attributes(&left));
     }
@@ -1115,7 +1119,11 @@ fn what_pipelines_and_metric_rules_add_is_in_proportion_to_the_record() -> TestR
         }],
     };
     let processors = categories.chain([renamed]).collect();
-    TracePipelineService::process_span(&mut record, &trace_pipeline(processors), &[]);
+    TracePipelineService::process_span(
+        &mut record,
+        &trace_pipeline(processors),
+        &LlmPriceOverrides::default(),
+    );
     assert!(held(&record.attributes) < MOST);
     assert_eq!(record.attributes["category.0"], long);
     assert_eq!(record.name.as_deref(), Some("GET /"));
@@ -1224,14 +1232,14 @@ fn of_the_mappings_of_one_value_the_first_counts() {
         ],
     );
     let mut record = span(Some("GET /"), None, &[("from", "a")]);
-    TracePipelineService::process_span(&mut record, &of_spans, &[]);
+    TracePipelineService::process_span(&mut record, &of_spans, &LlmPriceOverrides::default());
     assert_eq!(record.name.as_deref(), Some("first"));
     assert_eq!(record.status_code, Some(1));
     assert_eq!(record.kind.as_deref(), Some("SPAN_KIND_CLIENT"));
 
     // Of a span, a value in another spelling is another value.
     let mut record = span(Some("GET /"), None, &[("from", "A")]);
-    TracePipelineService::process_span(&mut record, &of_spans, &[]);
+    TracePipelineService::process_span(&mut record, &of_spans, &LlmPriceOverrides::default());
     assert_eq!(record.name.as_deref(), Some("GET /"));
 }
 
@@ -1262,7 +1270,7 @@ fn a_remapper_of_many_mappings_reads_a_record_as_fast_as_one_of_few() {
     for _ in 0..RECORDS {
         (a_log.severity_number, a_span.name, a_span.kind) = (0, None, None);
         LogPipelineService::process(&mut a_log, &of_logs);
-        TracePipelineService::process(&mut a_span, &of_spans, &[]);
+        TracePipelineService::process(&mut a_span, &of_spans, &LlmPriceOverrides::default());
         assert_eq!(a_log.severity_number, 13);
         assert_eq!(a_span.name.as_deref(), Some("mapped"));
         assert_eq!(a_span.kind.as_deref(), Some("SPAN_KIND_SERVER"));

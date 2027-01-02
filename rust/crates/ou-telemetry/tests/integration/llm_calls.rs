@@ -15,9 +15,9 @@ use ou_telemetry::otlp_codec::{
     ScalarEntityKeys, SpanItemV3,
 };
 use ou_telemetry::pipelines::{
-    compile_scrub_rules, LlmModelPriceService, ScrubActionType, ScrubFieldsTarget,
-    ScrubPatternType, ScrubRule, ScrubSidecars, SpanStatusMapping, TracePipeline,
-    TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
+    compile_scrub_rules, LlmModelPriceService, LlmPriceOverrides, ScrubActionType,
+    ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars, SpanStatusMapping,
+    TracePipeline, TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
 };
 use ou_testkit::on_a_server_thread;
 use serde::Deserialize;
@@ -133,7 +133,7 @@ fn row_with_resource(
         dropped_attributes_count: 0,
     };
     let mut row = span_to_row(&span, Some(&resource), None, &ctx);
-    LlmModelPriceService::enrich_span(&mut row, &[]);
+    LlmModelPriceService::enrich_span(&mut row, &LlmPriceOverrides::default());
     row
 }
 
@@ -161,7 +161,7 @@ fn a_call_of_a_model_with_a_very_long_name_costs_what_it_says_itself() {
 fn stored(row: &SpanItemV3, status: i32) -> (Vec<String>, String) {
     let mut row = row.clone();
     row.status_code = Some(status);
-    TracePipelineService::process_span(&mut row, &[], &[]);
+    TracePipelineService::process_span(&mut row, &[], &LlmPriceOverrides::default());
     (row.llm_issues, row.llm_user_message_preview)
 }
 
@@ -887,7 +887,11 @@ fn a_status_a_pipeline_changes_moves_only_whether_the_call_failed() {
             &[],
             sent,
         );
-        TracePipelineService::process_span(&mut row, &status_by_outcome(), &[]);
+        TracePipelineService::process_span(
+            &mut row,
+            &status_by_outcome(),
+            &LlmPriceOverrides::default(),
+        );
         assert_eq!(row.llm_issues, issues, "{outcome} {error_type}");
     }
 }
@@ -941,7 +945,7 @@ fn a_question_is_kept_as_the_scrub_rules_left_it() {
             Utc::now(),
             &mut ScrubSidecars::default(),
         );
-        TracePipelineService::process_span(&mut row, &[], &[]);
+        TracePipelineService::process_span(&mut row, &[], &LlmPriceOverrides::default());
         assert_eq!(
             row.llm_user_message_preview,
             "Where is order 4711? I am [REDACTED]."

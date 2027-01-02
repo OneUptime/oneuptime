@@ -11,10 +11,11 @@ use crate::auth::BudgetSignal;
 use crate::otlp_http::{PipelineConfigProvider, ProjectPipelineConfig, SettingsUnreadableError};
 use crate::pipelines::{
     compiled_grok_cached, is_openstack_default_drop_filter, resolve_key_value_parser_options,
-    trim_js, CategoryRule, DropFilterAction, DropFilterRule, LlmModelPrice, LogPipeline,
-    LogPipelineProcessor, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
-    MetricPipelineRule, MetricPipelineRuleType, MetricRuleFilter, SeverityMapping, SpanKindMapping,
-    SpanNameMapping, SpanStatusMapping, TracePipeline, TracePipelineProcessor,
+    trim_js, CategoryRule, DropFilterAction, DropFilterRule, LlmModelPrice, LlmPriceOverrides,
+    LogPipeline, LogPipelineProcessor, MetricFilterCheckOn, MetricFilterCombinator,
+    MetricFilterConditionType, MetricPipelineRule, MetricPipelineRuleType, MetricRuleFilter,
+    SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping, TracePipeline,
+    TracePipelineProcessor,
 };
 use crate::project_retention::ProjectRetention;
 use crate::project_rules::{HeldRules, ReadRules, RuleRows, MAX_KEPT_BYTES};
@@ -231,7 +232,7 @@ pub struct PgPipelineConfigProvider {
     log_drop_filters: Kind<LogDropFilters>,
     trace_drop_filters: Kind<Vec<DropFilterRule>>,
     metric_rules: Kind<Vec<MetricPipelineRule>>,
-    llm_prices: Kind<Vec<LlmModelPrice>>,
+    llm_prices: Kind<LlmPriceOverrides>,
     security_events: Arc<SecurityEventsReads>,
     project_retention: Mutex<TtlCache<LastRetention>>,
     invalid_processors: Arc<InvalidProcessors>,
@@ -482,11 +483,11 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                     ),
                 );
                 let (pipelines, filters, prices) = (pipelines?, filters?, prices?);
-                let compiled = pipelines.memory_of_filters() + filters.memory_of_filters();
-                let bytes = prices.memory() + compiled;
+                let bytes = pipelines.memory_of_filters() + filters.memory_of_filters();
                 config.memory = self.hold(surface, project_id, bytes).await?;
                 config.trace_pipelines = pipelines.rules.clone();
                 config.trace_drop_filters = filters.rules.clone();
+                // No copy of its own: every batch shares them.
                 config.llm_price_overrides = prices.rules.clone();
             }
             BudgetSignal::Metrics => {
@@ -1043,14 +1044,14 @@ async fn read_metric_rules(
 pub async fn read_llm_prices(
     pool: PgPool,
     project: Uuid,
-) -> Result<Vec<LlmModelPrice>, ConfigReadError> {
+) -> Result<LlmPriceOverrides, ConfigReadError> {
     Ok(read_prices(pool, project).await?.rules.clone())
 }
 
 async fn read_prices(
     pool: PgPool,
     project: Uuid,
-) -> Result<Arc<ReadRules<Vec<LlmModelPrice>>>, ConfigReadError> {
+) -> Result<Arc<ReadRules<LlmPriceOverrides>>, ConfigReadError> {
     let list = &TelemetryConfigKind::LlmModelPrices.lists()[0];
     let mut counted = RuleRows::default();
     let rows = counted.read(&pool, project, list, PRICE_COLUMNS).await?;
@@ -1068,7 +1069,7 @@ async fn read_prices(
             });
         }
     }
-    Ok(counted.made_into(prices))
+    Ok(counted.made_into(LlmPriceOverrides::new(prices)))
 }
 
 /// A saved price, as `parseFloat` reads PostgreSQL's text of it, when it can
