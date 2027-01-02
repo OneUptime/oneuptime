@@ -70,9 +70,10 @@ const DEFAULT_RSS_POLL_INTERVAL_IN_MS: number = 500;
 const PROPORTIONAL_READING_REUSE_IN_MS: number = 1000;
 /*
  * How long readings may keep failing -- timing out, or coming back short --
- * before the tree is judged by what could be read, counting every process
- * whose PSS is missing at its VmRSS. A starved probe can make a reading or
- * two slow; a tree cannot hold off its own measurement for longer than this.
+ * before every process whose PSS is missing is counted at its VmRSS. A starved
+ * probe can make a reading or two slow; a tree cannot hold off its own
+ * measurement for longer than this. Only what is missing is given this time:
+ * a tree over the limit by the processes that were read is stopped at once.
  * A failed reading is retried after a pause, not on the next poll, so the
  * retry does not land in the same stall.
  */
@@ -82,12 +83,12 @@ const INCOMPLETE_READINGS_GRACE_IN_MS: number = 10 * 1000;
  * tree can change before it is done. Processes that appeared meanwhile are
  * read in a further round, up to this many rounds in all. A tree still
  * changing after the last one is changing faster than it can be read, and the
- * reading is incomplete: read again after a pause, and judged -- with the
- * processes it could not read at their VmRSS -- only once that has gone on
- * for INCOMPLETE_READINGS_GRACE_IN_MS.
+ * reading is incomplete: read again on the next poll, as nothing stalled, and
+ * judged with the processes it could not read at their VmRSS only once that
+ * has gone on for INCOMPLETE_READINGS_GRACE_IN_MS.
  */
 const MAX_PROPORTIONAL_READING_ROUNDS: number = 3;
-const INCOMPLETE_READING_RETRY_DELAY_IN_MS: number = 1000;
+const FAILED_READING_RETRY_DELAY_IN_MS: number = 1000;
 const INCOMPLETE_READING_WARNING_INTERVAL_IN_MS: number = 60 * 1000;
 const DEFAULT_MAX_DISK_BYTES: number = 256 * 1024 * 1024;
 const DEFAULT_MAX_DISK_ENTRIES: number = 10_000;
@@ -166,8 +167,12 @@ interface ProcessTreeReading {
   // The tree as it was when the reading finished.
   readonly snapshot: ProcessTreeSnapshot;
   readonly observedBytes: number;
+  // The part of observedBytes that was read by PSS, and not filled in.
+  readonly proportionalBytes: number;
   readonly residentFallbackCount: number;
   readonly isComplete: boolean;
+  // The tree outran the reading, which did not itself fail.
+  readonly isOutrun: boolean;
   readonly failure: string | null;
 }
 
@@ -1594,6 +1599,8 @@ export default class ProcessRunner {
       trackedTree.callerProcessGroupId = snapshot.callerProcessGroupId;
     }
 
+    this.forgetExitedProcesses(trackedTree, snapshot);
+
     for (const record of snapshot.records.values()) {
       if (
         record.pid !== rootPid &&
@@ -1632,6 +1639,31 @@ export default class ProcessRunner {
     }
 
     return { pids: newPids, processGroupIds: newProcessGroupIds };
+  }
+
+  /*
+   * The pid of a process that has exited can be another check's next, and must
+   * not be measured or signalled as this one's. It would also be looked up in
+   * every later snapshot, and a check can start and end processes all along.
+   */
+  private forgetExitedProcesses(
+    trackedTree: TrackedProcessTree,
+    snapshot: ProcessTreeSnapshot,
+  ): void {
+    for (const pid of trackedTree.descendantPids) {
+      if (!snapshot.records.has(pid) && !this.isPidAlive(pid)) {
+        trackedTree.descendantPids.delete(pid);
+      }
+    }
+
+    for (const processGroupId of trackedTree.processGroupIds) {
+      if (
+        !snapshot.records.has(processGroupId) &&
+        !this.isPidAlive(-processGroupId)
+      ) {
+        trackedTree.processGroupIds.delete(processGroupId);
+      }
+    }
   }
 
   private getProcessTreeSnapshot(
@@ -2093,13 +2125,20 @@ export default class ProcessRunner {
       if (!reading.isComplete) {
         const nowInMs: number = Date.now();
         firstIncompleteReadingAtInMs ??= nowInMs;
-        this.warnAboutIncompleteReading(reading.failure);
 
+        /*
+         * What is missing can only add to what was read: a tree over the limit
+         * without it is over the limit, however fast it changes.
+         */
         if (
+          reading.proportionalBytes <= this.maxProcessTreeRssBytes &&
           nowInMs - firstIncompleteReadingAtInMs <
-          INCOMPLETE_READINGS_GRACE_IN_MS
+            INCOMPLETE_READINGS_GRACE_IN_MS
         ) {
-          scheduleNextPoll(INCOMPLETE_READING_RETRY_DELAY_IN_MS);
+          this.warnAboutIncompleteReading(reading.failure);
+          scheduleNextPoll(
+            reading.isOutrun ? undefined : FAILED_READING_RETRY_DELAY_IN_MS,
+          );
           return;
         }
       } else {
@@ -2318,7 +2357,8 @@ export default class ProcessRunner {
         return !askedPids.has(pid);
       },
     ).length;
-    if (failure === null && unreadPidCount > 0) {
+    const isOutrun: boolean = failure === null && unreadPidCount > 0;
+    if (isOutrun) {
       failure = `the process tree changed faster than it could be read: ${unreadPidCount} processes appeared after ${MAX_PROPORTIONAL_READING_ROUNDS} rounds`;
     }
 
@@ -2334,8 +2374,16 @@ export default class ProcessRunner {
     return {
       snapshot,
       observedBytes: sum.observedBytes,
+      proportionalBytes: ProcessTreeMemory.sumProportionalBytes({
+        pids: [...records.keys()],
+        proportionalBytesByPid,
+        readResidentBytes: (): null => {
+          return null;
+        },
+      }).observedBytes,
       residentFallbackCount: sum.residentFallbackCount,
       isComplete: failure === null,
+      isOutrun,
       failure,
     };
   }

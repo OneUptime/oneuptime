@@ -4066,11 +4066,12 @@ describe("SyntheticRuntime ProcessRunner", () => {
         `exceeded memory limit of ${limitKb * 1024} bytes (observed ${expectedKb * 1024} bytes, counting 3 of 12 processes at their resident size because their proportional size could not be read).`,
       );
 
+      // It is read again at the next poll: no reading failed.
       for (const readings of [1, 2]) {
-        await waitForActiveTimer(timers, 1000);
+        await waitForActiveTimer(timers, 250);
         expect(fakeProc.helperCalls).toHaveLength(readings * 3);
         nowInMs += 5_000;
-        timers.fireByDelay(1000);
+        timers.fireByDelay(250);
       }
 
       await runExpectation;
@@ -4078,6 +4079,87 @@ describe("SyntheticRuntime ProcessRunner", () => {
       expect(String(warnSpy.mock.calls[0]?.[0])).toContain(
         "changed faster than it could be read: 3 processes appeared after 3 rounds",
       );
+    });
+
+    test("stops a tree that changes faster than it can be read as soon as what was read is over the limit", async () => {
+      /*
+       * What could not be read only adds to the tree's memory. The grace is
+       * for a tree that is over the limit by a guess at it, not for one that
+       * is over it without.
+       */
+      runAsRootSupervisor();
+      jest.spyOn(logger, "warn").mockImplementation(() => {});
+      const { fakeProc } = startWorker();
+      const limitKb: number = 1_000_000;
+      const runner: ProcessRunner = createRunner({
+        maxProcessTreeRssBytes: limitKb * 1024,
+      });
+      const rendererZygotePid: number = WORKER_PID + 10_000 + 2;
+      const growing: FakeProcProcess = fakeProc.processes.get(
+        WORKER_PID + 10_000 + 6,
+      ) as FakeProcProcess;
+      growing.residentKb = 1_000_000;
+      growing.proportionalKb = 900_000;
+      let nextPid: number = 72_000;
+      // Every round, one more small renderer appears.
+      fakeProc.onHelperCall = (): void => {
+        const pid: number = nextPid++;
+        fakeProc.processes.set(pid, {
+          pid,
+          parentPid: rendererZygotePid,
+          processGroupId: WORKER_PID + 10_000,
+          residentKb: 140_000,
+          proportionalKb: 40_000,
+        });
+      };
+
+      // The first twelve, two of the renderers, and the third at its VmRSS.
+      const expectedKb: number =
+        802_816 - 291_840 + 900_000 + 2 * 40_000 + 140_000;
+      await expect(startRun(runner)).rejects.toThrow(
+        `exceeded memory limit of ${limitKb * 1024} bytes (observed ${expectedKb * 1024} bytes, counting 1 of 15 processes at their resident size because their proportional size could not be read).`,
+      );
+      expect(fakeProc.helperCalls).toHaveLength(3);
+    });
+
+    test("forgets a process that has exited: its pid may be another check's by the time the run ends", async () => {
+      const timers: ManualTimerController = installManualTimers();
+      runAsRootSupervisor();
+      const { child, fakeProc } = startWorker();
+      const runner: ProcessRunner = createRunner({
+        maxProcessTreeRssBytes: 2 * LIMIT_BYTES,
+        rssPollIntervalInMs: 250,
+        diskPollIntervalInMs: 500,
+      });
+      const runningPid: number = WORKER_PID + 10_000 + 8;
+      // The leader, and the only process, of a group of its own.
+      const exitedPid: number = 73_000;
+      fakeProc.processes.set(exitedPid, {
+        pid: exitedPid,
+        parentPid: WORKER_PID,
+        processGroupId: exitedPid,
+        residentKb: 10_000,
+        proportionalKb: 5_000,
+      });
+
+      const run: Promise<ProcessRunResult<TestResult>> = startRun(runner);
+      await waitForActiveTimer(timers, 250);
+      fakeProc.processes.delete(exitedPid);
+      timers.fireByDelay(250);
+      await waitForActiveTimer(timers, 250);
+
+      emitSuccess(child, { value: "logged in" });
+      await expect(run).resolves.toEqual(
+        expect.objectContaining({ result: { value: "logged in" } }),
+      );
+      const signalledPids: number[] = fakeProc.killedSignals.map(
+        (killed: FakeProc["killedSignals"][number]): number => {
+          return killed.pid;
+        },
+      );
+      expect(signalledPids).toContain(runningPid);
+      expect(signalledPids).not.toContain(exitedPid);
+      expect(signalledPids).not.toContain(-exitedPid);
     });
 
     test("lets a check finish when a burst of new processes settles before the retry", async () => {
@@ -4111,10 +4193,13 @@ describe("SyntheticRuntime ProcessRunner", () => {
       };
 
       const run: Promise<ProcessRunResult<TestResult>> = startRun(runner);
-      await waitForActiveTimer(timers, 1000);
+      await waitForActiveTimer(timers, 250);
       expect(fakeProc.helperCalls).toHaveLength(3);
-      nowInMs += 1_000;
-      timers.fireByDelay(1000);
+      nowInMs += 250;
+      timers.fireByDelay(250);
+      await waitFor(() => {
+        return fakeProc.helperCalls.length === 4;
+      }, "the reading of the settled tree");
 
       // The retry reads the settled tree -- PSS well under the limit.
       await waitForActiveTimer(timers, 250);
