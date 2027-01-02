@@ -722,7 +722,7 @@ impl MetricRollupRouter {
             source.push_sql(", __series AS attributes");
         }
         push_attribute_group_values(&mut source, req, "__series");
-        source.push_sql(", arrayJoin(__samples) AS __sample FROM (SELECT ");
+        source.push_sql(", __sample FROM (SELECT ");
         push_identifier_list(&mut source, &kept);
         source.push_sql(&format!(", {} FROM ", samples.select));
         source.append(&rows);
@@ -730,7 +730,12 @@ impl MetricRollupRouter {
             source.push_sql(&format!(" GROUP BY {scrape}, "));
             push_identifier_list(&mut source, &kept);
         }
-        source.push_sql(&format!(") WHERE {})", PercentileSamples::COUNTED));
+        // By the clause and not by its function: before 26.8 that copies the lists of a row, out of
+        // which its samples are made, for each of them.
+        source.push_sql(&format!(
+            ") ARRAY JOIN __samples AS __sample WHERE {})",
+            PercentileSamples::COUNTED
+        ));
         gen.to_grouped_statement(AggregateShape {
             req,
             interval,

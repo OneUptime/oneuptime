@@ -670,50 +670,91 @@ fn grown_zeros() -> String {
 /// which has the number at `offset`. A series only ever makes its buckets wider, when its values
 /// lie too far apart: 2^k of those before are then one of now.
 fn grown_powers(place: u8, offset: u8) -> String {
-    let narrower = format!("(__base.{SCALE} - __last.{SCALE})");
-    let first =
-        format!("bitShiftLeft(toInt64(__last.{offset}) + i - 1, {narrower}) - __base.{offset} + 1");
-    let last = format!("{first} + bitShiftLeft(toInt64(1), {narrower}) - 1");
+    let first = "bitShiftLeft(first_power + i - 1, narrower) - first_before + 1";
+    let last = format!("{first} + bitShiftLeft(toInt64(1), narrower) - 1");
+    // Of those before, the first that is in each of now, and how many are.
+    let before = with(
+        &[
+            ("first_power", format!("toInt64(__last.{offset})")),
+            ("narrower", format!("__base.{SCALE} - __last.{SCALE}")),
+            ("first_before", format!("__base.{offset}")),
+            ("number_before", format!("toInt64(length(__base.{place}))")),
+            ("places", format!("arrayEnumerate(__last.{place})")),
+        ],
+        &format!(
+            "arrayMap(i -> (greatest({first}, 1), toUInt64(greatest(\
+                least({last}, number_before) - greatest({first}, 1) + 1, 0\
+             ))), places)"
+        ),
+    );
     format!(
         "multiIf(__is_whole OR empty(__base.{place}), __last.{place}, \
          __base.{SCALE} = __last.{SCALE} AND __base.{offset} = __last.{offset}, {}, \
          __base.{SCALE} < __last.{SCALE}, [], \
-         arrayMap((counted, i) -> greatest(counted - arraySum(arraySlice(__base.{place}, \
-            greatest({first}, 1), \
-            greatest(least({last}, toInt64(length(__base.{place}))) - greatest({first}, 1) + 1, 0)\
-         )), 0), __last.{place}, arrayEnumerate(__last.{place})))",
+         arrayMap((counted, before) -> greatest(counted - before, 0), __last.{place}, \
+            arrayReduceInRanges('sum', {before}, __base.{place})))",
         more_than_before(place)
+    )
+}
+
+/// `expression` with each of `values` under its name.
+///
+/// What a lambda takes from outside, ClickHouse before 26.8 copies for each element it goes
+/// through, and a point with all its buckets where it takes one figure of it: thousands of buckets
+/// thousands of times. So no lambda here takes more than numbers, and the lists it goes through.
+fn with(values: &[(&str, String)], expression: &str) -> String {
+    let (names, values): (Vec<&str>, Vec<String>) = values
+        .iter()
+        .map(|(name, value)| (*name, format!("[{value}]")))
+        .unzip();
+    format!(
+        "arrayMap(({}) -> {expression}, {})[1]",
+        names.join(", "),
+        values.join(", ")
     )
 }
 
 /// The buckets that grew, each as its lower end, its upper end and by how much.
 fn spans_that_grew() -> String {
-    let base = format!("pow(2.0, pow(2.0, -toFloat64(__last.{SCALE})))");
-    let power = |offset: u8, more: &str| {
-        format!("pow({base}, toFloat64(__last.{offset}) + toFloat64(i){more})")
+    let powers = |place: u8, offset: u8, lower: &str, upper: &str| {
+        with(
+            &[
+                (
+                    "base",
+                    format!("pow(2.0, pow(2.0, -toFloat64(__last.{SCALE})))"),
+                ),
+                ("first_power", format!("toFloat64(__last.{offset})")),
+                ("counts", grown_powers(place, offset)),
+            ],
+            &format!(
+                "arrayMap((grown, i) -> ({lower}, {upper}, grown), counts, arrayEnumerate(counts))"
+            ),
+        )
     };
+    let start = "pow(base, first_power + toFloat64(i) - 1)";
+    let end = "pow(base, first_power + toFloat64(i))";
     format!(
         "arrayFilter(span -> span.3 > 0 AND NOT isNaN(span.1), arrayConcat(\
-            arrayMap((grown, i) -> (\
-                multiIf(empty(__bounds), nan, i = 1, least(__bounds[1], 0), __bounds[i - 1]), \
-                multiIf(empty(__bounds), nan, i <= length(__bounds), __bounds[i], \
+            if(empty(__bounds), [], arrayZip(\
+                arrayResize(arrayPushFront(__bounds, least(__bounds[1], 0)), \
+                    length(__last.{BUCKETS})), \
+                arrayResize(__bounds, length(__last.{BUCKETS}), \
                     ifNull(__last.{HIGHEST}, __bounds[-1] * 1.5)), \
-                grown\
-            ), {}, arrayEnumerate(__last.{BUCKETS})), \
-            arrayMap((grown, i) -> ({}, {}, grown), \
-                {} AS __positive, arrayEnumerate(__positive)), \
+                {}\
+            )), \
+            {}, \
             [(0., 0., {})], \
-            arrayMap((grown, i) -> (-{}, -{}, grown), \
-                {} AS __negative, arrayEnumerate(__negative))\
+            {}\
         ))",
         grown_buckets(),
-        power(OFFSET, " - 1"),
-        power(OFFSET, ""),
-        grown_powers(POSITIVE, OFFSET),
+        powers(POSITIVE, OFFSET, start, end),
         grown_zeros(),
-        power(NEGATIVE_OFFSET, ""),
-        power(NEGATIVE_OFFSET, " - 1"),
-        grown_powers(NEGATIVE, NEGATIVE_OFFSET),
+        powers(
+            NEGATIVE,
+            NEGATIVE_OFFSET,
+            &format!("-{end}"),
+            &format!("-{start}")
+        ),
     )
 }
 

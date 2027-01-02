@@ -332,26 +332,25 @@ pub fn percentile_sample_fanout_expression(level: f64) -> String {
     format!(
         "multiIf(\
             metricPointType = 'Histogram' AND notEmpty(bucketCounts) AND notEmpty(explicitBounds), \
-            arrayMap(i -> tuple(\
-                multiIf(\
-                    i = 1, explicitBounds[1] / 2.0, \
-                    i > length(explicitBounds), explicitBounds[length(explicitBounds)] * 1.5, \
-                    (explicitBounds[i - 1] + explicitBounds[i]) / 2.0\
+            arrayMap((middle, counted) -> tuple(middle, toFloat64(counted)), \
+                arrayResize(\
+                    arrayMap((bound, below) -> (below + bound) / 2.0, \
+                        explicitBounds, arrayShiftRight(explicitBounds, 1)), \
+                    length(bucketCounts), explicitBounds[-1] * 1.5\
                 ), \
-                toFloat64(bucketCounts[i])\
-            ), arrayEnumerate(bucketCounts)), \
+                bucketCounts), \
             metricPointType = 'ExponentialHistogram' AND \
             (notEmpty(positiveBucketCounts) OR coalesce(zeroCount, 0) > 0 OR notEmpty(negativeBucketCounts)), \
             arrayConcat(\
-                arrayMap(i -> tuple(\
+                arrayMap((i, counted) -> tuple(\
                     pow(pow(2.0, pow(2.0, -toFloat64(coalesce(scale, 0)))), toFloat64(coalesce(positiveOffset, 0)) + toFloat64(i) - 0.5), \
-                    toFloat64(positiveBucketCounts[i])\
-                ), arrayEnumerate(positiveBucketCounts)), \
+                    toFloat64(counted)\
+                ), arrayEnumerate(positiveBucketCounts), positiveBucketCounts), \
                 [tuple(0.0, toFloat64(coalesce(zeroCount, 0)))], \
-                arrayMap(i -> tuple(\
+                arrayMap((i, counted) -> tuple(\
                     -pow(pow(2.0, pow(2.0, -toFloat64(coalesce(scale, 0)))), toFloat64(coalesce(negativeOffset, 0)) + toFloat64(i) - 0.5), \
-                    toFloat64(negativeBucketCounts[i])\
-                ), arrayEnumerate(negativeBucketCounts))\
+                    toFloat64(counted)\
+                ), arrayEnumerate(negativeBucketCounts), negativeBucketCounts)\
             ), \
             metricPointType = 'Summary' AND notEmpty(summaryQuantiles) AND length(summaryQuantiles) = length(summaryValues), \
             [tuple(toFloat64(summaryValues[if(arrayFirstIndex(q -> q >= {level}, summaryQuantiles) > 0, arrayFirstIndex(q -> q >= {level}, summaryQuantiles), length(summaryValues))]), 1.0)], \
@@ -369,15 +368,11 @@ pub fn classic_histogram_fanout_expression() -> &'static str {
         empty(__classic_buckets) OR isInfinite(__classic_buckets[1].1), \
         CAST([], 'Array(Tuple(Float64, Float64))'), \
         arrayMap(\
-            i -> tuple(\
-                multiIf(\
-                    i = 1, __classic_buckets[1].1 / 2.0, \
-                    isInfinite(__classic_buckets[i].1), __classic_buckets[i - 1].1 * 1.5, \
-                    (__classic_buckets[i - 1].1 + __classic_buckets[i].1) / 2.0\
-                ), \
-                __classic_buckets[i].2 - if(i = 1, 0.0, __classic_buckets[i - 1].2)\
+            (bucket, below) -> tuple(\
+                if(isInfinite(bucket.1), below.1 * 1.5, (below.1 + bucket.1) / 2.0), \
+                bucket.2 - below.2\
             ), \
-            arrayEnumerate(__classic_buckets)\
+            __classic_buckets, arrayShiftRight(__classic_buckets, 1)\
         )\
     )"
 }

@@ -6,7 +6,10 @@
 use crate::grouped_metrics_live::{by_region, figure, point, rows, top, START};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::testing::fresh_clickhouse_tables;
-use ou_db_ch::{AggregationInterval, AggregationType, ClickHouseClient, TopKRankBy};
+use ou_db_ch::{
+    AggregationInterval, AggregationType, ClickHouseClient, MetricRollupRouter, MetricRoutingHints,
+    TopKRankBy,
+};
 use serde_json::{json, Value};
 
 type TestError = Box<dyn std::error::Error>;
@@ -564,6 +567,98 @@ async fn a_percentile_counts_the_values_that_were_0_and_those_below() -> TestRes
         assert_eq!(of, ["Cumulative", "Delta", "signs", "zeros"]);
         let read: Vec<f64> = read.iter().map(|(_, _, value)| *value).collect();
         assert!(close(&read, &expected), "{percentile:?}: {read:?}");
+    }
+    Ok(())
+}
+
+/// A histogram may be sent with thousands of buckets. ClickHouse before 26.8 copies a list that a
+/// lambda takes from outside once for each element it goes through: of as many buckets, that is
+/// the square of their number.
+#[tokio::test]
+async fn a_histogram_of_many_buckets_is_read_in_memory_in_line_with_their_number() -> TestResult {
+    const BUCKETS: i64 = 4_000;
+    let (_db, client) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    let (bounds, powers, counters) = ("sizes", "powers", "sizes_bucket");
+    let times = |count: i64, buckets: i64| vec![count; buckets as usize];
+    let histogram = |metric: &str, at: i64, counts: Vec<i64>, mut columns: Value| {
+        let count: i64 = counts.iter().sum();
+        let of_kind = match metric {
+            "powers" => ("ExponentialHistogram", "positiveBucketCounts"),
+            _ => ("Histogram", "bucketCounts"),
+        };
+        columns["metricPointType"] = json!(of_kind.0);
+        columns[of_kind.1] = json!(counts);
+        columns["aggregationTemporality"] = json!("Cumulative");
+        columns["count"] = json!(count);
+        columns["sum"] = json!(count);
+        point(metric, at, json!({}), columns)
+    };
+    // Each bucket holds one value more than at the point before the time asked for. Of the powers,
+    // two buckets were made one since.
+    let limits: Vec<i64> = (1..BUCKETS).collect();
+    let mut points = vec![
+        histogram(
+            bounds,
+            -50,
+            times(1, BUCKETS),
+            json!({ "explicitBounds": limits }),
+        )?,
+        histogram(
+            bounds,
+            10,
+            times(2, BUCKETS),
+            json!({ "explicitBounds": limits }),
+        )?,
+        histogram(powers, -50, times(1, 2 * BUCKETS), json!({ "scale": 5 }))?,
+        histogram(powers, 10, times(3, BUCKETS), json!({ "scale": 4 }))?,
+    ];
+    for (at, holds) in [(-50, 1), (10, 2)] {
+        for bound in 1..=BUCKETS {
+            let counter = json!({ "metricPointType": "Sum", "value": holds * bound });
+            points.push(point(
+                counters,
+                at,
+                json!({ "le": bound.to_string() }),
+                counter,
+            )?);
+        }
+    }
+    client
+        .insert_json_each_row_bytes("MetricItemV3", points.concat().as_bytes())
+        .await?;
+
+    let power = |bucket: f64| (bucket / 16.0).exp2();
+    let (middle, last) = (BUCKETS as f64 / 2.0, BUCKETS as f64);
+    for (metric, aggregation, expected) in [
+        (bounds, AggregationType::P50, middle),
+        (bounds, AggregationType::Max, (last - 1.0) * 1.5),
+        (powers, AggregationType::P50, power(middle)),
+        (powers, AggregationType::Max, power(last)),
+        (counters, AggregationType::P50, middle),
+    ] {
+        let mut request = by_region(metric, aggregation)?;
+        request.aggregation_interval = Some(AggregationInterval::Total);
+        request.group_by_attribute_keys = Vec::new();
+        let hints = MetricRoutingHints {
+            holds_distributions: metric != counters,
+            ..MetricRoutingHints::default()
+        };
+        let mut compiled = MetricRollupRouter::new(client.database())
+            .route_aggregate(&request, &hints)?
+            .compiled;
+        // The statement ends with its settings.
+        let statement = compiled
+            .statement
+            .push_sql(", enable_lazy_columns_replication = 0, max_memory_usage = 134217728");
+        let rows = client
+            .query_statement_json_values(statement, &compiled.settings)
+            .await?;
+        let read = rows.first().and_then(|row| figure(&row["value"]));
+        // Half a bucket is as near as a percentile comes.
+        assert!(
+            read.is_some_and(|read| (read / expected - 1.0).abs() < 0.03),
+            "{metric} {aggregation:?}: {read:?}, not {expected}"
+        );
     }
     Ok(())
 }
