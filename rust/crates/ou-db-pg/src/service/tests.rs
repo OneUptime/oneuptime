@@ -2953,6 +2953,26 @@ async fn the_service_takes_each_way_through_a_write_and_a_read(
     Ok(())
 }
 
+/// Without a salt of its own a hash says who chose the same password, and one list of guesses
+/// fits them all. `protect_write_columns` has nowhere to keep one unless the table does.
+#[test]
+fn every_hashed_column_has_a_column_for_its_salt() {
+    let mut hashed = 0;
+    for table in ou_schema_ir::pg_tables() {
+        for column in table.columns().iter().filter(|column| column.hashed) {
+            let salt = table.find_column(&format!("{}Salt", column.name));
+            let name = format!("{}.{}", table.table_name, column.name);
+            assert!(salt.is_some(), "{name} has no salt column");
+            assert!(
+                salt.is_some_and(|salt| salt.read_permissions().is_empty()),
+                "{name}: nobody reads a salt"
+            );
+            hashed += 1;
+        }
+    }
+    assert!(hashed >= 6, "{hashed}");
+}
+
 fn label_id(id: &str) -> Result<Uuid, uuid::Error> {
     Uuid::parse_str(id)
 }
