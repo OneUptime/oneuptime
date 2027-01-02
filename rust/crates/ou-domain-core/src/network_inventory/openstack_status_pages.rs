@@ -8,6 +8,7 @@
 
 use super::openstack_notices::OpenStackNoticeActionCtx;
 use super::*;
+use futures::TryStreamExt;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::{extract_uuid, CreateBy, PgService};
@@ -291,8 +292,10 @@ async fn read_existing_monitors(
     .into_iter()
     .flatten()
     .collect();
-    // One that is turned off or archived says nothing any more.
-    let monitors: Vec<(Uuid, Option<String>, Option<Value>)> = sqlx::query_as(
+    let known = KnownMonitors::of(ctx.cloud_name, templates()?);
+    // One that is turned off or archived says nothing any more. What they check can be long: each
+    // is read once the one before it is gone.
+    let mut monitors = sqlx::query_as::<_, (Uuid, Option<String>, Option<Value>)>(
         r#"SELECT "_id", "name", "monitorSteps" FROM "Monitor"
            WHERE "projectId" = $1 AND "_id" = ANY($2)
              AND "disableActiveMonitoring" IS NOT TRUE AND "isArchived" IS NOT TRUE
@@ -301,16 +304,13 @@ async fn read_existing_monitors(
     )
     .bind(ctx.pid)
     .bind(&readable)
-    .fetch_all(ctx.pool)
-    .await
-    .map_err(unread("the project's monitors"))?;
-    let known = KnownMonitors::of(ctx.cloud_name, templates()?);
-    Ok(monitors
-        .iter()
-        .filter_map(|(id, name, steps)| {
-            known.usable(*id, name.as_deref().unwrap_or(""), steps.as_ref())
-        })
-        .collect())
+    .fetch(ctx.pool)
+    .map_err(unread("the project's monitors"));
+    let mut existing = Vec::new();
+    while let Some((id, name, steps)) = monitors.try_next().await? {
+        existing.extend(known.usable(id, name.as_deref().unwrap_or(""), steps.as_ref()));
+    }
+    Ok(existing)
 }
 
 /// What making a page for the cloud would do (`readPlan`).

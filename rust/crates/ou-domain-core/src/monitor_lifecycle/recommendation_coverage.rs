@@ -87,31 +87,62 @@ fn read_fingerprint(text: &Value) -> Option<String> {
     Some(text.to_string())
 }
 
-/// The monitor that covers each question that has one, by the question's key: the first of
-/// `monitors`, which come by name, with a step that watches what the question asks about.
-pub fn compute_recommendation_coverage(
-    questions: &[RecommendationQuestion],
-    monitors: &[MonitorRecord],
-) -> Map<String, Value> {
-    let mut watched: HashMap<&str, HashMap<String, &str>> = HashMap::new();
-    for monitor in monitors {
-        let of_type = watched.entry(&monitor.monitor_type).or_default();
+/// Which monitor covers each question: the first it is shown with a step that watches what the
+/// question asks about. Of the monitors it keeps nothing else, as what they check can be long.
+#[derive(Debug)]
+pub struct RecommendationCoverage<'a> {
+    questions: &'a [RecommendationQuestion],
+    /// For each type of monitor asked about, what is asked about it and the monitor that
+    /// watches it.
+    watched: HashMap<&'a str, HashMap<&'a str, Option<String>>>,
+}
+
+impl<'a> RecommendationCoverage<'a> {
+    /// The coverage of `questions`, before any monitor is seen.
+    pub fn of(questions: &'a [RecommendationQuestion]) -> Self {
+        let mut watched: HashMap<&str, HashMap<&str, Option<String>>> = HashMap::new();
+        for question in questions {
+            let asked = question.fingerprints.iter();
+            watched
+                .entry(&question.monitor_type)
+                .or_default()
+                .extend(asked.map(|fingerprint| (fingerprint.as_str(), None)));
+        }
+        Self { questions, watched }
+    }
+
+    /// The types of the monitors that can cover a question.
+    pub fn monitor_types(&self) -> Vec<&'a str> {
+        self.watched.keys().copied().collect()
+    }
+
+    /// Takes in what `monitor` watches. Monitors come by name.
+    pub fn see(&mut self, monitor: &MonitorRecord) {
+        let Some(asked) = self.watched.get_mut(monitor.monitor_type.as_str()) else {
+            return;
+        };
         let steps = monitor_steps(monitor.monitor_steps.as_ref());
         for fingerprint in steps.iter().filter_map(step_fingerprint) {
-            of_type.entry(fingerprint).or_insert(&monitor.id);
+            if let Some(covered_by) = asked.get_mut(fingerprint.as_str()) {
+                covered_by.get_or_insert_with(|| monitor.id.clone());
+            }
         }
     }
-    questions
-        .iter()
-        .filter_map(|question| {
-            let of_type = watched.get(question.monitor_type.as_str())?;
-            let monitor = question
-                .fingerprints
-                .iter()
-                .find_map(|fingerprint| of_type.get(fingerprint))?;
-            Some((question.key.clone(), Value::from(*monitor)))
-        })
-        .collect()
+
+    /// The monitor that covers each question that has one, by the question's key.
+    pub fn covered(&self) -> Map<String, Value> {
+        self.questions
+            .iter()
+            .filter_map(|question| {
+                let asked = self.watched.get(question.monitor_type.as_str())?;
+                let monitor = question
+                    .fingerprints
+                    .iter()
+                    .find_map(|fingerprint| asked.get(fingerprint.as_str())?.as_deref())?;
+                Some((question.key.clone(), Value::from(monitor)))
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

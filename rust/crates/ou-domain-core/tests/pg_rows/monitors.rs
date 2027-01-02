@@ -266,6 +266,8 @@ async fn monitor_rows_are_the_rows_both_releases_read_and_write() -> TestResult 
     let (_db, pool) = or_skip!(pool().await?);
     a_monitor_node_wrote_is_read_with_what_hangs_off_it(&pool).await?;
     clear(&pool).await?;
+    a_projects_monitors_are_gone_through_by_name(&pool).await?;
+    clear(&pool).await?;
     what_rust_writes_of_a_monitor_is_what_node_reads(&pool).await?;
     clear(&pool).await?;
     status_events_are_nodes_timeline_rows(&pool).await?;
@@ -277,6 +279,61 @@ async fn monitor_rows_are_the_rows_both_releases_read_and_write() -> TestResult 
     global_probes_are_moved_and_added_as_node_moves_and_adds_them(&pool).await?;
     audited_changes_go_to_the_audit_emitter(&pool).await?;
     a_database_that_cannot_be_reached_is_said_so(&pool).await
+}
+
+/// A project's monitors of the types asked for are handed over by name, with what they check:
+/// none of another type or project, and no deleted one.
+async fn a_projects_monitors_are_gone_through_by_name(pool: &PgPool) -> TestResult {
+    let store = PgCoreStore::new(pool.clone());
+    node_project(pool).await?;
+    store
+        .upsert_project(ProjectRecord::new(OTHER_PROJECT, "Other Co"))
+        .await?;
+    node_status(pool, UP, PROJECT, true).await?;
+    for (monitor, project, name, kind) in [
+        (API_MONITOR, PROJECT, "Zebra", "API"),
+        (SITE_MONITOR, PROJECT, "Checkout", "Website"),
+        (SECOND_API_MONITOR, PROJECT, "Basket", "API"),
+        (MANUAL_MONITOR, PROJECT, "By hand", "Manual"),
+        (OTHER_PROJECTS_MONITOR, OTHER_PROJECT, "Acme", "API"),
+    ] {
+        node_monitor(pool, monitor, project, name, kind).await?;
+    }
+    let steps = json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [] } });
+    sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = $2 WHERE "_id" = $1"#)
+        .bind(id(SITE_MONITOR)?)
+        .bind(&steps)
+        .execute(pool)
+        .await?;
+    let mut seen = Vec::new();
+    store
+        .go_through_monitors(PROJECT, &["API", "Website"], &mut |monitor| {
+            seen.push((monitor.id, monitor.monitor_steps));
+        })
+        .await?;
+    let seen: Vec<(&str, Option<&Value>)> = seen
+        .iter()
+        .map(|(id, steps)| (id.as_str(), steps.as_ref()))
+        .collect();
+    let all = [
+        (SECOND_API_MONITOR, None),
+        (SITE_MONITOR, Some(&steps)),
+        (API_MONITOR, None),
+    ];
+    assert_eq!(seen, all);
+
+    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(id(API_MONITOR)?)
+        .execute(pool)
+        .await?;
+    let mut left = Vec::new();
+    for project in [PROJECT, "nope"] {
+        store
+            .go_through_monitors(project, &["API"], &mut |monitor| left.push(monitor.id))
+            .await?;
+    }
+    assert_eq!(left, [SECOND_API_MONITOR]);
+    Ok(())
 }
 
 /// A monitor Node wrote is read with its type, its steps and the flags that
@@ -365,22 +422,12 @@ async fn a_monitor_node_wrote_is_read_with_what_hangs_off_it(pool: &PgPool) -> T
         .await?
         .ok_or("no manual monitor")?;
     assert!(!manual.is_active && manual.probe_ids.is_empty() && manual.monitor_steps.is_none());
-    let ids = |monitors: Vec<MonitorRecord>| monitors.into_iter().map(|m| m.id).collect::<Vec<_>>();
-    assert_eq!(
-        ids(store.list_monitors_in_project(PROJECT).await?),
-        [API_MONITOR, MANUAL_MONITOR]
-    );
     assert!(store.get_monitor("nope").await?.is_none());
-    assert!(store.list_monitors_in_project("nope").await?.is_empty());
     sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = now() WHERE "_id" = $1"#)
         .bind(id(MANUAL_MONITOR)?)
         .execute(pool)
         .await?;
     assert!(store.get_monitor(MANUAL_MONITOR).await?.is_none());
-    assert_eq!(
-        ids(store.list_monitors_in_project(PROJECT).await?),
-        [API_MONITOR]
-    );
 
     let status = store
         .get_monitor_status(&PROJECT.to_uppercase(), UP)
@@ -1445,7 +1492,9 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
         store.get_monitor(API_MONITOR).await.map(|_| ())
     ));
     assert!(unavailable(
-        store.list_monitors_in_project(PROJECT).await.map(|_| ())
+        store
+            .go_through_monitors(PROJECT, &["API"], &mut drop)
+            .await
     ));
     assert!(unavailable(
         store.get_monitor_status(PROJECT, UP).await.map(|_| ())

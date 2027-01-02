@@ -525,36 +525,21 @@ impl MonitorStore for TwinStore {
         Ok(pg.get_monitor(id).await?.map(|m| self.overlay_monitor(m)))
     }
 
-    async fn list_monitors_in_project(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory.list_monitors_in_project(project_id).await;
-        };
-        let monitors = pg.list_monitors_in_project(project_id).await?;
-        Ok(monitors
-            .into_iter()
-            .map(|m| self.overlay_monitor(m))
-            .collect())
-    }
-
-    async fn list_monitors_by_name(
+    async fn go_through_monitors(
         &self,
         project_id: &str,
         monitor_types: &[&str],
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        see: &mut (dyn FnMut(MonitorRecord) + Send),
+    ) -> Result<(), DomainError> {
         let Some(pg) = self.pg().await? else {
             let memory = &self.memory;
             return memory
-                .list_monitors_by_name(project_id, monitor_types)
+                .go_through_monitors(project_id, monitor_types, see)
                 .await;
         };
-        let monitors = pg.list_monitors_by_name(project_id, monitor_types).await?;
-        Ok(monitors
-            .into_iter()
-            .map(|m| self.overlay_monitor(m))
-            .collect())
+        let mut overlaid = |monitor| see(self.overlay_monitor(monitor));
+        pg.go_through_monitors(project_id, monitor_types, &mut overlaid)
+            .await
     }
 
     async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {

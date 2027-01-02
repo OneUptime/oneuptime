@@ -1,8 +1,7 @@
 //! SQL statements and row-mapping helpers for PostgreSQL `MonitorStore`.
 
 use super::super::{
-    at, failed, flag, id_of, ms_of, required_id, text, unsigned, uuid_text, PgCoreStore,
-    SYSTEM_ACTOR,
+    at, failed, flag, ms_of, required_id, text, unsigned, uuid_text, PgCoreStore, SYSTEM_ACTOR,
 };
 use crate::probe_valkey;
 use crate::state::{
@@ -16,7 +15,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
-use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Who Node records as moving or adding a global probe's monitors
@@ -31,23 +29,23 @@ pub(super) const GLOBAL_PROBE_MOVE_LOCK_KEY: &str = "global-probe-monitor-move";
 pub(super) const GLOBAL_PROBE_MOVE_LOCK_STATEMENT: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
 
-/// A monitor's own columns, of the monitors `$where` picks, oldest first or by `$order`.
+/// The monitors `$where` picks, each with its probes, oldest first, and its labels.
 macro_rules! monitors_where {
     ($where:literal) => {
-        monitors_where!($where, r#""createdAt", "_id""#)
-    };
-    ($where:literal, $order:literal) => {
         concat!(
             r#"SELECT "_id", "projectId", "name", "monitorType", "currentMonitorStatusId",
                "disableActiveMonitoring", "isArchived",
                "disableActiveMonitoringBecauseOfManualIncident",
                "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "monitorSteps",
                "monitoringInterval", "minimumProbeAgreement", "customFields",
-               "monitorTemplateId", "networkDeviceId"
+               "monitorTemplateId", "networkDeviceId",
+               ARRAY(SELECT "probeId" FROM "MonitorProbe"
+                     WHERE "monitorId" = "Monitor"."_id" AND "deletedAt" IS NULL
+                     ORDER BY "createdAt", "_id") AS "probeIds",
+               ARRAY(SELECT "labelId" FROM "MonitorLabel"
+                     WHERE "monitorId" = "Monitor"."_id" ORDER BY "labelId") AS "labelIds"
                FROM "Monitor" WHERE "deletedAt" IS NULL AND "#,
-            $where,
-            " ORDER BY ",
-            $order
+            $where
         )
     };
 }
@@ -290,9 +288,13 @@ pub(super) const ADD_GLOBAL_PROBE_TO_MONITORS: &str = concat!(
   RETURNING "monitorId"::text AS "monitorId""#
 );
 
-/// A monitor's own columns; its probes and labels are added after.
+/// A monitor as `monitors_where!` reads it.
 pub(super) fn monitor_from(row: &PgRow) -> Result<MonitorRecord, sqlx::Error> {
     let monitor_type = text(row, "monitorType")?;
+    let ids = |column: &str| {
+        let ids: Vec<Uuid> = row.try_get(column)?;
+        Ok::<_, sqlx::Error>(ids.iter().map(Uuid::to_string).collect())
+    };
     Ok(MonitorRecord {
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
@@ -316,9 +318,9 @@ pub(super) fn monitor_from(row: &PgRow) -> Result<MonitorRecord, sqlx::Error> {
         custom_fields: row.try_get("customFields")?,
         monitor_template_id: uuid_text(row, "monitorTemplateId")?,
         network_device_id: uuid_text(row, "networkDeviceId")?,
-        probe_ids: Vec::new(),
+        probe_ids: ids("probeIds")?,
         suggested_cloud_resources: Vec::new(),
-        label_ids: Vec::new(),
+        label_ids: ids("labelIds")?,
     })
 }
 
@@ -518,55 +520,6 @@ pub(super) async fn write_timeline_row(
 }
 
 impl PgCoreStore {
-    /// The monitors `rows` hold, each with its probes, oldest first, and its
-    /// labels.
-    pub(super) async fn monitors_from(
-        &self,
-        rows: Vec<PgRow>,
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        let mut monitors = rows
-            .iter()
-            .map(monitor_from)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(failed)?;
-        let ids: Vec<Uuid> = monitors.iter().filter_map(|m| id_of(&m.id)).collect();
-        let probes: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            r#"SELECT "monitorId", "probeId" FROM "MonitorProbe"
-               WHERE "monitorId" = ANY($1) AND "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
-        )
-        .bind(&ids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        let labels: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            r#"SELECT "monitorId", "labelId" FROM "MonitorLabel" WHERE "monitorId" = ANY($1)
-               ORDER BY "labelId""#,
-        )
-        .bind(&ids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        let mut probes_of: HashMap<String, Vec<String>> = HashMap::new();
-        for (monitor, probe) in probes {
-            probes_of
-                .entry(monitor.to_string())
-                .or_default()
-                .push(probe.to_string());
-        }
-        let mut labels_of: HashMap<String, Vec<String>> = HashMap::new();
-        for (monitor, label) in labels {
-            labels_of
-                .entry(monitor.to_string())
-                .or_default()
-                .push(label.to_string());
-        }
-        for monitor in &mut monitors {
-            monitor.probe_ids = probes_of.remove(&monitor.id).unwrap_or_default();
-            monitor.label_ids = labels_of.remove(&monitor.id).unwrap_or_default();
-        }
-        Ok(monitors)
-    }
-
     /// The IDs `statement` picks for `id`, as text.
     pub(super) async fn ids_for(
         &self,

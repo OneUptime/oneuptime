@@ -836,22 +836,14 @@ pub trait SettingsStore: Send + Sync {
 pub trait MonitorStore: Send + Sync {
     /// Fetches a monitor by ID.
     async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError>;
-    /// Lists all monitors in a project.
-    async fn list_monitors_in_project(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<MonitorRecord>, DomainError>;
-    /// The project's monitors of `monitor_types`, by name.
-    async fn list_monitors_by_name(
+    /// Hands the project's monitors of `monitor_types` to `see`, by name. What they check can be
+    /// long, so each is read once the one before it is gone.
+    async fn go_through_monitors(
         &self,
         project_id: &str,
         monitor_types: &[&str],
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        let mut monitors = self.list_monitors_in_project(project_id).await?;
-        monitors.retain(|monitor| monitor_types.contains(&monitor.monitor_type.as_str()));
-        monitors.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-        Ok(monitors)
-    }
+        see: &mut (dyn FnMut(MonitorRecord) + Send),
+    ) -> Result<(), DomainError>;
     /// How many of the project's monitors count against its plan's limit of
     /// active monitors: every one but the manual ones
     /// (`ActiveMonitorLimit.countActiveMonitors`).
@@ -1948,11 +1940,15 @@ mod coverage_push_tests {
         async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError> {
             self.0.get_monitor(id).await
         }
-        async fn list_monitors_in_project(
+        async fn go_through_monitors(
             &self,
             project_id: &str,
-        ) -> Result<Vec<MonitorRecord>, DomainError> {
-            self.0.list_monitors_in_project(project_id).await
+            monitor_types: &[&str],
+            see: &mut (dyn FnMut(MonitorRecord) + Send),
+        ) -> Result<(), DomainError> {
+            self.0
+                .go_through_monitors(project_id, monitor_types, see)
+                .await
         }
         async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {
             self.0.count_active_monitors(project_id).await
@@ -2437,7 +2433,8 @@ mod coverage_push_tests {
         })
         .await?;
         let _ = bare.get_monitor("m1").await?;
-        let _ = bare.list_monitors_in_project(pid).await?;
+        bare.go_through_monitors(pid, &["Website"], &mut drop)
+            .await?;
         let _ = bare.count_active_monitors(pid).await?;
         let _ = bare.get_monitor_status(pid, "ms1").await?;
         let _ = bare.list_monitor_timeline("m1").await?;

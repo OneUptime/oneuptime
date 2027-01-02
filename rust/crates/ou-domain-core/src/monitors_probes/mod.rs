@@ -20,18 +20,17 @@ pub use groups_probes_captures::*;
 use monitors_templates::*;
 use probes_to_pick::list_probes_to_pick;
 use service_and_k8s_queries::{
-    find_kubernetes_warning_events_monitors, find_monitors_watching_host_service,
+    is_kubernetes_warning_events_monitor, match_host_service_monitor,
     parse_host_service_monitors_request, parse_kubernetes_warning_events_request,
-    serialize_host_service_monitor_match,
+    serialize_host_service_monitor_match, HOST_SERVICE_MONITOR_TYPES,
 };
 
 pub(super) use crate::infra_inventory::assert_server_product_is_on;
 pub(super) use crate::monitor_lifecycle::{
-    clear_monitor_criteria, compute_recommendation_coverage, extract_hosts_from_monitor_steps,
-    has_monitor_criteria, parse_iana_timezone, parse_list_telemetry_monitor_ids,
-    parse_recommendation_questions, parse_series_open_records_request,
-    parse_template_change_settings, parse_template_sync_fields, serialize_template_change_view,
-    CriteriaReplacedBecause,
+    clear_monitor_criteria, extract_hosts_from_monitor_steps, has_monitor_criteria,
+    parse_iana_timezone, parse_list_telemetry_monitor_ids, parse_recommendation_questions,
+    parse_series_open_records_request, parse_template_change_settings, parse_template_sync_fields,
+    serialize_template_change_view, CriteriaReplacedBecause, RecommendationCoverage,
 };
 pub(super) use crate::monitor_uptime::{group_summary, monitor_summary, Span};
 pub(super) use crate::probe_valkey;

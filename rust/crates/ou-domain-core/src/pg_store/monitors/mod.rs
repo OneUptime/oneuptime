@@ -23,6 +23,7 @@ use crate::state::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
+use futures::TryStreamExt;
 use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::{
     announce_update, announce_upsert, find_table, make_update, InteractionProps, OwnUpdate,
@@ -36,41 +37,30 @@ use uuid::Uuid;
 #[async_trait]
 impl MonitorStore for PgCoreStore {
     async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError> {
-        let rows = sqlx::query(monitors_where!(r#""_id" = $1"#))
+        let row = sqlx::query(monitors_where!(r#""_id" = $1"#))
             .bind(id_of(id))
-            .fetch_all(&self.pool)
+            .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
-        Ok(self.monitors_from(rows).await?.pop())
+        row.as_ref().map(monitor_from).transpose().map_err(failed)
     }
 
-    async fn list_monitors_in_project(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        let rows = sqlx::query(monitors_where!(r#""projectId" = $1"#))
-            .bind(id_of(project_id))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-        self.monitors_from(rows).await
-    }
-
-    async fn list_monitors_by_name(
+    async fn go_through_monitors(
         &self,
         project_id: &str,
         monitor_types: &[&str],
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        let rows = sqlx::query(monitors_where!(
-            r#""projectId" = $1 AND "monitorType" = ANY($2)"#,
-            r#""name", "_id""#
+        see: &mut (dyn FnMut(MonitorRecord) + Send),
+    ) -> Result<(), DomainError> {
+        let mut rows = sqlx::query(monitors_where!(
+            r#""projectId" = $1 AND "monitorType" = ANY($2) ORDER BY "name", "_id""#
         ))
         .bind(id_of(project_id))
         .bind(monitor_types)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        self.monitors_from(rows).await
+        .fetch(&self.pool);
+        while let Some(row) = rows.try_next().await.map_err(failed)? {
+            see(monitor_from(&row).map_err(failed)?);
+        }
+        Ok(())
     }
 
     async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {

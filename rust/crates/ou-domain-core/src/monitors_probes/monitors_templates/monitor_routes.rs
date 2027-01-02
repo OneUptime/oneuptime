@@ -194,6 +194,28 @@ pub(in super::super) async fn convert_query_with_ai(
     Ok(Json(res))
 }
 
+/// Shows `see` the project's monitors of `monitor_types` that `props` may read, by name and one at
+/// a time, as what they check can be long.
+async fn go_through_readable_monitors(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    monitor_types: &[&str],
+    mut see: impl FnMut(MonitorRecord) + Send,
+) -> Result<(), DomainError> {
+    let read = DatabaseRequestType::Read;
+    let reachable = reachable_record_ids(state, props, project_id, "Monitor", read, None).await?;
+    let mut see_readable = |monitor: MonitorRecord| {
+        if reachable.allows_monitor(&monitor, props, read) {
+            see(monitor);
+        }
+    };
+    state
+        .store
+        .go_through_monitors(project_id, monitor_types, &mut see_readable)
+        .await
+}
+
 pub(in super::super) async fn recommendation_coverage(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -205,29 +227,13 @@ pub(in super::super) async fn recommendation_coverage(
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let questions = parse_recommendation_questions(&payload)?;
-    let reachable_ids = reachable_record_ids(
-        &state,
-        &props,
-        &project_id,
-        "Monitor",
-        DatabaseRequestType::Read,
-        None,
-    )
+    let mut coverage = RecommendationCoverage::of(&questions);
+    let types = coverage.monitor_types();
+    go_through_readable_monitors(&state, &props, &project_id, &types, |monitor| {
+        coverage.see(&monitor);
+    })
     .await?;
-    let types: HashSet<&str> = questions
-        .iter()
-        .map(|question| question.monitor_type.as_str())
-        .collect();
-    let types: Vec<&str> = types.into_iter().collect();
-    let monitors: Vec<MonitorRecord> = state
-        .store
-        .list_monitors_by_name(&project_id, &types)
-        .await?
-        .into_iter()
-        .filter(|m| reachable_ids.allows_monitor(m, &props, DatabaseRequestType::Read))
-        .collect();
-    let covered = compute_recommendation_coverage(&questions, &monitors);
-    Ok(no_cache_json(json!({ "covered": covered })))
+    Ok(no_cache_json(json!({ "covered": coverage.covered() })))
 }
 
 pub(in super::super) async fn kubernetes_warning_events_monitors(
@@ -241,27 +247,13 @@ pub(in super::super) async fn kubernetes_warning_events_monitors(
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let cluster_identifier = parse_kubernetes_warning_events_request(&payload)?;
-    let reachable_ids = reachable_record_ids(
-        &state,
-        &props,
-        &project_id,
-        "Monitor",
-        DatabaseRequestType::Read,
-        None,
-    )
+    let mut matching = Vec::new();
+    go_through_readable_monitors(&state, &props, &project_id, &["Logs"], |monitor| {
+        if is_kubernetes_warning_events_monitor(&monitor, &cluster_identifier) {
+            matching.push(json!({ "_id": monitor.id, "name": monitor.name }));
+        }
+    })
     .await?;
-    let reachable: Vec<MonitorRecord> = state
-        .store
-        .list_monitors_in_project(&project_id)
-        .await?
-        .into_iter()
-        .filter(|m| reachable_ids.allows_monitor(m, &props, DatabaseRequestType::Read))
-        .collect();
-    let matching: Vec<Value> =
-        find_kubernetes_warning_events_monitors(reachable, &cluster_identifier)
-            .into_iter()
-            .map(|m| json!({ "_id": m.id, "name": m.name }))
-            .collect();
     Ok(no_cache_json(json!({ "monitors": matching })))
 }
 
@@ -276,23 +268,12 @@ pub(in super::super) async fn host_service_monitors(
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let subject = parse_host_service_monitors_request(&payload)?;
-    let reachable_ids = reachable_record_ids(
-        &state,
-        &props,
-        &project_id,
-        "Monitor",
-        DatabaseRequestType::Read,
-        None,
-    )
+    let mut matches = Vec::new();
+    let types = &HOST_SERVICE_MONITOR_TYPES;
+    go_through_readable_monitors(&state, &props, &project_id, types, |monitor| {
+        matches.extend(match_host_service_monitor(monitor, &subject));
+    })
     .await?;
-    let reachable: Vec<MonitorRecord> = state
-        .store
-        .list_monitors_in_project(&project_id)
-        .await?
-        .into_iter()
-        .filter(|m| reachable_ids.allows_monitor(m, &props, DatabaseRequestType::Read))
-        .collect();
-    let matches = find_monitors_watching_host_service(reachable, &subject);
     let statuses = if matches.is_empty() {
         Vec::new()
     } else {

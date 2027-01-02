@@ -19,6 +19,7 @@ use super::moves::{find_retired_cloud_metric_queries, RetiredCloudMetricQuery};
 use super::reads::get_retired_cloud_metric_reads;
 use crate::cloud_connections::CloudAddedMetric;
 use chrono::{DateTime, Utc};
+use futures::TryStreamExt;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -63,12 +64,13 @@ fn read_json(value: Value) -> Value {
 
 /// Every query of a deprecated metric in the project's Metrics monitors and dashboards
 /// (`findRetiredCloudMetricQueriesOfProject`): the ones not deleted whose stored JSON names
-/// one.
+/// one. That JSON can be long, so each is read once the one before it is gone.
 pub async fn find_retired_cloud_metric_queries_of_project(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<Vec<RetiredCloudMetricQuery>, sqlx::Error> {
-    let monitors: Vec<Option<Value>> = sqlx::query_scalar(
+    let mut queries: Vec<RetiredCloudMetricQuery> = Vec::new();
+    let mut monitors = sqlx::query_scalar::<_, Option<Value>>(
         r#"SELECT "monitorSteps" FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "monitorType" = $2 AND "monitorSteps" IS NOT NULL AND ("monitorSteps"::text ILIKE $3 OR "monitorSteps"::text ILIKE $4) LIMIT $5"#,
     )
     .bind(project_id)
@@ -76,28 +78,23 @@ pub async fn find_retired_cloud_metric_queries_of_project(
     .bind(NAMES_RETIRED_PUBSUB_METRIC)
     .bind(NAMES_RETIRED_COSMOS_METRIC)
     .bind(CLOUD_RETIRED_READ_SOURCES_MAX)
-    .fetch_all(pool)
-    .await?;
-    let dashboards: Vec<Option<Value>> = sqlx::query_scalar(
+    .fetch(pool);
+    while let Some(steps) = monitors.try_next().await? {
+        let steps = steps.map(read_json).unwrap_or_default();
+        queries.extend(find_retired_cloud_metric_queries(&steps));
+    }
+    let mut dashboards = sqlx::query_scalar::<_, Option<Value>>(
         r#"SELECT "dashboardViewConfig" FROM "Dashboard" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "dashboardViewConfig" IS NOT NULL AND ("dashboardViewConfig"::text ILIKE $2 OR "dashboardViewConfig"::text ILIKE $3) LIMIT $4"#,
     )
     .bind(project_id)
     .bind(NAMES_RETIRED_PUBSUB_METRIC)
     .bind(NAMES_RETIRED_COSMOS_METRIC)
     .bind(CLOUD_RETIRED_READ_SOURCES_MAX)
-    .fetch_all(pool)
-    .await?;
-    let mut queries: Vec<RetiredCloudMetricQuery> = monitors
-        .into_iter()
-        .flatten()
-        .flat_map(|steps| find_retired_cloud_metric_queries(&read_json(steps)))
-        .collect();
-    queries.extend(
-        dashboards
-            .into_iter()
-            .flatten()
-            .flat_map(|config| find_retired_cloud_metric_queries_of_dashboard(&read_json(config))),
-    );
+    .fetch(pool);
+    while let Some(config) = dashboards.try_next().await? {
+        let config = config.map(read_json).unwrap_or_default();
+        queries.extend(find_retired_cloud_metric_queries_of_dashboard(&config));
+    }
     Ok(queries)
 }
 

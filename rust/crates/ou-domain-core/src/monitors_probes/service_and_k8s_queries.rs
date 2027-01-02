@@ -26,6 +26,8 @@ const KUBERNETES_EVENT_TYPE_ATTRIBUTE: &str = "k8s.event.type";
 /// `KubernetesEventType.Warning`.
 const KUBERNETES_EVENT_TYPE_WARNING: &str = "Warning";
 
+/// The types of the monitors that can watch a host's service.
+pub(super) const HOST_SERVICE_MONITOR_TYPES: [&str; 2] = ["Host", "Metrics"];
 /// `HOST_SERVICE_HOST_NAME_ATTRIBUTE` (`HostServiceMonitors.ts`).
 const HOST_SERVICE_HOST_NAME_ATTRIBUTE: &str = "resource.host.name";
 /// How Windows starts a service (`auto_start`, `demand_start`), beside its state.
@@ -112,19 +114,6 @@ pub(super) fn is_kubernetes_warning_events_monitor(
     })
 }
 
-/// Filters and orders matching Logs monitors by `(name ASC, _id ASC)`.
-pub(super) fn find_kubernetes_warning_events_monitors(
-    monitors: Vec<MonitorRecord>,
-    cluster_identifier: &str,
-) -> Vec<MonitorRecord> {
-    let mut matching: Vec<MonitorRecord> = monitors
-        .into_iter()
-        .filter(|m| is_kubernetes_warning_events_monitor(m, cluster_identifier))
-        .collect();
-    matching.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-    matching
-}
-
 // ============================================================================
 // Host Service Monitors
 // ============================================================================
@@ -192,6 +181,7 @@ pub(super) struct HostServiceMonitorDoubt {
 /// One matched monitor with specificity and optional doubt (Node's `HostServiceMonitorMatch`).
 #[derive(Debug, Clone)]
 pub(super) struct HostServiceMonitorMatch {
+    /// Without its steps.
     pub(super) monitor: MonitorRecord,
     pub(super) is_for_this_service: bool,
     pub(super) doubt: Option<HostServiceMonitorDoubt>,
@@ -766,37 +756,29 @@ fn step_watches_service(step: &Value, subject: &HostServiceMonitorSubject) -> Op
     found
 }
 
-/// Evaluates `Host` and `Metrics` monitors (non-archived) against `subject`, sorted by
-/// `(name ASC, _id ASC)` (Node's `HostServiceMonitorsQuery` + `findMonitorsWatchingHostService`).
-pub(super) fn find_monitors_watching_host_service(
-    monitors: Vec<MonitorRecord>,
+/// How `monitor`, one of [`HOST_SERVICE_MONITOR_TYPES`], watches `subject`, unless it does not or
+/// is archived (Node's `HostServiceMonitorsQuery` + `findMonitorsWatchingHostService`).
+pub(super) fn match_host_service_monitor(
+    mut monitor: MonitorRecord,
     subject: &HostServiceMonitorSubject,
-) -> Vec<HostServiceMonitorMatch> {
-    let mut candidates: Vec<MonitorRecord> = monitors
-        .into_iter()
-        .filter(|m| !m.is_archived && matches!(m.monitor_type.as_str(), "Host" | "Metrics"))
-        .collect();
-    candidates.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-
-    let mut matches = Vec::new();
-    for monitor in candidates {
-        let mut found: Option<StepWatch> = None;
-        for step in steps_of(monitor.monitor_steps.as_ref()) {
-            if let Some(watch) = step_watches_service(step, subject) {
-                if is_better_watch(&watch, found.as_ref()) {
-                    found = Some(watch);
-                }
+) -> Option<HostServiceMonitorMatch> {
+    if monitor.is_archived {
+        return None;
+    }
+    let steps = monitor.monitor_steps.take();
+    let mut found: Option<StepWatch> = None;
+    for step in steps_of(steps.as_ref()) {
+        if let Some(watch) = step_watches_service(step, subject) {
+            if is_better_watch(&watch, found.as_ref()) {
+                found = Some(watch);
             }
         }
-        if let Some(watch) = found {
-            matches.push(HostServiceMonitorMatch {
-                monitor,
-                is_for_this_service: watch.is_for_this_service,
-                doubt: watch.doubt,
-            });
-        }
     }
-    matches
+    found.map(|watch| HostServiceMonitorMatch {
+        monitor,
+        is_for_this_service: watch.is_for_this_service,
+        doubt: watch.doubt,
+    })
 }
 
 /// Serializes one `HostServiceMonitorMatch` to Node's `HostServiceMonitorMatchJSON`
@@ -930,18 +912,15 @@ mod tests {
         }));
 
         logs_match.name = "B warnings".to_string();
-        let found = find_kubernetes_warning_events_monitors(
-            vec![
-                logs_match,
-                disabled,
-                wrong_cluster,
-                normal_event,
-                archived_match,
-            ],
-            "prod-eu",
-        );
-        let names: Vec<&str> = found.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, vec!["A archived warnings", "B warnings"]);
+        let watches = [
+            archived_match,
+            logs_match,
+            disabled,
+            wrong_cluster,
+            normal_event,
+        ]
+        .map(|monitor| is_kubernetes_warning_events_monitor(&monitor, "prod-eu"));
+        assert_eq!(watches, [true, true, false, false, false]);
     }
 
     #[test]
@@ -1098,13 +1077,21 @@ mod tests {
         archived.id = "00000000-0000-4000-8000-000000000003".to_string();
         archived.is_archived = true;
 
-        let found =
-            find_monitors_watching_host_service(vec![host_by_id, metrics_includes, archived], &win);
-        assert_eq!(found.len(), 2);
-        assert_eq!(found[0].monitor.name, "Fleet services");
-        assert!(!found[0].is_for_this_service);
-        assert_eq!(found[1].monitor.name, "Host Spooler");
-        assert!(found[1].is_for_this_service);
+        let found = [host_by_id, metrics_includes, archived].map(|monitor| {
+            let found = match_host_service_monitor(monitor, &win)?;
+            assert_eq!(
+                found.monitor.monitor_steps, None,
+                "what it checks is not kept"
+            );
+            Some((found.monitor.name, found.is_for_this_service))
+        });
+        let named = |name: &str, is_for_this_service| Some((name.to_string(), is_for_this_service));
+        let all = [
+            named("Host Spooler", true),
+            named("Fleet services", false),
+            None,
+        ];
+        assert_eq!(found, all);
     }
 
     /// Whether a monitor of the host whose query has these `attributes` is listed on the page of
@@ -1138,8 +1125,7 @@ mod tests {
             })),
             ..MonitorRecord::default()
         };
-        let found = find_monitors_watching_host_service(vec![monitor], &subject);
-        found.first().map(|entry| entry.is_for_this_service)
+        match_host_service_monitor(monitor, &subject).map(|found| found.is_for_this_service)
     }
 
     #[test]

@@ -15,18 +15,24 @@ impl MonitorStore for InMemoryCoreStore {
             .cloned())
     }
 
-    async fn list_monitors_in_project(
+    async fn go_through_monitors(
         &self,
         project_id: &str,
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        Ok(self
+        monitor_types: &[&str],
+        see: &mut (dyn FnMut(MonitorRecord) + Send),
+    ) -> Result<(), DomainError> {
+        let mut monitors: Vec<MonitorRecord> = self
             .inner
             .read()
             .monitors
             .values()
             .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+            .filter(|m| monitor_types.contains(&m.monitor_type.as_str()))
             .cloned()
-            .collect())
+            .collect();
+        monitors.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        monitors.into_iter().for_each(see);
+        Ok(())
     }
 
     async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {
