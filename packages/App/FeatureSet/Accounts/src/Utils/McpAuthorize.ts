@@ -53,6 +53,7 @@ export const KNOWN_DISPLAY_ERROR_CODES: Array<string> = [
   "client_metadata_invalid",
   "missing_redirect_uri",
   "redirect_uri_mismatch",
+  "invalid_request",
   "request_too_large",
   "server_error",
 ];

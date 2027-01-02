@@ -479,6 +479,7 @@
       "client_metadata_invalid": "The MCP client's description of itself is not valid.",
       "missing_redirect_uri": "The MCP client did not say where to send you after you authorize.",
       "redirect_uri_mismatch": "The MCP client asked to send you somewhere it has not registered. The request was stopped to keep your account safe.",
+      "invalid_request": "The MCP client's request is not valid. Updating the MCP client may fix this.",
       "request_too_large": "The MCP client's request is too large.",
       "server_error": "Something went wrong on our side. Please try again in a few minutes.",
       "framed": "For your security, this page cannot be used inside another page. Open it in its own browser tab or window."

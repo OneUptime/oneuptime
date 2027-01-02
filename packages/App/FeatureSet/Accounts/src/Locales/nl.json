@@ -479,6 +479,7 @@
       "client_metadata_invalid": "De beschrijving die de MCP-client van zichzelf geeft, is niet geldig.",
       "missing_redirect_uri": "De MCP-client heeft niet aangegeven waar u na autorisatie naartoe moet worden doorgestuurd.",
       "redirect_uri_mismatch": "De MCP-client vroeg om u door te sturen naar een bestemming die hij niet heeft geregistreerd. Het verzoek is tegengehouden om uw account te beschermen.",
+      "invalid_request": "Het verzoek van de MCP-client is niet geldig. Mogelijk lost het bijwerken van de MCP-client dit op.",
       "request_too_large": "Het verzoek van de MCP-client is te groot.",
       "server_error": "Er is aan onze kant iets misgegaan. Probeer het over een paar minuten opnieuw.",
       "framed": "Voor uw veiligheid kan deze pagina niet binnen een andere pagina worden gebruikt. Open de pagina in een eigen tabblad of venster van uw browser."

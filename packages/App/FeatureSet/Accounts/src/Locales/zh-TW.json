@@ -479,6 +479,7 @@
       "client_metadata_invalid": "MCP 用戶端對自身的描述無效。",
       "missing_redirect_uri": "MCP 用戶端沒有說明在您授權後要將您導向何處。",
       "redirect_uri_mismatch": "MCP 用戶端要求將您導向它未註冊的位址。為保護您的帳戶安全，該請求已被中止。",
+      "invalid_request": "MCP 用戶端的請求無效。更新 MCP 用戶端可能會解決此問題。",
       "request_too_large": "MCP 用戶端的請求過大。",
       "server_error": "我們這邊發生了問題。請幾分鐘後再試。",
       "framed": "為了您的安全，此頁面無法在其他頁面內使用。請在獨立的瀏覽器分頁或視窗中開啟。"

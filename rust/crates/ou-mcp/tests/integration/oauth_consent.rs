@@ -504,8 +504,16 @@ fn authorize_uri(pairs: &[(&str, &str)]) -> String {
 
 /// Registers a public client, as Claude Code does.
 async fn register(app: &Router) -> Result<String, Box<dyn std::error::Error>> {
+    register_at(app, REDIRECT_URI).await
+}
+
+/// Registers a public client whose answers go to `redirect_uri`.
+async fn register_at(
+    app: &Router,
+    redirect_uri: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     let metadata = json!({
-        "redirect_uris": [REDIRECT_URI],
+        "redirect_uris": [redirect_uri],
         "token_endpoint_auth_method": "none",
         "client_name": "Claude Code",
         "client_uri": "https://claude.example",
@@ -1034,6 +1042,7 @@ fn every_outcome_of_an_authorization_request_is_an_address_to_send_the_browser_t
         Display::ClientMetadataInvalid,
         Display::MissingRedirectUri,
         Display::RedirectUriMismatch,
+        Display::InvalidRequest,
         Display::RequestTooLarge,
         Display::ServerError,
     ];
@@ -1047,6 +1056,7 @@ fn every_outcome_of_an_authorization_request_is_an_address_to_send_the_browser_t
             "client_metadata_invalid",
             "missing_redirect_uri",
             "redirect_uri_mismatch",
+            "invalid_request",
             "request_too_large",
             "server_error",
         ]
@@ -1059,7 +1069,7 @@ fn every_outcome_of_an_authorization_request_is_an_address_to_send_the_browser_t
             format!("{CONSENT_PAGE}?error={}", code.as_str())
         );
     }
-    // Stage two: the client, at its verified redirect URI.
+    // Stage two: the client, at its verified redirect URI, where that is the person's own machine.
     let refused = |redirect_uri: &str, state: Option<&str>| AuthorizationRefusal::Client {
         redirect_uri: redirect_uri.to_string(),
         state: state.map(str::to_string),
@@ -1073,6 +1083,18 @@ fn every_outcome_of_an_authorization_request_is_an_address_to_send_the_browser_t
         authorization_location(&config, Err(refused(REDIRECT_URI, Some("st"))), now)?,
         "http://127.0.0.1:9000/cb?error=invalid_request&error_description=response_type+must+be+%22code%22.&state=st&iss=https%3A%2F%2Fmcp.oneuptime.test%2Fmcp"
     );
+    // Anywhere else, nobody has yet agreed to be sent: the person is told on the consent page.
+    for elsewhere in [
+        "https://client.example/cb",
+        "cursor://callback",
+        "not a url",
+    ] {
+        assert_eq!(
+            authorization_location(&config, Err(refused(elsewhere, Some("st"))), now)?,
+            format!("{CONSENT_PAGE}?error=invalid_request"),
+            "{elsewhere}"
+        );
+    }
     // A good request: the consent page with its ticket; one too large to carry is shown as that.
     let location = authorization_location(&config, Ok(second_vector()), now)?;
     let ticket = query_value(&location, "request")?.ok_or("ticket")?;
@@ -1092,9 +1114,8 @@ fn every_outcome_of_an_authorization_request_is_an_address_to_send_the_browser_t
         format!("{CONSENT_PAGE}?error=request_too_large")
     );
 
-    // Where not even the address can be written, the server's own error is answered instead:
-    // for a client not yet verified, or a redirect URI that is no URL; a good request's client
-    // is told, at its redirect URI.
+    // Where not even the consent page's address can be written, the server's own error is
+    // answered instead; a good request's client is told, where it is on the person's own machine.
     let server_error = |result: Result<String, OAuthError>| {
         result
             .err()
@@ -1120,15 +1141,19 @@ fn every_outcome_of_an_authorization_request_is_an_address_to_send_the_browser_t
     );
     assert_eq!(
         server_error(authorization_location(
-            &config,
-            Err(refused("not a url", None)),
+            &unwritable,
+            Ok(second_vector()),
             now
         )),
         unexpected
     );
+    let on_this_machine = McpOAuthAuthorizationRequest {
+        redirect_uri: REDIRECT_URI.to_string(),
+        ..second_vector()
+    };
     assert_eq!(
-        authorization_location(&unwritable, Ok(second_vector()), now)?,
-        "cursor://callback?error=server_error&error_description=The+authorization+server+encountered+an+unexpected+error.&iss=https%3A%2F%2Fbad+host%2Fmcp"
+        authorization_location(&unwritable, Ok(on_this_machine), now)?,
+        "http://127.0.0.1:9000/cb?error=server_error&error_description=The+authorization+server+encountered+an+unexpected+error.&iss=https%3A%2F%2Fbad+host%2Fmcp"
     );
     Ok(())
 }
@@ -1292,6 +1317,72 @@ async fn a_client_that_cannot_be_verified_is_never_sent_anything() -> TestResult
     Ok(())
 }
 
+/// Anybody may register a client, so a link to OneUptime never takes the person who opens it on
+/// to an address of the client's by itself: what is wrong with the request is said on OneUptime's
+/// own page. A good request goes to the consent page, as ever, which names where it leads.
+#[tokio::test]
+async fn nobody_is_sent_on_to_a_client_elsewhere_before_they_agree_to_it() -> TestResult {
+    let h = harness();
+    let challenge = Pkce::compute_challenge(&verifier());
+    for redirect_uri in [
+        "https://client.example/oauth/callback",
+        "cursor://callback",
+        "com.example.app:/callback",
+    ] {
+        let client = register_at(&h.app, redirect_uri).await?;
+        let good = [
+            ("response_type", "code"),
+            ("client_id", client.as_str()),
+            ("redirect_uri", redirect_uri),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("state", "st/1"),
+        ];
+        let long_state = "s".repeat(1025);
+        for (name, wrong) in [
+            ("response_type", Some("token")),
+            ("response_type", None),
+            ("code_challenge", None),
+            ("code_challenge", Some("short")),
+            ("code_challenge_method", Some("plain")),
+            ("resource", Some("https://elsewhere.example/mcp")),
+            ("state", Some(long_state.as_str())),
+        ] {
+            let mut pairs = good.to_vec();
+            pairs.retain(|(existing, _)| *existing != name);
+            pairs.extend(wrong.map(|value| (name, value)));
+            let (status, headers, _) =
+                send(&h.app, Method::GET, &authorize_uri(&pairs), &[], None).await?;
+            assert_eq!(
+                (status, header_of(&headers, "location")),
+                (
+                    StatusCode::FOUND,
+                    Some(format!("{CONSENT_PAGE}?error=invalid_request").as_str())
+                ),
+                "{redirect_uri} {name}"
+            );
+            assert_eq!(header_of(&headers, "cache-control"), Some("no-store"));
+        }
+        let (status, headers, _) =
+            send(&h.app, Method::GET, &authorize_uri(&good), &[], None).await?;
+        let location = header_of(&headers, "location").ok_or("location")?;
+        let ticket = query_value(location, "request")?.ok_or("ticket")?;
+        assert_eq!(
+            (status, location),
+            (
+                StatusCode::FOUND,
+                format!("{CONSENT_PAGE}?request={ticket}").as_str()
+            )
+        );
+        let request = McpOAuthAuthorizationRequest::from_ticket(&ticket, SIGNING_KEY, Utc::now())
+            .ok_or("no request")?;
+        assert_eq!(request.redirect_uri, redirect_uri);
+    }
+    Ok(())
+}
+
+/// A client on the person's own machine, which waits there for its answer: sending the browser
+/// back to it takes nobody anywhere.
 #[tokio::test]
 async fn a_verified_client_hears_what_is_wrong_at_its_redirect_uri() -> TestResult {
     let h = harness();

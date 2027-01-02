@@ -479,6 +479,7 @@
       "client_metadata_invalid": "MCP 客户端对自身的描述无效。",
       "missing_redirect_uri": "MCP 客户端没有说明在您授权后要将您转到何处。",
       "redirect_uri_mismatch": "MCP 客户端要求将您转到它未注册的地址。为保护您的账户安全，该请求已被中止。",
+      "invalid_request": "MCP 客户端的请求无效。更新 MCP 客户端可能会解决此问题。",
       "request_too_large": "MCP 客户端的请求过大。",
       "server_error": "我们这边出了问题。请几分钟后重试。",
       "framed": "为了您的安全，此页面不能在其他页面内使用。请在单独的浏览器标签页或窗口中打开它。"

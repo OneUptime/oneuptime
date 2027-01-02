@@ -479,6 +479,7 @@
       "client_metadata_invalid": "Die Beschreibung, die der MCP-Client von sich selbst liefert, ist ungültig.",
       "missing_redirect_uri": "Der MCP-Client hat nicht angegeben, wohin Sie nach der Autorisierung weitergeleitet werden sollen.",
       "redirect_uri_mismatch": "Der MCP-Client wollte Sie an ein Ziel weiterleiten, das er nicht registriert hat. Die Anfrage wurde gestoppt, um Ihr Konto zu schützen.",
+      "invalid_request": "Die Anfrage des MCP-Clients ist ungültig. Eine Aktualisierung des MCP-Clients kann das Problem beheben.",
       "request_too_large": "Die Anfrage des MCP-Clients ist zu groß.",
       "server_error": "Auf unserer Seite ist etwas schiefgelaufen. Bitte versuchen Sie es in einigen Minuten erneut.",
       "framed": "Zu Ihrer Sicherheit kann diese Seite nicht innerhalb einer anderen Seite verwendet werden. Öffnen Sie sie in einem eigenen Browser-Tab oder -Fenster."

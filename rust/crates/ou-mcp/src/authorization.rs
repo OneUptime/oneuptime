@@ -4,12 +4,15 @@
 //! sends the browser.
 //!
 //! Every outcome of an authorization request is a redirect, to one of three places: the consent
-//! page with the ticket, when the request is good; the consent page with an error code, when the
-//! client or its redirect URI could not be verified, so there is nowhere else safe to go; or the
-//! client's redirect URI with an OAuth error, when the client is verified and something else is
-//! wrong.
+//! page with the ticket, when the request is good; the consent page with an error code, when it is
+//! not; or the client's redirect URI with an OAuth error, when the client is verified, something
+//! else is wrong, and that address is on the machine the browser runs on. Anybody may register a
+//! client, so a verified one is no reason to send a person who agreed to nothing to another site:
+//! a link to OneUptime would be a link to anywhere (RFC 9700 section 4.11.2).
 
-use crate::oauth::{McpOAuthConfig, McpOAuthScope, OAuthError, AUTH_REQUEST_TTL_SECS};
+use crate::oauth::{
+    is_loopback_redirect_uri, McpOAuthConfig, McpOAuthScope, OAuthError, AUTH_REQUEST_TTL_SECS,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -276,6 +279,8 @@ pub enum AuthorizationDisplayErrorCode {
     MissingRedirectUri,
     /// The `redirect_uri` is not one the client registered.
     RedirectUriMismatch,
+    /// Something else in the request is wrong, and its client is on another site.
+    InvalidRequest,
     /// The request is too large to carry to the consent page.
     RequestTooLarge,
     /// Something went wrong on our side.
@@ -293,6 +298,7 @@ impl AuthorizationDisplayErrorCode {
             Self::ClientMetadataInvalid => "client_metadata_invalid",
             Self::MissingRedirectUri => "missing_redirect_uri",
             Self::RedirectUriMismatch => "redirect_uri_mismatch",
+            Self::InvalidRequest => "invalid_request",
             Self::RequestTooLarge => "request_too_large",
             Self::ServerError => "server_error",
         }
@@ -301,12 +307,13 @@ impl AuthorizationDisplayErrorCode {
 
 /// Why an authorization request was not passed on to the consent page, in the two stages the
 /// protocol requires: until the client and its redirect URI are verified there is nowhere safe
-/// to send an error, so the person is shown it; after, the client is told.
+/// to send an error, so the person is shown it; after, a client on their own machine is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthorizationRefusal {
     /// Stage one: shown on the consent page (`AuthorizationDisplayError`).
     Display(AuthorizationDisplayErrorCode),
-    /// Stage two: sent to the client's verified redirect URI (`McpOAuthError`).
+    /// Stage two: sent to the client's verified redirect URI (`McpOAuthError`) where that is on
+    /// the machine the browser runs on, and shown to the person where it is not.
     Client {
         /// The verified redirect URI.
         redirect_uri: String,
@@ -389,6 +396,14 @@ pub fn authorization_location(
         .ok_or_else(unwritable)
     };
     let client_error = |redirect_uri: &str, state: Option<&str>, error: &OAuthError| {
+        if !is_loopback_redirect_uri(redirect_uri) {
+            tracing::info!(
+                error = error.code,
+                reason = %error.description,
+                "MCP OAuth: an authorization request was not valid, and its person was told."
+            );
+            return display(AuthorizationDisplayErrorCode::InvalidRequest);
+        }
         error_redirect(config, redirect_uri, state, error.code, &error.description)
             .ok_or_else(unwritable)
     };

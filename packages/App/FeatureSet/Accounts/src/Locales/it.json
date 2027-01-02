@@ -479,6 +479,7 @@
       "client_metadata_invalid": "La descrizione che il client MCP fornisce di sé non è valida.",
       "missing_redirect_uri": "Il client MCP non ha indicato dove reindirizzarti dopo l'autorizzazione.",
       "redirect_uri_mismatch": "Il client MCP ha chiesto di reindirizzarti verso una destinazione che non ha registrato. La richiesta è stata bloccata per proteggere il tuo account.",
+      "invalid_request": "La richiesta del client MCP non è valida. Aggiornare il client MCP potrebbe risolvere il problema.",
       "request_too_large": "La richiesta del client MCP è troppo grande.",
       "server_error": "Qualcosa è andato storto da parte nostra. Riprova tra qualche minuto.",
       "framed": "Per la tua sicurezza, questa pagina non può essere usata all'interno di un'altra pagina. Aprila in una scheda o finestra separata del browser."

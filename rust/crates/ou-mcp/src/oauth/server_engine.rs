@@ -876,7 +876,8 @@ impl McpOAuthServer {
     /// Checks an authorization request in the two stages the protocol requires
     /// (`AuthorizationRequest.resolveClientAndRedirectUri`, then `readState` and `parse`): who is
     /// asking and where a code would go, which a person is shown when they fail; then everything
-    /// else, which the now-verified client is told.
+    /// else, which the now-verified client is told where it is on the person's own machine
+    /// ([`crate::authorization::authorization_location`]).
     ///
     /// `redirect_uri` is required even when the client registered only one: it is the one value
     /// that decides where a code is delivered, and every MCP client sends it.
@@ -913,9 +914,9 @@ impl McpOAuthServer {
             return refuse(Display::RedirectUriMismatch);
         }
 
-        // From here a problem is the client's to hear about. `state` is read first and on its
-        // own, so it can be echoed even when the rest of the request is refused; a state that is
-        // itself unusable is simply not echoed.
+        // From here a problem is the client's to hear about, where it is on the person's own
+        // machine. `state` is read first and on its own, so it can be echoed even when the rest
+        // of the request is refused; a state that is itself unusable is simply not echoed.
         let redirect_uri = params.redirect_uri.clone();
         let state = read_state(&params.state).ok().flatten();
         self.parse_authorization(params, client)

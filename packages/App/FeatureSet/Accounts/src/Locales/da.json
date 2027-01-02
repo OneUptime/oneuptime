@@ -479,6 +479,7 @@
       "client_metadata_invalid": "MCP-klientens beskrivelse af sig selv er ikke gyldig.",
       "missing_redirect_uri": "MCP-klienten har ikke oplyst, hvor du skal sendes hen, når du har godkendt.",
       "redirect_uri_mismatch": "MCP-klienten bad om at sende dig til et sted, som den ikke har registreret. Anmodningen blev stoppet for at beskytte din konto.",
+      "invalid_request": "MCP-klientens anmodning er ikke gyldig. En opdatering af MCP-klienten kan muligvis løse problemet.",
       "request_too_large": "MCP-klientens anmodning er for stor.",
       "server_error": "Noget gik galt hos os. Prøv igen om et par minutter.",
       "framed": "Af hensyn til din sikkerhed kan denne side ikke bruges inde i en anden side. Åbn den i sin egen fane eller sit eget vindue i browseren."

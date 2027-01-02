@@ -184,6 +184,7 @@ describe("which error the consent screen shows", () => {
       "client_metadata_invalid",
       "missing_redirect_uri",
       "redirect_uri_mismatch",
+      "invalid_request",
       "request_too_large",
       "server_error",
     ]);
