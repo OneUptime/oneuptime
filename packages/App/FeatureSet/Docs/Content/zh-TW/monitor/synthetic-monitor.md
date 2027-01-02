@@ -118,7 +118,7 @@ return {
 | `page.request.*` | HTTP 請求使用全域的 `axios`。 |
 | 整頁螢幕截圖和 PDF 輸出。 | 檢視區螢幕截圖，它保留下方說明的失敗證據行為。 |
 
-`page.waitForNavigation(...)`、`page.setDefaultTimeout(...)` 和 `page.setDefaultNavigationTimeout(...)` 都有支援。`page.waitForEvent(...)` 可以等待 `dialog`、`domcontentloaded`、`load`、`popup`、`request`、`requestfailed`、`requestfinished` 和 `response`。傳給 `page.evaluate()` 等方法的求值函式會在受監控的瀏覽器頁面中執行，絕不會在探測器程序中執行。每次執行最多可以使用八個頁面。
+`page.waitForNavigation(...)`、`page.setDefaultTimeout(...)` 和 `page.setDefaultNavigationTimeout(...)` 都有支援。`page.waitForEvent(...)` 可以等待 `dialog`、`domcontentloaded`、`filechooser`、`load`、`popup`、`request`、`requestfailed`、`requestfinished` 和 `response`。傳給 `page.evaluate()` 等方法的求值函式會在受監控的瀏覽器頁面中執行，絕不會在探測器程序中執行。每次執行最多可以使用八個頁面。
 
 瀏覽器權限僅限於地理位置和通知。剪貼簿、相機、麥克風、MIDI、本機字型以及其他主機裝置權限，監控指令碼都無法使用。
 

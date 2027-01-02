@@ -118,7 +118,7 @@ Synthetische scripts draaien niet in het Node.js-proces van de sonde. Waarden pa
 | `page.request.*` | De globale `axios` voor HTTP-verzoeken. |
 | Schermafbeeldingen van de hele pagina en PDF-uitvoer. | Viewport-schermafbeeldingen, die het hieronder beschreven gedrag voor bewijs bij fouten behouden. |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` en `page.setDefaultNavigationTimeout(...)` worden ondersteund. `page.waitForEvent(...)` wacht op `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` en `response`. Evaluatiefuncties die aan methoden zoals `page.evaluate()` worden meegegeven, draaien in de bewaakte browserpagina, nooit in het proces van de sonde. Elke uitvoering kan tot acht pagina's gebruiken.
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` en `page.setDefaultNavigationTimeout(...)` worden ondersteund. `page.waitForEvent(...)` wacht op `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` en `response`. Evaluatiefuncties die aan methoden zoals `page.evaluate()` worden meegegeven, draaien in de bewaakte browserpagina, nooit in het proces van de sonde. Elke uitvoering kan tot acht pagina's gebruiken.
 
 Browserrechten zijn beperkt tot geolocatie en meldingen. Klembord, camera, microfoon, MIDI, lokale lettertypen en andere apparaatrechten van de host zijn niet beschikbaar voor monitorscripts.
 

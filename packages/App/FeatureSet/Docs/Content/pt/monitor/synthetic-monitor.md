@@ -118,7 +118,7 @@ Os scripts sintéticos não rodam no processo Node.js da sonda. Os valores atrav
 | `page.request.*` | O global `axios` para requisições HTTP. |
 | Capturas de página inteira e saída em PDF. | Capturas do viewport, que mantêm o comportamento de evidência de falhas descrito abaixo. |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` e `page.setDefaultNavigationTimeout(...)` são compatíveis. `page.waitForEvent(...)` espera por `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` e `response`. As funções de avaliação passadas a métodos como `page.evaluate()` rodam na página do navegador monitorada, nunca no processo da sonda. Cada execução pode usar até oito páginas.
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` e `page.setDefaultNavigationTimeout(...)` são compatíveis. `page.waitForEvent(...)` espera por `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` e `response`. As funções de avaliação passadas a métodos como `page.evaluate()` rodam na página do navegador monitorada, nunca no processo da sonda. Cada execução pode usar até oito páginas.
 
 As permissões do navegador se limitam a geolocalização e notificações. Área de transferência, câmera, microfone, MIDI, fontes locais e outras permissões de dispositivos do host não estão disponíveis para scripts de monitor.
 

@@ -118,7 +118,7 @@ return {
 | `page.request.*` | HTTP अनुरोधों के लिए global `axios`। |
 | पूरे पेज के स्क्रीनशॉट और PDF output। | Viewport स्क्रीनशॉट, जो नीचे बताए गए विफलता-सबूत वाले व्यवहार को बनाए रखते हैं। |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` और `page.setDefaultNavigationTimeout(...)` समर्थित हैं। `page.waitForEvent(...)` `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` और `response` की प्रतीक्षा करता है। `page.evaluate()` जैसी methods को दिए गए evaluation functions निगरानी वाले ब्राउज़र पेज में चलते हैं, प्रोब process में कभी नहीं। हर निष्पादन अधिकतम आठ पेज उपयोग कर सकता है।
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` और `page.setDefaultNavigationTimeout(...)` समर्थित हैं। `page.waitForEvent(...)` `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` और `response` की प्रतीक्षा करता है। `page.evaluate()` जैसी methods को दिए गए evaluation functions निगरानी वाले ब्राउज़र पेज में चलते हैं, प्रोब process में कभी नहीं। हर निष्पादन अधिकतम आठ पेज उपयोग कर सकता है।
 
 ब्राउज़र अनुमतियाँ geolocation और notifications तक सीमित हैं। Clipboard, camera, microphone, MIDI, local-font और अन्य होस्ट-डिवाइस अनुमतियाँ मॉनिटर स्क्रिप्ट के लिए उपलब्ध नहीं हैं।
 

@@ -118,7 +118,7 @@ return {
 | `page.request.*` | ‏`axios` سراسری برای درخواست‌های HTTP. |
 | نماگرفت کل صفحه و خروجی PDF. | نماگرفت‌های viewport، که رفتار نگه داشتن مدرک شکست را که در ادامه آمده حفظ می‌کنند. |
 
-‏`page.waitForNavigation(...)`، ‏`page.setDefaultTimeout(...)` و `page.setDefaultNavigationTimeout(...)` پشتیبانی می‌شوند. ‏`page.waitForEvent(...)` منتظر `dialog`، `domcontentloaded`، `load`، `popup`، `request`، `requestfailed`، `requestfinished` و `response` می‌ماند. تابع‌های ارزیابی که به متدهایی مانند `page.evaluate()` داده می‌شوند در صفحه مرورگر پایش‌شده اجرا می‌شوند، هرگز در فرایند پراب. هر اجرا می‌تواند تا هشت صفحه به کار ببرد.
+‏`page.waitForNavigation(...)`، ‏`page.setDefaultTimeout(...)` و `page.setDefaultNavigationTimeout(...)` پشتیبانی می‌شوند. ‏`page.waitForEvent(...)` منتظر `dialog`، `domcontentloaded`، `filechooser`، `load`، `popup`، `request`، `requestfailed`، `requestfinished` و `response` می‌ماند. تابع‌های ارزیابی که به متدهایی مانند `page.evaluate()` داده می‌شوند در صفحه مرورگر پایش‌شده اجرا می‌شوند، هرگز در فرایند پراب. هر اجرا می‌تواند تا هشت صفحه به کار ببرد.
 
 مجوزهای مرورگر به موقعیت جغرافیایی و اعلان‌ها محدود است. کلیپ‌بورد، دوربین، میکروفون، MIDI، قلم‌های محلی و دیگر مجوزهای دستگاه میزبان برای اسکریپت‌های مانیتور در دسترس نیستند.
 

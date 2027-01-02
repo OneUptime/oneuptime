@@ -118,7 +118,7 @@ Les scripts synthétiques ne s'exécutent pas dans le processus Node.js de la so
 | `page.request.*` | Le global `axios` pour les requêtes HTTP. |
 | Les captures pleine page et la sortie PDF. | Les captures de la fenêtre d'affichage, qui conservent le comportement de preuve en cas d'échec décrit plus bas. |
 
-`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` et `page.setDefaultNavigationTimeout(...)` sont pris en charge. `page.waitForEvent(...)` attend `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` et `response`. Les fonctions d'évaluation passées à des méthodes comme `page.evaluate()` s'exécutent dans la page surveillée du navigateur, jamais dans le processus de la sonde. Chaque exécution peut utiliser jusqu'à huit pages.
+`page.waitForNavigation(...)`, `page.setDefaultTimeout(...)` et `page.setDefaultNavigationTimeout(...)` sont pris en charge. `page.waitForEvent(...)` attend `dialog`, `domcontentloaded`, `filechooser`, `load`, `popup`, `request`, `requestfailed`, `requestfinished` et `response`. Les fonctions d'évaluation passées à des méthodes comme `page.evaluate()` s'exécutent dans la page surveillée du navigateur, jamais dans le processus de la sonde. Chaque exécution peut utiliser jusqu'à huit pages.
 
 Les permissions du navigateur sont limitées à la géolocalisation et aux notifications. Le presse-papiers, la caméra, le micro, le MIDI, les polices locales et les autres permissions d'appareil de l'hôte ne sont pas disponibles pour les scripts de moniteur.
 
