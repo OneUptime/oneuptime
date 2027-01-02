@@ -30,6 +30,7 @@ use ou_model_hooks::rum_application::replay_settings::parse_masking_mode;
 use ou_telemetry::ttl_cache::ManualClock;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -111,6 +112,24 @@ fn page_rules_and_property_keys_are_read_as_node_reads_them() -> TestResult {
         );
     }
     Ok(())
+}
+
+/// The settings hold a list to 50 paths. What reads it does not rely on that.
+#[test]
+fn a_long_list_of_pages_is_read_in_a_time_that_grows_with_it() {
+    let paths: Vec<String> = (0..300_000)
+        .map(|page| format!("/orders/{page:06}"))
+        .collect();
+    let listed: Vec<&str> = paths.iter().chain(&paths).map(String::as_str).collect();
+    let started = Instant::now();
+    let rules = read_page_rules(Some(&json!(listed)), None);
+    assert!(rules.record_only == paths);
+    assert!(rules.never_record.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

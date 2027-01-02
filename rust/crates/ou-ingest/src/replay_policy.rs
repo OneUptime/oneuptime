@@ -11,6 +11,7 @@ use crate::replay_artifacts::js_number;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
+use ou_config::each_once;
 use ou_config::js::{trim as trim_js, utf16_len as js_length};
 use ou_db_pg::Slug;
 use ou_model_hooks::cache_generations::DEFAULT_GENERATION_TTL;
@@ -970,14 +971,10 @@ fn read_page_patterns(value: Option<&Value>) -> Option<Vec<String>> {
         Some(Value::Array(entries)) => entries,
         Some(_) => return None,
     };
-    let mut patterns: Vec<String> = Vec::new();
-    for entry in entries {
-        let pattern = trim_js(entry.as_str()?);
-        if !pattern.is_empty() && !patterns.iter().any(|p| p == pattern) {
-            patterns.push(pattern.to_string());
-        }
-    }
-    Some(patterns)
+    let texts = entries.iter().map(|entry| entry.as_str().map(trim_js));
+    let patterns: Vec<&str> = texts.collect::<Option<_>>()?;
+    let patterns = patterns.into_iter().filter(|pattern| !pattern.is_empty());
+    Some(each_once(patterns.map(str::to_string)))
 }
 
 /// `readSessionReplayPageRules`: rules that cannot be read record no page.
