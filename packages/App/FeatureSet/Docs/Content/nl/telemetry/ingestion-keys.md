@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Een browsersleutel afschermen
 
-Een browsersleutel staat in uw pagina, waar iedereen hem kan kopiëren. Alles wat hij verzendt, wordt opgeslagen als een browser-RUM-applicatie, nooit als een host, een cluster, een cloudresource, een database of een backend-service: van de resource die een afzender instelt, houdt de sleutel alleen over wat een pagina over zichzelf zegt, zoals de attributen `service.*`, `browser.*` en `user_agent.*` en de labels `oneuptime.label.*`. Deze instellingen beperken wat een kopie kan doen. Wijzig ze op de pagina van de sleutel met **Ingestiesleutel bewerken**.
+Een browsersleutel staat in uw pagina, waar iedereen hem kan kopiëren. Alles wat hij verzendt, wordt opgeslagen als een browser-RUM-applicatie, nooit als een host, een cluster, een cloudresource, een database of een backend-service: van de resource die een afzender instelt, houdt de sleutel alleen over wat een pagina over zichzelf zegt, zoals de attributen `service.*`, `browser.*` en `user_agent.*` en de labels `oneuptime.label.*`. Ook een log, een span of een datapunt kan niets anders over zichzelf zeggen: een attribuut als `resource.host.name` of `oneuptime.host.id` wordt weggelaten. Deze instellingen beperken wat een kopie kan doen. Wijzig ze op de pagina van de sleutel met **Ingestiesleutel bewerken**.
 
 | Instelling | Wat ze doet |
 | --- | --- |

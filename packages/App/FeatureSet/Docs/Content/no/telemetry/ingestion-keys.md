@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Lås ned en nettlesernøkkel
 
-En nettlesernøkkel ligger i siden din, der alle kan kopiere den. Alt den sender, lagres som en nettleser-RUM-applikasjon, aldri som en vert, en klynge, en skyressurs, en database eller en backend-tjeneste: Av ressursen en avsender setter, beholder nøkkelen bare det en side sier om seg selv, som attributtene `service.*`, `browser.*` og `user_agent.*` og etikettene `oneuptime.label.*`. Disse innstillingene begrenser hva en kopi kan gjøre. Endre dem på nøkkelens side med **Rediger Inntaksnøkkel**.
+En nettlesernøkkel ligger i siden din, der alle kan kopiere den. Alt den sender, lagres som en nettleser-RUM-applikasjon, aldri som en vert, en klynge, en skyressurs, en database eller en backend-tjeneste: Av ressursen en avsender setter, beholder nøkkelen bare det en side sier om seg selv, som attributtene `service.*`, `browser.*` og `user_agent.*` og etikettene `oneuptime.label.*`. En logg, et span eller et datapunkt kan heller ikke si noe annet om seg selv: Et attributt som `resource.host.name` eller `oneuptime.host.id` utelates. Disse innstillingene begrenser hva en kopi kan gjøre. Endre dem på nøkkelens side med **Rediger Inntaksnøkkel**.
 
 | Innstilling | Hva den gjør |
 | --- | --- |

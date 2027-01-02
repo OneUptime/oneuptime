@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Lås en browsernøgle ned
 
-En browsernøgle ligger i din side, hvor alle kan kopiere den. Alt, hvad den sender, gemmes som en browser-RUM-applikation, aldrig som en vært, en klynge, en cloudressource, en database eller en backend-tjeneste: Af den ressource, en afsender sætter, beholder nøglen kun det, en side siger om sig selv, såsom attributterne `service.*`, `browser.*` og `user_agent.*` og etiketterne `oneuptime.label.*`. Disse indstillinger begrænser, hvad en kopi kan gøre. Ændr dem på nøglens side med **Rediger Indtagelsesnøgle**.
+En browsernøgle ligger i din side, hvor alle kan kopiere den. Alt, hvad den sender, gemmes som en browser-RUM-applikation, aldrig som en vært, en klynge, en cloudressource, en database eller en backend-tjeneste: Af den ressource, en afsender sætter, beholder nøglen kun det, en side siger om sig selv, såsom attributterne `service.*`, `browser.*` og `user_agent.*` og etiketterne `oneuptime.label.*`. En log, et span eller et datapunkt kan heller ikke sige noget andet om sig selv: En attribut som `resource.host.name` eller `oneuptime.host.id` udelades. Disse indstillinger begrænser, hvad en kopi kan gøre. Ændr dem på nøglens side med **Rediger Indtagelsesnøgle**.
 
 | Indstilling | Hvad den gør |
 | --- | --- |

@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Proteggere una chiave Browser
 
-Una chiave Browser sta nella vostra pagina, dove chiunque può copiarla. Tutto ciò che invia viene archiviato come un'applicazione RUM del browser, mai come un host, un cluster, una risorsa cloud, un database o un servizio backend: della risorsa impostata da un mittente, la chiave tiene solo ciò che una pagina dice di sé, come gli attributi `service.*`, `browser.*` e `user_agent.*` e le etichette `oneuptime.label.*`. Queste impostazioni limitano ciò che una copia può fare. Cambiatele nella pagina della chiave con **Modifica: Chiave di acquisizione**.
+Una chiave Browser sta nella vostra pagina, dove chiunque può copiarla. Tutto ciò che invia viene archiviato come un'applicazione RUM del browser, mai come un host, un cluster, una risorsa cloud, un database o un servizio backend: della risorsa impostata da un mittente, la chiave tiene solo ciò che una pagina dice di sé, come gli attributi `service.*`, `browser.*` e `user_agent.*` e le etichette `oneuptime.label.*`. Nemmeno un log, uno span o un punto di una metrica può dire altro di sé: un attributo come `resource.host.name` o `oneuptime.host.id` viene tralasciato. Queste impostazioni limitano ciò che una copia può fare. Cambiatele nella pagina della chiave con **Modifica: Chiave di acquisizione**.
 
 | Impostazione | Che cosa fa |
 | --- | --- |

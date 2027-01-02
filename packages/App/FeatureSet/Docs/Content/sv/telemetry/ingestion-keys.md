@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Lås ned en webbläsarnyckel
 
-En webbläsarnyckel finns i din sida, där vem som helst kan kopiera den. Allt den skickar lagras som en webbläsar-RUM-applikation, aldrig som en värd, ett kluster, en molnresurs, en databas eller en backend-tjänst: av resursen som en avsändare sätter behåller nyckeln bara det som en sida säger om sig själv, som attributen `service.*`, `browser.*` och `user_agent.*` och etiketterna `oneuptime.label.*`. De här inställningarna begränsar vad en kopia kan göra. Ändra dem på nyckelns sida med **Redigera Intagningsnyckel**.
+En webbläsarnyckel finns i din sida, där vem som helst kan kopiera den. Allt den skickar lagras som en webbläsar-RUM-applikation, aldrig som en värd, ett kluster, en molnresurs, en databas eller en backend-tjänst: av resursen som en avsändare sätter behåller nyckeln bara det som en sida säger om sig själv, som attributen `service.*`, `browser.*` och `user_agent.*` och etiketterna `oneuptime.label.*`. En logg, ett span eller en datapunkt kan inte heller säga något annat om sig själv: ett attribut som `resource.host.name` eller `oneuptime.host.id` utelämnas. De här inställningarna begränsar vad en kopia kan göra. Ändra dem på nyckelns sida med **Redigera Intagningsnyckel**.
 
 | Inställning | Vad den gör |
 | --- | --- |

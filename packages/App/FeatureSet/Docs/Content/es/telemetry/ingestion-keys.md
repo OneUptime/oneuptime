@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Proteger una clave de navegador
 
-Una clave de navegador está en su página, donde cualquiera puede copiarla. Todo lo que envía se archiva como una aplicación RUM de navegador, nunca como un host, un clúster, un recurso de la nube, una base de datos o un servicio backend: del recurso que define un emisor, la clave solo conserva lo que una página dice de sí misma, como los atributos `service.*`, `browser.*` y `user_agent.*` y las etiquetas `oneuptime.label.*`. Estos ajustes limitan lo que puede hacer una copia. Cámbielos en la página de la clave con **Editar Clave de ingesta**.
+Una clave de navegador está en su página, donde cualquiera puede copiarla. Todo lo que envía se archiva como una aplicación RUM de navegador, nunca como un host, un clúster, un recurso de la nube, una base de datos o un servicio backend: del recurso que define un emisor, la clave solo conserva lo que una página dice de sí misma, como los atributos `service.*`, `browser.*` y `user_agent.*` y las etiquetas `oneuptime.label.*`. Tampoco un log, un span o un punto de métrica puede decir otra cosa de sí mismo: un atributo como `resource.host.name` u `oneuptime.host.id` se omite. Estos ajustes limitan lo que puede hacer una copia. Cámbielos en la página de la clave con **Editar Clave de ingesta**.
 
 | Ajuste | Qué hace |
 | --- | --- |

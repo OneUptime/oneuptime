@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Verrouiller une clé de navigateur
 
-Une clé de navigateur se trouve dans votre page, où n'importe qui peut la copier. Tout ce qu'elle envoie est classé comme une application RUM de navigateur, jamais comme un hôte, un cluster, une ressource cloud, une base de données ou un service backend : de la ressource que définit un émetteur, la clé ne garde que ce qu'une page dit d'elle-même, comme les attributs `service.*`, `browser.*` et `user_agent.*` et les étiquettes `oneuptime.label.*`. Ces paramètres limitent ce qu'une copie peut faire. Modifiez-les sur la page de la clé avec **Modifier : Clé d'ingestion**.
+Une clé de navigateur se trouve dans votre page, où n'importe qui peut la copier. Tout ce qu'elle envoie est classé comme une application RUM de navigateur, jamais comme un hôte, un cluster, une ressource cloud, une base de données ou un service backend : de la ressource que définit un émetteur, la clé ne garde que ce qu'une page dit d'elle-même, comme les attributs `service.*`, `browser.*` et `user_agent.*` et les étiquettes `oneuptime.label.*`. Un journal, un span ou un point de métrique ne peut pas non plus prétendre autre chose : un attribut comme `resource.host.name` ou `oneuptime.host.id` est omis. Ces paramètres limitent ce qu'une copie peut faire. Modifiez-les sur la page de la clé avec **Modifier : Clé d'ingestion**.
 
 | Paramètre | Ce qu'il fait |
 | --- | --- |

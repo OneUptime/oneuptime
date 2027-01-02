@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Lock down a Browser key
 
-A Browser key sits in your page, where anyone can copy it. Everything it sends is filed as a browser RUM application, never as a host, a cluster, a cloud resource, a database or a backend service: of the resource a sender sets, the key keeps only what a page says about itself, such as `service.*`, `browser.*` and `user_agent.*` attributes and `oneuptime.label.*` labels. These settings limit what a copy can do. Change them on the key's page with **Edit Ingestion Key**.
+A Browser key sits in your page, where anyone can copy it. Everything it sends is filed as a browser RUM application, never as a host, a cluster, a cloud resource, a database or a backend service: of the resource a sender sets, the key keeps only what a page says about itself, such as `service.*`, `browser.*` and `user_agent.*` attributes and `oneuptime.label.*` labels. A log, a span or a metric point can't say otherwise of itself: an attribute such as `resource.host.name` or `oneuptime.host.id` is left out. These settings limit what a copy can do. Change them on the key's page with **Edit Ingestion Key**.
 
 | Setting | What it does |
 | --- | --- |

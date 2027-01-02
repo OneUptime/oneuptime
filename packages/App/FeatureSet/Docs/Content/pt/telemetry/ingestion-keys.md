@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Proteger uma chave de navegador
 
-Uma chave de navegador fica na sua página, onde qualquer pessoa pode copiá-la. Tudo o que ela envia é arquivado como uma aplicação RUM de navegador, nunca como um host, um cluster, um recurso de nuvem, um banco de dados ou um serviço de backend: do recurso que um remetente define, a chave só mantém o que uma página diz sobre si mesma, como os atributos `service.*`, `browser.*` e `user_agent.*` e os rótulos `oneuptime.label.*`. Estas configurações limitam o que uma cópia pode fazer. Mude-as na página da chave com **Editar: Chave de ingestão**.
+Uma chave de navegador fica na sua página, onde qualquer pessoa pode copiá-la. Tudo o que ela envia é arquivado como uma aplicação RUM de navegador, nunca como um host, um cluster, um recurso de nuvem, um banco de dados ou um serviço de backend: do recurso que um remetente define, a chave só mantém o que uma página diz sobre si mesma, como os atributos `service.*`, `browser.*` e `user_agent.*` e os rótulos `oneuptime.label.*`. Um log, um span ou um ponto de métrica também não pode dizer outra coisa de si mesmo: um atributo como `resource.host.name` ou `oneuptime.host.id` é deixado de fora. Estas configurações limitam o que uma cópia pode fazer. Mude-as na página da chave com **Editar: Chave de ingestão**.
 
 | Configuração | O que faz |
 | --- | --- |

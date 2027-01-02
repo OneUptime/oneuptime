@@ -85,7 +85,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 ## Einen Browser-Schlüssel absichern
 
-Ein Browser-Schlüssel steht in Ihrer Seite, wo ihn jeder kopieren kann. Alles, was er sendet, wird als Browser-RUM-Anwendung eingeordnet, nie als Host, Cluster, Cloud-Ressource, Datenbank oder Backend-Dienst: Von der Ressource, die ein Sender setzt, behält der Schlüssel nur, was eine Seite über sich selbst sagt, etwa die Attribute `service.*`, `browser.*` und `user_agent.*` und die Labels `oneuptime.label.*`. Diese Einstellungen begrenzen, was eine Kopie anrichten kann. Ändern Sie sie auf der Seite des Schlüssels mit **Ingestion-Schlüssel bearbeiten**.
+Ein Browser-Schlüssel steht in Ihrer Seite, wo ihn jeder kopieren kann. Alles, was er sendet, wird als Browser-RUM-Anwendung eingeordnet, nie als Host, Cluster, Cloud-Ressource, Datenbank oder Backend-Dienst: Von der Ressource, die ein Sender setzt, behält der Schlüssel nur, was eine Seite über sich selbst sagt, etwa die Attribute `service.*`, `browser.*` und `user_agent.*` und die Labels `oneuptime.label.*`. Auch ein Log, ein Span oder ein Metrikpunkt kann von sich nichts anderes behaupten: Ein Attribut wie `resource.host.name` oder `oneuptime.host.id` wird weggelassen. Diese Einstellungen begrenzen, was eine Kopie anrichten kann. Ändern Sie sie auf der Seite des Schlüssels mit **Ingestion-Schlüssel bearbeiten**.
 
 | Einstellung | Was sie bewirkt |
 | --- | --- |
