@@ -7,7 +7,7 @@
 
 use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, split_slack_section_text,
-    SLACK_TRUNCATED_SECTION_NOTE,
+    utf16_len, SLACK_MARKDOWN_MAX_LENGTH, SLACK_TRUNCATED_SECTION_NOTE,
 };
 
 /// What Node keeps of a 2,990-character line in a 3,000-character section that
@@ -194,6 +194,30 @@ fn an_empty_cell_is_left_out_and_each_of_several_rows_begins_with_its_number() {
     assert_eq!(
         convert_markdown_tables_for_slack("| A | B |\n| --- | --- |\n| 1 | 2"),
         "**A:** 1\n**B:** 2"
+    );
+}
+
+#[test]
+fn tables_come_to_little_more_than_a_message_shows() {
+    let header = "h".repeat(15_000);
+    let table = format!("| {header} |\n| - |\n{}", "| a |\n".repeat(1_000));
+    let markdown = format!("Before\n{table}\n{table}\nAfter");
+    let converted = convert_markdown_tables_for_slack(&markdown);
+    let length = utf16_len(&converted);
+    assert!(length < 5 * SLACK_MARKDOWN_MAX_LENGTH, "{length}");
+    // The rows it has room for are whole, and the note says that there are more.
+    let rows: Vec<String> = (1..=9)
+        .map(|number| format!("_{number}._\n**{header}:** a"))
+        .collect();
+    let shown = format!("Before\n{}", rows.join("\n\n"));
+    assert!(converted == format!("{shown}{SLACK_TRUNCATED_SECTION_NOTE}"));
+}
+
+#[test]
+fn a_header_of_nothing_but_bold_marks_names_no_column() {
+    assert_eq!(
+        convert_markdown_tables_for_slack("| **** | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |"),
+        "_1._\n1\n**B:** 2\n\n_2._\n3\n**B:** 4"
     );
 }
 

@@ -417,6 +417,22 @@ fn markdown_cut_short_ends_with_the_note_though_what_is_left_fits() {
 }
 
 #[test]
+fn a_table_with_more_rows_than_a_message_shows_ends_with_the_note() {
+    let header = "h".repeat(2_900);
+    let table = format!("| {header} |\n| - |\n{}", "| a |\n".repeat(5_000));
+    let inputs = [SlackBlockInput::Markdown(table.clone())];
+    let blocks = build_slack_blocks(&inputs, &no_uploads(), false).blocks;
+    let row = |number: usize| format!("_{number}._\n*{header}:* a");
+    let mut expected: Vec<Value> = (1..=9).map(|number| section(&row(number))).collect();
+    expected.push(noted(&row(10)));
+    assert_eq!(blocks, expected);
+
+    let text = markdown_to_webhook_text(&table);
+    assert!(text.len() < 200_000, "{}", text.len());
+    assert!(text.ends_with(SLACK_TRUNCATED_SECTION_NOTE));
+}
+
+#[test]
 fn a_block_after_long_markdown_keeps_its_place_in_a_full_message() {
     let mut inputs = dividers(47);
     inputs.push(SlackBlockInput::Markdown(paragraphs("xxx")));

@@ -492,20 +492,23 @@ fn is_table_separator_line(line: &str) -> bool {
         })
 }
 
+/// The most that the tables of one text may come to as lines, in UTF-16 units: each row says its
+/// headers again, so they can come to far more than the text. It is several times what one message
+/// of Slack shows.
+const SLACK_TABLES_MAX_LENGTH: usize = 4 * SLACK_MARKDOWN_MAX_LENGTH;
+
 /// A row of a table as a line for each cell that says something, after the row's `number`; none
 /// when no cell does.
 fn table_row_for_slack(headers: &[String], row: &str, number: Option<usize>) -> Option<String> {
     let cells = split_table_cells(row).into_iter().enumerate();
     let mut lines: Vec<String> = cells
         .filter(|(_, value)| !value.is_empty())
-        .map(|(column, value)| {
-            // The header is bold as a whole, and bold of its own would end that.
-            let header = headers.get(column).map(|header| header.replace("**", ""));
-            match header.filter(|header| !header.is_empty()) {
+        .map(
+            |(column, value)| match headers.get(column).filter(|header| !header.is_empty()) {
                 Some(header) => format!("**{header}:** {value}"),
                 None => value,
-            }
-        })
+            },
+        )
         .collect();
     if lines.is_empty() {
         return None;
@@ -518,11 +521,13 @@ fn table_row_for_slack(headers: &[String], row: &str, number: Option<usize>) -> 
 
 /// Writes GFM pipe tables, which Slack does not draw, as `**Header:** value` lines: an empty
 /// cell is left out, and each of several rows begins with its number. Code blocks stay as they
-/// are.
+/// are. Past [`SLACK_TABLES_MAX_LENGTH`] the text ends with [`SLACK_TRUNCATED_SECTION_NOTE`]
+/// after the last row it has.
 pub fn convert_markdown_tables_for_slack(markdown: &str) -> String {
     let lines: Vec<&str> = markdown.split('\n').collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut fence: Option<CodeFence> = None;
+    let mut tables_length = 0usize;
     let mut i = 0usize;
 
     while let Some(&line) = lines.get(i) {
@@ -537,19 +542,32 @@ pub fn convert_markdown_tables_for_slack(markdown: &str) -> String {
             i += 1;
             continue;
         }
-        let headers = split_table_cells(line);
+        // A header is bold as a whole, and bold of its own would end that.
+        let headers: Vec<String> = split_table_cells(line)
+            .iter()
+            .map(|header| header.replace("**", ""))
+            .collect();
         let is_row = |line: &&&str| line.contains('|') && !line.trim().is_empty();
         let rows: Vec<&str> = lines[i + 2..].iter().take_while(is_row).copied().collect();
-        let written: Vec<String> = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| {
-                let number = (rows.len() > 1).then_some(index + 1);
-                table_row_for_slack(&headers, row, number)
-            })
-            .collect();
+        let mut written: Vec<String> = Vec::new();
+        let mut is_cut_short = false;
+        for (index, row) in rows.iter().enumerate() {
+            let number = (rows.len() > 1).then_some(index + 1);
+            let Some(row) = table_row_for_slack(&headers, row, number) else {
+                continue;
+            };
+            is_cut_short = tables_length > SLACK_TABLES_MAX_LENGTH;
+            if is_cut_short {
+                break;
+            }
+            tables_length += utf16_len(&row);
+            written.push(row);
+        }
         if !written.is_empty() {
             out.push(written.join("\n\n"));
+        }
+        if is_cut_short {
+            return out.join("\n") + SLACK_TRUNCATED_SECTION_NOTE;
         }
         i += 2 + rows.len();
     }
