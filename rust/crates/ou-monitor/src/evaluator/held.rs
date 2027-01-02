@@ -109,8 +109,11 @@ impl PgMonitorEvaluator {
             return Ok(evaluation);
         }
         let mut probes = read_assigned_probes(&self.pool, monitor_id).await?;
+        // What one finds that is switched off for the monitor does not count, not even while
+        // nobody else checks it.
+        let checks_it = |probe: &&AssignedProbeRow, id| probe.probe_id == id && probe.is_enabled;
         let Some(reporting) = id_in(response, "probeId")
-            .and_then(|reporting| probes.iter().find(|p| p.probe_id == reporting))
+            .and_then(|reporting| probes.iter().find(|probe| checks_it(probe, reporting)))
         else {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
         };

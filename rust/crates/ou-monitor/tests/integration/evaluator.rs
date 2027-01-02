@@ -1696,10 +1696,13 @@ async fn one_active_probe_blocks_disconnected_or_disabled_probe_from_flipping_st
         .await?;
     assert_eq!(eval.status_changed_to, None);
 
-    // 2. Disabled probe reports offline while the active probe has no result yet -> pending.
+    // 2. Disabled probe reports offline -> refused, as it checks the monitor no more.
     let dis_offline = check(&row, monitor_id, disabled_probe, &offline["probeResponse"]);
-    let eval = evaluator.evaluate_probe_response(&dis_offline, now).await?;
-    assert_eq!(eval.status_changed_to, None);
+    let refused = evaluator.evaluate_probe_response(&dis_offline, now).await;
+    assert!(matches!(
+        refused,
+        Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED))
+    ));
 
     // 3. Active probe reports online; disconnected probe reporting offline still cannot flip.
     let active_online = check(&row, monitor_id, active_probe, &online["probeResponse"]);
@@ -1717,6 +1720,53 @@ async fn one_active_probe_blocks_disconnected_or_disabled_probe_from_flipping_st
         .evaluate_probe_response(&active_offline, now + chrono::Duration::seconds(30))
         .await?;
     assert_eq!(eval.status_changed_to.as_deref(), Some(OFFLINE));
+    Ok(())
+}
+
+/// What a probe finds does not count once it is switched off for the monitor: also when the others
+/// are, and nobody is left who could disagree. It counts again once it is switched on.
+#[tokio::test]
+async fn a_probe_that_is_switched_off_has_no_say_in_the_status() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let row = node_monitor("website-default")?;
+    let offline = node_verdict("offline", "Check if Website monitor is offline")?;
+    let monitor_id = seed_monitor(&pool, &row, "Website").await?;
+    let probe = seed_probe(&pool, monitor_id, false).await?;
+    seed_probe(&pool, monitor_id, false).await?;
+    let (store, state) = domain();
+    store.upsert_monitor(monitor_record(monitor_id)).await?;
+    let evaluator = evaluator(&pool, Arc::new(CoreStatusWriter::new(state)));
+    let found = check(&row, monitor_id, probe, &offline["probeResponse"]);
+
+    let refused = evaluator.evaluate_probe_response(&found, Utc::now()).await;
+    assert!(
+        matches!(
+            refused,
+            Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED))
+        ),
+        "{refused:?}"
+    );
+    let kept: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "lastMonitoringLog" FROM "MonitorProbe" WHERE "probeId" = $1"#,
+    )
+    .bind(probe)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept, None);
+    let events = store.list_monitor_timeline(&monitor_id.to_string()).await?;
+    assert!(events.is_empty(), "{events:?}");
+
+    sqlx::query(r#"UPDATE "MonitorProbe" SET "isEnabled" = true WHERE "probeId" = $1"#)
+        .bind(probe)
+        .execute(&pool)
+        .await?;
+    let counted = evaluator
+        .evaluate_probe_response(&found, Utc::now())
+        .await?;
+    assert_eq!(counted.status_changed_to.as_deref(), Some(OFFLINE));
     Ok(())
 }
 
