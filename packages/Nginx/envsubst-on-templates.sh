@@ -556,8 +556,8 @@ fi
 # requests a second each visitor address may send to the public status page
 # and dashboard APIs, and how many more at once, before nginx answers 429.
 #
-# Whole numbers, up to 999999: at least 1 request a second, a burst of 0 or
-# more. Unset or empty, they are 60 and 120. Anything else keeps those too,
+# Whole numbers, up to 999999: at least 1 request a second, a burst of 1 or
+# more (nginx refuses burst=0). Unset or empty, they are 60 and 120. Anything else keeps those too,
 # and says so here: nginx refuses a rate it cannot read, and the ingress has
 # to start whatever its rate limit says.
 edge_rate_limit_number() {
@@ -588,7 +588,7 @@ edge_rate_limit_number() {
 }
 
 export NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND "${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}" 60 1)"
-export NGINX_EDGE_RATE_LIMIT_BURST="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_BURST "${NGINX_EDGE_RATE_LIMIT_BURST}" 120 0)"
+export NGINX_EDGE_RATE_LIMIT_BURST="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_BURST "${NGINX_EDGE_RATE_LIMIT_BURST}" 120 1)"
 
 # TLS protocol policy and key-exchange groups (ssl_protocols, ssl_ecdh_curve).
 #

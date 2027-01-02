@@ -383,8 +383,8 @@ test(
     for (const [requestsPerSecond, burst, rate, renderedBurst] of [
       ["250", "1000", "250r/s", "1000"],
       // As nginx reads a number: leading zeros dropped.
-      ["0250", "0", "250r/s", "0"],
-      [" 5 ", "000", "5r/s", "0"],
+      ["0250", "001", "250r/s", "1"],
+      [" 5 ", "1", "5r/s", "1"],
       ["999999", "999999", "999999r/s", "999999"],
     ]) {
       const { rendered, stderr } = renderTemplateWithOutput(
@@ -440,10 +440,38 @@ test(
       );
       assert.ok(
         stderr.includes(
-          `WARNING: ${BURST} is "${burst}", which is not a whole number from 0 to 999999, so it stays 120.`,
+          `WARNING: ${BURST} is "${burst}", which is not a whole number from 1 to 999999, so it stays 120.`,
         ),
         stderr,
       );
+    }
+  },
+);
+
+test(
+  "a burst of 0, which nginx refuses, keeps 120 and the ingress's log names the setting, rather than stop the ingress from starting",
+  { skip: scriptSkipReason },
+  () => {
+    for (const burst of ["0", "000"]) {
+      const { rendered, stderr } = renderTemplateWithOutput(
+        installEnvironment("docker-compose.base.yml", {
+          [RATE_LIMIT]: "true",
+          [BURST]: burst,
+        }),
+      );
+
+      assert.deepEqual(rateLimitOf(rendered), {
+        rates: ["60r/s"],
+        bursts: ["120"],
+        locations: RATE_LIMITED_LOCATIONS,
+      });
+      assert.ok(
+        stderr.includes(
+          `WARNING: ${BURST} is "${burst}", which is not a whole number from 1 to 999999, so it stays 120.`,
+        ),
+        stderr,
+      );
+      assert.doesNotMatch(stderr, new RegExp(`WARNING: ${REQUESTS_PER_SECOND}`));
     }
   },
 );
