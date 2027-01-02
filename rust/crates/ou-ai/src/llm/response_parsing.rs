@@ -1,7 +1,8 @@
 //! Provider response parsing, error diagnostics, and tool-call extraction.
 
 use super::*;
-use ou_http_kit::SsrfError;
+use ou_config::TextRoom;
+use ou_http_kit::{HttpClientError, SsrfError};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
@@ -766,6 +767,8 @@ struct OpenAiBody {
     root: Value,
     /// The error its stream ended with.
     stream_error: Option<String>,
+    /// Whether an event of its stream was too large to read.
+    has_too_many_values: bool,
 }
 
 impl OpenAiBody {
@@ -779,6 +782,7 @@ impl OpenAiBody {
         LLMStreamedAnswer::read(text).map_or_else(Self::default, |streamed| Self {
             root: Value::Object(streamed.body),
             stream_error: streamed.error_message,
+            has_too_many_values: streamed.has_too_many_values,
         })
     }
 }
@@ -789,6 +793,11 @@ fn parse_openai_response(
     body: &OpenAiBody,
     include_provider_error_details: bool,
 ) -> Result<ProviderAnswer, LlmError> {
+    if body.has_too_many_values {
+        let megabytes = MAX_ANSWER_VALUES_MB;
+        let error = HttpClientError::TooManyValues { megabytes };
+        return Err(answer_not_read(provider, &error));
+    }
     if let Some(error) = &body.stream_error {
         // The provider's words (scrubbed) only where its errors may be shown.
         let words: String = if include_provider_error_details {
@@ -940,6 +949,11 @@ fn openai_usage(root: &Value) -> Option<LLMUsage> {
     })
 }
 
+/// An answer of `provider` that was not read, for what `error` says of it.
+pub(super) fn answer_not_read(provider: &str, error: &HttpClientError) -> LlmError {
+    LlmError::Unanswered(format!("{provider} API request failed: {error}."))
+}
+
 /// Node's `readTokenCount`: a count above 0, rounded down; anything else is none.
 pub(super) fn token_count(value: Option<&Value>) -> Option<u64> {
     value
@@ -951,6 +965,7 @@ pub(super) fn token_count(value: Option<&Value>) -> Option<u64> {
 /// Node's `parseOpenAIToolCalls`: every call kept, in order, one without an
 /// id named by its place (`tool_call_<index>`).
 pub(super) fn parse_openai_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMToolCall>> {
+    let room = TextRoom::of_megabytes(MAX_ANSWER_VALUES_MB);
     let calls: Vec<LLMToolCall> = raw?
         .as_array()?
         .iter()
@@ -958,7 +973,7 @@ pub(super) fn parse_openai_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMTool
         .map(|(index, item)| {
             let function = item.get("function");
             let (arguments, arguments_parse_error) =
-                parse_tool_arguments(function.and_then(|f| f.get("arguments")));
+                parse_tool_arguments(function.and_then(|f| f.get("arguments")), &room);
             LLMToolCall {
                 id: item
                     .get("id")
@@ -981,13 +996,21 @@ pub(super) fn parse_openai_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMTool
 /// Node's `parseToolCallArguments`: missing or empty arguments are an empty
 /// object, a parse error is kept instead of thrown. Arguments sent as an
 /// object are read as they are (as Node's Ollama branch reads them); a JSON
-/// value that is no object is refused, where Node passes it through.
-pub fn parse_tool_arguments(raw: Option<&Value>) -> (Map<String, Value>, Option<String>) {
+/// value that is no object is refused, where Node passes it through. Those of
+/// all calls of an answer share `room`.
+pub fn parse_tool_arguments(
+    raw: Option<&Value>,
+    room: &TextRoom,
+) -> (Map<String, Value>, Option<String>) {
     const MALFORMED: &str = "Tool arguments were malformed JSON and could not be parsed.";
     const NOT_AN_OBJECT: &str = "Tool arguments were not a JSON object.";
     let parsed = match raw {
         None | Some(Value::Null) => return (Map::new(), None),
         Some(Value::String(text)) if text.is_empty() => return (Map::new(), None),
+        Some(Value::String(text)) if room.take_value_of(text).is_err() => {
+            let too_large = format!("Tool arguments take more than {MAX_ANSWER_VALUES_MB}\u{a0}MB of memory and were not read.");
+            return (Map::new(), Some(too_large));
+        }
         Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
             Ok(value) => value,
             Err(_) => return (Map::new(), Some(MALFORMED.to_string())),
@@ -1193,6 +1216,7 @@ fn ollama_usage(root: &Value) -> Option<LLMUsage> {
 /// Node's Ollama branch: every call kept and named by its place
 /// (`tool_call_<index>`), its arguments an object, JSON text, or else empty.
 pub(super) fn parse_ollama_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMToolCall>> {
+    let room = TextRoom::of_megabytes(MAX_ANSWER_VALUES_MB);
     let calls: Vec<LLMToolCall> = raw?
         .as_array()?
         .iter()
@@ -1201,7 +1225,7 @@ pub(super) fn parse_ollama_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMTool
             let function = item.get("function");
             let (arguments, arguments_parse_error) = match function.and_then(|f| f.get("arguments"))
             {
-                Some(text @ Value::String(_)) => parse_tool_arguments(Some(text)),
+                Some(text @ Value::String(_)) => parse_tool_arguments(Some(text), &room),
                 Some(Value::Object(map)) => (map.clone(), None),
                 _ => (Map::new(), None),
             };

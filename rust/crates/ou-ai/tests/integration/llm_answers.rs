@@ -403,6 +403,49 @@ fn an_answer_with_nothing_to_read_is_no_response_from_its_provider() -> TestResu
     Ok(())
 }
 
+/// JSON of `lists` lists, whose nearly empty values take about 75 KB of memory each and 500 letters
+/// of text.
+fn nearly_empty_values(lists: usize) -> String {
+    let list = format!("{}0{}", "{\"\":".repeat(100), "}".repeat(100));
+    format!("[{}]", vec![list; lists].join(","))
+}
+
+/// JSON of nearly empty values takes a hundred times its length in memory. What a provider streams,
+/// and the arguments of a tool call, which are a text, are read where they fit in it.
+#[test]
+fn an_answers_values_are_read_where_they_fit_in_memory() -> TestResult {
+    // An event of the stream, of which OneUptime reads some fields.
+    let streamed = format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"Hi\"}}}}],\"pad\":{}}}\n\ndata: [DONE]\n\n",
+        nearly_empty_values(5_000)
+    );
+    let refused = parse_provider_response(LlmType::Groq, "m", streamed.as_bytes(), true);
+    assert_eq!(
+        refused.err().map(|error| error.to_string()).as_deref(),
+        Some("Groq API request failed: the values of the answer take more than 256\u{a0}MB of memory, so it was not read.")
+    );
+
+    // Each call's arguments would fit, and all of them together do not.
+    let arguments = format!("{{\"lists\":{}}}", nearly_empty_values(1_300));
+    let calls = vec![json!({ "function": { "name": "f", "arguments": arguments } }); 4];
+    let openai = json!({ "choices": [{ "message": { "tool_calls": calls } }] });
+    let ollama = json!({ "message": { "tool_calls": calls } });
+    for (llm_type, body) in [(LlmType::OpenAI, openai), (LlmType::Ollama, ollama)] {
+        let calls = read(llm_type, &body)?.tool_calls.ok_or("no tool calls")?;
+        let is_read: Vec<bool> = calls
+            .iter()
+            .map(|call| !call.arguments.is_empty())
+            .collect();
+        assert_eq!(is_read, [true, true, false, false]);
+        let error = Some("Tool arguments take more than 256\u{a0}MB of memory and were not read.");
+        let errors = calls
+            .iter()
+            .map(|call| call.arguments_parse_error.as_deref());
+        assert_eq!(errors.collect::<Vec<_>>(), [None, None, error, error]);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_provider_error_is_reported_in_node_words() -> TestResult {
     // A streamed answer with an error in it; the words only where the

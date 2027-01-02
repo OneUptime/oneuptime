@@ -1,6 +1,7 @@
 //! Model reasoning extraction and SSE streamed answer reassembly.
 
 use super::*;
+use ou_config::TextRoom;
 pub(super) use ou_telemetry::llm_calls::join_reasoning;
 pub use ou_telemetry::llm_calls::{ModelReasoning, ModelReasoningReading};
 use serde_json::{json, Map, Value};
@@ -37,6 +38,9 @@ pub struct LLMStreamedAnswerReading {
     pub body: Map<String, Value>,
     /// Optional stream-level error message reported by an `error` event.
     pub error_message: Option<String>,
+    /// Whether an event was left out, as its values would take more than
+    /// [`MAX_ANSWER_VALUES_MB`] of memory.
+    pub has_too_many_values: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -68,9 +72,15 @@ impl LLMStreamedAnswer {
     /// Parses a complete SSE response body, returning `None` if no valid chunk was found.
     pub fn read(text: &str) -> Option<LLMStreamedAnswerReading> {
         let mut msg = StreamedMessage::default();
+        let room = TextRoom::of_megabytes(MAX_ANSWER_VALUES_MB);
         for data in Self::read_events(text) {
             if data.trim_matches(is_js_white_space) == "[DONE]" {
                 break;
+            }
+            // The events after it are read: the last one says what the answer took.
+            if room.fits_value_of(&data).is_err() {
+                msg.read_chunk = true;
+                continue;
             }
             let Ok(Value::Object(chunk)) = serde_json::from_str::<Value>(&data) else {
                 continue;
@@ -143,6 +153,7 @@ impl LLMStreamedAnswer {
         Some(LLMStreamedAnswerReading {
             body,
             error_message: msg.error_message,
+            has_too_many_values: room.check().is_err(),
         })
     }
 

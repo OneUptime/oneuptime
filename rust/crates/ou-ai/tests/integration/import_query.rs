@@ -340,5 +340,11 @@ fn the_json_in_an_answer_is_read_from_its_fence_or_its_braces() -> TestResult {
     assert_eq!(read_answer_json("[1, 2]"), None);
     assert_eq!(read_answer_json("} {"), None);
     assert_eq!(read_answer_json("{not json}"), None);
+    // Nearly empty values take a hundred times their length in memory.
+    let value = format!("{}0{}", "{\"\":".repeat(100), "}".repeat(100));
+    let values =
+        |count: usize| format!("{{\"promql\":[{}]}}", vec![value.as_str(); count].join(","));
+    assert!(read_answer_json(&values(100)).is_some());
+    assert_eq!(read_answer_json(&values(5_000)), None);
     Ok(())
 }

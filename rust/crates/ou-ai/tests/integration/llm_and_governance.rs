@@ -3,6 +3,7 @@ use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
 use ou_ai::*;
+use ou_config::TextRoom;
 use ou_http_kit::AllowlistEntry;
 use serde_json::{json, Map, Value};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -762,11 +763,12 @@ fn model_reasoning_sse_stream_and_adaptation_edge_cases() -> Result<(), Box<dyn 
         None
     );
 
-    let (m_empty, e_empty) = parse_tool_arguments(Some(&json!("")));
+    let room = TextRoom::of_megabytes(1);
+    let (m_empty, e_empty) = parse_tool_arguments(Some(&json!("")), &room);
     assert!(m_empty.is_empty() && e_empty.is_none());
-    let (_, e_arr) = parse_tool_arguments(Some(&json!("[1,2]")));
+    let (_, e_arr) = parse_tool_arguments(Some(&json!("[1,2]")), &room);
     assert!(e_arr.is_some());
-    let (_, e_num) = parse_tool_arguments(Some(&json!(42)));
+    let (_, e_num) = parse_tool_arguments(Some(&json!(42)), &room);
     assert!(e_num.is_some());
 
     Ok(())

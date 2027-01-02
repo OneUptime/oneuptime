@@ -20,6 +20,9 @@ use thiserror::Error;
 
 /// Hard response body cap for any LLM provider answer (`16 MiB`).
 pub const LLM_PROVIDER_MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+/// What the values may take in memory that are read from JSON in an answer, which its text can hold
+/// beside its own: as much as its own may ([`ou_http_kit::HttpClientError::TooManyValues`]).
+pub(crate) const MAX_ANSWER_VALUES_MB: usize = 256;
 /// Hard response body cap for an OpenAI-compatible `GET /models` response (`8 MiB`).
 pub const LLM_PROVIDER_MAX_MODELS_LIST_BYTES: usize = 8 * 1024 * 1024;
 /// Stable phrase leading a context-window overflow error (`LLMService.CONTEXT_WINDOW_OVERFLOW_ERROR`).

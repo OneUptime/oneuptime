@@ -16,11 +16,14 @@
 //! The check, and the functions the model is told it may write, are this server's PromQL
 //! engine's ([`PromQlDraftCheck`]), which the caller hands in.
 
+use ou_config::TextRoom;
 use ou_db_pg::DbError;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::llm::{LLMMessage, MessageRole, INTERACTIVE_AI_GENERATION_TIMEOUT_MS};
+use crate::llm::{
+    LLMMessage, MessageRole, INTERACTIVE_AI_GENERATION_TIMEOUT_MS, MAX_ANSWER_VALUES_MB,
+};
 use crate::prompt_text;
 use crate::service::{AiLogRequest, ProjectLlm};
 
@@ -200,7 +203,7 @@ fn message(role: MessageRole, content: String) -> LLMMessage {
 }
 
 /// The JSON object in a model's answer (`readAnswerJson`): what a code fence holds when it
-/// wrote one (it was told not to), else the whole answer.
+/// wrote one (it was told not to), else the whole answer. None that would not fit in memory.
 pub fn read_answer_json(answer: &str) -> Option<Map<String, Value>> {
     let mut text = answer.trim();
     if let Some(fence) = text.find("```") {
@@ -218,7 +221,10 @@ pub fn read_answer_json(answer: &str) -> Option<Map<String, Value>> {
     if end <= start {
         return None;
     }
-    match serde_json::from_str::<Value>(&text[start..=end]).ok()? {
+    let json = &text[start..=end];
+    let room = TextRoom::of_megabytes(MAX_ANSWER_VALUES_MB);
+    room.fits_value_of(json).ok()?;
+    match serde_json::from_str::<Value>(json).ok()? {
         Value::Object(object) => Some(object),
         _ => None,
     }

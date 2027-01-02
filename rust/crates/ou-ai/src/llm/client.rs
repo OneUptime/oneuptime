@@ -603,10 +603,7 @@ fn no_answer(llm_type: LlmType, error: HttpClientError, timeout: Duration) -> Ll
             provider: Some(provider_name(llm_type)),
             max_bytes,
         },
-        HttpClientError::TooManyValues { .. } => LlmError::Unanswered(format!(
-            "{} API request failed: {error}.",
-            provider_name(llm_type)
-        )),
+        HttpClientError::TooManyValues { .. } => answer_not_read(&provider_name(llm_type), &error),
         HttpClientError::Transport(words) => LlmError::Transport(format_provider_transport_error(
             llm_type,
             &words,
