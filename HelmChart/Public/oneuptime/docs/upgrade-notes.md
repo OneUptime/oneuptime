@@ -85,7 +85,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
-- **Unreleased (after 19.1.0)** — **On GKE, a probe needs
+- **19.2.0** — **On GKE, a probe needs
   `probes.<key>.allowPrivateNetworkMonitors: true` for synthetic monitors of
   services in its own cluster.** GKE gives these services addresses that look
   public, so synthetic monitors reached them without the switch. The probe now

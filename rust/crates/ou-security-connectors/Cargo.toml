@@ -20,7 +20,7 @@ base64.workspace = true
 chrono.workspace = true
 http.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
-ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.2.0", path = "../ou-log-redaction" }
 ou-security.workspace = true
 # A pasted certificate and key are checked as a connection will use them.
 ou-tls.workspace = true

@@ -36,7 +36,7 @@ ou-data-classifier.workspace = true
 ou-data-source-reader.workspace = true
 ou-database-agent = { workspace = true, features = ["openssl"] }
 ou-http-kit = { workspace = true, features = ["openssl"] }
-ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.2.0", path = "../ou-log-redaction" }
 ou-network-events.workspace = true
 ou-openstack.workspace = true
 ou-oracle-reader.workspace = true
