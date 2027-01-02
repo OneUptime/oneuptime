@@ -86,6 +86,20 @@ pub(super) async fn stored(pool: &PgPool, project: Uuid, place: Place) -> TestRe
     Ok((id, agent))
 }
 
+/// The route that resets the agent of a place, and what it is sent for the place `id`.
+fn reset_of(place: Place, id: Uuid) -> (&'static str, Value) {
+    match place {
+        Place::KubernetesCluster => (
+            "/kubernetes-cluster/ai-access/reset-agent",
+            json!({ "clusterId": id }),
+        ),
+        Place::Resource(kind) => (
+            "/resource-ai-access/reset-agent",
+            json!({ "resourceType": kind.name(), "resourceId": id }),
+        ),
+    }
+}
+
 async fn feed_of(pool: &PgPool, feed: FeedTable, record: Uuid) -> TestResult<Vec<Line>> {
     let FeedTable {
         table,
@@ -125,17 +139,10 @@ async fn a_feed_says_who_reset_the_ai_agent_and_what_comes_next_pg() -> TestResu
         let about = format!("{place:?}");
         let (id, agent) = stored(&pool, project, place).await?;
         let feed = place.feed().ok_or("a feed")?;
-        let (path, body, name): (_, Value, _) = match place {
-            Place::KubernetesCluster => (
-                "/kubernetes-cluster/ai-access/reset-agent",
-                json!({ "clusterId": id }),
-                "Kubernetes AI agent",
-            ),
-            Place::Resource(kind) => (
-                "/resource-ai-access/reset-agent",
-                json!({ "resourceType": kind.name(), "resourceId": id }),
-                agent_name(kind),
-            ),
+        let (path, body) = reset_of(place, id);
+        let name = match place {
+            Place::KubernetesCluster => "Kubernetes AI agent",
+            Place::Resource(kind) => agent_name(kind),
         };
 
         // An API key resets no agent.
@@ -159,6 +166,44 @@ async fn a_feed_says_who_reset_the_ai_agent_and_what_comes_next_pg() -> TestResu
             "{about}"
         );
     }
+    Ok(())
+}
+
+/// An owner of one project resets no agent of another's: each is answered like a place that is not
+/// there, keeps its key, and no agent is made instead.
+#[tokio::test]
+async fn the_ai_agents_of_another_project_are_not_reset_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Our Co").await?;
+    let other_project = seed_project(&pool, "Their Co").await?;
+    let h = build_harness(pool.clone(), project).await?;
+    let jane = seed_user(&pool, "jane@example.com", "Jane Doe").await?;
+    let owner = vec![UserPermission::allow("ProjectOwner")];
+    let jwt = register_user(&h.resolver, project, jane, owner)?;
+
+    let resources = AiResourceType::ALL.into_iter().map(Place::Resource);
+    let mut theirs = Vec::new();
+    for place in [Place::KubernetesCluster].into_iter().chain(resources) {
+        let (id, agent) = stored(&pool, other_project, place).await?;
+        theirs.push(agent);
+        let (path, body) = reset_of(place, id);
+        let (status, answer) = post_user(&h.app, path, &jwt, project, body).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{place:?}: {answer}");
+    }
+    let mut agents: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "projectId", "keyHash" FROM "KubernetesAiAgent"
+           UNION ALL SELECT "_id", "projectId", "keyHash" FROM "ResourceAiAgent""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let key = Some("sha256:a-key".to_string());
+    let mut kept: Vec<_> = theirs
+        .into_iter()
+        .map(|agent| (agent, other_project, key.clone()))
+        .collect();
+    agents.sort();
+    kept.sort();
+    assert_eq!(agents, kept);
     Ok(())
 }
 
