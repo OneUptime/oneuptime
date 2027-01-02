@@ -1220,6 +1220,12 @@ async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestRes
             "infrastructure AI agent registration",
             "your infrastructure",
         ),
+        (
+            "/runner-ingest/register-kubernetes-agent",
+            json!({ "clusterName": "key-types-runner" }),
+            "Kubernetes agent Runner registration",
+            "a Kubernetes cluster",
+        ),
     ];
     for (route, body, surface, reach) in &routes {
         let refusals = [
@@ -1245,7 +1251,7 @@ async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestRes
             assert!(message.starts_with(refusal.as_str()), "{route}: {message}");
         }
     }
-    for table in ["KubernetesAiAgent", "ResourceAiAgent"] {
+    for table in ["KubernetesAiAgent", "ResourceAiAgent", "Runner"] {
         let registered: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#
         )))

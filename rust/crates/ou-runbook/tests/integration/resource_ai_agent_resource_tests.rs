@@ -231,6 +231,8 @@ async fn an_agent_adds_the_resource_oneuptime_does_not_have() -> TestResult {
             return Err(format!("{table}: {rows:?}").into());
         };
         assert_eq!(agent["resourceId"], json!(id), "{table}");
+        // Kept so: who resets the key of this resource's agent finds it by this ID.
+        assert_eq!(server.agent(&agent["agentId"]).await?.0, *id, "{table}");
         assert_eq!(called, name, "{table}");
         // Its agent registered: that is no sign of its collector.
         assert!(!is_seen, "{table}");
