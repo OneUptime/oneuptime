@@ -19,6 +19,7 @@ pub mod js_date;
 pub mod js_value;
 pub mod log_follow;
 pub mod output;
+pub mod printable;
 pub mod prompt;
 pub mod resources;
 pub mod spinner;

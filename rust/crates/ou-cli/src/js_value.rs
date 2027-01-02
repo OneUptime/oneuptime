@@ -8,6 +8,7 @@
 //! a feature on for every crate of a build, so the server, built with the CLI in the
 //! workspace and in the CLI's tests, would change the order of its own JSON with it.
 
+use crate::printable::printable_json;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::value::RawValue;
@@ -282,14 +283,15 @@ pub fn number_text(number: &Number) -> String {
 
 impl fmt::Display for JsValue {
     /// Its JSON, as `serde_json` writes it, its keys in order: on one line, or, with `{:#}`,
-    /// indented by two spaces as `JSON.stringify(value, null, 2)` indents it.
+    /// indented by two spaces as `JSON.stringify(value, null, 2)` indents it. The control
+    /// characters JSON lets stand are escapes in it ([`printable_json`]).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = if f.alternate() {
             serde_json::to_string_pretty(self)
         } else {
             serde_json::to_string(self)
         };
-        f.write_str(&text.map_err(|_| fmt::Error)?)
+        f.write_str(&printable_json(text.map_err(|_| fmt::Error)?))
     }
 }
 

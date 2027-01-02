@@ -4,6 +4,7 @@
 //! or the CLI wrote them, as `JSON.parse` and object literals kept them for Node's CLI.
 
 use crate::js_value::{number_text, JsObject, JsValue};
+use crate::printable::{printable, printable_on_one_line};
 use std::collections::HashMap;
 
 /// Supported output formats.
@@ -120,14 +121,15 @@ pub fn format_json(value: &JsValue) -> String {
 
 /// Formats quiet (`-q`) output: extracts `_id`, `id`, or `name` per item, one per line.
 pub fn format_quiet(value: &JsValue) -> String {
+    let line = |item: &JsValue| printable_on_one_line(&extract_quiet_id(item)).into_owned();
     match value {
         JsValue::Array(items) => items
             .iter()
-            .map(extract_quiet_id)
+            .map(line)
             .filter(|id| !id.is_empty())
             .collect::<Vec<_>>()
             .join("\n"),
-        other => extract_quiet_id(other),
+        other => line(other),
     }
 }
 
@@ -342,14 +344,16 @@ pub fn format_table(value: &JsValue, wide: bool, use_color: bool) -> String {
     match value {
         JsValue::Null => "No data returned.".to_string(),
         JsValue::String(s) if s.is_empty() => "No data returned.".to_string(),
-        JsValue::String(s) => s.clone(),
+        JsValue::String(s) => printable(s).into_owned(),
         JsValue::Number(n) => number_text(n),
         JsValue::Bool(b) => b.to_string(),
         JsValue::Object(map) => {
             // `formatSingleObject`: each field and its value, whole.
             let rows: Vec<Vec<String>> = map
                 .iter()
-                .map(|(key, value)| vec![cyan(key, use_color), format_single_value(value)])
+                .map(|(key, value)| {
+                    vec![cyan(&printable(key), use_color), format_single_value(value)]
+                })
                 .collect();
             box_table(&[], &rows)
         }
@@ -377,7 +381,7 @@ pub fn format_table(value: &JsValue, wide: bool, use_color: bool) -> String {
             }
             let head: Vec<String> = columns
                 .iter()
-                .map(|column| cyan(column, use_color))
+                .map(|column| cyan(&printable(column), use_color))
                 .collect();
             // Each record's fields put in their columns in one pass over the record, as an
             // object keeps its keys in a list: a field no column has is left out, and a column
@@ -575,7 +579,7 @@ fn truncate_value(value: &JsValue, max: usize) -> String {
         JsValue::Object(_) | JsValue::Array(_) => value.to_string(),
         other => scalar_to_string(other).unwrap_or_default(),
     });
-    shorten(&text, max)
+    shorten(&printable(&text), max)
 }
 
 /// A value in a record's table (`formatSingleValue`): what [`unwrap_value_for_table`] makes of
@@ -584,7 +588,8 @@ fn format_single_value(value: &JsValue) -> String {
     if value.is_null() {
         return String::new();
     }
-    unwrap_value_for_table(value).unwrap_or_else(|| value.to_string())
+    let text = unwrap_value_for_table(value).unwrap_or_else(|| value.to_string());
+    printable(&text).into_owned()
 }
 
 /// `unwrapPrimitive`: text, a number or a true/false, alone or in OneUptime's
@@ -785,6 +790,31 @@ mod tests {
         );
         // No rows and no head: nothing at all.
         assert_eq!(box_table(&[], &[]), "");
+    }
+
+    #[test]
+    fn what_a_server_sent_controls_no_terminal_in_any_format() -> TestResult {
+        let sent = json!([{ "_id": "1\n2", "ti\x1b[2Jtle": "disk \x1b[2Jfull\u{9b}H" }]);
+        for format in ["table", "wide", "yaml", "json"] {
+            for value in [
+                js(sent.clone()),
+                js(sent[0].clone()),
+                js(sent[0]["_id"].clone()),
+            ] {
+                let shown = format_value(&value, display(format)?);
+                assert!(
+                    !shown.contains(|ch: char| ch.is_control() && ch != '\n'),
+                    "{format}: {shown:?}"
+                );
+            }
+        }
+        let quiet = DisplayOptions::resolve(None, false, true, false, false);
+        assert_eq!(format_value(&js(sent), quiet), "1\\n2");
+        // What is written out counts for the width of its column, so the box stays closed.
+        let table = format_value(&js(json!([{ "title": "a\x1b[2Jb" }])), display("table")?);
+        let widths: Vec<usize> = table.lines().map(text_width).collect();
+        assert!(widths.windows(2).all(|pair| pair[0] == pair[1]), "{table}");
+        Ok(())
     }
 
     #[test]
@@ -1088,10 +1118,11 @@ mod tests {
     #[test]
     fn yaml_quotes_a_trailing_colon_and_unicode_line_breaks() {
         // `OutputFormatter.ts` leaves these bare, but `- end:` reads back as a mapping and
-        // U+0085 is a YAML line break, so both are quoted here.
+        // U+0085 is a YAML line break, so both are quoted here. Some terminals obey U+0085 as
+        // well, so it is its escape.
         assert_eq!(
             format_yaml(&js(json!(["end:", "c1\u{85}", "inf"]))),
-            "- \"end:\"\n- \"c1\u{85}\"\n- \"inf\""
+            "- \"end:\"\n- \"c1\\u0085\"\n- \"inf\""
         );
     }
 

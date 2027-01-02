@@ -6,6 +6,7 @@
 //! same level.
 
 use crate::error::{chalk_foreground, BLUE, GREEN, YELLOW};
+use crate::printable::printable;
 use ou_config::EnvSource;
 
 /// `printSuccess`'s line: green when output is painted.
@@ -24,10 +25,12 @@ pub fn warning(message: &str, use_color: bool) -> String {
 }
 
 fn paint(open: &str, message: &str, use_color: bool) -> String {
+    // A message may name what somebody else named: a project, an incident, a state.
+    let message = printable(message);
     if use_color {
-        chalk_foreground(open, message)
+        chalk_foreground(open, &message)
     } else {
-        message.to_string()
+        message.into_owned()
     }
 }
 

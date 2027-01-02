@@ -1,6 +1,7 @@
 //! Account, context, status, doctor, log streaming, and shell completion commands.
 
 use super::*;
+use crate::printable::{printable, printable_on_one_line, printable_set_in};
 #[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -159,8 +160,8 @@ pub(super) async fn cmd_login(
         lines.push(format!("Context: {}", args.context_name));
         lines.push(format!("Host:    {api_url}"));
         lines.push(match &project {
-            Some((id, name)) if name.is_empty() => format!("Project: {id}"),
-            Some((id, name)) => format!("Project: {name} ({id})"),
+            Some((id, name)) if name.is_empty() => format!("Project: {}", printable(id)),
+            Some((id, name)) => format!("Project: {} ({})", printable(name), printable(id)),
             None => "Project: API key accepted (limited project read scope)".to_string(),
         });
     }
@@ -449,14 +450,16 @@ pub(super) async fn cmd_whoami(
         }
         if check {
             lines.push(match &project {
-                Some((id, name)) => format!("Project: {name} ({id})"),
+                Some((id, name)) => format!("Project: {} ({})", printable(name), printable(id)),
                 None => "Project: this key may not read its project".to_string(),
             });
             lines.push(format!(
                 "Server:  {}",
-                server_version
-                    .as_deref()
-                    .unwrap_or("did not say its version")
+                printable(
+                    server_version
+                        .as_deref()
+                        .unwrap_or("did not say its version")
+                )
             ));
             lines.push(format!("CLI:     {cli_version}"));
         }
@@ -761,8 +764,12 @@ pub(super) fn format_doctor_output(
             let detail = c.get("detail").and_then(JsValue::as_str).unwrap_or("");
             let label = doctor_status_label(status, display.use_color);
             // Under server-health, each of the server's findings and its fix.
-            std::iter::once(format!("{label} {name}: {detail}"))
-                .chain(crate::doctor::server_health_lines_of(c))
+            std::iter::once(format!("{label} {name}: {}", printable(detail)))
+                .chain(
+                    crate::doctor::server_health_lines_of(c)
+                        .iter()
+                        .map(|line| printable(line).into_owned()),
+                )
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -1088,7 +1095,9 @@ pub(super) const GRAY: &str = "\x1b[90m";
 pub(super) const CYAN: &str = "\x1b[36m";
 
 /// `formatLogLine`: the time, the severity, the service (its name when `--service` named it)
-/// and the body; painted, the severity in red, yellow, gray or blue by how severe it is.
+/// and the body; painted, the severity in red, yellow, gray or blue by how severe it is. Whoever
+/// sends a project telemetry wrote all of it, so a log starts at the left and the rest of its
+/// body is set in under it: no line of a body can pass for another log.
 pub(super) fn format_log_line(
     row: &Value,
     service_names: &BTreeMap<String, String>,
@@ -1105,7 +1114,10 @@ pub(super) fn format_log_line(
         _ if !service_id.is_empty() => service_id,
         _ => "-".to_string(),
     };
+    let [time, severity, service_label] =
+        [time, severity, service_label].map(|text| printable_on_one_line(&text).into_owned());
     let body = read_string_field(row, "body");
+    let body = printable_set_in(&body);
     if !use_color {
         return format!("{time} [{severity}] [{service_label}] {body}");
     }

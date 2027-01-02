@@ -1,6 +1,7 @@
 //! Exit codes, error classification, contextual hints, and JSON/text stderr formatting
 //! matching `packages/CLI/Core/ErrorHandler.ts` (`#13728`).
 
+use crate::printable::{printable, printable_json};
 use serde_json::Value;
 
 /// What a failed request says of a server whose certificate is not trusted, is for another name
@@ -307,20 +308,22 @@ impl CliError {
             let message = Value::from(self.message.as_str());
             let status = self.resolved_status().map_or(Value::Null, Value::from);
             let hint = hint.map_or(Value::Null, Value::from);
-            return format!(
+            return printable_json(format!(
                 "{{\"error\":{{\"message\":{message},\"status\":{status},\"exitCode\":{},\"hint\":{hint}}}}}",
                 exit_code as u8
-            );
+            ));
         }
 
+        // The message is the server's as often as the CLI's own.
+        let message = printable(&self.message);
         let line1 = match exit_code {
-            CliExitCode::AuthError => format!("Authentication error: {}", self.message),
-            CliExitCode::NotFound => format!("Not found: {}", self.message),
+            CliExitCode::AuthError => format!("Authentication error: {message}"),
+            CliExitCode::NotFound => format!("Not found: {message}"),
             CliExitCode::GeneralError | CliExitCode::Success => {
-                if self.message.contains("API error") {
-                    self.message.clone()
+                if message.contains("API error") {
+                    message.into_owned()
                 } else {
-                    format!("Error: {}", self.message)
+                    format!("Error: {message}")
                 }
             }
         };
@@ -442,6 +445,39 @@ pub(crate) fn chalk_foreground(open: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_servers_message_controls_no_terminal() {
+        let error = CliError::api(422, "Two\r\nlines and a \x1b[39m close code");
+        assert_eq!(
+            error.format_stderr(false, false),
+            "API error (422): Two\nlines and a  close code"
+        );
+        assert_eq!(
+            error.format_stderr(false, true),
+            "\x1b[31mAPI error (422): Two\x1b[39m\n\x1b[31mlines and a  close code\x1b[39m"
+        );
+        let error = CliError::api(400, "bad \x1b[2Jthing\u{9b}H");
+        for (json, color) in [(false, false), (false, true), (true, false)] {
+            let shown = error.format_stderr(json, color);
+            let own = if color {
+                shown
+                    .replace("\x1b[31m", "")
+                    .replace("\x1b[39m", "")
+                    .replace("\x1b[33m", "")
+            } else {
+                shown.clone()
+            };
+            assert!(
+                !own.contains(|ch: char| ch.is_control() && ch != '\n'),
+                "{shown:?}"
+            );
+            assert!(
+                shown.contains("bad ") && shown.contains("thing"),
+                "{shown:?}"
+            );
+        }
+    }
 
     #[test]
     fn json_stderr_keeps_the_error_handler_key_order_and_escapes_text() {
@@ -619,6 +655,11 @@ mod tests {
                     case["exitCode"],
                     "{message:?}"
                 );
+                // Node's CLI let a message control the terminal; what this one prints of it is
+                // in `a_servers_message_controls_no_terminal`.
+                if printable(message) != message {
+                    continue;
+                }
                 // `console.error` ends what it prints with a line break, as `eprintln!` does.
                 for (json, color, printed) in [
                     (false, false, "plain"),

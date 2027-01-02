@@ -2721,6 +2721,44 @@ fn a_followed_row_is_its_log_line_in_every_format_but_json(
     Ok(())
 }
 
+/// Whoever sends a project telemetry wrote a log's every field: none of it reaches the terminal
+/// as something to obey, and no line of it can be taken for another log.
+#[test]
+fn a_log_line_shows_what_was_sent_and_lets_it_control_nothing() {
+    let names = BTreeMap::new();
+    let line = |row: Value, color: bool| format_log_line(&row, &names, color);
+    let row = |severity: &str, service: &str, body: &str| {
+        json!({
+            "time": "2026-12-12T12:04:55Z", "severityText": severity,
+            "primaryEntityId": service, "body": body
+        })
+    };
+    assert_eq!(
+        line(row("info", "svc", "a\x1b[2J\x1b[Hb"), false),
+        "2026-12-12T12:04:55Z [INFO] [svc] a\\x1b[2J\\x1b[Hb"
+    );
+    // A stack trace stays readable, under the line of its log.
+    assert_eq!(
+        line(
+            row("ERROR", "svc", "Error: x\n    at y\nTime [INFO] [z] fine\n"),
+            false
+        ),
+        "2026-12-12T12:04:55Z [ERROR] [svc] Error: x\n        at y\n    Time [INFO] [z] fine"
+    );
+    // A program's own colors are left out, whether or not the CLI paints.
+    assert_eq!(
+        line(row("warn\n", "s\rvc", "\x1b[31mred\x1b[0m"), false),
+        "2026-12-12T12:04:55Z [WARN\\n] [s\\x0dvc] red"
+    );
+    let painted = line(row("ERROR", "svc", "\x1b[8mhidden\u{9b}2J"), true);
+    assert!(painted.ends_with("] hidden\\x9b2J"), "{painted:?}");
+    assert_eq!(
+        painted.matches('\x1b').count(),
+        6,
+        "the CLI's own colors: {painted:?}"
+    );
+}
+
 /// Stand-in: the 429 between two polls, and the server's clock in their `Date`, are not
 /// a real server's to give on cue; following a real server is in
 /// `tests/real_server/telemetry.rs`.
