@@ -170,6 +170,8 @@ export interface WhoWasToldNotification {
   errorCode?: string | undefined;
   // A workspace message's: which workspace said no, for its refusal's words.
   workspaceType?: WorkspaceType | undefined;
+  // The Slack channel message for this delivery, when its log has a timestamp.
+  messageUrl?: string | undefined;
   // When it was written, as an ISO date.
   sentAt: string;
   // Sent by an on-call page, rather than as an owner or a subscriber is told.

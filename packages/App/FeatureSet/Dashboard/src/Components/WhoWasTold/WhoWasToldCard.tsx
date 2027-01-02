@@ -231,6 +231,7 @@ const NotificationLine: FunctionComponent<{
 }> = (props: { notification: WhoWasToldNotification }): ReactElement => {
   const translator: Translator = useTranslator();
   const notification: WhoWasToldNotification = props.notification;
+  const channel: string = getChannelName(notification.channel, translator);
   const reason: DeliveryReason | null = getNotificationReason(
     translator,
     notification,
@@ -246,9 +247,18 @@ const NotificationLine: FunctionComponent<{
         <span className="text-xs text-gray-500">
           {writeTime(notification.sentAt)}
         </span>
-        <span className="text-sm text-gray-900">
-          {getChannelName(notification.channel, translator)}
-        </span>
+        {notification.messageUrl ? (
+          <a
+            href={notification.messageUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={LINK_CLASS_NAME}
+          >
+            {channel}
+          </a>
+        ) : (
+          <span className="text-sm text-gray-900">{channel}</span>
+        )}
         {notification.logStatus ? (
           /*
            * As its log draws it (#11416): a call still ringing is Calling

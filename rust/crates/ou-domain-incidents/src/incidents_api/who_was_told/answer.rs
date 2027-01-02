@@ -6,6 +6,7 @@ use super::log_status::{Delivery, LogKind, StatusLine};
 use super::read::{Log, Run, Step, Subscribers, Why};
 use crate::paging_feed::channels::OnCallPageChannel;
 use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_ERROR, STEP_SKIPPED};
+use ou_notifications::workspace_channel_links::is_slack_id;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -147,6 +148,8 @@ pub(super) struct Notification {
     pub(super) error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_url: Option<String>,
     sent_at: String,
     is_on_call_page: bool,
 }
@@ -241,6 +244,24 @@ impl Person {
         self.failed_count = count_failed(&self.notifications);
         self
     }
+}
+
+/// Slack records the posted message's timestamp as the thread id.
+fn slack_message_url(log: &Log) -> Option<String> {
+    if log.workspace_type.as_deref() != Some("Slack") || log.status != "Success" {
+        return None;
+    }
+    let channel = log.channel_id.as_deref()?;
+    let (seconds, micros) = log.thread_id.as_deref()?.split_once('.')?;
+    (channel.starts_with(['C', 'G'])
+        && is_slack_id(channel)
+        && seconds.len() == 10
+        && micros.len() == 6
+        && seconds
+            .bytes()
+            .chain(micros.bytes())
+            .all(|b| b.is_ascii_digit()))
+    .then(|| format!("https://slack.com/archives/{channel}/p{seconds}{micros}"))
 }
 
 impl Channel {
@@ -356,6 +377,7 @@ impl Target {
 impl Notification {
     fn of(log: Log) -> Self {
         let channel = channel_of(&log);
+        let message_url = slack_message_url(&log);
         let line = StatusLine::of(log.kind, &log.status, log.status_message.as_deref());
         let status = Delivery::of(log.kind, &log.status, line);
         let says_why = matches!(status, Delivery::Failed | Delivery::NotAnswered);
@@ -373,6 +395,7 @@ impl Notification {
             error_code: status_message.as_ref().and(log.error_code),
             status_message,
             workspace_type: log.workspace_type,
+            message_url,
             sent_at: log.created_at,
             is_on_call_page: log.is_on_call_page,
         }
