@@ -1,6 +1,7 @@
 //! In-cluster Runners in PostgreSQL: what their registration reads and writes. What it decides is
 //! in [`crate::in_cluster_runner`].
 
+use super::runners_and_jobs::MAX_HOST_INFO_BYTES_READ;
 use super::*;
 use crate::agent_ai_settings::Line;
 use crate::governance::generate_webhook_secret_key;
@@ -121,8 +122,11 @@ impl PgRunbookStore {
     ) -> Result<Option<(KnownRunner, bool)>, PgRunbookStoreError> {
         let row = sqlx::query(
             r#"
-            SELECT "_id", "name", "key", "hostInfo", "lastAlive", "connectionStatus",
-                   "canRunRunbooks", LOWER("name") = LOWER($2) AS "isNamed"
+            SELECT "_id", "name", "key", "lastAlive", "connectionStatus",
+                   "canRunRunbooks", LOWER("name") = LOWER($2) AS "isNamed",
+                   CASE WHEN pg_column_size("hostInfo") > $5 THEN NULL
+                        WHEN octet_length("hostInfo"::text) > $5 THEN NULL
+                        ELSE "hostInfo" END AS "hostInfo"
             FROM "Runner"
             WHERE "projectId" = $1 AND "deletedAt" IS NULL
               AND (LOWER("name") = LOWER($2)
@@ -136,6 +140,7 @@ impl PgRunbookStore {
         .bind(kubernetes_agent_runner_name(asked.cluster))
         .bind(access.runner_id)
         .bind(earlier_runner_name(asked.cluster))
+        .bind(MAX_HOST_INFO_BYTES_READ)
         .fetch_optional(tx)
         .await?;
         let Some(row) = row else {
@@ -255,8 +260,11 @@ impl PgRunbookStore {
             r#"
             SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
                    r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
-                   r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
-                   r."connectionStatus", r."lastAlive"
+                   r."agentVersion", r."name", r."takesCodeFixes",
+                   r."connectionStatus", r."lastAlive",
+                   CASE WHEN pg_column_size(r."hostInfo") > $4 THEN NULL
+                        WHEN octet_length(r."hostInfo"::text) > $4 THEN NULL
+                        ELSE r."hostInfo" END AS "hostInfo"
             FROM "Runner" r
             LEFT JOIN "KubernetesCluster" kc
               ON kc."aiAccessRunnerId" = r."_id"
@@ -271,6 +279,7 @@ impl PgRunbookStore {
         .bind(project_id)
         .bind(cluster_identifier)
         .bind(kubernetes_agent_runner_name(cluster_identifier))
+        .bind(MAX_HOST_INFO_BYTES_READ)
         .fetch_all(&self.pool)
         .await?;
         for row in &rows {

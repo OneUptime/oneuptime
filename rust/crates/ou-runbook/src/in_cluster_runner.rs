@@ -6,6 +6,7 @@
 //! project holds. So the key alone never replaces a Runner that is online, never takes over what
 //! an operator gave a Runner, and never binds a cluster whose Runner an operator took away.
 
+use crate::agent_posture::capped;
 use crate::engine::RunnerConnectionStatus;
 use crate::server_api::{
     is_runner_online, MAX_AI_AGENTS_PER_PROJECT, MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR,
@@ -32,6 +33,12 @@ const MAX_NAME_LENGTH: usize = 100;
 /// (`SUPERSEDED_BY_AI_AGENT_RETRY_AFTER_SECONDS`).
 const AI_AGENT_ONLINE_RETRY_AFTER_SECONDS: i64 = 60;
 const ALIVE_WINDOW_MINUTES: i64 = RUNNER_ALIVE_WINDOW_SECONDS / 60;
+/// The most namespaces that are kept of those an agent may write in: as many as Kubernetes
+/// supports in a cluster.
+const MAX_WRITE_NAMESPACES: usize = 10_000;
+/// How much of each name is kept: one character more than a namespace's has, so that what is
+/// longer still names none.
+const MAX_NAMESPACE_LENGTH: usize = 64;
 
 /// What a registering Runner asks for.
 #[derive(Debug)]
@@ -125,10 +132,11 @@ pub(crate) fn earlier_runner_name(cluster: &str) -> String {
 }
 
 /// What a Runner says it may do in its cluster (`parsePostureFields`), read strictly: a field of
-/// another type is one it did not send.
+/// another type is one it did not send, and of one that is longer than any real one is, its
+/// beginning is kept.
 fn posture_fields(raw: &Value) -> Map<String, Value> {
     let is_named = |text: &&str| !text.is_empty();
-    let text = |field: &str| raw.get(field).and_then(Value::as_str);
+    let text = |field: &str| raw.get(field).and_then(Value::as_str).map(capped);
     let mut posture = Map::new();
     posture.insert(
         "allowWrites".to_string(),
@@ -152,6 +160,8 @@ fn posture_fields(raw: &Value) -> Map<String, Value> {
             .iter()
             .filter_map(Value::as_str)
             .filter(is_named)
+            .take(MAX_WRITE_NAMESPACES)
+            .map(|name| js::utf16_prefix(name, MAX_NAMESPACE_LENGTH))
             .collect();
         posture.insert("writeNamespaces".to_string(), json!(named));
     }
@@ -655,6 +665,28 @@ mod tests {
             assert_eq!(json!(kubernetes_agent_runner_name(cluster)), name["runner"]);
         }
         Ok(())
+    }
+
+    /// Kept with the agent's row, and read again with it.
+    #[test]
+    fn of_what_an_agent_says_of_its_cluster_no_more_is_kept_than_clusters_have() {
+        let long = "x".repeat(100_000);
+        let namespaces: Vec<String> = (0..12_000).map(|n| format!("team-{n}")).collect();
+        let posture = reported_posture(
+            &json!({
+                "kubectlVersion": long, "agentChartVersion": long, "podNamespace": long,
+                "writeNamespaces": namespaces,
+            }),
+            "prod-eu",
+        );
+        for field in ["kubectlVersion", "agentChartVersion", "podNamespace"] {
+            let kept = posture.get(field).and_then(Value::as_str).map(str::len);
+            assert_eq!(kept, Some(256), "{field}");
+        }
+        assert!(posture.get("writeNamespaces") == Some(&json!(namespaces[..10_000])));
+        // No namespace has such a name: that is not the empty list, which says everywhere.
+        let posture = reported_posture(&json!({ "writeNamespaces": [long] }), "prod-eu");
+        assert!(posture.get("writeNamespaces") == Some(&json!(["x".repeat(64)])));
     }
 
     #[test]

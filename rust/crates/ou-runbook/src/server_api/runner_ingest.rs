@@ -27,6 +27,7 @@ use chrono::{DateTime, Utc};
 use ou_config::setup::is_shipped_secret_value;
 use ou_crypto::timing_safe_equal;
 use ou_model_hooks::runner::reports_to_be_in;
+use ou_security::http_guards::{count_json_values, RequestBodyLimit};
 use ou_security::{ComponentKeyKind, WrongKeyRefusal};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -508,6 +509,31 @@ pub(super) async fn job_result_response(
     (StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response()
 }
 
+/// The most of a Runner's host information that is kept. A real Runner's is a few kilobytes, and
+/// each request that names a Runner has it read before the key is compared.
+const HOST_INFO_LIMIT: RequestBodyLimit = RequestBodyLimit {
+    bytes: 64 * 1024,
+    values: 4_000,
+    objects_arrays_and_strings: 4_000,
+};
+
+/// What a Runner says of its host in the heartbeat `body`, when it is JSON's object kind
+/// (`typeof === "object"`, so an array too) and no more than is kept of it.
+fn kept_host_info(body: &Value, runner_id: Uuid) -> Option<&Value> {
+    let said = body.get("hostInfo")?;
+    if !said.is_object() && !said.is_array() {
+        return None;
+    }
+    let json = said.to_string();
+    if json.len() > HOST_INFO_LIMIT.bytes
+        || count_json_values(json.as_bytes(), HOST_INFO_LIMIT).is_err()
+    {
+        tracing::warn!(%runner_id, bytes = json.len(), "a Runner says more of its host than is kept, {} bytes and {} values: what it said before stays", HOST_INFO_LIMIT.bytes, HOST_INFO_LIMIT.values);
+        return None;
+    }
+    Some(said)
+}
+
 pub(super) async fn handle_runner_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
     client: ClientAddress,
@@ -527,15 +553,11 @@ pub(super) async fn handle_runner_heartbeat(
     let now = Utc::now();
 
     // Node's RunnerIngress heartbeat: the release is `agentVersion` when it
-    // is a non-empty string, and host information is kept only when it is
-    // JSON's object kind (`typeof === "object"`, so an array too); otherwise
-    // what was known stays.
+    // is a non-empty string; otherwise what was known stays, as it does for
+    // the host information.
     let version = kept_version(body.get("agentVersion").and_then(Value::as_str));
     let version = version.map(ToOwned::to_owned);
-    let host_info = body
-        .get("hostInfo")
-        .filter(|v| v.is_object() || v.is_array())
-        .cloned();
+    let host_info = kept_host_info(&body, runner.id).cloned();
     // Left out by a release that does not say: kept as not said, so that the Runner is read by
     // its release (`getRunnerCodeFixRefusal`), and never as one whose host turned them off.
     let takes_code_fixes = body.get("takesCodeFixes").and_then(Value::as_bool);

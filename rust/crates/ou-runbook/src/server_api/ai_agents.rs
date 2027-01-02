@@ -424,9 +424,9 @@ pub(super) async fn handle_k8s_ai_register(
                 }
             }
         } else {
+            state.upsert_kubernetes_ai_agent(ex.clone());
             deterministic_cluster_uuid(project_id, cluster_name)
         };
-        state.upsert_kubernetes_ai_agent(ex.clone());
         take_cluster_agent_report(&state, ex.id, body.get("posture"), false).await;
         connected(&state, Some(Place::KubernetesCluster), ex.id).await;
         return k8s_ai_agent_identity(ex.id, &agent_key, cluster_id);
@@ -472,9 +472,9 @@ pub(super) async fn handle_k8s_ai_register(
             }
         }
     } else {
+        state.upsert_kubernetes_ai_agent(created);
         deterministic_cluster_uuid(project_id, cluster_name)
     };
-    state.upsert_kubernetes_ai_agent(created);
     take_cluster_agent_report(&state, agent_id, body.get("posture"), true).await;
     connected(&state, Some(Place::KubernetesCluster), agent_id).await;
     k8s_ai_agent_identity(agent_id, &agent_key, cluster_id)
@@ -1020,9 +1020,12 @@ pub(super) async fn register_resource_ai_agent_inner(
                 .upsert_resource_ai_agent(&agent, &agent_key, resource_id, ingestion_key_id)
                 .await
         }
-        (None, _) => Ok(resource_id.unwrap_or_else(|| {
-            deterministic_resource_uuid(project_id, resource_type, &agent.resource_identifier)
-        })),
+        (None, _) => {
+            state.upsert_resource_ai_agent(agent.clone());
+            Ok(resource_id.unwrap_or_else(|| {
+                deterministic_resource_uuid(project_id, resource_type, &agent.resource_identifier)
+            }))
+        }
     };
     let resource_id = match saved {
         Ok(resource_id) => resource_id,
@@ -1030,7 +1033,6 @@ pub(super) async fn register_resource_ai_agent_inner(
             return storage_failed(&error, "Failed to save Resource AI agent registration.")
         }
     };
-    state.upsert_resource_ai_agent(agent.clone());
     take_resource_agent_report(&state, &agent, Some(posture), is_first).await;
     connected(&state, place_of(&agent), agent.id).await;
     if let (Some(store), Some(key)) = (&state.pg_store, new_key) {

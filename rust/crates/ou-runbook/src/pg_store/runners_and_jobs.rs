@@ -5,6 +5,11 @@ fn stored_step_id(step_id: &str) -> String {
     step_id.chars().take(100).collect()
 }
 
+/// The most of a Runner's host information that is read: twice what a heartbeat has kept, as
+/// PostgreSQL writes JSON with spaces in it. Earlier releases kept all that a Runner said. Of a
+/// longer one PostgreSQL is asked what it takes on disk first, which it knows without reading it.
+pub(super) const MAX_HOST_INFO_BYTES_READ: i32 = 128 * 1024;
+
 impl PgRunbookStore {
     // ========================================================================
     // Runner (`"Runner"`)
@@ -19,13 +24,17 @@ impl PgRunbookStore {
             r#"
             SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
                    r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
-                   r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
-                   r."connectionStatus", r."lastAlive"
+                   r."agentVersion", r."name", r."takesCodeFixes",
+                   r."connectionStatus", r."lastAlive",
+                   CASE WHEN pg_column_size(r."hostInfo") > $2 THEN NULL
+                        WHEN octet_length(r."hostInfo"::text) > $2 THEN NULL
+                        ELSE r."hostInfo" END AS "hostInfo"
             FROM "Runner" r
             WHERE r."_id" = $1 AND r."deletedAt" IS NULL
             "#,
         )
         .bind(runner_id)
+        .bind(MAX_HOST_INFO_BYTES_READ)
         .fetch_optional(&self.pool)
         .await?;
 

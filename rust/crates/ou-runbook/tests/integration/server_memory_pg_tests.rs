@@ -2,12 +2,15 @@
 //! hands out: every process reads them there. One that kept a copy of each would grow until it
 //! runs out of memory, for everybody it serves.
 
+use crate::deleted_agents_pg_tests::send;
 use crate::run_access_pg_tests::{api_key, ask_with, row, webhook_runbook, Grant, SECRET};
+use crate::runs_at_work_tests::{database, runner, Server};
 use axum::http::StatusCode;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_runbook::{build_router, PgRunbookStore, RunbookExecutionEngine, RunbookServerState};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -80,5 +83,92 @@ async fn a_runbook_is_read_from_the_database_each_time_and_not_kept() -> TestRes
         .fetch_one(&pool)
         .await?;
     assert_eq!(runs, 2);
+    Ok(())
+}
+
+/// An AI agent that registers, as a new one and again in its own place.
+#[tokio::test]
+async fn an_ai_agent_that_registers_is_not_kept() -> TestResult {
+    let (_db, pool, project) = ou_testkit::or_skip!(database().await?);
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let state = RunbookServerState::new(Arc::new(engine))
+        .with_pg_store(Arc::new(PgRunbookStore::new(pool)));
+    state.add_telemetry_ingest_key("ingest", project);
+    let state = Arc::new(state);
+    let app = build_router(Arc::clone(&state));
+    for (kind, mut agent) in [
+        (
+            "kubernetes-ai-agent-ingest",
+            json!({ "clusterName": "production" }),
+        ),
+        (
+            "resource-ai-agent-ingest",
+            json!({ "resourceType": "Host", "resourceIdentifier": "web-1" }),
+        ),
+    ] {
+        for _ in 0..2 {
+            let path = format!("/{kind}/register");
+            let key = [("x-oneuptime-token", "ingest")];
+            let (status, registered) = send(&app, &path, &key, agent.clone()).await?;
+            assert_eq!(status, StatusCode::OK, "{registered}");
+            let id: Uuid = registered["agentId"].as_str().ok_or("no ID")?.parse()?;
+            assert!(state.get_kubernetes_ai_agent(id).is_none());
+            assert!(state.get_resource_ai_agent(id).is_none());
+            agent["previousAgentKey"] = registered["agentKey"].clone();
+        }
+    }
+    Ok(())
+}
+
+/// Every request that names a Runner reads what the Runner said of its host, before it is known
+/// whether the request has the Runner's key.
+#[tokio::test]
+async fn a_runner_says_no_more_of_its_host_than_real_ones_do() -> TestResult {
+    let (_db, pool, project) = ou_testkit::or_skip!(database().await?);
+    let server = Server::new(&pool, "one").await?;
+    let runner = runner(&server, project).await?;
+
+    // A real one says far less than this: it may write to a thousand namespaces.
+    let namespaces: Vec<String> = (0..1_000).map(|n| format!("team-{n:0>40}")).collect();
+    let real = json!({ "hostname": "runner-1", "kubernetes": { "writeNamespaces": namespaces } });
+    let longer = json!({ "hostname": "runner-1", "more": "x".repeat(64 * 1024) });
+    let of_more_values = json!({ "hostname": "runner-1", "more": vec![1; 4_000] });
+    for said in [&real, &longer, &of_more_values] {
+        let heartbeat = json!({ "hostInfo": said });
+        server.answer_runner(runner, "heartbeat", heartbeat).await?;
+        let kept: Value = sqlx::query_scalar(r#"SELECT "hostInfo" FROM "Runner" WHERE "_id" = $1"#)
+            .bind(runner)
+            .fetch_one(&pool)
+            .await?;
+        assert!(kept == real, "{} bytes were kept", kept.to_string().len());
+    }
+
+    // One that an earlier release let say more works on, and that is not read.
+    sqlx::query(
+        r#"UPDATE "Runner" SET "name" = 'kubernetes-agent/production', "hostInfo" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(runner)
+    .bind(json!({ "more": "x".repeat(128 * 1024) }))
+    .execute(&pool)
+    .await?;
+    let store = server.state.store();
+    for (said, known) in [(json!({}), json!({})), (json!({ "hostInfo": real }), real)] {
+        let found = store.get_runner(runner).await?;
+        let named = store
+            .find_kubernetes_agent_runner(project, "production")
+            .await?;
+        for found in [found, named] {
+            let read = found.ok_or("no Runner")?.host_info;
+            assert!(
+                read == json!({}),
+                "{} bytes were read",
+                read.to_string().len()
+            );
+        }
+        server.answer_runner(runner, "heartbeat", said).await?;
+        let found = store.get_runner(runner).await?;
+        assert!(found.ok_or("no Runner")?.host_info == known);
+    }
     Ok(())
 }

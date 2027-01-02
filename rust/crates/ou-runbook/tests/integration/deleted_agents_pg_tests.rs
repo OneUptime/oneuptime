@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-async fn send(
+pub(crate) async fn send(
     router: &Router,
     uri: &str,
     headers: &[(&str, &str)],

@@ -25,7 +25,7 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-fn capped(text: &str) -> &str {
+pub(crate) fn capped(text: &str) -> &str {
     ou_database_agent::js::utf16_prefix(text, MAX_POSTURE_STRING_LENGTH)
 }
 
