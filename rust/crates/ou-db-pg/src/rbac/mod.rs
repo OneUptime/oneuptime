@@ -2,6 +2,7 @@
 //! withholding, billing/edition gates, and sort/query/create/update permission checks.
 
 mod engine_columns_write;
+mod engine_privileged_reads;
 mod engine_query;
 #[cfg(test)]
 mod tests;

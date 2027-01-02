@@ -204,6 +204,18 @@ mod tests {
         Ok(())
     }
 
+    /// Another program can have the port at the address that is tried first.
+    #[tokio::test]
+    async fn an_address_that_never_answers_is_found_beside_a_port_in_use() -> Result<(), TestError>
+    {
+        let other = TcpListener::bind("127.0.0.2:0").await?;
+        let taken = other.local_addr()?;
+        let silent = SilentAddress::on(taken.port()).await?;
+        assert_ne!(silent.address().ip(), taken.ip());
+        assert_eq!(silent.address().port(), taken.port());
+        Ok(())
+    }
+
     /// A caller that gives up soon learns of each address why, before it does.
     #[tokio::test]
     async fn a_caller_is_told_of_each_address_in_time() -> Result<(), TestError> {
