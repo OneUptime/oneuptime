@@ -4,6 +4,7 @@ use super::*;
 use chrono::SecondsFormat;
 use ou_db_pg::{one_of_many, InteractionProps, StoredJson};
 use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
+use ou_model_hooks::js;
 use ou_model_hooks::runbook::FiveFieldCron;
 use ou_model_hooks::runbook_execution::{record_run_failed, record_run_started};
 use ou_model_hooks::runbook_run_steps::new_step_executions;
@@ -22,6 +23,9 @@ pub(super) const RUNBOOK_MISSED_RUN_GRACE_MINUTES: i64 = 5;
 
 /// How long a run is `Scheduled` before its job is looked for: one just queued is left alone.
 const RUNBOOK_LOST_RUN_GRACE_MINUTES: i64 = 5;
+
+/// How much of why it failed a run keeps, in UTF-16 units: its column's `varchar(500)`.
+const RUNBOOK_FAILURE_REASON_MAX_LENGTH: usize = 500;
 
 /// How many times a run whose job was lost is queued again. Lost once more, it fails.
 const RUNBOOK_LOST_RUN_MAX_REQUEUES: i32 = 3;
@@ -662,9 +666,12 @@ pub(super) fn fail_running_step_executions(
     }
 
     let failure_reason = match interrupted_title {
-        Some(title) => {
-            format!("Step \"{title}\" was interrupted: {RUNBOOK_STEP_INTERRUPTED_MESSAGE}")
-        }
+        // A step's title may be longer than a run's reason.
+        Some(title) => js::slice(
+            &format!("Step \"{title}\" was interrupted: {RUNBOOK_STEP_INTERRUPTED_MESSAGE}"),
+            RUNBOOK_FAILURE_REASON_MAX_LENGTH,
+        )
+        .to_string(),
         None => default_reason,
     };
 
@@ -704,65 +711,18 @@ pub(super) async fn timeout_stuck_runbook_executions(
     .map_err(failed)?;
 
     let mut failed_execs = 0u64;
-    for row in stuck_rows {
+    for row in &stuck_rows {
         if deadline.has_passed() {
             break;
         }
         let exec_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let status_before: String = row.try_get("status").map_err(failed)?;
-        let step_execs: Option<Value> = row.try_get("stepExecutions").ok().flatten();
-        let (updated_steps, failure_reason) = fail_running_step_executions(step_execs, now);
-
-        let upd = sqlx::query(
-            r#"UPDATE "RunbookExecution"
-               SET "status" = 'Failed',
-                   "failureReason" = $2,
-                   "completedAt" = $3,
-                   "stepExecutions" = COALESCE($4, "stepExecutions"),
-                   "updatedAt" = $3,
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL
-                 AND "status" = ANY(ARRAY['Running', 'WaitingOnRunner', 'Waiting on Runner'])"#,
-        )
-        .bind(exec_id)
-        .bind(&failure_reason)
-        .bind(now)
-        .bind(&updated_steps)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if upd.rows_affected() > 0 {
-            failed_execs = failed_execs.saturating_add(upd.rows_affected());
-            let run = FailedRun {
-                id: exec_id,
-                project_id,
-                status_before: &status_before,
-                reason: &failure_reason,
-                failed_at: now,
-            };
-            run.record(deps).await;
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "RunnerJob"
-                   SET "status" = 'Cancelled',
-                       "errorMessage" = COALESCE("errorMessage", 'Runbook execution timed out.'),
-                       "completedAt" = COALESCE("completedAt", $2),
-                       "updatedAt" = $2
-                   WHERE "runbookExecutionId" = $1
-                     AND "deletedAt" IS NULL
-                     AND "status" NOT IN ('Succeeded', 'Failed', 'TimedOut', 'Cancelled')"#,
-            )
-            .bind(exec_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            {
+        match fail_stuck_run(deps, exec_id, row, now).await {
+            Ok(count) => failed_execs = failed_execs.saturating_add(count),
+            Err(err) => {
                 tracing::error!(
                     execution_id = %exec_id,
                     error = %err,
-                    "Runbook:TimeoutStuckExecutions failed to cancel RunnerJob rows for timed-out execution"
+                    "Runbook:TimeoutStuckExecutions failed to end a stuck execution; the others go on"
                 );
                 one_failed("runbook runs", &err);
             }
@@ -771,6 +731,74 @@ pub(super) async fn timeout_stuck_runbook_executions(
 
     let timed_out_jobs = time_out_overdue_runner_jobs(&deps.pool, now).await?;
     Ok(failed_execs.saturating_add(timed_out_jobs))
+}
+
+/// Fails the stuck run `exec_id`, whose `row` was read, unless it ended meanwhile, and cancels
+/// its jobs. Answers how many it failed.
+async fn fail_stuck_run(
+    deps: &ExecutorDeps,
+    exec_id: Uuid,
+    row: &PgRow,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+    let status_before: String = row.try_get("status").map_err(failed)?;
+    let step_execs: Option<Value> = row.try_get("stepExecutions").ok().flatten();
+    let (updated_steps, failure_reason) = fail_running_step_executions(step_execs, now);
+
+    let upd = sqlx::query(
+        r#"UPDATE "RunbookExecution"
+           SET "status" = 'Failed',
+               "failureReason" = $2,
+               "completedAt" = $3,
+               "stepExecutions" = COALESCE($4, "stepExecutions"),
+               "updatedAt" = $3,
+               "version" = "version" + 1
+           WHERE "_id" = $1
+             AND "deletedAt" IS NULL
+             AND "status" = ANY(ARRAY['Running', 'WaitingOnRunner', 'Waiting on Runner'])"#,
+    )
+    .bind(exec_id)
+    .bind(&failure_reason)
+    .bind(now)
+    .bind(&updated_steps)
+    .execute(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    if upd.rows_affected() > 0 {
+        let run = FailedRun {
+            id: exec_id,
+            project_id,
+            status_before: &status_before,
+            reason: &failure_reason,
+            failed_at: now,
+        };
+        run.record(deps).await;
+        if let Err(err) = sqlx::query(
+            r#"UPDATE "RunnerJob"
+               SET "status" = 'Cancelled',
+                   "errorMessage" = COALESCE("errorMessage", 'Runbook execution timed out.'),
+                   "completedAt" = COALESCE("completedAt", $2),
+                   "updatedAt" = $2
+               WHERE "runbookExecutionId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "status" NOT IN ('Succeeded', 'Failed', 'TimedOut', 'Cancelled')"#,
+        )
+        .bind(exec_id)
+        .bind(now)
+        .execute(&deps.pool)
+        .await
+        {
+            tracing::error!(
+                execution_id = %exec_id,
+                error = %err,
+                "Runbook:TimeoutStuckExecutions failed to cancel RunnerJob rows for timed-out execution"
+            );
+            one_failed("runbook runs", &err);
+        }
+    }
+    Ok(upd.rows_affected())
 }
 
 /// Ends the jobs nobody took in time and the ones whose Runner or AI agent went quiet, each with
