@@ -751,7 +751,7 @@ mod tests {
 
         // Default is_protected_target returns None; tool-specific protected target hook fires.
         assert_eq!(
-            tool_policy(AiResourceType::Host).is_protected_target("nginx", "nginx"),
+            tool_policy(AiResourceType::CephCluster).is_protected_target("mon.a", "mon.a"),
             None
         );
         let govc_write = evaluate_command(

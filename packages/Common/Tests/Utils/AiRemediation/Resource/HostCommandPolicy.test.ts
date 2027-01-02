@@ -367,6 +367,15 @@ describe("Read commands", () => {
     ["ps -e -o pid=,comm=", "ps"],
     ["ps -eww -o args", "ps"],
     ["ps -A -F -H", "ps"],
+    ["ps -u 0,daemon -o pid,args", "ps"],
+    ["ps -Cnginx -opid,args", "ps"],
+    ["ps -elf", "ps"],
+    ["ps -eHf", "ps"],
+    ["ps -eHo pid,args", "ps"],
+    ["ps -eTo spid,comm", "ps"],
+    ["ps -e -T -f", "ps"],
+    ["ps -f -p 1234 -o pid,args", "ps"],
+    ["ps -Af -o pid,args", "ps"],
     ["top -b -n 1", "top"],
     ["top -bn1", "top"],
     ["top -b -n1 -o %MEM", "top"],
@@ -942,6 +951,20 @@ describe("Denied, with a reason that names what is allowed", () => {
     ["ps -y", "not a ps option"],
     ["ps -N", "not a ps option"],
     ["ps axk -%cpu", "not a ps option"],
+    // ps reads what it cannot take as UNIX options again as BSD options.
+    ["ps -ef -o pid,args", "-o and -f"],
+    ["ps -e -o args -f", "-o and -f"],
+    ["ps -fewo args --sort=-rss", "-o and -f"],
+    ["ps -f -p 1 -e -oargs", "-o and -f"],
+    ["ps -eF -o args", "-o and -F"],
+    ["ps -l -e -o args", "-o and -l"],
+    ["ps -e --forest -T", "--forest and -T"],
+    ["ps -T -He", "-H and -T"],
+    ["ps -eLH", "-H and -L"],
+    ["ps -e -L -T", "-L and -T"],
+    ["ps -uroot", "-u root"],
+    ["ps -fuaxe", "-u axe"],
+    ["ps -e -uax", "-u ax"],
     // top
     ["top", "batch mode"],
     ["top -b", "batch mode"],
@@ -1734,6 +1757,31 @@ describe("through the dispatcher's ladder, allowlist and write scope", () => {
       writeScope("kill -9 4242", { protectedTargets: ["pid:4242"] }),
     ).toContain("protects");
     expect(writeScope("kill -9 4242", { writeTargets: ["pid:*"] })).toBeNull();
+  });
+
+  // systemctl reads a name without a unit type as a service.
+  test.each([
+    ["systemctl restart postgresql", "postgresql"],
+    ["systemctl stop postgresql.service", " PostgreSQL "],
+    ["systemctl stop redis docker.socket", "docker"],
+    ["systemctl start backup.timer", "backup"],
+    ["systemctl restart php8.2-fpm", "php8.2-fpm"],
+    ["systemctl restart app@blue", "app@blue"],
+  ])("%s is refused when %s is protected", (command: string, entry: string) => {
+    expect(writeScope(command, { protectedTargets: [entry] })).toContain(
+      `protects (${entry})`,
+    );
+  });
+
+  test.each([
+    ["systemctl restart postgresql-exporter", "postgresql"],
+    ["systemctl restart postgresql@14-main", "postgresql"],
+    ["systemctl restart postgresql", "postgresql.timer"],
+    ["systemctl restart postgresql", "service"],
+    ["kill -TERM 4242", "pid"],
+    ["journalctl --vacuum-time=7d", "journald"],
+  ])("%s is not held by the entry %s", (command: string, entry: string) => {
+    expect(writeScope(command, { protectedTargets: [entry] })).toBeNull();
   });
 
   test("a vacuum and a reset of every unit are scoped too", () => {

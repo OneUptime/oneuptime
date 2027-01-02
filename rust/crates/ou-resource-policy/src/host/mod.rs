@@ -23,7 +23,7 @@ mod programs;
 mod systemd_and_journal;
 
 use crate::core::{
-    denied_result, glob_matches_target, join_words, render_resource_display_command,
+    denied_result, glob_matches_target, join_words, js_trim, render_resource_display_command,
     ResourceCommandPolicyResult,
 };
 use crate::policy::ResourceToolPolicy;
@@ -857,6 +857,18 @@ impl ResourceToolPolicy for HostCommandPolicy {
         write_command_guide()
     }
 
+    /// An entry without a unit type names the units of that name, for systemctl takes one too:
+    /// `postgresql` protects `postgresql.service`, and a socket or a timer called that
+    /// (`isProtectedHostTarget`).
+    fn is_protected_target(&self, target: &str, protected_target: &str) -> Option<bool> {
+        let unit = target.to_lowercase();
+        let name = js_trim(protected_target).to_lowercase();
+        Some(
+            SYSTEMD_UNIT_TYPES.contains(&unit_type(&unit))
+                && glob_matches_target(&name, unit_stem(&unit)),
+        )
+    }
+
     fn evaluate_argv(&self, argv: &[String]) -> ResourceCommandPolicyResult {
         evaluate_host_argv(argv)
     }
@@ -865,6 +877,8 @@ impl ResourceToolPolicy for HostCommandPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::{evaluate_command, get_write_scope_refusal};
+    use crate::types::AiResourceType;
 
     fn s(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_string()).collect()
@@ -908,5 +922,38 @@ mod tests {
             evaluate_host_argv(&s(&["systemctl", "status", "--bogus", "nginx"])).tier,
             ResourceCommandTier::Denied
         );
+    }
+
+    /// systemctl reads a name without a unit type as a service.
+    #[test]
+    fn a_protected_name_without_a_unit_type_protects_the_units_of_that_name() {
+        let refusal = |command: &str, entry: &str| {
+            let result = evaluate_command(AiResourceType::Host, command);
+            get_write_scope_refusal(&result, true, &[], &[entry.into()], AiResourceType::Host)
+        };
+        for (command, entry) in [
+            ("systemctl restart postgresql", "postgresql"),
+            ("systemctl stop postgresql.service", " PostgreSQL "),
+            ("systemctl stop redis docker.socket", "docker"),
+            ("systemctl start backup.timer", "backup"),
+            ("systemctl restart php8.2-fpm", "php8.2-fpm"),
+            ("systemctl restart app@blue", "app@blue"),
+        ] {
+            assert!(
+                refusal(command, entry)
+                    .is_some_and(|refusal| refusal.contains(&format!("protects ({entry})"))),
+                "{command} with {entry} protected"
+            );
+        }
+        for (command, entry) in [
+            ("systemctl restart postgresql-exporter", "postgresql"),
+            ("systemctl restart postgresql@14-main", "postgresql"),
+            ("systemctl restart postgresql", "postgresql.timer"),
+            ("systemctl restart postgresql", "service"),
+            ("kill -TERM 4242", "pid"),
+            ("journalctl --vacuum-time=7d", "journald"),
+        ] {
+            assert_eq!(refusal(command, entry), None, "{command} with {entry}");
+        }
     }
 }

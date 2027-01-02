@@ -513,7 +513,8 @@ pub(super) fn evaluate_top(argv: &[String]) -> ResourceCommandPolicyResult {
 // ---------------------------------------------------------------------------
 
 /// The output keys -o/o may print and --sort may order by. Nothing here prints a process's
-/// environment (only the BSD `e` modifier does, and it is Denied).
+/// environment (only the BSD `e` modifier does, and it is Denied, as is what ps would read it
+/// out of: [`PS_CONFLICTING_OPTIONS`]).
 pub(super) const PS_FORMAT_KEYS: &[&str] = &[
     "pid",
     "ppid",
@@ -746,9 +747,35 @@ pub(super) fn ps_bsd_value_check(letter: char) -> Option<fn(&str) -> Option<Stri
 
 pub(super) const PS_GNU_SWITCHES: &[&str] = &["--no-headers", "--no-heading", "--forest"];
 
+/// The options that ps does not take together (`PS_CONFLICTING_OPTIONS`). procps then reads the
+/// whole command again with every word as BSD options, and the `e` of -e is the one that prints
+/// environments.
+pub(super) const PS_CONFLICTING_OPTIONS: &[(&[&str], &[&str])] = &[
+    (&["-o"], &["-f", "-F", "-l"]),
+    (&["-H", "--forest"], &["-L", "-T"]),
+    (&["-L"], &["-T"]),
+];
+
+/// `describePsConflict`.
+pub(super) fn describe_ps_conflict(given: &[String]) -> Option<String> {
+    let first_of = |options: &[&'static str]| {
+        options
+            .iter()
+            .copied()
+            .find(|option| given.iter().any(|one| one == option))
+    };
+    first_of(&["-e"])?;
+    PS_CONFLICTING_OPTIONS.iter().find_map(|(left, right)| {
+        let (one, other) = (first_of(left)?, first_of(right)?);
+        Some(format!("-e does not go with both {one} and {other}: ps takes only one of the two, and would read -e as the BSD e option, which prints every process's environment, where secrets live; leave {one} or {other} out"))
+    })
+}
+
 pub(super) fn evaluate_ps(argv: &[String]) -> ResourceCommandPolicyResult {
     let args = argv.get(1..).unwrap_or_default();
     let deny = |problem: String| denied_result(argv, format!("{problem}; {PS_ALLOWED}"));
+    // The UNIX and GNU options given.
+    let mut given: Vec<String> = Vec::new();
     let mut index = 0usize;
     while let Some(token) = args.get(index) {
         let token = token.as_str();
@@ -762,6 +789,7 @@ pub(super) fn evaluate_ps(argv: &[String]) -> ResourceCommandPolicyResult {
                 if eq.is_some() {
                     return deny(format!("{name} takes no value (in \"{token}\")"));
                 }
+                given.push(name.to_string());
                 index += 1;
                 continue;
             }
@@ -798,6 +826,9 @@ pub(super) fn evaluate_ps(argv: &[String]) -> ResourceCommandPolicyResult {
             let place = where_in_token(token, &spelling);
             if !is_unix && letter == 'e' {
                 return deny(format!("the BSD e option{place} prints every process's environment, where secrets live, so it is never allowed"));
+            }
+            if is_unix {
+                given.push(spelling.clone());
             }
             let switches = if is_unix {
                 PS_UNIX_SWITCHES
@@ -837,9 +868,15 @@ pub(super) fn evaluate_ps(argv: &[String]) -> ResourceCommandPolicyResult {
             if let Some(problem) = check(&value) {
                 return deny(format!("{spelling} {problem}"));
             }
+            if !attached.is_empty() && spelling == "-u" {
+                return deny(format!("-u{place} takes the user as a word of its own, as in -u {value}: where there is no such user, ps reads the letters after -u as BSD options, and the BSD e option prints every process's environment"));
+            }
             break;
         }
         index += 1;
+    }
+    if let Some(conflict) = describe_ps_conflict(&given) {
+        return deny(conflict);
     }
     ResourceCommandPolicyResult::read(argv, "ps", "ps lists processes; it changes nothing")
 }

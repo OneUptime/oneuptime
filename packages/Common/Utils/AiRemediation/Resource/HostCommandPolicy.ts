@@ -2129,7 +2129,7 @@ function evaluateTop(argv: Array<string>): ResourceCommandPolicyResult {
 /*
  * The output keys -o/o may print and --sort may order by. Nothing here
  * prints a process's environment (only the BSD `e` modifier does, and it is
- * Denied).
+ * Denied, as is what ps would read it out of: PS_CONFLICTING_OPTIONS).
  */
 const PS_FORMAT_KEYS: ReadonlyArray<string> = [
   "pid",
@@ -2306,6 +2306,43 @@ const PS_GNU_SWITCHES: ReadonlyArray<string> = [
   "--forest",
 ];
 
+/*
+ * The options that ps does not take together. procps then reads the whole
+ * command again with every word as BSD options, and the `e` of -e is the one
+ * that prints environments.
+ */
+const PS_CONFLICTING_OPTIONS: ReadonlyArray<
+  [ReadonlyArray<string>, ReadonlyArray<string>]
+> = [
+  [["-o"], ["-f", "-F", "-l"]],
+  [
+    ["-H", "--forest"],
+    ["-L", "-T"],
+  ],
+  [["-L"], ["-T"]],
+];
+
+function describePsConflict(given: ReadonlyArray<string>): string | null {
+  if (!given.includes("-e")) {
+    return null;
+  }
+
+  for (const [left, right] of PS_CONFLICTING_OPTIONS) {
+    const one: string | undefined = left.find((option: string) => {
+      return given.includes(option);
+    });
+    const other: string | undefined = right.find((option: string) => {
+      return given.includes(option);
+    });
+
+    if (one && other) {
+      return `-e does not go with both ${one} and ${other}: ps takes only one of the two, and would read -e as the BSD e option, which prints every process's environment, where secrets live; leave ${one} or ${other} out`;
+    }
+  }
+
+  return null;
+}
+
 function evaluatePs(argv: Array<string>): ResourceCommandPolicyResult {
   const args: Array<string> = argv.slice(1);
   const deny: (problem: string) => ResourceCommandPolicyResult = (
@@ -2313,6 +2350,8 @@ function evaluatePs(argv: Array<string>): ResourceCommandPolicyResult {
   ): ResourceCommandPolicyResult => {
     return deniedResult(argv, `${problem}; ${PS_ALLOWED}`);
   };
+  // The UNIX and GNU options given.
+  const given: Array<string> = [];
 
   for (let i: number = 0; i < args.length; i++) {
     const token: string = args[i] as string;
@@ -2329,6 +2368,7 @@ function evaluatePs(argv: Array<string>): ResourceCommandPolicyResult {
         if (eq >= 0) {
           return deny(`${name} takes no value (in "${token}")`);
         }
+        given.push(name);
         continue;
       }
 
@@ -2377,6 +2417,10 @@ function evaluatePs(argv: Array<string>): ResourceCommandPolicyResult {
         );
       }
 
+      if (isUnix) {
+        given.push(spelling);
+      }
+
       if (switches.includes(letter)) {
         rest = rest.slice(1);
         continue;
@@ -2390,6 +2434,7 @@ function evaluatePs(argv: Array<string>): ResourceCommandPolicyResult {
 
       // procps: the rest of the word is the value, else the next word.
       let value: string | undefined = rest.slice(1);
+      const isAttached: boolean = Boolean(value);
 
       if (!value) {
         value = args[i + 1];
@@ -2407,8 +2452,20 @@ function evaluatePs(argv: Array<string>): ResourceCommandPolicyResult {
       if (problem) {
         return deny(`${spelling} ${problem}`);
       }
+
+      if (isAttached && spelling === "-u") {
+        return deny(
+          `-u${where} takes the user as a word of its own, as in -u ${value}: where there is no such user, ps reads the letters after -u as BSD options, and the BSD e option prints every process's environment`,
+        );
+      }
       break;
     }
+  }
+
+  const conflict: string | null = describePsConflict(given);
+
+  if (conflict) {
+    return deny(conflict);
   }
 
   return {
@@ -2962,11 +3019,30 @@ const WRITE_COMMAND_GUIDE: string = [
   "- Never: systemctl enable/disable/mask/unmask/edit/cat/daemon-reload/daemon-reexec/isolate/kill/set-property/*-environment/clean, the power and run-state verbs and units (reboot, poweroff, halt, suspend, rescue, emergency, runlevelN, ...), debug-shell (a passwordless root shell), slices, scopes and devices, --force/--user/--host/--machine/--root, journalctl -f/--rotate/--flush, dmesg --clear, ss -K, ip changes, killing pid 1 or a process group",
 ].join("\n");
 
+/*
+ * A protected entry without a unit type names the units of that name, for
+ * systemctl takes one too: "postgresql" protects postgresql.service, and a
+ * socket or a timer called that.
+ */
+function isProtectedHostTarget(
+  target: string,
+  protectedTarget: string,
+): boolean {
+  const unit: string = target.toLowerCase();
+  const name: string = protectedTarget.trim().toLowerCase();
+
+  return (
+    SYSTEMD_UNIT_TYPES.includes(unitType(unit)) &&
+    globMatchesTarget(name, unitStem(unit))
+  );
+}
+
 const HostCommandPolicy: ResourceToolPolicy = {
   name: "host",
   programs: HOST_COMMAND_PROGRAMS,
   readCommandGuide: READ_COMMAND_GUIDE,
   writeCommandGuide: WRITE_COMMAND_GUIDE,
+  isProtectedTarget: isProtectedHostTarget,
   evaluateArgv(argv: Array<string>): ResourceCommandPolicyResult {
     try {
       return evaluateHostArgv(argv);
