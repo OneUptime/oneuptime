@@ -180,9 +180,11 @@ impl LineJob {
         self.kept = None;
         match left {
             Some(handed_on) => {
-                // Lines of earlier versions stand without a job.
+                // Lines of earlier versions stand without a job. The connection is given back
+                // before another is asked for.
                 let mut conn = self.pool.acquire().await?;
                 self.tell_on(&mut conn, handed_on).await?;
+                drop(conn);
                 self.job.let_go(&self.pool).await
             }
             None => match self.job.take_back(&self.pool).await {

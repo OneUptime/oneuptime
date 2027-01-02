@@ -69,7 +69,7 @@ pub(super) use ou_tz::Tz;
 pub(super) use parking_lot::RwLock;
 pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Value};
-pub(super) use sqlx::{PgPool, Postgres, Row, Transaction};
+pub(super) use sqlx::{PgExecutor, PgPool, Postgres, Row, Transaction};
 pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub(super) use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) use std::sync::Arc;
@@ -471,6 +471,17 @@ impl PgOnCallStore {
         filter: &str,
         id: Uuid,
     ) -> Result<Vec<OnCallScheduleRecord>, DomainError> {
+        self.schedules_on(&self.pool, filter, id).await
+    }
+
+    /// [`Self::schedules`], read on `connection`: whoever holds one asks for no second, which
+    /// those who hold the others may be waiting for too.
+    pub(super) async fn schedules_on(
+        &self,
+        connection: impl PgExecutor<'_>,
+        filter: &str,
+        id: Uuid,
+    ) -> Result<Vec<OnCallScheduleRecord>, DomainError> {
         let sql = format!(
             r#"SELECT jsonb_build_object('id', s."_id", 'projectId', s."projectId", 'name', s."name",
                    'timezone', s."timezone", 'coversOnlyActiveHours', s."coversOnlyActiveHours",
@@ -505,7 +516,13 @@ impl PgOnCallStore {
                FROM "OnCallDutyPolicySchedule" s WHERE {filter} AND s."deletedAt" IS NULL
                ORDER BY s."name", s."_id""#
         );
-        let rows: Vec<ScheduleRow> = decode_readable(self.all(&sql, id).await?, "on-call schedule");
+        self.count_read_query();
+        let rows = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_all(connection)
+            .await
+            .map_err(failed)?;
+        let rows: Vec<ScheduleRow> = decode_readable(rows, "on-call schedule");
         rows.into_iter().map(ScheduleRow::into_record).collect()
     }
 

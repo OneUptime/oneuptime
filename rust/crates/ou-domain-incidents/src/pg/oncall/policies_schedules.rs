@@ -645,10 +645,8 @@ impl PgOnCallStore {
         .await
         .map_err(failed)?;
         let (project_id, timezone) = held.ok_or_else(not_found)?;
-        let current = self
-            .get_schedule(schedule_id)
-            .await?
-            .ok_or_else(not_found)?;
+        let current = self.schedules_on(&mut *tx, r#"s."_id" = $1"#, id).await?;
+        let current = current.into_iter().next().ok_or_else(not_found)?;
         if ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&current))
             != expected_version
         {

@@ -15,18 +15,21 @@ use ou_config::EnvSource;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::schedule_math::{
     DailyRestriction, DayOfWeek, LayerConfig, RestrictionTimes, RestrictionType, RotationInterval,
-    RotationUnit, WallClockTime, WeeklyRestriction,
+    RotationUnit, ScheduleLayersSaveUtil, WallClockTime, WeeklyRestriction,
 };
 use ou_domain_incidents::state::{
-    CallSummaryStatus, DomainError, HolidayCalendarRecord, IncidentsStore, MonitorSummary,
-    NoteKind, OnCallScheduleRecord, OnCallStore, PagingLadderStep, PostmortemActionItemRecord,
-    PrivacyScope, StateTimelineRecordKind, StoredScheduleLayer, StoredScheduleLayerUser,
+    schedule_layers_state_of, CallSummaryStatus, DomainError, HolidayCalendarRecord,
+    IncidentsStore, MonitorSummary, NoteKind, OnCallScheduleRecord, OnCallStore, PagingLadderStep,
+    PostmortemActionItemRecord, PrivacyScope, StateTimelineRecordKind, StoredScheduleLayer,
+    StoredScheduleLayerUser,
 };
 use ou_domain_incidents::who_is_told::owners::OwnersReached;
 use ou_domain_incidents::who_is_told::record_rules::InheritSource;
 use ou_notifications::twilio_requests::{PgTwilioAccounts, TwilioAccountSource as _};
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
+use std::time::Duration as StdDuration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -493,6 +496,34 @@ async fn a_schedule_node_wrote_is_read_by_rust_and_rust_s_is_node_s() -> TestRes
     .fetch_all(&pool)
     .await?;
     assert_eq!(people, [(ADA.to_string(), 1), (GRACE.to_string(), 2)]);
+    Ok(())
+}
+
+/// A save of a schedule's layers holds one connection, and asks for no other while it does: as
+/// many at once as the server has connections would wait for one until they fail, and everybody
+/// else with them.
+#[tokio::test]
+async fn layers_are_saved_over_the_one_connection_a_save_holds() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(database().await?);
+    node_writes_a_project(&pool).await?;
+    let kept = PgOnCallStore::new(pool, SECRET.to_string(), None);
+    kept.upsert_schedule(schedule_record()?).await?;
+
+    let one_connection = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(StdDuration::from_secs(5))
+        .connect(db.url())
+        .await?;
+    let store = PgOnCallStore::new(one_connection, SECRET.to_string(), None);
+    let schedule = store.get_schedule(SCHEDULE).await?.ok_or("no schedule")?;
+    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
+    let mut layers = schedule.layers;
+    layers[0].name = "Nights".to_string();
+    store
+        .compare_and_save_schedule_layers(SCHEDULE, &version, layers)
+        .await?;
+    let saved = store.get_schedule(SCHEDULE).await?.ok_or("no schedule")?;
+    assert_eq!(saved.layers[0].name, "Nights");
     Ok(())
 }
 
