@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "Reissue SSL Certificate for this Status Page",
   "Reject": "拒绝",
   "Reject Step": "拒绝步骤",
+  "Reject invitation": "拒绝邀请",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "要拒绝加入 {{project}} 的邀请吗？这会拒绝你收到的该项目所有团队的邀请，需要新的邀请才能加入。",
   "Reject this public note?": "拒绝此公开备注？",
   "Rejected": "已拒绝",
   "Rejected by a responder": "已被响应者驳回",

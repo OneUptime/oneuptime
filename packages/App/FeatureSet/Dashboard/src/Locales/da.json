@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "Reissue SSL Certificate for this Status Page",
   "Reject": "Afvis",
   "Reject Step": "Afvis trin",
+  "Reject invitation": "Afvis invitation",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "Afvis invitationen til {{project}}? Det afviser dine invitationer til alle teams der, og du skal have en ny for at blive medlem.",
   "Reject this public note?": "Afvis denne offentlige note?",
   "Rejected": "Afvist",
   "Rejected by a responder": "Afvist af en ansvarlig",

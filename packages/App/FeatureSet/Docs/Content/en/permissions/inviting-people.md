@@ -74,7 +74,7 @@ Someone who signs in, or signs up another way, accepts in one of two places:
 | In no project yet | The invitation, on the page they land on after signing in | **Accept & Join**, or **Decline** |
 | In another project already | The pending invitation on the bell at the top right, which opens **Project Invitations** | **Accept**, or **Reject** |
 
-Accepting puts them in the project straight away, with their team's permissions and the notification setup every member starts with: see [What you start with](/docs/notifications/index#what-you-start-with). Declining deletes the invitation, so joining later takes a new one.
+Accepting puts them in the project straight away, with their team's permissions and the notification setup every member starts with: see [What you start with](/docs/notifications/index#what-you-start-with). Declining deletes every invitation they have to the project, so joining later takes a new one.
 
 ## Add people without an invitation
 

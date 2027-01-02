@@ -8,16 +8,12 @@ import TeamMembershipRemoval, {
 } from "../../../Utils/TeamMembershipRemoval";
 import PageComponentProps from "../../PageComponentProps";
 import Route from "Common/Types/API/Route";
-import URL from "Common/Types/API/URL";
 import { Green, Yellow } from "Common/Types/BrandColors";
 import BadDataException from "Common/Types/Exception/BadDataException";
-import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
-import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import API from "Common/UI/Utils/API/API";
-import { APP_API_URL } from "Common/UI/Config";
+import { leaveTeam } from "Common/UI/Utils/LeaveTeam";
 import UserUtil from "Common/UI/Utils/User";
 import Banner from "Common/UI/Components/Banner/Banner";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -360,20 +356,10 @@ const TeamViewMembers: FunctionComponent<PageComponentProps> = (
                 if (!item._id) {
                   throw new BadDataException("Team member id is missing");
                 }
-                const url: URL = URL.fromString(APP_API_URL.toString())
-                  .addRoute("/team-member")
-                  .addRoute(`/${item._id.toString()}/leave`);
 
-                const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-                  await API.post({
-                    url,
-                    data: {},
-                    headers: { ...ModelAPI.getCommonHeaders() },
-                  });
-
-                if (response instanceof HTTPErrorResponse) {
-                  throw response;
-                }
+                await leaveTeam({
+                  teamMemberId: new ObjectID(item._id.toString()),
+                });
 
                 onCompleteAction();
                 Navigation.navigate(

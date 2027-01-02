@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "Reissue SSL Certificate for this Status Page",
   "Reject": "Afwijzen",
   "Reject Step": "Stap afwijzen",
+  "Reject invitation": "Uitnodiging afwijzen",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "Uitnodiging voor {{project}} afwijzen? Daarmee wijst u uw uitnodigingen voor alle teams daar af en hebt u een nieuwe nodig om lid te worden.",
   "Reject this public note?": "Deze openbare notitie afwijzen?",
   "Rejected": "Afgewezen",
   "Rejected by a responder": "Afgewezen door een behandelaar",

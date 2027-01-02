@@ -74,7 +74,7 @@ Wer sich anmeldet oder auf anderem Weg registriert, nimmt an einer von zwei Stel
 | Noch in keinem Projekt | Die Einladung, auf der Seite, auf der sie nach der Anmeldung landet | **Annehmen & beitreten** oder **Ablehnen** |
 | Schon in einem anderen Projekt | Die offene Einladung an der Glocke oben rechts, die **Projekteinladungen** öffnet | **Annehmen** oder **Ablehnen** |
 
-Mit der Annahme ist die Person sofort im Projekt, mit den Berechtigungen ihres Teams und der Benachrichtigungseinrichtung, mit der jedes Mitglied beginnt: siehe [Womit Sie beginnen](/docs/notifications/index#womit-sie-starten). Eine Ablehnung löscht die Einladung, ein späterer Beitritt braucht also eine neue.
+Mit der Annahme ist die Person sofort im Projekt, mit den Berechtigungen ihres Teams und der Benachrichtigungseinrichtung, mit der jedes Mitglied beginnt: siehe [Womit Sie beginnen](/docs/notifications/index#womit-sie-starten). Eine Ablehnung löscht alle Einladungen der Person zu diesem Projekt, ein späterer Beitritt braucht also eine neue.
 
 ## Personen ohne Einladung hinzufügen
 

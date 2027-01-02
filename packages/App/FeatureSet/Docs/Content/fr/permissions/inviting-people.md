@@ -74,7 +74,7 @@ Une personne qui se connecte, ou qui s'inscrit autrement, accepte à l'un de deu
 | Dans aucun projet encore | L'invitation, sur la page où elle arrive après s'être connectée | **Accepter et rejoindre**, ou **Refuser** |
 | Déjà dans un autre projet | L'invitation en attente sur la cloche en haut à droite, qui ouvre **Invitations au projet** | **Accepter**, ou **Rejeter** |
 
-L'acceptation la place aussitôt dans le projet, avec les autorisations de son équipe et la configuration de notifications avec laquelle tout membre commence : voir [Ce avec quoi vous commencez](/docs/notifications/index#ce-dont-vous-disposez-au-départ). Refuser supprime l'invitation : pour rejoindre plus tard, il en faut une nouvelle.
+L'acceptation la place aussitôt dans le projet, avec les autorisations de son équipe et la configuration de notifications avec laquelle tout membre commence : voir [Ce avec quoi vous commencez](/docs/notifications/index#ce-dont-vous-disposez-au-départ). Refuser supprime toutes ses invitations au projet : pour rejoindre plus tard, il en faut une nouvelle.
 
 ## Ajouter des personnes sans invitation
 

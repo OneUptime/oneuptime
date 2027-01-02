@@ -40115,6 +40115,8 @@
   "Reissue SSL Certificate for this Status Page": "Reissue SSL Certificate for this Status Page",
   "Reject": "अस्वीकार करें",
   "Reject Step": "चरण अस्वीकार करें",
+  "Reject invitation": "आमंत्रण अस्वीकार करें",
+  "Reject the invitation to {{project}}? This rejects your invitations to all of its teams, and you need a new one to join.": "{{project}} का आमंत्रण अस्वीकार करें? इससे वहाँ की सभी टीमों के आपके आमंत्रण अस्वीकार हो जाएँगे, और जुड़ने के लिए नया आमंत्रण चाहिए होगा।",
   "Reject this public note?": "क्या यह सार्वजनिक नोट अस्वीकार करें?",
   "Rejected": "अस्वीकृत",
   "Rejected by a responder": "रिस्पॉन्डर द्वारा अस्वीकार किया गया",
