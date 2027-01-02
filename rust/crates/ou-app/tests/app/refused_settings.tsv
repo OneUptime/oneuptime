@@ -55,7 +55,7 @@ AuditLogExport	(any create)		create		Bucket is required for Amazon S3.
 AuditLogExport	config	{}	update		Bucket is required for Amazon S3.	
 AuditLogExport	destinationType	" padded "	create		Destination must be one of: Amazon S3, S3-compatible storage, Google Cloud Storage, Azure Blob Storage, Webhook or Syslog.	
 AuditLogExport	secrets	""	update		Bucket is required for Amazon S3.	
-AuditLogExport	startsAt	{"_type": "DateTime", "value": "2027-01-02T03:04:05.000Z"}	update		Export From cannot be in the future. Leave it empty to export from now on.	
+AuditLogExport	startsAt	{"_type": "DateTime", "value": "2126-01-02T03:04:05.000Z"}	update		Export From cannot be in the future. Leave it empty to export from now on.	
 AutoRemediationRule	aiContext	12345	create+update	{"fixes": true}	The AI context must be text.	
 AutoRemediationRule	criteria	"text"	create+update	{"fixes": true}	Rule criteria must be an object.	
 AutoRemediationRule	criteria	{}	create+update	{"fixes": true}	Rule criteria schemaVersion must be 1.	
