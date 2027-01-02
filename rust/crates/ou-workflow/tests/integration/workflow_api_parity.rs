@@ -19,6 +19,7 @@ use ou_workflow::{
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tower::ServiceExt as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -2426,6 +2427,55 @@ async fn record_events_start_workflows_as_node_does() -> TestResult {
         let answer = send(&f.app, post(uri).body(Body::empty())?).await?;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
     }
+    Ok(())
+}
+
+/// Workflows that name very many fields, and an update that changed as many custom fields: who
+/// hears of it is found in time in line with what both name.
+#[tokio::test]
+async fn an_update_finds_its_workflows_however_much_they_watch() -> TestResult {
+    let f = fixture();
+    let many = 60_000;
+    let watching = |others: &str, last: &str| {
+        let others = (0..many).map(|at| format!("{others}{at}"));
+        let watched = others.chain([last.to_string()]);
+        Value::Object(watched.map(|name| (name, Value::Bool(true))).collect())
+    };
+    let region = watching("customFields.Watched", "customFields.Region");
+    for (id, listen_on) in [
+        ("a-title", watching("field", "title")),
+        ("b-other", watching("field", "other")),
+        ("c-region", region.clone()),
+        (
+            "d-other",
+            watching("customFields.Watched", "customFields.Other"),
+        ),
+        ("e-region-as-text", Value::from(region.to_string())),
+    ] {
+        let mut wf = make_wf(id, "incident-on-update");
+        wf.trigger_arguments
+            .insert("listen-on".to_string(), listen_on);
+        f.store.upsert_workflow(wf);
+    }
+    let mut changed: Vec<String> = (0..many).map(|at| format!("Changed{at}")).collect();
+    changed.push("Region".to_string());
+    let body = json!({ "data": { "miscData": {
+        "updatedFields": { "title": 1, "customFields": 1 },
+        "updatedCustomFields": changed
+    } } });
+    let request = post("/workflow/model/proj-1/incident/on-update")
+        .header(CLUSTER_KEY_HEADER, cluster_key()?.as_str())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))?;
+    let started = Instant::now();
+    let answer = send(&f.app, request).await?;
+    let took = started.elapsed();
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        queued_ids(&f.queue),
+        ["a-title", "c-region", "e-region-as-text"]
+    );
+    assert!(took < Duration::from_secs(15), "{took:?}");
     Ok(())
 }
 

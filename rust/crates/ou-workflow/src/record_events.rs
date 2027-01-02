@@ -27,6 +27,8 @@
 //!
 //! The run of a test page of an on-call policy starts none: it is no news about the project.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -520,7 +522,8 @@ pub fn hears_of_change(
 /// `OnTriggerBaseModel.isUpdateWatched`: whether an update is one the workflow listens for.
 /// An update is heard unless the service reported it as heard only where watched
 /// (`heardOnlyWhereWatched`), when the trigger names no columns or the update names no
-/// changes; otherwise it is heard when a column the trigger watches changed.
+/// changes; otherwise it is heard when a column the trigger watches changed: one of the keys of
+/// `listen-on`, whatever their values.
 pub(crate) fn is_update_watched(
     trigger_arguments: &Map<String, Value>,
     data: Option<&Value>,
@@ -529,73 +532,62 @@ pub(crate) fn is_update_watched(
     // `requestData?.miscData || {}`
     let misc = data
         .and_then(|data| data.get("miscData"))
-        .filter(crate::js::is_truthy)
-        .cloned()
-        .unwrap_or(json!({}));
-    let heard_unwatched = misc.get("heardOnlyWhereWatched") != Some(&Value::Bool(true));
+        .filter(crate::js::is_truthy);
+    let told = |name: &str| misc.and_then(|misc| misc.get(name));
+    let heard_unwatched = told("heardOnlyWhereWatched") != Some(&Value::Bool(true));
     let listen_on = trigger_arguments.get("listen-on");
     let Some(listen_on) = listen_on.filter(crate::js::is_truthy) else {
         return heard_unwatched;
     };
-    if js_object_keys(listen_on).is_empty() || js_object_keys(&misc).is_empty() {
+    if !has_js_object_keys(listen_on) || !misc.is_some_and(has_js_object_keys) {
         return heard_unwatched;
     }
     let listen_on = match listen_on {
         Value::String(text) => match serde_json::from_str::<Value>(text) {
-            Ok(parsed) => parsed,
+            Ok(parsed) => Cow::Owned(parsed),
             Err(_) => return false,
         },
-        other => other.clone(),
+        other => Cow::Borrowed(other),
     };
-    let updated: Vec<String> = misc
-        .get("updatedFields")
-        .filter(crate::js::is_truthy)
-        .map(js_object_keys)
-        .unwrap_or_default();
+    let updated = told("updatedFields").filter(crate::js::is_truthy);
+    let mut updated: HashSet<String> = (updated.map(js_object_keys).unwrap_or_default())
+        .into_iter()
+        .collect();
     if updated.is_empty() {
         return heard_unwatched;
     }
-    watched_columns(&listen_on, table).iter().any(|column| {
-        updated.contains(column) || is_watched_custom_field_updated(column, &updated, &misc)
+    // A relation is watched by its own name, and changed by the column that holds its id.
+    let relations: Vec<String> = table
+        .relations()
+        .iter()
+        .filter(|relation| relation.relation_type == "many-to-one")
+        .filter(|relation| (relation.join_column).is_some_and(|column| updated.contains(column)))
+        .map(|relation| relation.property_name.to_string())
+        .collect();
+    updated.extend(relations);
+    // `isWatchedCustomFieldUpdated`: `customFields.<name>` is watched, and changed with the custom
+    // fields when the update names it among `updatedCustomFields`, or has no such list.
+    let custom_fields: Option<HashSet<&str>> = match told("updatedCustomFields") {
+        Some(Value::Array(changed)) => Some(changed.iter().filter_map(Value::as_str).collect()),
+        _ => None,
+    };
+    let is_custom_field_updated = |name: &str| {
+        let is_named = || custom_fields.as_ref().is_none_or(|all| all.contains(name));
+        !name.is_empty() && updated.contains("customFields") && is_named()
+    };
+    js_object_keys(&listen_on).iter().any(|watched| {
+        updated.contains(watched)
+            || (watched.strip_prefix("customFields.")).is_some_and(is_custom_field_updated)
     })
 }
 
-/// `getWatchedColumns` (Common/Types/Workflow/WatchedFields.ts): every key `listen-on`
-/// names - whatever its value - and, for a relation, the column holding its id, each once.
-fn watched_columns(listen_on: &Value, table: &PgTableDescriptor) -> Vec<String> {
-    let mut watched: Vec<String> = Vec::new();
-    for key in js_object_keys(listen_on) {
-        let id_column = table
-            .relations()
-            .iter()
-            .find(|relation| {
-                relation.property_name == key && relation.relation_type == "many-to-one"
-            })
-            .and_then(|relation| relation.join_column);
-        for column in std::iter::once(key.as_str()).chain(id_column) {
-            if !watched.iter().any(|seen| seen == column) {
-                watched.push(column.to_string());
-            }
-        }
-    }
-    watched
-}
-
-/// `isWatchedCustomFieldUpdated`: a watched `customFields.<name>` changed when the custom
-/// fields did and the update names it among `updatedCustomFields` - or names no such list.
-fn is_watched_custom_field_updated(column: &str, updated: &[String], misc: &Value) -> bool {
-    let Some(name) = column
-        .strip_prefix("customFields.")
-        .filter(|name| !name.is_empty())
-    else {
-        return false;
-    };
-    if !updated.iter().any(|field| field == "customFields") {
-        return false;
-    }
-    match misc.get("updatedCustomFields") {
-        Some(Value::Array(changed)) => changed.iter().any(|field| field.as_str() == Some(name)),
-        _ => true,
+/// Whether [`js_object_keys`] of `value` are any.
+fn has_js_object_keys(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => !map.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::String(text) => !text.is_empty(),
+        _ => false,
     }
 }
 
