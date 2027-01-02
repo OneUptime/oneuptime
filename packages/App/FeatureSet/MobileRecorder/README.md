@@ -136,7 +136,9 @@ await OneUptimeReplay.revokeConsent();
 
 Revocation stops capture and clears the in-memory buffer, session identifier,
 anonymous visitor identifier, AsyncStorage outbox, and the product analytics
-events kept unsent. A later grant starts a new visit.
+events kept unsent. It clears what an earlier launch of the app kept as well,
+whether or not this one is recording, and also before `start()`. A later grant
+starts a new visit.
 
 ## Identity, tags, events, and routes
 

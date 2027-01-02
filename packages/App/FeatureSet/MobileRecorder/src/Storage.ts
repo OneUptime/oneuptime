@@ -7,6 +7,9 @@ import {
 
 const REPLAY_ID_PATTERN: RegExp = /^[0-9a-f]{32}$/u;
 
+/* A key of the recorder's, and the namespace of the application it is for. */
+const REPLAY_KEY_PATTERN: RegExp = /^@oneuptime\/replay\/([^/]+)\//u;
+
 export interface ReplayStorage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
@@ -14,12 +17,38 @@ export interface ReplayStorage {
 
   /*
    * Optional. When present, clearing the offline outbox also removes any
-   * frame a crash left untracked by its index. AsyncStorage has it.
+   * frame a crash left untracked by its index, and a consent withdrawn
+   * before start() was ever called takes what an earlier launch kept with it
+   * at once rather than at the next start(). AsyncStorage has it.
    */
   getAllKeys?(): Promise<ReadonlyArray<string>>;
 }
 
 export const defaultReplayStorage: ReplayStorage = AsyncStorage;
+
+/*
+ * The namespace of every application the recorder keeps something for on this
+ * device. None where the storage cannot list its keys.
+ */
+export async function listReplayNamespaces(
+  storage: ReplayStorage,
+): Promise<Array<string>> {
+  const namespaces: Set<string> = new Set<string>();
+
+  try {
+    for (const key of (await storage.getAllKeys?.()) ?? []) {
+      const namespace: string | undefined = REPLAY_KEY_PATTERN.exec(key)?.[1];
+
+      if (namespace) {
+        namespaces.add(namespace);
+      }
+    }
+  } catch {
+    /* Best effort, as every removal is. */
+  }
+
+  return Array.from(namespaces);
+}
 
 export interface ReplaySessionIdentity {
   sessionId: string;
@@ -94,6 +123,7 @@ export default class ReplaySessionStore {
   private identity: ReplaySessionIdentity | null = null;
   /* When the session's last activity was, as the stored record says. */
   private lastActivityUnixMs: number = 0;
+  private lastTurn: Promise<unknown> = Promise.resolve();
 
   public constructor(storage: ReplayStorage, namespace: string) {
     this.storage = storage;
@@ -102,6 +132,26 @@ export default class ReplaySessionStore {
   }
 
   public async resolve(nowUnixMs: number): Promise<ReplaySessionIdentity> {
+    return await this.inTurn((): Promise<ReplaySessionIdentity> => {
+      return this.resolveStored(nowUnixMs);
+    });
+  }
+
+  /*
+   * What reads the stored ids and then writes them, and what removes them,
+   * waits for the one before: ids on their way to storage when consent was
+   * withdrawn would otherwise arrive there after it was emptied.
+   */
+  private async inTurn<T>(operation: () => Promise<T>): Promise<T> {
+    const turn: Promise<T> = this.lastTurn.then(operation, operation);
+    this.lastTurn = turn;
+
+    return await turn;
+  }
+
+  private async resolveStored(
+    nowUnixMs: number,
+  ): Promise<ReplaySessionIdentity> {
     const stored: StoredSession | null = parseStoredSession(
       await this.safeGet(this.sessionKey),
     );
@@ -208,6 +258,12 @@ export default class ReplaySessionStore {
   }
 
   public async rotate(nowUnixMs: number): Promise<ReplaySessionIdentity> {
+    return await this.inTurn((): Promise<ReplaySessionIdentity> => {
+      return this.startNext(nowUnixMs);
+    });
+  }
+
+  private async startNext(nowUnixMs: number): Promise<ReplaySessionIdentity> {
     let visitorId: string | null = await this.safeGet(this.visitorKey);
     if (!isReplayId(visitorId)) {
       visitorId = generateReplayId();
@@ -245,11 +301,13 @@ export default class ReplaySessionStore {
   }
 
   public async clear(): Promise<void> {
-    this.identity = null;
-    await Promise.all([
-      this.safeRemove(this.sessionKey),
-      this.safeRemove(this.visitorKey),
-    ]);
+    await this.inTurn(async (): Promise<void> => {
+      this.identity = null;
+      await Promise.all([
+        this.safeRemove(this.sessionKey),
+        this.safeRemove(this.visitorKey),
+      ]);
+    });
   }
 
   private async safeGet(key: string): Promise<string | null> {

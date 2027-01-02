@@ -44,22 +44,24 @@ interface PostedFrame {
  * switched off, and the server's policy can be changed between launches.
  */
 class Device {
-  public readonly storage: MemoryStorage = new MemoryStorage();
+  public readonly storage: MemoryStorage;
   public readonly posted: Array<PostedFrame> = [];
   public online: boolean = true;
   public configCalls: number = 0;
   public config: Record<string, unknown> = enabledConfig();
+  public configStatus: number = 200;
   public now: number = 1_750_000_000_000;
   public readonly fetch: jest.MockedFunction<ReplayFetch>;
 
-  public constructor() {
+  public constructor(storage: MemoryStorage = new MemoryStorage()) {
+    this.storage = storage;
     this.fetch = jest.fn(async (url: string, init: ReplayFetchInit = {}) => {
       if (!this.online) {
         throw new TypeError("Network request failed");
       }
       if (url.endsWith("/config")) {
         this.configCalls += 1;
-        return response(200, this.config);
+        return response(this.configStatus, this.config);
       }
       const body: Uint8Array = init.body as Uint8Array;
       let offset: number = 0;
@@ -110,6 +112,13 @@ class Device {
     return this.posted.filter((frame: PostedFrame): boolean => {
       return frame.envelope.tabId === tabId;
     });
+  }
+}
+
+/* As AsyncStorage does, and a storage of the app's own may not. */
+class ListingStorage extends MemoryStorage {
+  public async getAllKeys(): Promise<ReadonlyArray<string>> {
+    return Array.from(this.values.keys());
   }
 }
 
@@ -408,6 +417,254 @@ describe("MobileReplayRecorder offline mode", () => {
     /* And forgets it with everything else when consent is withdrawn. */
     await app.recorder.revokeConsent();
     expect(device.storage.values.size).toBe(0);
+  });
+
+  /*
+   * revokeConsent() promises that nothing of the recorder stays on the
+   * device. An earlier launch may have left a good deal there: the app was
+   * killed without a connection. That goes wherever this launch has got to.
+   */
+  describe("a consent that is withdrawn", () => {
+    const OTHER_KEY: string = "@oneuptime/replay/v1-another-app/visitor";
+    let firstTab: string;
+    let release: () => void;
+
+    /* Holds back what the app waits for, until it is released. */
+    const hold: () => Promise<void> = (): Promise<void> => {
+      return new Promise<void>(
+        (resolve: (value: void | PromiseLike<void>) => void): void => {
+          release = resolve;
+        },
+      );
+    };
+
+    /* The first read of a key waits until it is released. */
+    const holdReading: (key: string) => Promise<void> = (
+      key: string,
+    ): Promise<void> => {
+      const held: Promise<void> = hold();
+      const read: MemoryStorage["getItem"] = device.storage.getItem.bind(
+        device.storage,
+      );
+
+      return new Promise<void>(
+        (resolve: (value: void | PromiseLike<void>) => void): void => {
+          jest
+            .spyOn(device.storage, "getItem")
+            .mockImplementation(async (name: string) => {
+              const value: string | null = await read(name);
+
+              if (name.endsWith(key)) {
+                resolve();
+                await held;
+              }
+              return value;
+            });
+        },
+      );
+    };
+
+    const keysLeft: () => Array<string> = (): Array<string> => {
+      return Array.from(device.storage.values.keys()).filter(
+        (key: string): boolean => {
+          return key !== OTHER_KEY;
+        },
+      );
+    };
+
+    const useStorage: (storage: MemoryStorage) => Promise<void> = async (
+      storage: MemoryStorage,
+    ): Promise<void> => {
+      device = new Device(storage);
+      device.config = enabledConfig({
+        productAnalytics: { enabled: true, userPropertyKeys: [] },
+      });
+
+      const killed: App = launch();
+      await killed.recorder.start(device.options());
+      await flushInterval();
+      firstTab = killed.tabId();
+
+      device.online = false;
+      killed.show("recorded-before-the-withdrawal");
+      killed.recorder.track("Checkout");
+      await flushInterval();
+      jest.clearAllTimers();
+      apps.splice(apps.indexOf(killed), 1);
+
+      device.online = true;
+      device.now += 60_000;
+      device.posted.length = 0;
+      for (const kind of [
+        "session",
+        "visitor",
+        "config",
+        "outbox-v2",
+        "analytics-queue",
+      ]) {
+        expect(
+          keysLeft().some((key: string): boolean => {
+            return key.endsWith(`/${kind}`);
+          }),
+        ).toBe(true);
+      }
+    };
+
+    /* What the next launch sends: nothing recorded before, and a new visitor. */
+    const expectForgotten: (visitorId: string) => Promise<void> = async (
+      visitorId: string,
+    ): Promise<void> => {
+      device.config = enabledConfig();
+      device.configStatus = 200;
+      device.posted.length = 0;
+
+      const next: App = launch();
+      expect(await next.recorder.start(device.options())).toBe(true);
+      await flushInterval();
+
+      expect(device.posted.length).toBeGreaterThan(0);
+      expect(device.postedFor(firstTab)).toEqual([]);
+      expect(device.posted[0]!.envelope.meta?.visitorId).not.toBe(visitorId);
+    };
+
+    const visitorId: () => string = (): string => {
+      return (
+        device.storage.values.get(
+          `@oneuptime/replay/${getReplayStorageNamespace(
+            device.options(),
+          )}/visitor`,
+        ) ?? ""
+      );
+    };
+
+    const LAUNCHES: Array<[string, (app: App) => Promise<void>]> = [
+      [
+        "replay is off by now",
+        async (app: App): Promise<void> => {
+          device.config = enabledConfig({ enabled: false, directive: "stop" });
+          expect(await app.recorder.start(device.options())).toBe(false);
+        },
+      ],
+      [
+        "its policy is refused",
+        async (app: App): Promise<void> => {
+          device.configStatus = 401;
+          expect(await app.recorder.start(device.options())).toBe(false);
+        },
+      ],
+      [
+        "its policy is on its way",
+        async (app: App): Promise<void> => {
+          const held: Promise<void> = hold();
+          const answer: ReplayFetch | undefined =
+            device.fetch.getMockImplementation();
+          device.fetch.mockImplementationOnce(
+            async (url: string, init: ReplayFetchInit = {}) => {
+              await held;
+              return await answer!(url, init);
+            },
+          );
+          void app.recorder.start(device.options());
+          await jest.advanceTimersByTimeAsync(0);
+        },
+      ],
+      [
+        "start() waits for its turn",
+        async (app: App): Promise<void> => {
+          void app.recorder.start(device.options());
+        },
+      ],
+      [
+        "its session is not sampled",
+        async (app: App): Promise<void> => {
+          device.config = enabledConfig({ samplePercentage: 0 });
+          expect(await app.recorder.start(device.options())).toBe(false);
+        },
+      ],
+      [
+        "it is reading the stored ids",
+        async (app: App): Promise<void> => {
+          const reading: Promise<void> = holdReading("/session");
+          void app.recorder.start(device.options());
+          await reading;
+        },
+      ],
+      [
+        "it starts the session of another user",
+        async (app: App): Promise<void> => {
+          await app.recorder.start(device.options());
+          const reading: Promise<void> = holdReading("/visitor");
+          app.recorder.identify("another-user");
+          await reading;
+        },
+      ],
+      [
+        "it records",
+        async (app: App): Promise<void> => {
+          expect(await app.recorder.start(device.options())).toBe(true);
+        },
+      ],
+    ];
+
+    beforeEach(() => {
+      release = (): void => {
+        return undefined;
+      };
+    });
+
+    describe.each([
+      ["AsyncStorage", ListingStorage],
+      ["a storage that cannot list its keys", MemoryStorage],
+    ])("from %s", (_storage: string, Storage: typeof MemoryStorage) => {
+      test.each(LAUNCHES)(
+        "takes what an earlier launch kept with it while %s",
+        async (_name: string, begin: (app: App) => Promise<void>) => {
+          await useStorage(new Storage());
+          device.storage.values.set(OTHER_KEY, "of another client");
+
+          const before: string = visitorId();
+          const app: App = launch();
+          await begin(app);
+
+          const revoking: Promise<void> = app.recorder.revokeConsent();
+          await jest.advanceTimersByTimeAsync(0);
+          release();
+          await revoking;
+          await jest.advanceTimersByTimeAsync(0);
+
+          expect(keysLeft()).toEqual([]);
+          expect(device.storage.values.has(OTHER_KEY)).toBe(true);
+          expect(app.recorder.getDiagnostics().status).toBe("consent-revoked");
+
+          await expectForgotten(before);
+        },
+      );
+    });
+
+    test("takes everything with it before start() has said which app it is", async () => {
+      await useStorage(new ListingStorage());
+      device.storage.values.set("cart", "3 items");
+      const before: string = visitorId();
+
+      await launch().recorder.revokeConsent();
+
+      expect(Array.from(device.storage.values.keys())).toEqual(["cart"]);
+      await expectForgotten(before);
+    });
+
+    test("is made up for by start() where the keys cannot be listed", async () => {
+      await useStorage(new MemoryStorage());
+      const before: string = visitorId();
+      const app: App = launch();
+      await app.recorder.revokeConsent();
+
+      expect(await app.recorder.start(device.options())).toBe(true);
+      await flushInterval();
+
+      expect(device.posted.length).toBeGreaterThan(0);
+      expect(device.postedFor(firstTab)).toEqual([]);
+      expect(visitorId()).not.toBe(before);
+    });
   });
 
   describe("with a connectivity source", () => {

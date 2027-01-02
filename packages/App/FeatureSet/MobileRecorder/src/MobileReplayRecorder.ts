@@ -101,6 +101,7 @@ import {
 import ReplaySessionStore, {
   defaultReplayStorage,
   generateReplayId,
+  listReplayNamespaces,
   ReplaySessionIdentity,
   ReplayStorage,
 } from "./Storage";
@@ -495,6 +496,7 @@ export default class MobileReplayRecorder {
   private pendingStart: {
     generation: number;
     promise: Promise<boolean>;
+    options: MobileReplayStartOptions;
   } | null = null;
   private pendingStartCancellation: {
     generation: number;
@@ -502,6 +504,12 @@ export default class MobileReplayRecorder {
   } | null = null;
   private identityPersisted: boolean = false;
   private sessionLastActivityUnixMs: number = 0;
+
+  /*
+   * Consent was withdrawn before start() had said which application this is,
+   * and so where on the device its data is.
+   */
+  private mustForgetAtStart: boolean = false;
 
   /*
    * The session went the idle window without activity, was sealed where it
@@ -650,7 +658,7 @@ export default class MobileReplayRecorder {
         return await this.startNow(options);
       },
     );
-    this.pendingStart = { generation: requestGeneration, promise };
+    this.pendingStart = { generation: requestGeneration, promise, options };
     void promise.then(
       (): void => {
         if (this.pendingStart?.promise === promise) {
@@ -740,6 +748,14 @@ export default class MobileReplayRecorder {
     }
 
     const namespace: string = getReplayStorageNamespace(validated);
+    if (this.mustForgetAtStart) {
+      this.mustForgetAtStart = false;
+      await this.forgetStored(namespace);
+      if (!this.isCurrentGeneration(generation)) {
+        return false;
+      }
+    }
+
     let config: ResolvedReplayConfig = await fetchReplayConfig(this.options);
     if (!this.isCurrentGeneration(generation)) {
       return false;
@@ -1036,12 +1052,17 @@ export default class MobileReplayRecorder {
     this.analytics?.forget();
     this.haltCapture();
     this.transport?.destroy();
+    /* A start() that is still waiting for its turn never gets to say it. */
+    const requested: ValidatedStartOptions | null =
+      this.pendingStart && validateStartOptions(this.pendingStart.options);
     return this.enqueueLifecycleOperation(async (): Promise<void> => {
-      return this.revokeConsentInternal();
+      return this.revokeConsentInternal(requested);
     });
   }
 
-  private async revokeConsentInternal(): Promise<void> {
+  private async revokeConsentInternal(
+    requested: ValidatedStartOptions | null,
+  ): Promise<void> {
     this.haltCapture();
     this.transport?.destroy();
     this.chunkBuffer.clear();
@@ -1052,8 +1073,7 @@ export default class MobileReplayRecorder {
     });
     await this.outbox?.clear();
     await this.sessionStore?.clear();
-    await this.forgetCachedConfig();
-    await this.forgetStoredProductAnalytics();
+    await this.forgetEveryLaunch(requested);
     this.identity = null;
     this.userRef = null;
     this.traits = {};
@@ -2907,41 +2927,50 @@ export default class MobileReplayRecorder {
    * included, even though it holds no user data - except a removal: a
    * policy that says replay is off always deletes the cached one.
    */
-  /*
-   * The cached policy goes with everything else when consent does: it holds
-   * no user data, but "nothing of the recorder stays on the device" is the
-   * promise, and the next consented policy fetch writes it again.
-   */
-  private async forgetCachedConfig(): Promise<void> {
-    if (this.options) {
-      await forgetReplayConfig(
-        this.storage,
-        getReplayStorageNamespace(this.options),
-      );
-    }
-  }
-
-  /*
-   * The product analytics events and metric points the device kept unsent
-   * (issue #9577) go with consent too, as the outbox's chunks do - a
-   * channel running now drops its own (forget(), reset()), and this
-   * removes them whether one runs or not, a previous launch's included.
-   */
-  private async forgetStoredProductAnalytics(): Promise<void> {
-    if (this.options) {
-      await clearStoredProductAnalytics(
-        this.storage,
-        getReplayStorageNamespace(this.options),
-      );
-    }
-  }
-
   private mayPersistUnder(config: ResolvedReplayConfig): boolean {
     return (
       !config.enabled ||
       config.consentMode === SessionReplayConsentMode.NotRequired ||
       this.consentGranted
     );
+  }
+
+  /*
+   * "Nothing of the recorder stays on the device" is the promise when consent
+   * goes, and what an earlier launch kept is part of it. This one may have
+   * opened none of the stores that is in: its policy turned replay off or is
+   * still on its way, or nobody has called start() yet. So it is looked for
+   * by the application's namespace, or under that of every application while
+   * it is not known which one this is.
+   */
+  private async forgetEveryLaunch(
+    requested: ValidatedStartOptions | null = null,
+  ): Promise<void> {
+    let namespaces: Array<string> = [this.options, requested].flatMap(
+      (options: ValidatedStartOptions | null): Array<string> => {
+        return options ? [getReplayStorageNamespace(options)] : [];
+      },
+    );
+    if (namespaces.length === 0) {
+      this.mustForgetAtStart = true;
+      namespaces = await listReplayNamespaces(this.storage);
+    }
+    for (const namespace of new Set<string>(namespaces)) {
+      await this.forgetStored(namespace);
+    }
+  }
+
+  /*
+   * The frames not uploaded yet, the ids of the session and the visitor, the
+   * cached policy - it holds no user data, and the next consented policy
+   * fetch writes it again - and the product analytics events and metric
+   * points kept unsent (issue #9577).
+   */
+  private async forgetStored(namespace: string): Promise<void> {
+    await new ReplayOutbox(this.storage, namespace, this.now).clear();
+    await new ReplaySessionStore(this.storage, namespace).clear();
+    await forgetReplayConfig(this.storage, namespace);
+    await clearStoredProductAnalytics(this.storage, namespace);
   }
 
   private subscribeConnectivity(options: ValidatedStartOptions): void {
@@ -3452,8 +3481,7 @@ export default class MobileReplayRecorder {
         });
         await this.outbox?.clear();
         await this.sessionStore?.clear();
-        await this.forgetCachedConfig();
-        await this.forgetStoredProductAnalytics();
+        await this.forgetEveryLaunch();
         if (!this.running || !this.isCurrentGeneration(generation)) {
           return false;
         }
