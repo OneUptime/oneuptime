@@ -1287,6 +1287,7 @@ impl CodeAgentServer for CodeAgentBenchmarkServer {
             });
 
         let req = LLMCompletionRequest {
+            project_id: None,
             messages: convert_to_ai_messages(messages),
             temperature: None,
             max_tokens: Some(max_tokens),

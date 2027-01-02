@@ -20,6 +20,7 @@ fn provider(llm_type: LlmType) -> LLMProviderConfig {
 
 fn request(llm_type: LlmType) -> LLMCompletionRequest {
     LLMCompletionRequest {
+        project_id: None,
         messages: vec![LLMMessage::user("Why is checkout slow?")],
         temperature: None,
         max_tokens: None,

@@ -518,14 +518,17 @@ pub(super) fn thinks_by_default(model: &str) -> bool {
 /// deployment accepts changes when its operator repoints or upgrades it.
 pub const ADAPTATION_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 
-/// How many endpoints' adaptations are remembered at most (`MAX_ADAPTATION_CACHE_ENTRIES`); the
-/// oldest is let go first.
-pub const MAX_ADAPTATION_CACHE_ENTRIES: usize = 500;
+/// How many endpoints' adaptations are remembered at most (Node's `MAX_ADAPTATION_CACHE_ENTRIES`
+/// is 500, for the endpoints of all projects); the oldest is let go first.
+pub const MAX_ADAPTATION_CACHE_ENTRIES: usize = 10_000;
 
 /// What each provider endpoint and model was learned to accept, so only the first completion
-/// pays for the discovery (`LLMService.requestAdaptationCache`): keyed by provider type, Base
-/// URL as configured, and model name as written, for an hour, and at most
+/// pays for the discovery (`LLMService.requestAdaptationCache`): keyed by project, provider type,
+/// Base URL as configured, and model name as written, for an hour, and at most
 /// [`MAX_ADAPTATION_CACHE_ENTRIES`] of them, the oldest let go first.
+///
+/// By project, for what an endpoint refuses can lie in what it was sent: a project that has it
+/// refuse a parameter, or think, changes what is sent for no other.
 #[derive(Debug, Default)]
 pub struct RequestAdaptationCache {
     pub(super) entries: RwLock<AdaptationEntries>,
@@ -544,25 +547,38 @@ impl RequestAdaptationCache {
         Self::default()
     }
 
-    pub(super) fn key(llm_type: LlmType, base_url: &str, model: &str) -> String {
-        format!("{llm_type:?}|{base_url}|{model}")
+    pub(super) fn key(
+        project_id: Option<Uuid>,
+        llm_type: LlmType,
+        base_url: &str,
+        model: &str,
+    ) -> String {
+        let project = project_id.map(|id| id.to_string()).unwrap_or_default();
+        format!("{project}|{llm_type:?}|{base_url}|{model}")
     }
 
-    /// What to send `model` at `base_url` first: what was learned within the hour, or what
-    /// [`RequestAdaptation::for_model`] expects.
-    pub fn get_or_init(&self, llm_type: LlmType, base_url: &str, model: &str) -> RequestAdaptation {
-        self.get_or_init_at(llm_type, base_url, model, Instant::now())
+    /// What to send `model` at `base_url` first for a call of the project: what its calls learned
+    /// within the hour, or what [`RequestAdaptation::for_model`] expects.
+    pub fn get_or_init(
+        &self,
+        project_id: Option<Uuid>,
+        llm_type: LlmType,
+        base_url: &str,
+        model: &str,
+    ) -> RequestAdaptation {
+        self.get_or_init_at(project_id, llm_type, base_url, model, Instant::now())
     }
 
     /// [`get_or_init`](Self::get_or_init) at `now`.
     pub fn get_or_init_at(
         &self,
+        project_id: Option<Uuid>,
         llm_type: LlmType,
         base_url: &str,
         model: &str,
         now: Instant,
     ) -> RequestAdaptation {
-        let key = Self::key(llm_type, base_url, model);
+        let key = Self::key(project_id, llm_type, base_url, model);
         let mut entries = self.entries.write();
         if let Some((adaptation, learned_at)) = entries.learned.get(&key) {
             if now.saturating_duration_since(*learned_at) < ADAPTATION_CACHE_TTL {
@@ -574,27 +590,30 @@ impl RequestAdaptationCache {
         RequestAdaptation::for_model(llm_type, model)
     }
 
-    /// Remembers what `model` at `base_url` was learned to accept.
+    /// Remembers what a call of the project learned `model` at `base_url` to accept.
     pub fn store(
         &self,
+        project_id: Option<Uuid>,
         llm_type: LlmType,
         base_url: &str,
         model: &str,
         adaptation: RequestAdaptation,
     ) {
-        self.store_at(llm_type, base_url, model, adaptation, Instant::now());
+        let now = Instant::now();
+        self.store_at(project_id, llm_type, base_url, model, adaptation, now);
     }
 
     /// [`store`](Self::store) at `now`.
     pub fn store_at(
         &self,
+        project_id: Option<Uuid>,
         llm_type: LlmType,
         base_url: &str,
         model: &str,
         adaptation: RequestAdaptation,
         now: Instant,
     ) {
-        let key = Self::key(llm_type, base_url, model);
+        let key = Self::key(project_id, llm_type, base_url, model);
         let mut entries = self.entries.write();
         if !entries.learned.contains_key(&key) {
             if entries.learned.len() >= MAX_ADAPTATION_CACHE_ENTRIES {

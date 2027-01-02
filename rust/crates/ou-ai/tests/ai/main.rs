@@ -12,6 +12,7 @@ mod external_mcp_server;
 mod external_mcp_toolkit;
 mod failed_steps;
 mod hooks;
+mod learned_of_endpoints;
 mod llm_connections;
 mod logged;
 mod mcp_fixes;

@@ -107,6 +107,7 @@ impl PinnedModelBackend {
         timeout_in_ms: Option<u64>,
     ) -> Result<LLMCompletionResponse, LlmError> {
         let request = LLMCompletionRequest {
+            project_id: None,
             messages,
             temperature,
             max_tokens,
@@ -171,6 +172,7 @@ impl EvalJudge {
         }
 
         let request = LLMCompletionRequest {
+            project_id: None,
             messages: grading_messages(root_cause, analysis),
             temperature: Some(0.0),
             max_tokens: Some(GRADING_MAX_TOKENS),
@@ -201,6 +203,7 @@ impl EvalJudge {
         }
 
         let request = LLMCompletionRequest {
+            project_id: None,
             messages: confidence_classification_messages(analysis),
             temperature: Some(0.0),
             max_tokens: Some(CONFIDENCE_CLASSIFICATION_MAX_TOKENS),

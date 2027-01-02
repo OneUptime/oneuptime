@@ -32,6 +32,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn base_request(cfg: LLMProviderConfig, messages: Vec<LLMMessage>) -> LLMCompletionRequest {
     LLMCompletionRequest {
+        project_id: None,
         messages,
         temperature: Some(0.2),
         max_tokens: Some(64),

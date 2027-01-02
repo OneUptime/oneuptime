@@ -114,6 +114,7 @@ fn client(clock: Arc<TestClock>) -> LLMClient {
 
 fn request(port: u16, retries: Option<u32>) -> LLMCompletionRequest {
     LLMCompletionRequest {
+        project_id: None,
         messages: vec![LLMMessage::user("hi")],
         temperature: None,
         max_tokens: None,

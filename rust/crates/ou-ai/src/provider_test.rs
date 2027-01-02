@@ -234,6 +234,7 @@ fn test_request(
         llm_provider_config.model_name = Some(fast_model_name.to_string());
     }
     LLMCompletionRequest {
+        project_id: provider.project_id,
         messages: vec![
             LLMMessage::system("You are a connection test. Reply with a single short word."),
             LLMMessage::user(question),

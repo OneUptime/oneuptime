@@ -143,6 +143,7 @@ impl Fake {
 
 fn request(provider: LLMProviderConfig) -> LLMCompletionRequest {
     LLMCompletionRequest {
+        project_id: None,
         messages: vec![
             LLMMessage::system("You are a connection test."),
             LLMMessage::user("Reply with the word: OK"),
@@ -167,6 +168,7 @@ fn with(
     additional: Value,
 ) -> LLMCompletionRequest {
     LLMCompletionRequest {
+        project_id: None,
         max_tokens,
         temperature,
         additional_params: additional.as_object().cloned(),
@@ -1000,6 +1002,7 @@ fn investigation(provider: LLMProviderConfig) -> LLMCompletionRequest {
         input_schema: json!({"type": "object", "properties": {}}),
     };
     LLMCompletionRequest {
+        project_id: None,
         messages: vec![
             LLMMessage::system("You investigate incidents."),
             LLMMessage::user("Why is checkout slow?"),
@@ -1088,6 +1091,7 @@ async fn anthropic_markers_refused_step_down_and_are_remembered() -> TestResult 
     );
     fake.reply(StatusCode::OK, &anthropic_ok());
     let operator = LLMCompletionRequest {
+        project_id: None,
         additional_params: json!({"cache_control": {"type": "ephemeral"}})
             .as_object()
             .cloned(),

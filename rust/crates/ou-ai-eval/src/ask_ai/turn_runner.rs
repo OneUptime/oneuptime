@@ -1029,6 +1029,7 @@ pub async fn run_ask_ai_turn(request: AskAiEvalTurnRequest<'_>) -> AskAiEvalTurn
 
     for _ in 0..MAX_CHAT_LLM_CALLS {
         let req = LLMCompletionRequest {
+            project_id: None,
             messages: messages.clone(),
             temperature: None,
             max_tokens: Some(4_096),

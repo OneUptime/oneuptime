@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_json::{Map, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 // ============================================================================
 // 2. Pluggable LLM & Observability / External MCP Tool Executors
@@ -153,7 +154,7 @@ pub trait ObservabilityToolExecutor: Send + Sync + std::fmt::Debug {
         &self,
         _service: Arc<ou_db_pg::PgService>,
         _props: ou_db_pg::InteractionProps,
-        _project_id: uuid::Uuid,
+        _project_id: Uuid,
     ) -> Option<Arc<dyn ObservabilityToolExecutor>> {
         None
     }
@@ -1136,6 +1137,7 @@ impl StepRun<'_> {
             None => request_timeout,
         };
         let completion = LLMCompletionRequest {
+            project_id: Uuid::parse_str(&request.project_id).ok(),
             messages: self.messages.clone(),
             temperature: request.temperature,
             max_tokens: Some(request.max_tokens),

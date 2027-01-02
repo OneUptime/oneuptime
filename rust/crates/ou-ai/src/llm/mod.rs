@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::time::Duration;
 use thiserror::Error;
+use uuid::Uuid;
 
 /// Hard response body cap for any LLM provider answer (`16 MiB`).
 pub const LLM_PROVIDER_MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
@@ -358,6 +359,10 @@ impl LLMProviderConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LLMCompletionRequest {
+    /// The project it is for, if it is for one: what its calls teach of an endpoint shapes its own
+    /// calls alone ([`RequestAdaptationCache`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid>,
     /// Conversation messages.
     pub messages: Vec<LLMMessage>,
     /// Optional sampling temperature.

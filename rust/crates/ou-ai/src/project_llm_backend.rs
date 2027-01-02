@@ -271,6 +271,7 @@ mod tests {
 
     fn completion_request() -> LLMCompletionRequest {
         LLMCompletionRequest {
+            project_id: None,
             messages: vec![LLMMessage::system("sys"), LLMMessage::user("question")],
             temperature: Some(0.3),
             max_tokens: Some(512),

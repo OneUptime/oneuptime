@@ -51,6 +51,7 @@ impl ProjectLlm for StandInProjectLlm {
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
         self.assert_project_ai_enabled(request.project_id).await?;
         let asked = LLMCompletionRequest {
+            project_id: Some(request.project_id),
             messages: request.messages,
             temperature: request.temperature,
             max_tokens: request.max_tokens,

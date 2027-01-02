@@ -273,6 +273,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
 
     // 1. OpenAI (preserves arguments_parse_error on malformed JSON)
     let openai_req = LLMCompletionRequest {
+        project_id: None,
         messages: vec![LLMMessage::system("sys"), LLMMessage::user("hi")],
         temperature: Some(0.3),
         max_tokens: Some(256),
@@ -313,6 +314,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
 
     // 2. AzureOpenAI (400 RequestAdaptation switches max_tokens -> max_completion_tokens & strips temperature)
     let azure_req = LLMCompletionRequest {
+        project_id: None,
         messages: vec![LLMMessage::user("hi")],
         temperature: Some(0.5),
         max_tokens: Some(500),
@@ -342,9 +344,10 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
         .base_url
         .clone()
         .unwrap_or_default();
-    let learned = client
-        .adaptations()
-        .get_or_init(LlmType::AzureOpenAI, &az_base, "gpt-deploy");
+    let learned =
+        client
+            .adaptations()
+            .get_or_init(None, LlmType::AzureOpenAI, &az_base, "gpt-deploy");
     assert_eq!(
         learned.token_limit_param,
         TokenLimitParam::MaxCompletionTokens
@@ -353,6 +356,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
 
     // 3. Anthropic (cache_control step-down + thinking token reserve + cached input token accounting)
     let anth_req = LLMCompletionRequest {
+        project_id: None,
         messages: vec![
             LLMMessage::system("be concise"),
             LLMMessage::user("check metrics"),
@@ -411,6 +415,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
 
     // 4. Groq (template-opened </think> stripped)
     let groq_req = LLMCompletionRequest {
+        project_id: None,
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::Groq,
             api_key: Some("gsk-123".to_string()),
@@ -434,6 +439,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
 
     // 5. Mistral (array thinking parts)
     let mistral_req = LLMCompletionRequest {
+        project_id: None,
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::Mistral,
             api_key: Some("mst-123".to_string()),
@@ -467,6 +473,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
         OLLAMA_DEFAULT_TIMEOUT_SECS
     );
     let ollama_req = LLMCompletionRequest {
+        project_id: None,
         llm_provider_config: ollama_cfg,
         ..azure_req.clone()
     };
@@ -480,6 +487,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
 
     // 7. OpenAI-Compatible SSE streaming-only gateway (split </think>, 128-tool cap, usage, [DONE])
     let compat_req = LLMCompletionRequest {
+        project_id: None,
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
@@ -513,6 +521,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
 
     // Redirect refused, oversized answer refused, error scrubbing & include_provider_error_details=false
     let redir_req = LLMCompletionRequest {
+        project_id: None,
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
@@ -531,6 +540,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
     ));
 
     let big_req = LLMCompletionRequest {
+        project_id: None,
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
@@ -549,6 +559,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
     ));
 
     let mut err_req = LLMCompletionRequest {
+        project_id: None,
         include_provider_error_details: true,
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::OpenAICompatible,
@@ -635,6 +646,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
 
     // Live client SSRF refusal for project provider hitting RFC1918 & global provider hitting IMDS
     let proj_rfc1918 = LLMCompletionRequest {
+        project_id: None,
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::OpenAICompatible,
             api_key: None,
@@ -651,6 +663,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
         Err(LlmError::SsrfBlocked(_))
     ));
     let global_imds = LLMCompletionRequest {
+        project_id: None,
         llm_provider_config: LLMProviderConfig {
             llm_type: LlmType::OpenAICompatible,
             api_key: None,

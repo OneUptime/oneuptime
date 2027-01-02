@@ -235,7 +235,8 @@ impl LLMClient {
         };
 
         let base_url = cfg.base_url.as_deref().unwrap_or_default();
-        let mut adaptation = self.adaptations.get_or_init(api_type, base_url, &model);
+        let project_id = request.project_id;
+        let mut adaptation = (self.adaptations).get_or_init(project_id, api_type, base_url, &model);
         // A refused request is adapted to what its endpoint accepts and sent again on the OpenAI
         // and Anthropic wires (`postOpenAIChatCompletion`, `postAnthropicMessages`); Ollama's is
         // sent once.
@@ -353,7 +354,7 @@ impl LLMClient {
                     adaptation.reserves_thinking_room = true;
                 }
                 self.adaptations
-                    .store(api_type, base_url, &model, adaptation);
+                    .store(project_id, api_type, base_url, &model, adaptation);
             }
 
             let answer = parse_provider_response(
@@ -363,7 +364,7 @@ impl LLMClient {
                 request.include_provider_error_details,
             )?;
             if answer.reasoning.is_some() {
-                self.remember_thinking_model(api_type, base_url, &model);
+                self.remember_thinking_model(project_id, api_type, base_url, &model);
             }
             return Ok(answer);
         }
@@ -372,10 +373,17 @@ impl LLMClient {
     /// Remembers that `model` reasons (`rememberThinkingModelIfReasoned`): an answer with its
     /// reasoning in it (tags, a field of its own, thinking blocks), so later short calls leave
     /// room for thinking on top of the caller's cap.
-    pub(super) fn remember_thinking_model(&self, llm_type: LlmType, base_url: &str, model: &str) {
-        let adaptation = self.adaptations.get_or_init(llm_type, base_url, model);
+    pub(super) fn remember_thinking_model(
+        &self,
+        project_id: Option<Uuid>,
+        llm_type: LlmType,
+        base_url: &str,
+        model: &str,
+    ) {
+        let adaptation = (self.adaptations).get_or_init(project_id, llm_type, base_url, model);
         if !adaptation.reserves_thinking_room {
             self.adaptations.store(
+                project_id,
                 llm_type,
                 base_url,
                 model,

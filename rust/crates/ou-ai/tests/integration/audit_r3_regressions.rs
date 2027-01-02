@@ -120,6 +120,7 @@ async fn r3_t5_01_self_hosted_allows_private_project_llm_while_blocking_loopback
 
     // 2. LLMClient::with_block_private_addresses(false) vs (true) on complete() and /models fetch
     let mk_ollama_req = |is_global: bool| LLMCompletionRequest {
+        project_id: None,
         messages: vec![LLMMessage::user("hi")],
         temperature: None,
         max_tokens: None,
@@ -178,6 +179,7 @@ async fn r3_t5_01_self_hosted_allows_private_project_llm_while_blocking_loopback
 
     // Blank-model OpenAI-compatible provider also checks SSRF on /v1/models fetch:
     let blank_model_req = LLMCompletionRequest {
+        project_id: None,
         messages: vec![LLMMessage::user("hi")],
         temperature: None,
         max_tokens: None,

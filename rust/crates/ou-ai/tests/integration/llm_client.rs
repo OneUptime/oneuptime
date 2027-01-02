@@ -142,6 +142,7 @@ impl Fake {
 
 fn request(provider: LLMProviderConfig, messages: Vec<LLMMessage>) -> LLMCompletionRequest {
     LLMCompletionRequest {
+        project_id: None,
         messages,
         temperature: None,
         max_tokens: None,

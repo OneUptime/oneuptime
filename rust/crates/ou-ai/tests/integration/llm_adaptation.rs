@@ -7,6 +7,7 @@
 use ou_ai::*;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 const SAMPLING: [&str; 3] = ["temperature", "top_k", "top_p"];
 
@@ -147,9 +148,9 @@ fn what_an_endpoint_accepted_is_remembered_for_an_hour() {
     };
     let t0 = Instant::now();
     let base = "https://llm.example/v1";
-    cache.store_at(LlmType::OpenAI, base, "gpt-4o", learned.clone(), t0);
+    cache.store_at(None, LlmType::OpenAI, base, "gpt-4o", learned.clone(), t0);
     let read = |at: Instant, base: &str, model: &str| {
-        cache.get_or_init_at(LlmType::OpenAI, base, model, at)
+        cache.get_or_init_at(None, LlmType::OpenAI, base, model, at)
     };
     assert_eq!(
         read(t0 + Duration::from_secs(3_599), base, "gpt-4o"),
@@ -159,8 +160,14 @@ fn what_an_endpoint_accepted_is_remembered_for_an_hour() {
     let fresh = RequestAdaptation::for_model(LlmType::OpenAI, "gpt-4o");
     assert_eq!(read(t0, "https://llm.example/v1/", "gpt-4o"), fresh);
     assert_eq!(read(t0, base, "GPT-4o"), fresh);
+    // And by the project whose calls learned it.
+    let of_a_project = Some(Uuid::new_v4());
     assert_eq!(
-        cache.get_or_init_at(LlmType::AzureOpenAI, base, "gpt-4o", t0),
+        cache.get_or_init_at(of_a_project, LlmType::OpenAI, base, "gpt-4o", t0),
+        fresh
+    );
+    assert_eq!(
+        cache.get_or_init_at(None, LlmType::AzureOpenAI, base, "gpt-4o", t0),
         RequestAdaptation::for_model(LlmType::AzureOpenAI, "gpt-4o")
     );
     // After an hour it is asked again, and forgotten.
@@ -168,12 +175,15 @@ fn what_an_endpoint_accepted_is_remembered_for_an_hour() {
     assert!(cache.is_empty());
     assert_eq!(read(t0, base, "gpt-4o"), fresh);
     // Without a time, now.
-    cache.store(LlmType::OpenAI, base, "gpt-4o", learned.clone());
-    assert_eq!(cache.get_or_init(LlmType::OpenAI, base, "gpt-4o"), learned);
+    cache.store(None, LlmType::OpenAI, base, "gpt-4o", learned.clone());
+    assert_eq!(
+        cache.get_or_init(None, LlmType::OpenAI, base, "gpt-4o"),
+        learned
+    );
 }
 
 #[test]
-fn at_most_five_hundred_endpoints_are_remembered_the_oldest_let_go_first() {
+fn at_most_so_many_endpoints_are_remembered_the_oldest_let_go_first() {
     let cache = RequestAdaptationCache::new();
     let t0 = Instant::now();
     let learned = RequestAdaptation {
@@ -182,14 +192,14 @@ fn at_most_five_hundred_endpoints_are_remembered_the_oldest_let_go_first() {
     };
     let model = |n: usize| format!("model-{n}");
     for n in 0..MAX_ADAPTATION_CACHE_ENTRIES {
-        cache.store_at(LlmType::OpenAI, "", &model(n), learned.clone(), t0);
+        cache.store_at(None, LlmType::OpenAI, "", &model(n), learned.clone(), t0);
     }
     // Learning again what is remembered keeps its place.
-    cache.store_at(LlmType::OpenAI, "", &model(0), learned.clone(), t0);
+    cache.store_at(None, LlmType::OpenAI, "", &model(0), learned.clone(), t0);
     assert_eq!(cache.len(), MAX_ADAPTATION_CACHE_ENTRIES);
-    cache.store_at(LlmType::OpenAI, "", "one-more", learned.clone(), t0);
+    cache.store_at(None, LlmType::OpenAI, "", "one-more", learned.clone(), t0);
     assert_eq!(cache.len(), MAX_ADAPTATION_CACHE_ENTRIES);
-    let read = |model: &str| cache.get_or_init_at(LlmType::OpenAI, "", model, t0);
+    let read = |model: &str| cache.get_or_init_at(None, LlmType::OpenAI, "", model, t0);
     assert_eq!(
         read(&model(0)),
         RequestAdaptation::for_model(LlmType::OpenAI, &model(0))

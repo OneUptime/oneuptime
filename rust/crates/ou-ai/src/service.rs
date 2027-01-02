@@ -1371,6 +1371,7 @@ impl Call<'_> {
         };
         let timeout = request.attempt_timeout(&llm_provider_config);
         Ok(LLMCompletionRequest {
+            project_id: Some(request.project_id),
             messages: self.messages.clone(),
             temperature: Some(request.temperature.unwrap_or(DEFAULT_TEMPERATURE)),
             max_tokens: request.max_tokens,
