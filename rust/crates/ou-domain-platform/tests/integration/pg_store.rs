@@ -158,6 +158,22 @@ async fn seeded_records_read_back_as_they_were_kept() -> TwinResult {
             .await?;
         assert_eq!(none, None, "{owner_id} {name}");
     }
+    // A file of another project is not shown, whatever the page's row says.
+    if let Some(pool) = store.pool() {
+        let elsewhere = Uuid::new_v4();
+        testing::ensure_project(pool, elsewhere).await?;
+        let moved = sqlx::query(
+            r#"UPDATE "File" SET "projectId" = $1
+               WHERE "_id" = (SELECT "coverImageFileId" FROM "StatusPage" WHERE "_id"::text = $2)"#,
+        )
+        .bind(elsewhere)
+        .bind(&page.id)
+        .execute(pool)
+        .await?;
+        assert_eq!(moved.rows_affected(), 1);
+        let cover = store.image_of(ImageOwner::StatusPage, &page.id, "cover-image");
+        assert_eq!(cover.await?, None);
+    }
     assert_eq!(
         store.find_status_page(&plain.id).await?,
         Some(plain.clone())
@@ -2367,6 +2383,16 @@ async fn pg_data_sources_and_dashboards_with_promql_and_assets() -> TestResult {
         let image = store.image_of(ImageOwner::Dashboard, &by_id.id, name);
         assert_eq!(image.await?.ok_or(name)?.bytes, bytes.as_bytes(), "{name}");
     }
+    // A file of another project is not shown, whatever the dashboard's row says.
+    let elsewhere = Uuid::new_v4();
+    testing::ensure_project(&pool, elsewhere).await?;
+    sqlx::query(r#"UPDATE "File" SET "projectId" = $1 WHERE "_id" = $2"#)
+        .bind(elsewhere)
+        .bind(logo_id)
+        .execute(&pool)
+        .await?;
+    let logo = store.image_of(ImageOwner::Dashboard, &by_id.id, "logo");
+    assert_eq!(logo.await?, None);
     // External SQL widget MUST be excluded; only oneuptime-metrics PromQL widgets kept!
     assert_eq!(by_id.stored_promql_queries.len(), 2);
     assert_eq!(
