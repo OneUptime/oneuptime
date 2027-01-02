@@ -11,8 +11,10 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_config::js_json::{self, JsValue};
 use ou_crypto::{encrypt, legacy_hash_bare};
+use ou_db_pg::presented_keys::{write_down_holders, PRESENTED_KEY_COLUMNS};
 use ou_db_pg::testing::fresh_pool;
 use ou_model_hooks::latest_incoming_request::readers_copy_for;
+use ou_monitor::criteria::types::monitor_type;
 use ou_monitor::criteria::{judge_incoming_request_filter, JudgedMonitor};
 use ou_monitor::incoming_request::{
     object_id_json, queued_body, redact_monitor_secret, to_storable_json, IncomingMonitorRequest,
@@ -265,7 +267,7 @@ fn keeps_a_request_as_node_keeps_it() -> TestResult {
         {
             stored[REQUEST_BODY_TEXT] = json!(js_json::stringify(body));
         }
-        assert_eq!(to_storable_json(&request.to_json()), stored, "{name}");
+        assert_eq!(to_storable_json(&request.into_json()), stored, "{name}");
     }
     let colliding = json!({ "a\u{0}": 1, "a\u{FFFD}": 2, "b\u{0}": 3 });
     assert_eq!(to_storable_json(&colliding), cases[2]["stored"]);
@@ -283,7 +285,7 @@ fn keeps_a_request_as_node_keeps_it() -> TestResult {
                     Some("full") => "readersFull",
                     other => other.ok_or("a name")?,
                 };
-                to_storable_json(&stored_request(name)?.to_json())
+                to_storable_json(&stored_request(name)?.into_json())
             }
         };
         let seen = readers_copy_for(&stored, false);
@@ -459,8 +461,9 @@ fn reads_a_queued_request_as_node_does() -> TestResult {
         (r#""{\"b\":1}""#, "requestBody"),
     ] {
         let sent = js_json::parse(sent).ok_or("the sent body")?;
-        let (queued_as, text) = queued_body(&sent);
+        let (queued_as, text, json) = queued_body(sent.clone());
         assert_eq!(queued_as, field);
+        assert_eq!(json.is_some(), field == REQUEST_BODY_TEXT);
         let job = IncomingRequestJobData::read(&json!({ "secretKey": "key", field: text }))
             .map_err(|message| message.to_string())?;
         assert_eq!(job.request_body, Some(sent));
@@ -528,15 +531,42 @@ async fn give_key(
     stored: &str,
     hash: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"UPDATE "Monitor" SET "incomingRequestSecretKey" = $2, "incomingRequestSecretKeyHash" = $3 WHERE "_id" = $1"#,
+    give_key_in(
+        pool,
+        MonitorKeyColumn::IncomingRequest,
+        monitor,
+        stored,
+        hash,
     )
+    .await
+}
+
+/// The same of the key in `column`.
+async fn give_key_in(
+    pool: &PgPool,
+    column: MonitorKeyColumn,
+    monitor: Uuid,
+    stored: &str,
+    hash: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "Monitor" SET "{}" = $2, "{}" = $3 WHERE "_id" = $1"#,
+        column.column(),
+        column.hash_column(),
+    )))
     .bind(monitor)
     .bind(stored)
     .bind(hash)
     .execute(pool)
     .await?;
     Ok(())
+}
+
+async fn made_days_ago(pool: &PgPool, monitor: Uuid, days: i32) -> Result<(), sqlx::Error> {
+    let sql =
+        r#"UPDATE "Monitor" SET "createdAt" = now() - make_interval(days => $2) WHERE "_id" = $1"#;
+    let update = sqlx::query(sql).bind(monitor).bind(days);
+    update.execute(pool).await.map(|_| ())
 }
 
 async fn set_flag(pool: &PgPool, monitor: Uuid, column: &str) -> Result<(), sqlx::Error> {
@@ -757,6 +787,166 @@ async fn finds_a_monitor_by_its_key_as_node_does() -> TestResult {
     // The database gone: an error.
     pool.close().await;
     assert!(find(&keys, current_key).await.is_err());
+    Ok(())
+}
+
+/// `key` as it is stored under `secret`, with its hash; or as it was written, before keys were
+/// encrypted.
+fn stored_key(key: &str, secret: Option<&str>) -> (String, Option<String>) {
+    match secret {
+        Some(secret) => (encrypt(key, secret), Some(legacy_hash_bare(key, secret))),
+        None => (key.to_string(), None),
+    }
+}
+
+/// The records of an older release that have one key, each stored in its own way. What is sent with
+/// it is the one's that was made last, as it was until now, whatever an older one is: archived, turned
+/// off or another project's. When that one gives the key up, what its senders go on sending is the
+/// next one's in its project, and never the other project's.
+#[tokio::test]
+async fn a_key_that_records_share_is_the_newests() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (secret, previous) = key_secrets();
+    let keys = MonitorKeys::new(
+        pool.clone(),
+        KeySecrets::new(secret.clone(), Some(previous.clone())),
+    );
+    let ours = seed_project(&pool, false).await?;
+    let theirs = seed_project(&pool, false).await?;
+    let (current, rotated) = (Some(secret.as_str()), Some(previous.as_str()));
+    let stored = [
+        (current, current),
+        (rotated, current),
+        (None, current),
+        (None, None),
+    ];
+    let secrets = (secret.as_str(), rotated);
+    let listed = |table: &str, column: &str| {
+        PRESENTED_KEY_COLUMNS
+            .iter()
+            .find(|listed| (listed.table, listed.column) == (table, column))
+            .ok_or("the column is listed")
+    };
+
+    for (column, its_type) in [
+        (MonitorKeyColumn::IncomingRequest, INCOMING_REQUEST),
+        (MonitorKeyColumn::ServerMonitor, monitor_type::SERVER),
+        (
+            MonitorKeyColumn::IncomingEmail,
+            monitor_type::INCOMING_EMAIL,
+        ),
+    ] {
+        let of_the_key = listed("Monitor", column.column())?;
+        for (newests, olders) in stored {
+            let key = Uuid::new_v4().to_string();
+            // One day after the other. The key finds no monitor of another type.
+            let mut monitors = Vec::new();
+            for (age, (project, monitor_type, flag)) in (0..).zip([
+                (theirs, "Website", None),
+                (ours, its_type, None),
+                (theirs, its_type, None),
+                (ours, its_type, Some("isArchived")),
+                (ours, its_type, Some("disableActiveMonitoring")),
+            ]) {
+                let monitor = seed_monitor(&pool, project, monitor_type).await?;
+                let (stored, hash) = stored_key(&key, if age == 1 { newests } else { olders });
+                give_key_in(&pool, column, monitor, &stored, hash.as_deref()).await?;
+                if let Some(flag) = flag {
+                    set_flag(&pool, monitor, flag).await?;
+                }
+                made_days_ago(&pool, monitor, age).await?;
+                monitors.push(monitor);
+            }
+            let found = || async {
+                let found = keys.find_monitor(column, &key, its_type).await?;
+                Ok::<_, sqlx::Error>(found.map(|found| found.monitor_id))
+            };
+            let in_use = monitors[1];
+            assert_eq!(found().await?, Some(in_use), "before it is written down");
+            write_down_holders(&pool, of_the_key, &[(key.clone(), theirs)], secrets).await?;
+            for holder in [in_use, monitors[3], monitors[4]] {
+                assert_eq!(found().await?, Some(holder), "{column:?} of {monitors:?}");
+                let another = encrypt("another", &secret);
+                give_key_in(&pool, column, holder, &another, None).await?;
+            }
+            assert_eq!(found().await?, None, "the other project's");
+        }
+    }
+
+    // The name in a monitor's address. Of this the database lets two be the same but for their
+    // capitals.
+    let of_the_key = listed("Monitor", "incomingEmailCustomLocalPart")?;
+    let name_it = |monitor: Uuid, name: Option<&'static str>| {
+        let sql = r#"UPDATE "Monitor" SET "incomingEmailCustomLocalPart" = $2 WHERE "_id" = $1"#;
+        sqlx::query(sql).bind(monitor).bind(name).execute(&pool)
+    };
+    let mut monitors = Vec::new();
+    for (age, (project, name)) in
+        (0..).zip([(ours, "Nightly"), (theirs, "nightly"), (ours, "NIGHTLY")])
+    {
+        let monitor = seed_monitor(&pool, project, monitor_type::INCOMING_EMAIL).await?;
+        name_it(monitor, Some(name)).await?;
+        made_days_ago(&pool, monitor, age).await?;
+        monitors.push(monitor);
+    }
+    let found = || async {
+        let found = keys
+            .find_incoming_email_monitor_by_custom_local_part("nightly")
+            .await?;
+        Ok::<_, sqlx::Error>(found.map(|found| found.monitor_id))
+    };
+    assert_eq!(found().await?, Some(monitors[0]));
+    write_down_holders(
+        &pool,
+        of_the_key,
+        &[("nightly".to_string(), theirs)],
+        secrets,
+    )
+    .await?;
+    for holder in [monitors[0], monitors[2]] {
+        assert_eq!(found().await?, Some(holder), "of {monitors:?}");
+        name_it(holder, None).await?;
+    }
+    assert_eq!(found().await?, None, "the other project's");
+
+    // A workflow's address. Of this the database lets no two have the same hash, or the same key as
+    // it was written.
+    let of_the_key = listed("Workflow", "incomingEmailSecretKey")?;
+    let key = Uuid::new_v4().to_string();
+    let mut workflows = Vec::new();
+    for (age, (project, secret)) in (0..).zip([(ours, rotated), (theirs, current), (ours, None)]) {
+        let (stored, hash) = stored_key(&key, secret);
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Workflow" ("version", "projectId", "name", "slug", "isEnabled",
+                   "incomingEmailSecretKey", "incomingEmailSecretKeyHash", "createdAt")
+               VALUES (1, $1, 'W', gen_random_uuid()::text, $4 = 0, $2, $3,
+                       now() - make_interval(days => $4))
+               RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(stored)
+        .bind(hash)
+        .bind(age)
+        .fetch_one(&pool)
+        .await?;
+        workflows.push(id);
+    }
+    let found = || async {
+        let found = keys.find_workflow_by_incoming_email_key(&key).await?;
+        Ok::<_, sqlx::Error>(found.map(|found| found.workflow_id))
+    };
+    assert_eq!(found().await?, Some(workflows[0]));
+    write_down_holders(&pool, of_the_key, &[(key.clone(), theirs)], secrets).await?;
+    for holder in [workflows[0], workflows[2]] {
+        assert_eq!(found().await?, Some(holder), "of {workflows:?}");
+        sqlx::query(r#"DELETE FROM "Workflow" WHERE "_id" = $1"#)
+            .bind(holder)
+            .execute(&pool)
+            .await?;
+    }
+    assert_eq!(found().await?, None, "the other project's");
     Ok(())
 }
 
@@ -1227,5 +1417,58 @@ async fn holds_a_request_to_its_projects_secret_as_node_does() -> TestResult {
         .decide_in_worker(project, monitor, &[], &json!({}), None, now)
         .await
         .is_err());
+    Ok(())
+}
+
+/// A sender that has one secret for a monitor and sends it to another one: whoever may read that
+/// monitor's incidents may not read the project's secrets.
+#[tokio::test]
+async fn a_secret_of_other_monitors_is_kept_out_of_what_a_monitor_is_judged_on() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = at("2026-12-13T12:00:00.000Z")?;
+    let fence: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(100));
+    let secrets = KeySecrets::new(key_secrets().0, None);
+    let gate = SecretGate::new(pool.clone(), secrets, Some(fence));
+    for (is_required, verdict) in [
+        (false, SecretVerdict::NotRequired),
+        (true, SecretVerdict::NotRecognized),
+    ] {
+        let project = seed_project(&pool, is_required).await?;
+        let covered = seed_monitor(&pool, project, INCOMING_REQUEST).await?;
+        let other = seed_monitor(&pool, project, INCOMING_REQUEST).await?;
+        let value = Uuid::new_v4().to_string();
+        let seeded = SeededSecret {
+            project,
+            stored: &value,
+            access: "Specific Monitors",
+            created_at: now,
+        };
+        let secret = seed_secret(&pool, seeded).await?;
+        sqlx::query(
+            r#"INSERT INTO "IncomingRequestSecretMonitor" ("incomingRequestSecretId", "monitorId") VALUES ($1, $2)"#,
+        )
+        .bind(secret)
+        .bind(covered)
+        .execute(&pool)
+        .await?;
+
+        let sent = |token: &str| json!({ "authorization": format!("Bearer {token}"), "a": "b" });
+        let judged = gate
+            .decide_in_worker(project, other, &[], &sent(&value), None, now)
+            .await?;
+        assert_eq!(judged.verdict, verdict);
+        assert_eq!(Value::Object(judged.request_headers), sent("[REDACTED]"));
+        // It was not used: the monitor is none of those it is for.
+        assert_eq!(last_used(&pool, secret).await?, None);
+
+        // A token that is none of the project's secrets is the sender's own, as the docs say.
+        let of_the_sender = sent("the sender's own");
+        let judged = gate
+            .decide_in_worker(project, other, &[], &of_the_sender, None, now)
+            .await?;
+        assert_eq!(Value::Object(judged.request_headers), of_the_sender);
+    }
     Ok(())
 }

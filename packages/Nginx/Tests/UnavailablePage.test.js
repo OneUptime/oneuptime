@@ -78,7 +78,15 @@ test("only the primary server: a status page's own domain keeps what it had", ()
       continue;
     }
 
-    assert.deepEqual(getDirectives(block.body, "error_page"), []);
+    const ofFailures = getDirectives(block.body, "error_page").filter(
+      (directive) => {
+        // No failure: it hands a request with a key in it to another location
+        // (KeysStayOutOfTheLogs.test.js).
+        return directive !== "error_page 418 = @no_error_line;";
+      },
+    );
+
+    assert.deepEqual(ofFailures, []);
   }
 });
 

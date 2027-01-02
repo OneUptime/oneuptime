@@ -566,7 +566,8 @@ async fn run_ssh_command(
     let left = deadline.saturating_duration_since(Instant::now());
     // A deadline already passed is no timeout to `run_command`: one millisecond is.
     let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1);
-    let keep = Keep::Head(MAX_BASH_OUTPUT_BYTES);
+    // One more than the step's output keeps, so that the output says that it was cut.
+    let keep = Keep::Head(MAX_BASH_OUTPUT_BYTES + 1);
     let (stdout, stderr, exit_code, timed_out, signal) = match run_command(
         command, left_ms, keep, keep,
     )

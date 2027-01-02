@@ -75,6 +75,8 @@ pub struct Refreshed {
     store: Arc<TwinStore>,
     built: Mutex<Vec<(String, Vec<String>)>>,
     pub fails: AtomicBool,
+    /// Whether their password is reset meanwhile: a sign-in builds them just before its session.
+    pub resets_password: AtomicBool,
 }
 
 impl Refreshed {
@@ -83,7 +85,18 @@ impl Refreshed {
             store,
             built: Mutex::new(Vec::new()),
             fails: AtomicBool::new(false),
+            resets_password: AtomicBool::new(false),
         }
+    }
+
+    async fn reset_password_of(&self, user_id: &str) -> Result<(), AuthError> {
+        let found = self.store.find_user_by_id(user_id).await?;
+        let read = found.ok_or_else(|| AuthError::NotFound(user_id.to_string()))?;
+        let mut changed = read.clone();
+        changed.password_hash = "another one".to_string();
+        let store = &self.store;
+        let reset = store.set_password_and_end_sessions(&read, &changed, None);
+        reset.await.map(|_| ())
     }
 
     /// Whose permissions were built so far.
@@ -107,6 +120,10 @@ impl PermissionRefresher for Refreshed {
     async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), DbError> {
         if self.fails.load(Ordering::SeqCst) {
             return Err(DbError::Database("Valkey did not answer".to_string()));
+        }
+        if self.resets_password.load(Ordering::SeqCst) {
+            let reset = self.reset_password_of(user_id).await;
+            reset.map_err(|error| DbError::Database(error.to_string()))?;
         }
         let projects = self.store.user_projects(user_id).await;
         let mut projects: Vec<String> = projects
@@ -350,6 +367,14 @@ impl App {
             .seed_project(PROJECT, vec![TEAM.to_string()], Some(seats));
         self.store
             .seed_saml_provider(saml_provider(PROVIDER, idp, &[TEAM]));
+    }
+
+    /// Has an account at `email` from before single sign-on first signs in to it. What was added to
+    /// one that a project's provider makes ends with the first sign-in through the server's own.
+    pub async fn knows(&self, email: &str) -> TestResult {
+        let account = user(email, "Known-For-Long-1")?;
+        self.store.upsert_user(account).await?;
+        Ok(())
     }
 
     /// A SAML provider of each kind a server has, on and set up to believe `idp`: `PROJECT`'s, the

@@ -4,6 +4,7 @@
 //! these builds it again at once (`TeamMemberService.refreshTokens`), as the membership's own
 //! delete does - on PostgreSQL, through the server's `PgAuthResolver` and its shared cache.
 
+use super::leaving_a_project_cleanup_pg::put;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -11,25 +12,28 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
-use ou_base_api::{PgAuthResolver, PgAuthSettings, HEADER_PROJECT_ID};
+use ou_base_api::{
+    BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings, HEADER_PROJECT_ID,
+};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
     CarryForward, DbError, DeleteBy, HookContext, ModelHooks, OnDelete, PermissionRefreshRelay,
     PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
-use ou_domain_core::hooks::TeamMemberHooks;
+use ou_domain_core::hooks::{register_model_hooks_with_permissions, TeamMemberHooks};
 use ou_domain_core::projects::REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE;
 use ou_domain_core::{
     api_key_hash, build_router, CoreDomainConfig, CoreDomainState, PgCoreStore,
     USER_SESSION_REQUIRED_MESSAGE,
 };
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -298,6 +302,47 @@ impl Scene {
         ))
     }
 
+    /// Makes `memberships` invitations that nobody has accepted yet.
+    pub(super) async fn only_invited(&self, memberships: &[Uuid]) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "_id" = ANY($1)"#,
+        )
+        .bind(memberships)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// `person` leaves the team that `membership` is of, or turns the invitation to it down.
+    async fn leave(&self, person: &Person, membership: Uuid) -> TestResult<(StatusCode, Value)> {
+        let uri = format!("/api/team-member/{membership}/leave");
+        self.ask(person, Method::POST, &uri, None).await
+    }
+
+    /// `person` may not leave the team that `membership` is of, as it blocks something for them,
+    /// and is still on every team they were on.
+    async fn may_not_leave(&self, person: &Person, membership: Uuid) -> TestResult {
+        let before = self.memberships_of(person).await?;
+        let (status, body) = self.leave(person, membership).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with("You cannot leave the ManageProjectBilling team: it blocks"),
+            "{body}"
+        );
+        assert_eq!(self.memberships_of(person).await?, before);
+        Ok(())
+    }
+
+    /// `person` leaves the team that `membership` is of, or turns the invitation to it down, and is
+    /// on no team of the project any more, nor invited to one.
+    async fn leaves_for_good(&self, person: &Person, membership: Uuid) -> TestResult {
+        let (status, body) = self.leave(person, membership).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(self.memberships_of(person).await?, 0);
+        Ok(())
+    }
+
     /// How many memberships of the project `person` has.
     async fn memberships_of(&self, person: &Person) -> TestResult<i64> {
         Ok(sqlx::query_scalar(
@@ -402,6 +447,101 @@ async fn somebody_taken_out_of_a_project_may_do_nothing_there_from_their_next_re
     Ok(())
 }
 
+/// What a team gives its people ends with the rows that give it, whichever request changes them:
+/// the person removed from the project, their membership, the team's permission or the team itself
+/// deleted over the API, or the permission made a smaller one. An admin who stays signed in all
+/// along makes no API key in the project from then on.
+#[tokio::test]
+async fn an_admin_makes_no_api_key_once_what_made_them_one_is_gone() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let permissions = PermissionRefreshRelay::new();
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks_with_permissions(&mut hooks, permissions.clone())?;
+    let deps = ModelHookDeps::new().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    let service_config = PgServiceConfig {
+        hooks,
+        encryption_secret: SECRET.to_string(),
+        ..PgServiceConfig::default()
+    };
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service = PgService::new(executor.clone(), service_config.clone());
+    let auth = Arc::new(OnceLock::new());
+    let found = auth.clone();
+    let server = Server {
+        records: Some((Arc::new(service), permissions)),
+        own: Some(Box::new(move |state| {
+            let _ = found.set(state.auth.clone());
+        })),
+        ..Server::default()
+    };
+    let scene = Scene::start_on(pool, server).await?;
+    // The same project's records, as the API serves them to the same people.
+    let records = Scene {
+        app: BaseApiRouter::build(BaseApiConfig {
+            executor,
+            auth_resolver: auth.get().ok_or("no resolver")?.clone(),
+            service_config,
+            markdown_files_resolver: None,
+            mount_prefix: "/api".to_string(),
+        }),
+        pool: scene.pool.clone(),
+        project: scene.project,
+    };
+    let owners = scene.team("ProjectOwner").await?;
+    let (owner, _) = scene.person(false, &[owners]).await?;
+    for way in ["removed", "membership", "permission", "smaller", "team"] {
+        let team = scene.team("ProjectAdmin").await?;
+        let (admin, memberships) = scene.person(false, &[team]).await?;
+        let makes_a_key = || {
+            let key = json!({ "name": "Nightly export", "expiresAt": "2100-01-01T00:00:00.000Z" });
+            let key = Some(json!({ "data": key }));
+            records.ask(&admin, Method::POST, "/api/api-key", key)
+        };
+        let (status, body) = makes_a_key().await?;
+        assert_eq!(status, StatusCode::OK, "{way}: {body}");
+
+        let permission: Uuid =
+            sqlx::query_scalar(r#"SELECT "_id" FROM "TeamPermission" WHERE "teamId" = $1"#)
+                .bind(team)
+                .fetch_one(&scene.pool)
+                .await?;
+        let (at, method, uri, body) = match way {
+            "removed" => (
+                &scene,
+                Method::POST,
+                "/api/team-member/remove-user-from-project".to_string(),
+                Some(json!({ "userId": admin.id })),
+            ),
+            "membership" => (
+                &records,
+                Method::DELETE,
+                format!("/api/team-member/{}", memberships[0]),
+                None,
+            ),
+            "permission" => (
+                &records,
+                Method::DELETE,
+                format!("/api/team-permission/{permission}"),
+                None,
+            ),
+            "smaller" => (
+                &records,
+                Method::PUT,
+                format!("/api/team-permission/{permission}"),
+                Some(json!({ "data": { "permission": "Viewer" } })),
+            ),
+            _ => (&records, Method::DELETE, format!("/api/team/{team}"), None),
+        };
+        let (status, body) = at.ask(&owner, method, &uri, body).await?;
+        assert_eq!(status, StatusCode::OK, "{way}: {body}");
+
+        let (status, body) = makes_a_key().await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{way}: {body}");
+    }
+    Ok(())
+}
+
 /// Leaving a team is held to what Node's leave route held it to. Leaving a team whose block keeps
 /// something from the person, while another team keeps them in the project, lifts that block, so
 /// it needs the permission the block takes away (`assertRemoverMayLiftBlocks`); leaving a team
@@ -476,6 +616,219 @@ async fn leaving_a_team_lifts_no_block_and_leaves_no_identity_providers_team() -
         .await?;
     assert_eq!(ce_status, StatusCode::OK, "{ce_body}");
     assert_eq!(ce_scene.memberships_of(&ce_member).await?, 0);
+    Ok(())
+}
+
+/// Whoever is invited to several teams of a project joins all of them or none, as accepting one
+/// invitation accepts the others: turning one down turns them all down, so nobody picks the teams
+/// that block nothing for them. The only invitation can be turned down whatever its team blocks,
+/// also where the project's single sign-on lets people in.
+#[tokio::test]
+async fn an_invitation_turned_down_takes_the_projects_others_with_it() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let scene = Scene::start(pool.clone()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let kept_from_billing = scene.blocking_team("ManageProjectBilling").await?;
+    let both = [members, kept_from_billing];
+    let (invited, invitations) = scene.person(false, &both).await?;
+    let (somebody_else, theirs) = scene.person(false, &both).await?;
+    scene.only_invited(&invitations).await?;
+    scene.only_invited(&theirs).await?;
+    scene.leaves_for_good(&invited, invitations[1]).await?;
+    assert_eq!(scene.memberships_of(&somebody_else).await?, 2);
+    scene.leaves_for_good(&somebody_else, theirs[0]).await?;
+
+    single_sign_on(&scene, SIGN_INS[0], members).await?;
+    let (invited_once, invitation) = scene.person(false, &[kept_from_billing]).await?;
+    scene.only_invited(&invitation).await?;
+    scene.leaves_for_good(&invited_once, invitation[0]).await?;
+
+    // Somebody who is in the project, and invited to one more team, is held to what its members
+    // are, whichever of the two they would be rid of.
+    let (member, theirs) = scene.person(false, &both).await?;
+    scene.only_invited(&theirs[1..]).await?;
+    scene.may_not_leave(&member, theirs[1]).await?;
+    let (member, theirs) = scene.person(false, &both).await?;
+    scene.only_invited(&theirs[..1]).await?;
+    scene.may_not_leave(&member, theirs[1]).await
+}
+
+/// A kind of single sign-on: the table of the provider, that of the projects a server's own one is
+/// on for, with its column naming the provider, and that of the teams whoever signs in joins, with
+/// its column naming the row that they are of.
+type SignIn = (
+    &'static str,
+    Option<(&'static str, &'static str)>,
+    &'static str,
+    &'static str,
+);
+
+const SIGN_INS: [SignIn; 4] = [
+    ("ProjectSSO", None, "ProjectSsoTeam", "projectSsoId"),
+    ("ProjectOIDC", None, "ProjectOidcTeam", "projectOidcId"),
+    (
+        "GlobalSSO",
+        Some(("GlobalSSOProject", "globalSsoId")),
+        "GlobalSSOProjectTeam",
+        "globalSsoProjectId",
+    ),
+    (
+        "GlobalOIDC",
+        Some(("GlobalOIDCProject", "globalOidcId")),
+        "GlobalOIDCProjectTeam",
+        "globalOidcProjectId",
+    ),
+];
+
+/// Has whoever signs in to the scene's project with `sign_in`, and is not in it, join `team`: the
+/// row that turns it on for the project, which its teams are of.
+async fn single_sign_on(scene: &Scene, sign_in: SignIn, team: Uuid) -> TestResult<Uuid> {
+    let (provider, of_project, _, _) = sign_in;
+    let mut conn = scene.pool.acquire().await?;
+    let mut given = json!({ "projectId": scene.project, "isEnabled": true });
+    let id = match of_project {
+        None => put(&mut conn, provider, given).await?,
+        Some((table, names)) => {
+            given[names] = json!(put(&mut conn, provider, json!({ "isEnabled": true })).await?);
+            put(&mut conn, table, given).await?
+        }
+    };
+    joined_too(scene, sign_in, id, team).await?;
+    Ok(id)
+}
+
+/// Has whoever joins the project through the single sign-on `id` join `team` too.
+async fn joined_too(scene: &Scene, sign_in: SignIn, id: Uuid, team: Uuid) -> TestResult {
+    let (_, _, teams, names) = sign_in;
+    sqlx::query(AssertSqlSafe(format!(
+        r#"INSERT INTO "{teams}" ("{names}", "teamId") VALUES ($1, $2) ON CONFLICT DO NOTHING"#
+    )))
+    .bind(id)
+    .bind(team)
+    .execute(&scene.pool)
+    .await?;
+    Ok(())
+}
+
+/// Whoever leaves the last team they are in is out of the project, and its blocks go with them -
+/// but where its single sign-on puts them on other teams once they sign in again, without anybody's
+/// doing. There the last team is left as one of several is, only by whoever could lift its blocks.
+/// Everybody else leaves as they please.
+#[tokio::test]
+async fn whoever_single_sign_on_lets_back_in_cannot_leave_a_block_behind() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    for sign_in in SIGN_INS {
+        let scene = Scene::start(pool.clone()).await?;
+        let members = scene.team("ProjectMember").await?;
+        let kept_from_billing = scene.blocking_team("ManageProjectBilling").await?;
+        let only_kept_from_billing = [kept_from_billing];
+        let id = single_sign_on(&scene, sign_in, members).await?;
+        let (blocked, theirs) = scene.person(false, &only_kept_from_billing).await?;
+        scene.may_not_leave(&blocked, theirs[0]).await?;
+        // Their team blocks nothing.
+        let (free, membership) = scene.person(false, &[members]).await?;
+        scene.leaves_for_good(&free, membership[0]).await?;
+        // Whoever comes back is on the team that blocks it again.
+        joined_too(&scene, sign_in, id, kept_from_billing).await?;
+        scene.leaves_for_good(&blocked, theirs[0]).await?;
+
+        // A provider that puts nobody on a team, and one that is off.
+        let (provider, of_project, teams, names) = sign_in;
+        let switch = of_project.map_or(provider, |(table, _)| table);
+        let no_teams = format!(r#"DELETE FROM "{teams}" WHERE "{names}" = $1"#);
+        let off = format!(r#"UPDATE "{switch}" SET "isEnabled" = false WHERE "_id" = $1"#);
+        for sql in [no_teams, off] {
+            sqlx::query(AssertSqlSafe(sql))
+                .bind(id)
+                .execute(&pool)
+                .await?;
+            let (blocked, theirs) = scene.person(false, &only_kept_from_billing).await?;
+            scene.leaves_for_good(&blocked, theirs[0]).await?;
+            joined_too(&scene, sign_in, id, members).await?;
+        }
+    }
+
+    // Whoever opens a project bought on the Vercel Marketplace from there joins the team of their
+    // role in it.
+    let scene = Scene::start(pool.clone()).await?;
+    let members = scene.team("ProjectMember").await?;
+    let kept_from_billing = scene.blocking_team("ManageProjectBilling").await?;
+    sqlx::query(r#"UPDATE "Team" SET "name" = 'Members' WHERE "_id" = $1"#)
+        .bind(members)
+        .execute(&pool)
+        .await?;
+    let mut conn = pool.acquire().await?;
+    let purchase =
+        json!({ "projectId": scene.project, "marketplace": "Vercel", "status": "Active" });
+    let purchase = put(&mut conn, "MarketplaceSubscription", purchase).await?;
+    let (blocked, theirs) = scene.person(false, &[kept_from_billing]).await?;
+    scene.may_not_leave(&blocked, theirs[0]).await?;
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET "status" = 'Cancelled' WHERE "_id" = $1"#)
+        .bind(purchase)
+        .execute(&mut *conn)
+        .await?;
+    scene.leaves_for_good(&blocked, theirs[0]).await
+}
+
+/// A project's SCIM connection, whose Default Teams are kept as a single sign-on's teams are.
+const SCIM: SignIn = ("ProjectSCIM", None, "ProjectScimTeam", "projectScimId");
+
+/// Whoever the identity provider keeps in the project by SCIM is back on the connection's Default
+/// Teams with its next update of them, without anybody's doing here: their last team too is left as
+/// one of several is. Where SCIM does not work everybody leaves as they please: without a license
+/// that covers it, and on a plan below Scale on OneUptime Cloud.
+#[tokio::test]
+async fn whoever_scim_lets_back_in_cannot_leave_a_block_behind() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    for (is_cloud, plan, licensed, lets_people_back_in) in [
+        (false, None, "scim", true),
+        (false, None, "audit-logs", false),
+        (true, Some("Scale"), "scim", true),
+        (true, Some("Enterprise"), "scim", true),
+        (true, Some("Growth"), "scim", false),
+        (true, None, "scim", false),
+    ] {
+        let own = move |state: &mut CoreDomainState| state.config.billing_enabled = is_cloud;
+        let server = Server {
+            features: Some(Arc::new(Covering(licensed))),
+            own: Some(Box::new(own)),
+            ..Server::default()
+        };
+        let scene = Scene::start_on(pool.clone(), server).await?;
+        sqlx::query(r#"UPDATE "Project" SET "planName" = $2 WHERE "_id" = $1"#)
+            .bind(scene.project)
+            .bind(plan)
+            .execute(&pool)
+            .await?;
+        let members = scene.team("ProjectMember").await?;
+        let kept_from_billing = scene.blocking_team("ManageProjectBilling").await?;
+        let connection = single_sign_on(&scene, SCIM, members).await?;
+
+        // One team after the other, the one that blocks something last.
+        let (blocked, theirs) = scene.person(false, &[members, kept_from_billing]).await?;
+        scene.may_not_leave(&blocked, theirs[1]).await?;
+        let (status, body) = scene.leave(&blocked, theirs[0]).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if !lets_people_back_in {
+            scene.leaves_for_good(&blocked, theirs[1]).await?;
+            continue;
+        }
+        scene.may_not_leave(&blocked, theirs[1]).await?;
+        // Whoever comes back is on the team that blocks it again.
+        joined_too(&scene, SCIM, connection, kept_from_billing).await?;
+        scene.leaves_for_good(&blocked, theirs[1]).await?;
+
+        // A connection that puts nobody on a team, and one that was deleted.
+        for gone in [
+            r#"DELETE FROM "ProjectScimTeam" WHERE "projectScimId" = $1"#,
+            r#"UPDATE "ProjectSCIM" SET "deletedAt" = now() WHERE "_id" = $1"#,
+        ] {
+            sqlx::query(gone).bind(connection).execute(&pool).await?;
+            let (blocked, theirs) = scene.person(false, &[kept_from_billing]).await?;
+            scene.leaves_for_good(&blocked, theirs[0]).await?;
+            joined_too(&scene, SCIM, connection, members).await?;
+        }
+    }
     Ok(())
 }
 

@@ -51,11 +51,11 @@ impl PgRunbookStore {
         if let Some(rid) = chosen_runner_id {
             let row: Option<(bool,)> = sqlx::query_as(
                 r#"
-                SELECT COALESCE("isGlobalRunner", FALSE)
+                SELECT "projectId" IS NULL
                 FROM "Runner"
                 WHERE "_id" = $1
                   AND "deletedAt" IS NULL
-                  AND ("projectId" = $2 OR "isGlobalRunner" = TRUE)
+                  AND ("projectId" = $2 OR ("isGlobalRunner" = TRUE AND "projectId" IS NULL))
                 LIMIT 1
                 "#,
             )
@@ -119,6 +119,7 @@ impl PgRunbookStore {
             SELECT EXISTS(
                 SELECT 1 FROM "Runner"
                 WHERE "isGlobalRunner" = TRUE
+                  AND "projectId" IS NULL
                   AND "canRunRunbooks" = TRUE
                   AND "deletedAt" IS NULL
             )
@@ -153,6 +154,9 @@ impl PgRunbookStore {
             .and_then(Value::as_bool)
             .unwrap_or(false)
             || is_kubernetes_agent_runner_row(Some(&name), Some(&host_info));
+        // One that has a project runs the jobs of that project alone, whatever it is marked as.
+        let project_id: Option<Uuid> = row.try_get("projectId")?;
+        let is_global_runner = project_id.is_none() && row.try_get("isGlobalRunner")?;
         let conn_status_raw: Option<String> = row.try_get("connectionStatus")?;
         let raw_key: String = row.try_get("key")?;
         let key = self
@@ -161,9 +165,9 @@ impl PgRunbookStore {
 
         Ok(RegisteredRunner {
             id: row.try_get("_id")?,
-            project_id: row.try_get("projectId")?,
+            project_id,
             key,
-            is_global_runner: row.try_get("isGlobalRunner")?,
+            is_global_runner,
             is_kubernetes_agent,
             cluster_identifier,
             capabilities: RunnerCapabilitySet {
@@ -211,11 +215,7 @@ impl PgRunbookStore {
             .version
             .as_deref()
             .map(|v| v.chars().take(30).collect());
-        let stored_key = if runner.key.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-            runner.key.clone()
-        } else {
-            self.encrypt_secret_column(&runner.key)
-        };
+        let stored_key = self.encrypt_secret_column(&runner.key);
 
         sqlx::query(
             r#"

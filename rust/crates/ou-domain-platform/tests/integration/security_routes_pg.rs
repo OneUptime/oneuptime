@@ -12,6 +12,7 @@ use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_event_rows::telemetry_service_from_name;
 use ou_domain_platform::state::*;
+use ou_jobs::PgJobQueue;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -957,6 +958,135 @@ async fn events_are_kept_on_a_case_as_oneuptime_reads_them_for_the_person_keepin
     Ok(())
 }
 
+/// A change of a case writes what it changes alone: the evidence others keep on the case while the
+/// change waits stays as they left it, and a case deleted meanwhile stays deleted.
+#[tokio::test]
+async fn a_change_of_a_case_leaves_the_evidence_kept_meanwhile_as_it_was_kept() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let state = state_over(
+        PgPlatformStore::new(pool.clone(), &PlatformConfig::default()).with_clickhouse(ch.clone()),
+    );
+    let router = common::router(Arc::clone(&state));
+    let at = DateTime::from_timestamp_millis((Utc::now() - Duration::hours(1)).timestamp_millis())
+        .ok_or("a time")?;
+    for (change, role, is_deleted_meanwhile) in [
+        ("ai-response/take-over", "SecurityMember", false),
+        ("ai-response/page-now", "SecurityMember", false),
+        ("declare-incident", "SecurityMember,IncidentMember", false),
+        ("ai-response/take-over", "SecurityMember", true),
+        ("ai-response/page-now", "SecurityMember", true),
+        ("declare-incident", "SecurityMember,IncidentMember", true),
+    ] {
+        let project = seed_project(&pool, "", false).await?;
+        let project_id = Uuid::parse_str(&project)?;
+        let case = seed_case(&pool, project_id).await?;
+        let [member, owner, severity, file] = [(); 4].map(|()| Uuid::new_v4());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ('{member}', 1, '{member}@example.com', 'Member', 'user-{member}'),
+                      ('{owner}', 1, '{owner}@example.com', 'Owner', 'user-{owner}');
+               INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color",
+                   "order", "isCreatedState")
+               VALUES (gen_random_uuid(), 1, '{project}', 'Created', 'created-{severity}',
+                   '#ef4444', 1, true);
+               INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ('{severity}', 1, '{project}', 'High', 'high-{severity}', '#ef4444', 1);
+               INSERT INTO "File" ("_id", "version", "projectId", "file", "name", "fileType", "slug")
+               VALUES ('{file}', 1, '{project}', 'what was in memory', 'memory.dmp',
+                   'application/octet-stream', 'file-{file}');
+               UPDATE "SecurityCase" SET "aiResponseState" = 'Working', "aiHoldOutcome" = 'Holding'
+               WHERE "_id" = '{case}';"#
+        )))
+        .execute(&pool)
+        .await?;
+        let (member, owner) = (member.to_string(), owner.to_string());
+        let member = member_headers(&member, &project, role);
+        let owner_headers = member_headers(&owner, &project, "ProjectOwner");
+
+        // The owner keeps an event and a file on the case, as the Dashboard sends them.
+        let events = ["evt-1", "evt-2"]
+            .map(|uid| security_event(&project, project_id, uid, at, "Encoded PowerShell"));
+        store_events(&ch, &events).await?;
+        let keep = async |uid: &str| -> TestResult {
+            let event = json!({ "eventUid": uid, "time": at.to_rfc3339() });
+            let body = json!({ "securityCaseId": case, "events": [event] });
+            let kept = keep_events(&state, &owner_headers, body).await?;
+            assert_eq!(kept["added"], json!([uid]));
+            sqlx::query(
+                r#"INSERT INTO "SecurityCaseEvidence" ("_id", "version", "projectId",
+                       "securityCaseId", "kind", "name", "description", "fileId", "fileName",
+                       "createdByUserId", "createdByActorType")
+                   VALUES (gen_random_uuid(), 1, $1, $2, 'File', $3, 'Taken before the reboot', $4,
+                       'memory.dmp', $5::uuid, 'User')"#,
+            )
+            .bind(project_id)
+            .bind(case)
+            .bind(format!("The memory of web-3, with {uid}"))
+            .bind(file)
+            .bind(&owner)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        };
+        let evidence = async || -> TestResult<Vec<Value>> {
+            let every_row = sqlx::query_scalar(
+                r#"SELECT to_jsonb(kept) FROM "SecurityCaseEvidence" kept
+                   WHERE "securityCaseId" = $1 ORDER BY "createdAt", "_id""#,
+            );
+            Ok(every_row.bind(case).fetch_all(&pool).await?)
+        };
+        keep("evt-1").await?;
+        let kept_first = evidence().await?;
+
+        // The member asks for the change, which has read the case when it waits to write it.
+        let mut held = pool.begin().await?;
+        sqlx::query(r#"SELECT 1 FROM "SecurityCase" WHERE "_id" = $1 FOR NO KEY UPDATE"#)
+            .bind(case)
+            .execute(&mut *held)
+            .await?;
+        let path = format!("/api/security-case/{case}/{change}");
+        let body = json!({ "incidentSeverityId": severity });
+        let changed = send_json(&router, Method::POST, &path, &member, &body);
+        let meanwhile = async {
+            ou_testkit::until_a_statement_waits(&pool).await?;
+            keep("evt-2").await?;
+            let kept = evidence().await?;
+            if is_deleted_meanwhile {
+                sqlx::query(r#"UPDATE "SecurityCase" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+                    .bind(case)
+                    .execute(&mut *held)
+                    .await?;
+            }
+            held.commit().await?;
+            TestResult::Ok(kept)
+        };
+        let (changed, kept) = tokio::join!(changed, meanwhile);
+        let (changed, kept) = (changed?, kept?);
+
+        let expected = if is_deleted_meanwhile {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(changed.status, expected, "{change}: {}", changed.text()?);
+        // Two events and two files, each once.
+        assert_eq!(kept.len(), 4, "{change}");
+        assert_eq!(kept.get(..2), Some(&kept_first[..]), "{change}");
+        assert_eq!(evidence().await?, kept, "{change}");
+        let is_deleted: bool = sqlx::query_scalar(
+            r#"SELECT "deletedAt" IS NOT NULL FROM "SecurityCase" WHERE "_id" = $1"#,
+        )
+        .bind(case)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(is_deleted, is_deleted_meanwhile, "{change}");
+    }
+    Ok(())
+}
+
 /// An erasure request of `project`, filed `minutes_ago`, in `status`, with the worker's
 /// `progress`, failed runs and why the last one failed.
 async fn seed_erasure_request(
@@ -1673,6 +1803,141 @@ async fn a_case_is_told_which_of_its_addresses_were_blocked_before_it_opened() -
     )
     .await?;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.text()?);
+    Ok(())
+}
+
+/// Whoever a label of a case's incident keeps the case's blocks from is not told of them by what
+/// counts the earlier blocks of an address, for a case and for a network of a campaign: the latest
+/// is one that they read, or none. How often it was blocked, and the length that is offered for
+/// that, are the same for everyone.
+#[tokio::test]
+async fn who_may_not_read_a_cases_blocks_is_not_told_of_them_as_earlier_ones() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, "", false).await?;
+    let project_id = Uuid::parse_str(&project)?;
+    let case = seed_case(&pool, project_id).await?;
+    let [payroll, payments, state, severity, incident] = [(); 5].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ('{payroll}', 1, '{project}', 'Payroll', 'payroll', '#0000ff'),
+                  ('{payments}', 1, '{project}', 'Payments', 'payments', '#ff0000');
+           INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ('{state}', 1, '{project}', 'Created', 'created', '#ff0000', 1);
+           INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ('{severity}', 1, '{project}', 'High', 'high', '#ff0000', 1);
+           INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ('{incident}', 1, '{project}', 'Salaries copied', 'salaries-copied', '{state}', '{severity}');
+           INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ('{incident}', '{payroll}');
+           UPDATE "SecurityCase" SET "incidentId" = '{incident}', "caseNumberWithPrefix" = 'CASE-812'
+           WHERE "_id" = '{case}';"#
+    )))
+    .execute(&pool)
+    .await?;
+    // The address, its range and the network, blocked for the case; before that, the range for none.
+    for (kind, value, days_ago, of) in [
+        ("IpAddress", "198.51.100.77", 2, Some(case)),
+        ("IpRange", "198.51.100.0/24", 5, None),
+        ("IpAddress", "203.0.113.9", 2, Some(case)),
+        ("Asn", "AS64500", 2, Some(case)),
+    ] {
+        seed_block(&pool, project_id, (kind, value, "Expired"), days_ago, of).await?;
+    }
+    let server = pg_state(&pool);
+    let role = || UserPermission::allow("SecurityMember");
+    for (who, permissions, reads_the_case) in [
+        ("who reads the whole project", vec![role()], true),
+        (
+            "who is blocked from the incident's label",
+            vec![
+                role(),
+                UserPermission::block("SecurityMember").with_labels([payroll.to_string()]),
+            ],
+            false,
+        ),
+        (
+            "whose role is limited to another label",
+            vec![role().with_labels([payments.to_string()])],
+            false,
+        ),
+    ] {
+        let user = Uuid::new_v4().to_string();
+        let headers = member_headers(&user, &project, "SecurityMember");
+        common::resolver().set_user_tenant_permissions(
+            &user,
+            &project,
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let router = common::router(Arc::clone(&server));
+        let answer = |path: &'static str, body: Value| {
+            let (router, headers) = (&router, &headers);
+            async move {
+                let answered = send_json(router, Method::POST, path, headers, &body).await?;
+                assert_eq!(
+                    answered.status,
+                    StatusCode::OK,
+                    "{who}: {}",
+                    answered.text()?
+                );
+                let text = answered.text()?;
+                for told in ["CASE-812", case.to_string().as_str()] {
+                    assert_eq!(text.contains(told), reads_the_case, "{who}: {text}");
+                }
+                answered.json()
+            }
+        };
+
+        // Of the address, and of one that was blocked for the case alone.
+        let body = json!({ "values": ["198.51.100.77", "203.0.113.9"] });
+        let told = answer("/api/security-block/repeat-offenders", body).await?;
+        let offenders = told["offenders"].as_array().ok_or("offenders")?;
+        let counted: Vec<(&Value, &Value)> = offenders
+            .iter()
+            .map(|one| (&one["offenceCount"], &one["suggestedDuration"]))
+            .collect();
+        assert_eq!(
+            counted,
+            [
+                (&json!(2), &json!("SevenDays")),
+                (&json!(1), &json!("OneDay"))
+            ],
+            "{who}: {told}"
+        );
+        let lasts = [&offenders[0]["last"], &offenders[1]["last"]];
+        if reads_the_case {
+            assert_eq!(lasts[0]["value"], "198.51.100.77", "{told}");
+            assert_eq!(lasts[1]["caseNumber"], "CASE-812", "{told}");
+        } else {
+            assert_eq!(lasts[0]["value"], "198.51.100.0/24", "{who}: {told}");
+            assert_eq!(lasts[1], &Value::Null, "{who}: {told}");
+        }
+
+        // Of a range that holds the address, and of the network it is in.
+        for network in ["203.0.113.0/24", "AS64500"] {
+            let path = "/api/security-event/attack-campaigns/network-check";
+            let told = answer(path, json!({ "value": network })).await?;
+            assert_eq!(told["repeat"]["offenceCount"], 1, "{who}: {told}");
+            assert_eq!(
+                told["repeat"]["last"].is_null(),
+                !reads_the_case,
+                "{who}: {told}"
+            );
+        }
+    }
+    // Nor is who may make blocks without reading the blocklist.
+    let told = ask(
+        &server,
+        (&project, "ReadSecurityEvent,CreateSecurityBlock"),
+        "/api/security-event/attack-campaigns/network-check",
+        json!({ "value": "203.0.113.0/24" }),
+    )
+    .await?
+    .json()?;
+    assert_eq!(told["repeat"]["offenceCount"], 1, "{told}");
+    assert!(told["repeat"]["last"].is_null(), "{told}");
     Ok(())
 }
 

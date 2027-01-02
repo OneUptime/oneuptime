@@ -304,6 +304,11 @@ describe("password fields across the frontends", () => {
     expect(ownCredentialAutoCompletesByFile(SCAN.fields)).toEqual({
       "App/FeatureSet/Accounts/src/Pages/Login.tsx": ["current-password"],
       /*
+       * Verifying an address keeps the password of its account only for who
+       * knows it, so the page asks for the one chosen at sign-up.
+       */
+      "App/FeatureSet/Accounts/src/Pages/VerifyEmail.tsx": ["current-password"],
+      /*
        * A form's private users (#10249): the password a reset link sets,
        * and the one they sign in with, on the form's own sign-in.
        */

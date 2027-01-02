@@ -11,16 +11,24 @@
 //! number in this repository already gets that row back, and nothing new
 //! ([`AiPipelineStore::record_opened_pull_request`]).
 //!
-//! Only a repository of the run's project is recorded in: the row is what the open pull
-//! request cap counts, so another project's repository would skew that project's guardrail.
+//! Only a repository of the run's project is recorded in, and only one the worker may work in
+//! beside its run's own: the row is what the open pull request cap counts, and is taken for one
+//! of OneUptime AI's own pull requests of that repository. And only while the run is at work and
+//! for a day after it ended, which is time enough to ask again for an answer that did not come.
 
+use chrono::{DateTime, Duration, Utc};
 use ou_code_host::reproduction::FixReproductionEvidence;
+use ou_db_pg::typed_values::web_address;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::auto_remediation::pull_request_notes::PullRequestOpened;
 use crate::code_fix::pull_request_opener::read_verification_status;
-use crate::store::{AiPipelineStore, AiRunRecord, AppendRunEventInput, PullRequestRecord};
+use crate::investigation_report::TERMINAL_RUN_STATUSES;
+use crate::store::{
+    AiPipelineStore, AiRunRecord, AppendRunEventInput, CodeWorkerKind, PullRequestRecord,
+    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+};
 use crate::AiError;
 
 /// The most pull requests one Completed report records (`MAX_REPORTED_PULL_REQUESTS`).
@@ -34,6 +42,13 @@ const MAX_TEXT_LENGTH: usize = 500;
 
 /// The largest whole number JavaScript counts exactly (`Number.MAX_SAFE_INTEGER`).
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// For how many hours after its run ended a worker may still record a pull request on it.
+const HOURS_TO_RECORD_AFTER_THE_END: i64 = 24;
+
+/// What a worker is told that records a pull request on a run that ended before that.
+pub const RUN_ENDED_TOO_LONG_AGO_MESSAGE: &str =
+    "This task ended more than a day ago, so no new pull request is recorded for it.";
 
 /// What a record names when its repository is not one of the run's project.
 pub const REPOSITORY_NOT_FOUND_MESSAGE: &str = "Code repository not found";
@@ -89,10 +104,10 @@ fn positive_integer(value: Option<&Value>) -> Option<i64> {
 }
 
 impl ReportedPullRequest {
-    /// The fields `data` reports (`readFields`): the repository, the URL and the title are
-    /// required; any other value that is missing or of the wrong type is left out of the
-    /// record rather than refusing it, and so is a verification word this server does not
-    /// know.
+    /// The fields `data` reports (`readFields`): the repository, the URL - of a page of the web,
+    /// as it is shown as a link - and the title are required; any other value that is missing or
+    /// of the wrong type is left out of the record rather than refusing it, and so is a
+    /// verification word this server does not know.
     pub fn read(data: &Map<String, Value>) -> Result<Self, AiError> {
         let required = |key: &str| {
             data.get(key)
@@ -101,10 +116,18 @@ impl ReportedPullRequest {
                 .map(ToString::to_string)
                 .ok_or_else(|| AiError::BadData(format!("{key} is required")))
         };
+        let code_repository_id = required("codeRepositoryId")?;
+        let page = Value::String(required("pullRequestUrl")?);
+        let title = required("title")?;
         Ok(Self {
-            code_repository_id: required("codeRepositoryId")?,
-            pull_request_url: required("pullRequestUrl")?,
-            title: required("title")?,
+            code_repository_id,
+            pull_request_url: web_address(Some(&page)).ok_or_else(|| {
+                AiError::BadData(
+                    "pullRequestUrl must be an address that starts with http:// or https://"
+                        .to_string(),
+                )
+            })?,
+            title,
             pull_request_number: positive_integer(data.get("pullRequestNumber")),
             pull_request_id: positive_integer(data.get("pullRequestId")),
             description: text(data.get("description")),
@@ -127,14 +150,26 @@ fn kept(text: Option<&str>, max: usize) -> Option<String> {
         .map(|text| text.chars().take(max).collect())
 }
 
+/// Whether `run` ended too long before `now` for a pull request to be recorded on it.
+fn ended_too_long_ago(run: &AiRunRecord, now: DateTime<Utc>) -> bool {
+    TERMINAL_RUN_STATUSES.contains(&run.status.as_str())
+        && run
+            .completed_at
+            .is_none_or(|ended| now - ended > Duration::hours(HOURS_TO_RECORD_AFTER_THE_END))
+}
+
 /// Records `fields` on `run`, once (`CodeFixPullRequestRecord.record`): the row, and whether
 /// it is new - or `None` when the repository is not one of the run's project, and nothing
-/// is recorded. `ai_agent_id` names an `"AIAgent"` row only (the column's foreign key): a
-/// Runner leaves it empty. A new row goes on the run's trail, as the pull request is the
-/// run's headline action, and is told to `opened` (`DeclaredCodeChanges.onPullRequestOpened`).
+/// is recorded. A new one is refused on a run that ended more than a day ago, and in a repository
+/// whose AI work another worker than `worker` does (its kind, and its id), as its token is, but
+/// for the run's own: the pull request may have been opened before the repository picked another
+/// Runner. `ai_agent_id` names an `"AIAgent"` row only (the column's foreign key): a Runner
+/// leaves it empty. A new row goes on the run's trail, as the pull request is the run's headline
+/// action, and is told to `opened` (`DeclaredCodeChanges.onPullRequestOpened`).
 pub async fn record(
     store: &dyn AiPipelineStore,
     run: &AiRunRecord,
+    worker: (CodeWorkerKind, Option<&str>),
     ai_agent_id: Option<String>,
     fields: &ReportedPullRequest,
     opened: Option<&dyn PullRequestOpened>,
@@ -149,6 +184,38 @@ pub async fn record(
     else {
         return Ok(None);
     };
+    let is_the_runs = run
+        .code_repository_id
+        .as_deref()
+        .is_some_and(|own| own.eq_ignore_ascii_case(&repository.id));
+    let refusal = if ended_too_long_ago(run, Utc::now()) {
+        Some(RUN_ENDED_TOO_LONG_AGO_MESSAGE)
+    } else if is_the_runs {
+        None
+    } else {
+        let (kind, worker_id) = worker;
+        let decision = store.repository_runner_decision(&repository.id).await?;
+        decision
+            .is_some_and(|decision| !decision.lets_work(kind, worker_id))
+            .then_some(CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL)
+    };
+    let pull_request_number = fields
+        .pull_request_number
+        .and_then(|number| i32::try_from(number).ok());
+    if let Some(refusal) = refusal {
+        // One recorded before is answered as ever.
+        let recorded = match pull_request_number {
+            Some(_) => {
+                store
+                    .find_recorded_pull_request(&run.id, &repository.id, pull_request_number)
+                    .await?
+            }
+            None => None,
+        };
+        return recorded
+            .map(|row| Some((row, false)))
+            .ok_or_else(|| AiError::BadData(refusal.to_string()));
+    }
     let mut pull_request = PullRequestRecord::new_open(
         Uuid::new_v4().to_string(),
         run.project_id.clone(),
@@ -162,9 +229,7 @@ pub async fn record(
     pull_request.ai_agent_id = ai_agent_id;
     pull_request.code_repository_id = Some(repository.id.clone());
     pull_request.pull_request_url = Some(fields.pull_request_url.clone());
-    pull_request.pull_request_number = fields
-        .pull_request_number
-        .and_then(|number| i32::try_from(number).ok());
+    pull_request.pull_request_number = pull_request_number;
     pull_request.pull_request_id = fields.pull_request_id;
     pull_request.description = kept(fields.description.as_deref(), MAX_TEXT_LENGTH);
     // The branches are copied whole: a branch name cut to fit is another branch.
@@ -235,6 +300,7 @@ pub async fn record(
 pub async fn record_reported(
     store: &dyn AiPipelineStore,
     run: &AiRunRecord,
+    worker: (CodeWorkerKind, Option<&str>),
     ai_agent_id: Option<&str>,
     reported: &Value,
     opened: Option<&dyn PullRequestOpened>,
@@ -256,6 +322,7 @@ pub async fn record_reported(
             match record(
                 store,
                 run,
+                worker,
                 ai_agent_id.map(ToString::to_string),
                 &fields,
                 opened,
@@ -344,6 +411,32 @@ mod tests {
             ),
         ] {
             assert_eq!(fields(report), Err(format!("{missing} is required")));
+        }
+    }
+
+    #[test]
+    fn the_page_of_a_pull_request_is_an_address_of_the_web() {
+        let report = |url: &str| {
+            let report = json!({"codeRepositoryId": "r", "title": "t", "pullRequestUrl": url});
+            fields(report).map(|read| read.pull_request_url)
+        };
+        // As a Git server of a local network names it too.
+        for url in [
+            "https://github.com/acme/app/pull/7",
+            "http://git_server:3000/acme/app/pulls/7",
+            "http://[fd00::7]:8929/team/app/-/merge_requests/7",
+        ] {
+            assert_eq!(report(url), Ok(url.to_string()));
+        }
+        for url in ["javascript:alert(1)", "data:text/html,7", "ssh://git/7"] {
+            assert_eq!(
+                report(url),
+                Err(
+                    "pullRequestUrl must be an address that starts with http:// or https://"
+                        .to_string()
+                ),
+                "{url}"
+            );
         }
     }
 

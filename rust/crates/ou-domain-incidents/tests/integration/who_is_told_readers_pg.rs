@@ -13,8 +13,14 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt;
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_base_api::{
+    BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
+    HEADER_PROJECT_ID,
+};
+use ou_db_pg::{
+    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::PgIncidentsStore;
 use ou_domain_incidents::state::{
@@ -95,6 +101,21 @@ impl Site {
         .execute(&self.world.pool)
         .await?;
         Ok(())
+    }
+
+    /// Serves the project's records under `/api` too, as the Dashboard lists them.
+    fn serve_records(&mut self) {
+        let records = BaseApiRouter::build(BaseApiConfig {
+            executor: Arc::new(SqlxPgExecutor::new(self.world.pool.clone(), None)),
+            auth_resolver: self.resolver.clone(),
+            service_config: PgServiceConfig {
+                hooks: self.world.service.hooks().clone(),
+                ..PgServiceConfig::default()
+            },
+            markdown_files_resolver: None,
+            mount_prefix: "/api".to_string(),
+        });
+        self.router = self.router.clone().merge(records);
     }
 
     /// `person`, signed in with `permissions` in the project.
@@ -559,6 +580,156 @@ async fn a_monitor_s_last_drill_is_told_to_who_may_read_the_monitor_and_every_te
     let (status, refused) = site.last_drill(&of_another, monitor).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["message"], "Monitor not found.");
+    Ok(())
+}
+
+/// Steps that open an incident and ask an address with a token of their own.
+fn steps_with_a_token(status: Uuid, token: &str) -> Value {
+    let incident = json!({ "id": "down", "title": "{{monitorName}} is down" });
+    let mut steps = monitor_steps(status, Some(incident), None);
+    steps["value"]["monitorStepsInstanceArray"][0]["value"]["requestHeaders"] =
+        json!({ "Authorization": format!("Bearer {token}") });
+    steps
+}
+
+/// The drill of a monitor that opens [`steps_with_a_token`]'s incident.
+fn drill_of(monitor: Value) -> Value {
+    json!({ "monitorId": monitor, "eventKey": "offline:Incident:down:0" })
+}
+
+/// A drill is only of a monitor of its own project: the ID of another project's is answered as
+/// one that does not exist, and starts no test. The list of the tests that were started tells of
+/// their monitor its name, and neither what it asks nor with which credentials.
+#[tokio::test]
+async fn a_drill_is_only_of_a_monitor_of_its_project() -> TestResult {
+    let mut site = ou_testkit::or_skip!(Site::new().await?);
+    site.serve_records();
+    let world = &site.world;
+    // The project pages about every incident, so it would about theirs.
+    let primary = world.policy("Primary", &[(&[BOB], 5)]).await?;
+    world
+        .on_call_rule(
+            Kind::Incident,
+            "Every incident",
+            "Right Away",
+            Severity::Critical,
+            &[primary],
+        )
+        .await?;
+    let (theirs, their_status) = (Uuid::new_v4(), Uuid::new_v4());
+    run_sql(
+        &world.pool,
+        format!(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ('{theirs}', 1, 'Globex', 'globex');
+               INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOfflineState")
+               VALUES ('{their_status}', 1, '{theirs}', 'Offline', 'offline', '#dc2626', 3, TRUE);"#
+        ),
+    )
+    .await?;
+    let monitor = async |project: Uuid, status: Uuid, name: &str, token: &str| {
+        let steps = steps_with_a_token(status, token);
+        add_monitor(&world.pool, (project, status), name, "API", false, steps).await
+    };
+    let their_monitor = monitor(theirs, their_status, "Globex billing", "their-token").await?;
+    let our_monitor = monitor(PROJECT, site.offline, "Billing", "our-token").await?;
+
+    let owner = site.with(ADA, "ProjectOwner")?;
+    let draft = json!({
+        "monitorType": "API", "name": "Billing", "monitorId": their_monitor,
+        "monitorSteps": steps_with_a_token(site.offline, "our-token"),
+    });
+    // Theirs, however it is written, and one that nobody has, are answered alike.
+    let written = [
+        json!(their_monitor),
+        json!(format!(" {} ", their_monitor.to_string().to_uppercase())),
+        json!(Uuid::new_v4()),
+    ];
+    let mut asked = Vec::new();
+    for uri in [START, PREVIEW] {
+        let drills = written.iter().cloned().map(drill_of);
+        asked.extend(drills.map(|drill| (Method::POST, uri.to_string(), Some(drill))));
+    }
+    let get = |uri: &str| (Method::GET, format!("{uri}/{their_monitor}"), None);
+    asked.extend([
+        get("/who-is-told/monitor"),
+        get("/on-call-test-page/fire-drill/last"),
+        (Method::POST, "/who-is-told/draft".to_string(), Some(draft)),
+    ]);
+    for (method, uri, body) in asked {
+        let (status, refused) = site.ask(&owner, method, &uri, body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {refused}");
+        assert_eq!(refused["message"], "Monitor not found.", "{uri}");
+        assert!(!refused.to_string().contains("Globex"), "{uri}: {refused}");
+    }
+    let runs = async |select: Value| {
+        let uri = "/api/on-call-duty-policy-execution-log/get-list";
+        let body = json!({ "query": {}, "select": select });
+        site.ask(&owner, Method::POST, uri, Some(body)).await
+    };
+    let of_monitor = |column: &str| json!({ "testPageFireDrillMonitor": { column: true } });
+    let (status, listed) = runs(of_monitor("name")).await?;
+    assert_eq!((status, &listed["data"]), (StatusCode::OK, &json!([])));
+
+    // Of its own monitor it starts, and the tests it started say its name, and nothing it asks with.
+    let drill = Some(drill_of(json!(our_monitor)));
+    let (status, started) = site.ask(&owner, Method::POST, START, drill).await?;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let (status, listed) = runs(of_monitor("name")).await?;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed["data"][0]["testPageFireDrillMonitor"]["name"],
+        "Billing"
+    );
+    for column in [
+        "monitorSteps",
+        "incomingRequestSecretKey",
+        "serverMonitorSecretKey",
+        "createdByUser",
+    ] {
+        let (status, refused) = runs(of_monitor(column)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{column}: {refused}");
+        assert!(!refused.to_string().contains("our-token"), "{refused}");
+    }
+    Ok(())
+}
+
+/// Who may test a policy, and read only some monitors, drills only those.
+#[tokio::test]
+async fn a_drill_is_only_of_a_monitor_its_caller_may_read() -> TestResult {
+    let site = ou_testkit::or_skip!(Site::new().await?);
+    let world = &site.world;
+    let primary = world.policy("Primary", &[(&[BOB], 5)]).await?;
+    let opens_incident = || opens(Kind::Incident, "down", "It is down", &[primary]);
+    let billing = site
+        .monitor("Billing", Some(opens_incident()), None)
+        .await?;
+    let search = site.monitor("Search", Some(opens_incident()), None).await?;
+    let label = site.label("search", search).await?.to_string();
+    let caller = site.sign_in(
+        CAT,
+        vec![
+            UserPermission::allow("ReadProjectMonitor").with_labels([label.as_str()]),
+            UserPermission::allow("ReadProjectOnCallDutyPolicy"),
+            UserPermission::allow("EditProjectOnCallDutyPolicy"),
+        ],
+    )?;
+    let drill = async |uri: &str, monitor: Uuid| {
+        let drill = Some(drill_of(json!(monitor)));
+        site.ask(&caller, Method::POST, uri, drill).await
+    };
+    for uri in [START, PREVIEW] {
+        let (status, refused) = drill(uri, billing).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {refused}");
+        assert_eq!(refused["message"], "Monitor not found.", "{uri}");
+    }
+    let runs: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "OnCallDutyPolicyExecutionLog""#)
+        .fetch_one(&world.pool)
+        .await?;
+    assert_eq!(runs, 0);
+    let (status, started) = drill(START, search).await?;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(started["runs"][0]["policyName"], "Primary");
     Ok(())
 }
 

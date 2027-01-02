@@ -4,6 +4,7 @@
 use crate::anomalies::Project;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_analytics_api::reads::count_rows_as;
+use ou_db_pg::testing::UnreadableRows;
 use ou_db_pg::InteractionProps;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::telemetry_monitor::repair_former_telemetry_queries;
@@ -321,6 +322,7 @@ async fn the_records_of_an_earlier_build_get_their_telemetry() -> TestResult {
         .await?;
     keep_as_before(&project, profiles, json!({ "profileMonitor": {} })).await?;
 
+    let unreadable = UnreadableRows::that_nobody_reads_whole(&project.pool).await?;
     assert_eq!(repair_former_telemetry_queries(&project.pool).await?, 5);
     let of_alert = r#"SELECT "telemetryQuery" FROM "Alert" WHERE "monitorId" = $1"#;
     for (monitor, telemetry) in &expected {
@@ -337,5 +339,6 @@ async fn the_records_of_an_earlier_build_get_their_telemetry() -> TestResult {
         .await?;
     assert_eq!(of_profiles, None);
     assert_eq!(repair_former_telemetry_queries(&project.pool).await?, 0);
+    assert_eq!(unreadable.lost(&project.pool).await?, Vec::<String>::new());
     Ok(())
 }

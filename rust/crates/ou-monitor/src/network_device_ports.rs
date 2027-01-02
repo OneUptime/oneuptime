@@ -8,7 +8,7 @@ use crate::network_device_walk::{
     finite_f64, iface_admin_up, iface_index, iface_oper_up, normalize_mac, truncate_str,
 };
 use crate::retry_hints::judged_conditions;
-use crate::snmp_trap_routing::{find_monitors_of_device, steps_naming};
+use crate::snmp_trap_routing::read_steps_of_device;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -399,18 +399,16 @@ async fn names_in_criteria(
     project_id: Uuid,
     device_id: Uuid,
 ) -> Result<HashSet<String>, sqlx::Error> {
-    let monitors = find_monitors_of_device(pool, project_id, device_id).await?;
-    let steps = monitors
-        .iter()
-        .flat_map(|(_, steps)| steps_naming(steps, device_id));
-    let names = steps
-        .filter_map(Value::as_object)
-        .flat_map(judged_conditions)
-        .filter_map(|condition| condition.get("snmpMonitorOptions")?.get("interfaceName"))
-        .filter_map(|name| Some(name.as_str()?.trim().to_string()));
-    Ok(names
-        .filter(|name| !name.is_empty() && name != "*")
-        .collect())
+    let mut names = HashSet::new();
+    read_steps_of_device(pool, project_id, device_id, |_, step| {
+        let conditions = step.as_object().into_iter().flat_map(judged_conditions);
+        let named = conditions
+            .filter_map(|condition| condition.get("snmpMonitorOptions")?.get("interfaceName"))
+            .filter_map(|name| Some(name.as_str()?.trim().to_string()));
+        names.extend(named.filter(|name| !name.is_empty() && name != "*"));
+    })
+    .await?;
+    Ok(names)
 }
 
 fn name_of(port: &Value, index: i32) -> String {

@@ -287,7 +287,7 @@ Sostituite il valore con ciò che il vostro mittente emette davvero (`"status":"
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Richiesta in arrivo | Se è stata ricevuta una richiesta in una finestra di tempo | L'unico controllo che può scattare quando non arriva nulla |
 | Corpo della Richiesta | Il corpo della richiesta | Corrispondenza di sottostringa. I corpi oggetto vengono confrontati come JSON compatto |
-| Intestazione della richiesta | I nomi delle intestazioni della richiesta | Corrispondenza esatta con un nome di intestazione intero, senza distinguere maiuscole e minuscole |
+| Intestazione della richiesta | I nomi delle intestazioni della richiesta tranne `Cookie` | Corrispondenza esatta con un nome di intestazione intero, senza distinguere maiuscole e minuscole |
 | Valore dell'intestazione della richiesta | I valori delle intestazioni della richiesta | Corrispondenza esatta con un valore di intestazione intero, senza distinguere maiuscole e minuscole |
 | Espressione JavaScript | Qualsiasi espressione su `requestBody` e `requestHeaders` | L'opzione più flessibile: vedete [Espressioni JavaScript](/docs/monitor/javascript-expression) |
 

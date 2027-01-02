@@ -223,7 +223,7 @@ mod tests {
                     points.push(MetricPoint {
                         timestamp: time.ok_or("no time")?.to_rfc3339(),
                         value,
-                        attributes,
+                        attributes: attributes.into(),
                     });
                 }
                 series.push(NamedMetricSeries {
@@ -240,7 +240,7 @@ mod tests {
                 for point in &points {
                     let time = DateTime::parse_from_rfc3339(&point.timestamp)?;
                     let step = (time.timestamp_millis() - start_ms) / STEP_MS;
-                    given.push((step, point.value, point.attributes.clone()));
+                    given.push((step, point.value, (*point.attributes).clone()));
                 }
                 let expected: Vec<Point> = expected.iter().map(PointRow::read).collect();
                 assert_eq!(given, expected, "{}: {formula}", case.case);

@@ -495,10 +495,17 @@ impl SyntheticRuns {
     }
 }
 
-/// The entries of a list in a step that this probe knows.
-fn named_by<T: DeserializeOwned>(list: Option<&Value>) -> Vec<T> {
-    let list = list.and_then(Value::as_array).into_iter().flatten();
-    list.filter_map(|name| T::deserialize(name).ok()).collect()
+/// The entries of a list in a step that this probe knows, each once: whoever writes a step can
+/// name one as often as they like.
+fn named_by<T: DeserializeOwned + PartialEq>(list: Option<&Value>) -> Vec<T> {
+    let mut named = Vec::new();
+    for name in list.and_then(Value::as_array).into_iter().flatten() {
+        match T::deserialize(name) {
+            Ok(name) if !named.contains(&name) => named.push(name),
+            _ => {}
+        }
+    }
+    named
 }
 
 /// A check of a synthetic monitor.
@@ -2163,6 +2170,27 @@ mod tests {
         let unnamed = SyntheticRuns::of_step(&json!({}));
         let one = SyntheticRuns(vec![(BrowserType::Chromium, ScreenSizeType::Desktop)]);
         assert_eq!(unnamed, one);
+    }
+
+    /// A probe of every project would run out of memory on the runs of one monitor: each of some
+    /// thousand names of a browser at each of some thousand names of a screen size.
+    #[test]
+    fn a_browser_or_a_screen_size_that_is_named_again_and_again_is_run_once() {
+        let browsers = ["Firefox", "Chromium", "Netscape"].repeat(100);
+        let screens = ["Tablet", "Desktop", "Mobile"].repeat(100);
+        let step = json!({ "browserTypes": browsers, "screenSizeTypes": screens });
+        let runs = SyntheticRuns::of_step(&step);
+        assert_eq!(runs.0.len(), 6);
+        let at_each_size = |browser| {
+            let sizes = [
+                ScreenSizeType::Tablet,
+                ScreenSizeType::Desktop,
+                ScreenSizeType::Mobile,
+            ];
+            sizes.map(|size| (browser, size))
+        };
+        let in_each_browser = [BrowserType::Firefox, BrowserType::Chromium].map(at_each_size);
+        assert_eq!(runs.0, in_each_browser.concat());
     }
 
     #[tokio::test]

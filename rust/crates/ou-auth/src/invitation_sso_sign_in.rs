@@ -10,18 +10,26 @@
 //! link, and a signature over it, this purpose and the project under the
 //! token signing key. The project's SSO page posts the link back as its
 //! person picks a provider, and the server takes it, once, as the mailbox's
-//! confirmation. Only the invited mailbox is sent the link, and every ask is
-//! answered alike.
+//! confirmation of that provider. Only the invited mailbox is sent the link,
+//! and every ask is answered alike.
+//!
+//! It is the mailbox's word alone. Someone with two-factor authentication is
+//! in the project by it, and confirms the provider, with their second step,
+//! from the email its first sign-in sends them.
 
 use crate::account_links::{
     has_expired, is_hyphenated_uuid, js_trim, REGISTRATION_LINK_EXPIRY_DAYS,
 };
 use crate::crypto_tokens::TokenSigningKey;
 use crate::oidc::is_valid_email;
+use crate::project_sso_confirmation::find_provider;
 use crate::router::{
-    confirm_proved_address, opening_refusal, refresh_all_permissions, IdentityAppState,
+    confirm_proved_address, has_second_step, opening_refusal, refresh_all_permissions,
+    IdentityAppState,
 };
 use crate::saml::encode_uri_component;
+use crate::sso_consent::{OIDC, SAML};
+use crate::sso_hooks::{PROJECT_OIDC_TABLE, PROJECT_SSO_TABLE};
 use crate::store::{EmailVerificationTokenRecord, IdentityStore, InvitationRecord, UserRecord};
 use crate::{AuthConfig, AuthError};
 use chrono::{Duration, Utc};
@@ -52,11 +60,22 @@ pub const INVITATION_SSO_TOKEN_PARAMETER: &str = "invitation";
 /// (`INVITATION_SSO_SIGNATURE_PARAMETER`).
 pub const INVITATION_SSO_SIGNATURE_PARAMETER: &str = "signature";
 
+/// The provider somebody picked on the page that posts their link back, as the page names it: a
+/// project's own is a `ProjectSSO` or a `ProjectOIDC`.
+#[derive(Debug, Clone, Copy)]
+pub struct PickedProvider<'a> {
+    pub provider_type: &'a str,
+    pub id: &'a str,
+}
+
 /// Where an ask with a link ends (`SignUpInvitationSsoOutcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvitationSsoSignInOutcome {
-    /// The link was spent and the project's single sign-on may sign the account in.
+    /// The link was spent and the provider that was picked may sign the account in.
     Confirmed,
+    /// The link was spent and the account is in the project, but no provider may sign it in yet:
+    /// none of the project's own was picked, or the account has a second step to pass.
+    JoinedOnly,
     /// A self-hosted server asks no mailbox.
     NotNeeded,
     /// The request did not name an email, a token, and a project as expected.
@@ -96,6 +115,7 @@ impl InvitationSsoSignInOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Confirmed => "confirmed",
+            Self::JoinedOnly => "the person is in the project, and confirms its single sign-on from the email their first sign-in sends: no provider of the project was named, or their account has two-factor authentication",
             Self::NotNeeded => "this server signs people in through a project's single sign-on without asking their mailbox",
             Self::NotAsked => "the request did not name an address, a token and a project",
             Self::LinkNotAsked => "the request did not name a link's token, its signature and a project",
@@ -201,11 +221,12 @@ pub async fn confirm(
     token: &str,
     signature: &str,
     project_id: &str,
+    picked: PickedProvider<'_>,
 ) -> InvitationSsoSignInOutcome {
     use InvitationSsoSignInOutcome as Outcome;
     let checked = check_link(state, token, signature, project_id).await;
     let outcome = match checked {
-        Ok(Ok(link)) => spend_link(state, link).await,
+        Ok(Ok(link)) => spend_link(state, link, picked).await,
         Ok(Err(refused)) => Ok(refused),
         Err(err) => Err(err),
     }
@@ -328,16 +349,19 @@ async fn refusal_into_project(
 /// Spends a checked link first, so of two requests racing on one link only
 /// the one whose spend removed it goes on; then accepts the account's
 /// invitations into the project, verifies its address - the spent link
-/// proved the mailbox - and records its consent. With no invitation
-/// accepted, none is recorded (`confirmProjectSsoForAccount`).
+/// proved the mailbox - and records its consent to the provider it `picked`.
+/// With no invitation accepted, none is recorded
+/// (`confirmProjectSsoForAccount`), nor for an account that has a second
+/// step, which nobody was asked for.
 ///
 /// Where Node logs an acceptance that failed and answers `NotJoined`, this
 /// fails (`Failed`): either way the link is spent and no consent recorded.
-/// With consent recorded, the account's permissions are built again for
+/// With an invitation accepted, the account's permissions are built again for
 /// every server.
 pub async fn spend_link(
     state: &IdentityAppState,
     link: CheckedInvitationLink,
+    picked: PickedProvider<'_>,
 ) -> Result<InvitationSsoSignInOutcome, AuthError> {
     use InvitationSsoSignInOutcome as Outcome;
     let store = state.store.as_ref();
@@ -362,11 +386,27 @@ pub async fn spend_link(
     if waiting.is_empty() {
         return Ok(Outcome::NotJoined);
     }
-    store
-        .grant_project_sso_consent(&project_id, &user.id)
-        .await?;
     refresh_all_permissions(state, &user).await?;
-    tracing::info!(user_id = %user.id, project_id = %project_id, "An invitation's link confirmed its project's single sign-on from the mailbox");
+    let kind = match picked.provider_type {
+        PROJECT_SSO_TABLE => Some(SAML),
+        PROJECT_OIDC_TABLE => Some(OIDC),
+        _ => None,
+    };
+    let provider_id = js_trim(picked.id).to_ascii_lowercase();
+    let provider = match kind {
+        Some(kind) => find_provider(store, (kind, &project_id, &provider_id)).await?,
+        None => None,
+    };
+    let Some((provider, _)) = provider else {
+        return Ok(Outcome::JoinedOnly);
+    };
+    if has_second_step(state, &user).await? {
+        return Ok(Outcome::JoinedOnly);
+    }
+    store
+        .give_project_sso_consent(&project_id, &user.id, &provider.consent, false, None)
+        .await?;
+    tracing::info!(user_id = %user.id, project_id = %project_id, provider_id = %provider_id, "An invitation's link confirmed its project's single sign-on from the mailbox");
     Ok(Outcome::Confirmed)
 }
 
@@ -401,12 +441,7 @@ pub async fn is_managed_by_projects_once_in(
     let mut projects = store.user_projects(&user.id).await?;
     projects.extend(invitations.iter().map(|i| i.project_id.clone()));
     projects.insert(project_id.to_string());
-    for project in &projects {
-        if !store.manages_sign_in_with_sso(project).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    store.projects_manage_sign_in(&projects).await
 }
 
 /// Mints a registration token stored in `EmailVerificationToken` for 7 days
@@ -474,11 +509,12 @@ pub async fn confirm_sign_up_invitation_sso(
     email: &str,
     token: &str,
     project_id: &str,
+    picked: PickedProvider<'_>,
 ) -> InvitationSsoSignInOutcome {
     use InvitationSsoSignInOutcome as Outcome;
     let checked = check_sign_up_invitation_sso(state, email, token, project_id).await;
     let outcome = match checked {
-        Ok(Ok(link)) => spend_link(state, link).await,
+        Ok(Ok(link)) => spend_link(state, link, picked).await,
         Ok(Err(refused)) => Ok(refused),
         Err(err) => Err(err),
     }
@@ -546,6 +582,11 @@ mod tests {
     use crate::{AuthConfig, HttpProtocol};
     use std::sync::Arc;
 
+    const PICKED: PickedProvider<'static> = PickedProvider {
+        provider_type: PROJECT_SSO_TABLE,
+        id: "44444444-4444-4444-8444-444444444444",
+    };
+
     fn test_user(id: &str, email: &str, name: &str) -> UserRecord {
         UserRecord {
             id: id.to_string(),
@@ -598,8 +639,14 @@ mod tests {
 
         // Self-hosted (billing disabled) -> NotNeeded.
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state_self_hosted, "ada@example.com", &token, pid)
-                .await,
+            confirm_sign_up_invitation_sso(
+                &state_self_hosted,
+                "ada@example.com",
+                &token,
+                pid,
+                PICKED
+            )
+            .await,
             InvitationSsoSignInOutcome::NotNeeded
         );
 
@@ -607,7 +654,8 @@ mod tests {
         cfg.is_billing_enabled = true;
         let state = IdentityAppState::new(cfg, store.clone(), challenges, fetcher)?;
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "not-an-email", &token, "not-a-uuid").await,
+            confirm_sign_up_invitation_sso(&state, "not-an-email", &token, "not-a-uuid", PICKED)
+                .await,
             InvitationSsoSignInOutcome::NotAsked
         );
         assert_eq!(
@@ -615,13 +663,14 @@ mod tests {
                 &state,
                 "ada@example.com",
                 "99999999-9999-4999-8999-999999999999",
-                pid
+                pid,
+                PICKED
             )
             .await,
             InvitationSsoSignInOutcome::LinkNotLive
         );
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid, PICKED).await,
             InvitationSsoSignInOutcome::NoAccountToClaim
         );
 
@@ -629,7 +678,7 @@ mod tests {
         user.password_hash = "already-claimed".into();
         store.upsert_user(user.clone()).await?;
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid, PICKED).await,
             InvitationSsoSignInOutcome::NoAccountToClaim
         );
 
@@ -637,7 +686,7 @@ mod tests {
         user.is_blocked = true;
         store.upsert_user(user.clone()).await?;
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid, PICKED).await,
             InvitationSsoSignInOutcome::Blocked
         );
 
@@ -645,14 +694,14 @@ mod tests {
         user.is_master_admin = true;
         store.upsert_user(user.clone()).await?;
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid, PICKED).await,
             InvitationSsoSignInOutcome::Administrator
         );
 
         user.is_master_admin = false;
         store.upsert_user(user).await?;
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid, PICKED).await,
             InvitationSsoSignInOutcome::NoInvitationWaiting
         );
 
@@ -664,18 +713,18 @@ mod tests {
             accepted: false,
         });
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid, PICKED).await,
             InvitationSsoSignInOutcome::NotManagedBySso
         );
 
         store.seed_project_managing_sign_in_with_sso(pid);
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid, PICKED).await,
             InvitationSsoSignInOutcome::NoProjectProvider
         );
 
         store.seed_saml_provider(SamlProviderConfig {
-            id: "44444444-4444-4444-8444-444444444444".into(),
+            id: PICKED.id.into(),
             owner_id: Some(pid.into()),
             name: "Okta".into(),
             description: "Sign in with Okta".into(),
@@ -692,7 +741,7 @@ mod tests {
             global_attachments: Vec::new(),
         });
         assert_eq!(
-            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid, PICKED).await,
             InvitationSsoSignInOutcome::Confirmed
         );
         Ok(())

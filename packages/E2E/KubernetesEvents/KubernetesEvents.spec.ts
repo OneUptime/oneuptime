@@ -1487,9 +1487,13 @@ test.describe("the Events table at every width", () => {
       expect(picker.y).toBeLessThan(types!.y + types!.height);
     }
 
-    // The buttons as wide as a longer language's words make them.
+    /*
+     * The buttons as wide as a longer language's words make them, at once:
+     * they move to a new size over 150 ms, and were measured on the way.
+     */
     await page.addStyleTag({
-      content: '[role="radiogroup"] > button { padding-inline: 2.5rem; }',
+      content:
+        '[role="radiogroup"] > button { padding-inline: 2.5rem; transition: none; }',
     });
 
     const [widerTypes, ...under] = await boxesInOneFrame([

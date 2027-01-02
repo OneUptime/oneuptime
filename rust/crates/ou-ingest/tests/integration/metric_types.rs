@@ -18,6 +18,7 @@ use ou_ingest::{compatible, secondary};
 use ou_telemetry::aws_stream_stack::{
     CLOUD_STREAM_METRICS_ATTRIBUTE, CLOUD_STREAM_TEMPLATE_ATTRIBUTE,
 };
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_codec::{
     encode_metrics_protobuf, HistogramDataPoint, NumberDataPoint, NumberValue, OtlpMetric,
     OtlpMetricData, OtlpMetricsRequest, ResourceMetrics, ScopeMetrics,
@@ -261,6 +262,7 @@ fn stored_types(stored: &MemoryIngestBuffer) -> Vec<(String, String)> {
 
 #[tokio::test]
 async fn a_metric_has_the_type_its_sender_gives_it_whichever_way_it_comes() -> TestResult {
+    keep_fixed_times();
     let mut ways = Vec::from(datadog());
     ways.extend([splunk(), cloudwatch()]);
     let attributes = json!({ "commonAttributes": {

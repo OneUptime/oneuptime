@@ -5,7 +5,7 @@ use super::*;
 use crate::auth::CloudStreamConnection;
 use crate::cloud_logging::{read_message, PushedMessage};
 use crate::cloudwatch_logs::{log_of_line, read_document, to_otlp, GroupedLogs};
-use crate::wire::{note_project, text_of_bytes};
+use crate::wire::{gunzip_part, note_project, text_of_bytes};
 use ou_security::log_parsers::cloud_audit_resources::is_aws_region;
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
 use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
@@ -28,6 +28,19 @@ pub(super) struct FirehoseEnvelope {
 pub(super) struct FirehoseRecord {
     #[serde(default)]
     pub(super) data: Option<String>,
+}
+
+/// The most bytes that the id of a delivery may have. AWS's have 36, and Google's fewer.
+const MAX_DELIVERY_ID_BYTES: usize = 200;
+
+/// The id that AWS or Google gave a delivery, "" for one without. A longer text is none of theirs:
+/// whoever sends it chooses it, and the cache would keep it for an hour.
+fn delivery_id(sent: &str) -> &str {
+    let id = sent.trim();
+    if id.len() > MAX_DELIVERY_ID_BYTES {
+        return "";
+    }
+    id
 }
 
 /// Node's per-connection Firehose RPM ceiling (`CLOUD_STREAM_REQUESTS_PER_MINUTE`).
@@ -236,10 +249,8 @@ pub(super) async fn handle_firehose(
     body: Body,
     is_metrics: bool,
 ) -> Response {
-    let hdr_request_id = header_str(&headers, "x-amz-firehose-request-id")
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let hdr_request_id = header_str(&headers, "x-amz-firehose-request-id").unwrap_or("");
+    let hdr_request_id = delivery_id(hdr_request_id).to_string();
 
     if state.shedding.is_ingestion_disabled() {
         return firehose_response(StatusCode::OK, &hdr_request_id, None);
@@ -529,13 +540,13 @@ impl UnreadableDelivery {
 }
 
 /// The bytes of a record, unpacked; `None` for one that cannot be. Fails for one that unpacks to
-/// more than a record may.
-fn bytes_of_record(data: &str) -> Result<Option<Vec<u8>>, WireCodecError> {
+/// more than a record may. Adds to `unpacked` what it came to, also of one that breaks off.
+fn bytes_of_record(data: &str, unpacked: &mut usize) -> Result<Option<Vec<u8>>, WireCodecError> {
     let Ok(sent) = BASE64_STD.decode(data.trim()) else {
         return Ok(None);
     };
     if is_gzip_magic(&sent) {
-        return match gunzip_bounded(&sent, FIREHOSE_MAX_RECORD_BYTES) {
+        return match gunzip_part(&sent, FIREHOSE_MAX_RECORD_BYTES, unpacked) {
             Err(error @ WireCodecError::TooLarge { .. }) => Err(error),
             read => Ok(read.ok()),
         };
@@ -544,6 +555,7 @@ fn bytes_of_record(data: &str) -> Result<Option<Vec<u8>>, WireCodecError> {
         let max_bytes = FIREHOSE_MAX_RECORD_BYTES;
         return Err(WireCodecError::TooLarge { max_bytes });
     }
+    *unpacked += sent.len();
     Ok(Some(sent))
 }
 
@@ -585,27 +597,31 @@ fn unpack_firehose_delivery(
             }
             _ => UnreadableDelivery::malformed(FIREHOSE_NOT_UNPACKED_MESSAGE),
         })?;
+    // Its id may be any JSON, and a record may say nothing.
+    Unpacked::default()
+        .json(&json)
+        .map_err(|refusal| UnreadableDelivery::too_large(&refusal.to_string()))?;
     let envelope = read_envelope(&json)?;
     let mut records = Vec::with_capacity(envelope.records.len());
     let (mut unpacked_bytes, mut unreadable) = (0, 0);
     for record in envelope.records {
-        let bytes = bytes_of_record(record.data.as_deref().unwrap_or("")).map_err(|_| {
+        let data = record.data.as_deref().unwrap_or("");
+        let bytes = bytes_of_record(data, &mut unpacked_bytes).map_err(|_| {
             UnreadableDelivery::too_large("Firehose record exceeds 8 MiB decoded limit.")
         })?;
-        let Some(bytes) = bytes else {
-            unreadable += 1;
-            continue;
-        };
-        unpacked_bytes += bytes.len();
         if unpacked_bytes > max_decoded {
             let message = "Firehose batch exceeds 32 MiB total decoded limit.";
             return Err(UnreadableDelivery::too_large(message));
         }
+        let Some(bytes) = bytes else {
+            unreadable += 1;
+            continue;
+        };
         records.push(bytes);
     }
     let request_id = envelope.request_id.as_str().unwrap_or_default();
     let delivery = UnpackedDelivery {
-        request_id: request_id.trim().to_string(),
+        request_id: delivery_id(request_id).to_string(),
         records,
         unreadable,
     };
@@ -663,7 +679,7 @@ async fn read_firehose_delivery(
 /// Notes that a stream sent more at once than is accepted. One that there was only no room for
 /// just now did nothing wrong.
 fn note_too_large(state: &TelemetryState, conn: &CloudStreamConnection, refusal: UnpackedTooLarge) {
-    if matches!(refusal, UnpackedTooLarge::Always { .. }) {
+    if !matches!(refusal, UnpackedTooLarge::Now(_)) {
         state
             .key_store
             .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
@@ -1053,8 +1069,8 @@ pub(super) async fn gcp_pubsub_ingest(
         subscription,
     } = envelope;
     let message_id = message.message_id.or(message.message_id_again);
-    let message_id = message_id.unwrap_or_default();
-    if message_id.trim().is_empty() {
+    let message_id = delivery_id(message_id.as_deref().unwrap_or(""));
+    if message_id.is_empty() {
         state
             .key_store
             .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Malformed);

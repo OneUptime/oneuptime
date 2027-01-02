@@ -135,9 +135,10 @@ impl CountedRows<'_> {
             }
             _ => {
                 self.push_select(stmt);
-                append_common_where(stmt, self.sig, self.req)?;
-                self.push_signal_filters(stmt, self.filters)?;
-                append_originals_only(stmt, self.sig);
+                append_common_where(stmt, self.sig, self.req, |filters| {
+                    append_originals_only(&mut filters.values, self.sig);
+                    self.push_signal_filters(filters, self.filters)
+                })?;
                 self.push_group_by(stmt);
             }
         }
@@ -148,7 +149,7 @@ impl CountedRows<'_> {
     /// Whether the sums tell the rows apart by every filter that is set. What the others add to a
     /// statement tells it, so that a filter which is new is never left out.
     fn are_known_to(&self, sums: &MinuteSums) -> Result<bool, AnalyticsApiError> {
-        let mut of_each_row = Statement::new();
+        let mut of_each_row = Filters::default();
         append_row_filters(&mut of_each_row, self.sig, self.req)?;
         let known: Map<String, Value> = self
             .filters
@@ -156,7 +157,7 @@ impl CountedRows<'_> {
             .filter(|(name, _)| sums.filters.contains(&name.as_str()))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
-        let (mut all, mut of_the_sums) = (Statement::new(), Statement::new());
+        let (mut all, mut of_the_sums) = (Filters::default(), Filters::default());
         self.push_signal_filters(&mut all, self.filters)?;
         self.push_signal_filters(&mut of_the_sums, &known)?;
         Ok(of_each_row.is_empty() && all == of_the_sums)
@@ -192,15 +193,18 @@ impl CountedRows<'_> {
         self.req
             .service_filter
             .append_to_statement(stmt, self.sig.resource_col);
-        self.push_signal_filters(stmt, self.filters)
+        let mut filters = Filters::default();
+        self.push_signal_filters(&mut filters, self.filters)?;
+        filters.append_to(stmt);
+        Ok(())
     }
 
     fn push_signal_filters(
         &self,
-        stmt: &mut Statement,
-        filters: &Map<String, Value>,
+        filters: &mut Filters,
+        asked: &Map<String, Value>,
     ) -> Result<(), AnalyticsApiError> {
-        append_signal_filters(stmt, self.sig, filters, self.req.hashed_addresses.as_ref())
+        append_signal_filters(filters, self.sig, asked, self.req.hashed_addresses.as_ref())
     }
 
     fn push_group_by(&self, stmt: &mut Statement) {

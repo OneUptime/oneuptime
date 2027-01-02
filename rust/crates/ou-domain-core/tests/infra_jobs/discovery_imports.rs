@@ -267,6 +267,40 @@ impl Fleet {
         .fetch_one(&self.pool)
         .await?)
     }
+
+    /// The person's team holds `roles` and nothing else from here on, each for the whole project
+    /// or on the label beside it alone.
+    async fn hold(
+        &mut self,
+        conn: &mut PgConnection,
+        roles: &[(&str, Option<Uuid>)],
+    ) -> Result<(), AnyError> {
+        sqlx::query(r#"DELETE FROM "TeamPermission" WHERE "teamId" = $1"#)
+            .bind(self.team)
+            .execute(&mut *conn)
+            .await?;
+        for (role, label) in roles {
+            sqlx::query(
+                r#"WITH held AS (
+                     INSERT INTO "TeamPermission" ("version", "projectId", "teamId", "permission", "isBlockPermission")
+                     VALUES (1, $1, $2, $3, false) RETURNING "_id"
+                   )
+                   INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId")
+                   SELECT "_id", $4 FROM held WHERE $4 IS NOT NULL"#,
+            )
+            .bind(self.project)
+            .bind(self.team)
+            .bind(*role)
+            .bind(*label)
+            .execute(&mut *conn)
+            .await?;
+        }
+        self.props = person_reader(&self.pool)
+            .props(&self.user.to_string(), self.project)
+            .await?
+            .map_err(|refusal| refusal.message().to_string())?;
+        Ok(())
+    }
 }
 
 fn outcomes(view: &Value) -> Vec<(String, String, String)> {
@@ -396,6 +430,35 @@ async fn an_import_makes_each_hosts_device_and_monitor_as_the_person_who_asked()
         ),
         (3, 3)
     );
+    Ok(())
+}
+
+/// A device is given the credential that the scan holds, one that looks encrypted too: whoever
+/// wrote it there reads back what they wrote, and not what it is the ciphertext of.
+#[tokio::test]
+async fn an_imported_device_keeps_the_scans_credential_as_it_was_written() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, &pool).await?;
+    let key = fleet.service.encryption_secret();
+    let seen = ou_crypto::encrypt("the password of another", key);
+    let stored = ou_crypto::encrypt(&seen, key);
+    sqlx::query(r#"UPDATE "NetworkDeviceDiscoveryScan" SET "snmpConfigs" = $2 WHERE "_id" = $1"#)
+        .bind(fleet.scan)
+        .bind(json!([{ "id": "a", "snmpVersion": "V2c", "snmpCommunityString": stored }]))
+        .execute(&pool)
+        .await?;
+    let view = fleet.imported(&fleet.body(&["10.0.0.1"])?).await?;
+    assert_eq!(view["progress"]["devicesCreated"], json!(1), "{view}");
+    let device = fleet.device("10.0.0.1").await?;
+    let id = device["_id"].as_str().ok_or("the device's id")?.parse()?;
+    let table = find_table("NetworkDevice").ok_or("NetworkDevice")?;
+    let select = Map::from_iter([("snmpCommunityString".to_string(), json!(true))]);
+    let root = InteractionProps::root();
+    let read = fleet
+        .service
+        .find_one_by_id(table, id, Some(&select), &root);
+    let device = read.await?.ok_or("no device")?;
+    assert_eq!(device["snmpCommunityString"], json!(seen));
     Ok(())
 }
 
@@ -574,6 +637,91 @@ async fn an_import_is_run_as_what_its_person_may_do_now() -> TestResult {
         failed.first().map(String::as_str),
         Some("The person who asked for this import is no longer a member of the project, so it was stopped. What it created is kept.")
     );
+    Ok(())
+}
+
+/// A scan's hosts are read by more people than its SNMP credentials, which the devices are made
+/// with. Whoever may not read those of this very scan is refused, though their role reads other
+/// scans': devices made without them would answer nothing.
+#[tokio::test]
+async fn an_import_is_refused_to_who_may_not_read_the_credentials_of_its_scan() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut fleet = fleet(&db, &pool).await?;
+    let mut conn = keyless(&db).await?;
+    let label = insert_id(
+        &mut conn,
+        r#"INSERT INTO "Label" ("version", "projectId", "name", "slug", "color")
+           VALUES (1, $1, 'Stores', 'stores-' || gen_random_uuid(), '#2ab57d') RETURNING "_id""#,
+        fleet.project,
+    )
+    .await?;
+    let body_of = |address: &str| -> Result<Map<String, Value>, AnyError> {
+        let mut body = fleet.body(&[address])?;
+        body.insert("settings".to_string(), json!({ "alerting": "None" }));
+        Ok(body)
+    };
+    let (first, second, third) = (
+        body_of("10.0.0.1")?,
+        body_of("10.0.0.2")?,
+        body_of("10.0.0.4")?,
+    );
+    let community = |device: &Value| device["snmpCommunityString"].as_str().map(str::len);
+    // Asked for by somebody who may read them, and not run yet.
+    let waiting = fleet
+        .asker()
+        .import_scan(&first)
+        .await
+        .map_err(|err| err.message().to_string())?;
+
+    // No role that reads them; then one on a label that the scan's probe does not carry.
+    let (reads, creates) = (("Viewer", None), ("CreateNetworkDevice", None));
+    fleet.hold(&mut conn, &[reads, creates]).await?;
+    let refused = fleet.asker().import_scan(&first).await;
+    let why = match &refused {
+        Err(ImportError::NotAuthorized(why)) => why.clone(),
+        other => return Err(format!("they were not refused: {other:?}").into()),
+    };
+    assert!(why.contains("SNMP credentials"), "{why}");
+    let on_the_label = [reads, creates, ("NetworkMember", Some(label))];
+    fleet.hold(&mut conn, &on_the_label).await?;
+    assert_eq!(fleet.asker().import_scan(&first).await, refused);
+    let named = fleet.asker().read_scan_hosts(&first).await;
+    assert_eq!(named.err(), refused.clone().err());
+    // What waited is run by what they may read now, and trying it again is refused too.
+    fleet.run().await?;
+    let view = fleet.view(waiting).await?;
+    assert_eq!(view["status"], json!("Failed"), "{view}");
+    assert_eq!(view["error"], json!(why));
+    assert_eq!(fleet.count("NetworkDevice").await?, 0);
+    let earlier = fleet.import(waiting).await?;
+    assert_eq!(fleet.asker().retry(&earlier).await, refused);
+
+    // The probe carries the label: the scan's credentials are theirs to read.
+    sqlx::query(r#"INSERT INTO "ProbeLabel" ("probeId", "labelId") VALUES ($1, $2)"#)
+        .bind(fleet.probe)
+        .bind(label)
+        .execute(&mut conn)
+        .await?;
+    fleet.imported(&first).await?;
+    assert!(community(&fleet.device("10.0.0.1").await?) > Some(0));
+    // So they are with the role for the whole project, label or not. A scan that has none to read
+    // is imported from as ever.
+    sqlx::query(r#"DELETE FROM "ProbeLabel" WHERE "probeId" = $1"#)
+        .bind(fleet.probe)
+        .execute(&mut conn)
+        .await?;
+    let in_the_project = [reads, creates, ("NetworkMember", None)];
+    fleet.hold(&mut conn, &in_the_project).await?;
+    fleet.imported(&second).await?;
+    assert!(community(&fleet.device("10.0.0.2").await?) > Some(0));
+    sqlx::query(r#"UPDATE "NetworkDeviceDiscoveryScan" SET "snmpConfigs" = NULL WHERE "_id" = $1"#)
+        .bind(fleet.scan)
+        .execute(&mut conn)
+        .await?;
+    fleet.imported(&third).await?;
+    let camera = fleet.device("10.0.0.4").await?;
+    assert_eq!(camera["snmpVersion"], json!("V2c"));
+    assert_eq!(community(&camera), None);
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 //! Token refresh, logout/IdP sign-out, sign-in methods discovery, reseller auth, mobile SSO exchange, and active session management.
 
 use super::*;
+use crate::request_origin::read_session_sign_in;
 use ou_i18n::ServerTranslator;
 use std::collections::HashSet;
 
@@ -61,6 +62,16 @@ pub(super) async fn handle_refresh_token(
         store.end_session(&session.id, "User blocked", None).await?;
         let blocked = USER_BLOCKED_MESSAGE.to_string();
         return refuse(AuthError::NotAuthenticated(blocked));
+    }
+    // A project's own provider may not sign a master admin in ([`ProjectSsoSignInGate`]), so it
+    // keeps none signed in either, whoever made them one and however. Whoever runs the provider
+    // may hold the session: they are told that it ended, and not why.
+    let sign_in = read_session_sign_in(session.additional_info.as_ref());
+    if user.is_master_admin && sign_in.is_some_and(|sign_in| sign_in.sso_project_id.is_some()) {
+        store
+            .end_session(&session.id, "Made a master admin", None)
+            .await?;
+        return refuse(expired());
     }
 
     let lengths = state.session_lengths().await?;
@@ -240,7 +251,7 @@ pub(super) async fn oidc_sign_out_url(
 ) -> Option<String> {
     let provider = state
         .store
-        .find_oidc_provider(&sign_in.provider_id)
+        .find_oidc_provider_to_sign_out(&sign_in.provider_id)
         .await
         .ok()??;
     let is_global = sign_in.provider_type == GLOBAL_OIDC;
@@ -265,7 +276,7 @@ pub(super) async fn saml_sign_out_url(
 ) -> Option<String> {
     let provider = state
         .store
-        .find_saml_provider(&sign_in.provider_id)
+        .find_saml_provider_to_sign_out(&sign_in.provider_id)
         .await
         .ok()??;
     let owner = provider.owner_id.clone();
@@ -786,6 +797,7 @@ pub(super) async fn send_sso_sign_in_links_in_background(
             status_page_delivery: None,
             sso_projects,
             has_more_sso_projects: has_more,
+            sso_provider: None,
             language: user.language,
         })
         .await;

@@ -17,10 +17,13 @@ mod refused_addresses;
 mod saml;
 mod sessions;
 mod social;
+mod sso_confirmation;
 mod two_factor;
 
 pub use crate::store::*;
-pub(crate) use helpers::{posted_fields, refresh_all_permissions};
+pub(crate) use helpers::{
+    has_second_step, posted_fields, refresh_all_permissions, requires_two_factor,
+};
 pub(crate) use proved_address::confirm_proved_address;
 pub(crate) use refused_addresses::opening_refusal;
 pub(crate) use saml::is_object_id;
@@ -31,9 +34,14 @@ use account::*;
 use helpers::*;
 use oidc::*;
 use private_users::*;
+use proved_address::{
+    arrive, confirm_address_for_project, confirm_address_in, confirm_address_with_app,
+    ends_other_ways_in, may_have_a_strangers_password, tell_of_other_ways_in, Gone,
+};
 use saml::*;
 use sessions::*;
 use social::*;
+use sso_confirmation::*;
 use two_factor::*;
 
 use crate::account_links::{
@@ -42,16 +50,17 @@ use crate::account_links::{
     INCOMPLETE_VERIFICATION_LINK_MESSAGE, MAGIC_LINK_EXPIRY_MINUTES, MAGIC_LINK_INVALID_MESSAGE,
     MAGIC_LINK_TURNED_OFF_MESSAGE, REGISTRATION_LINK_EXPIRY_DAYS, RESET_LINK_EXPIRED_MESSAGE,
     RESET_LINK_INVALID_MESSAGE, RESET_PASSWORD_LINK_EXPIRY_DAYS, SET_PASSWORD_LINK_EXPIRY_DAYS,
-    STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE, STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE,
-    STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE, UNVERIFIED_SIGN_IN_MESSAGE,
-    VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE, VERIFICATION_LINK_EXPIRED_MESSAGE,
-    VERIFICATION_LINK_INVALID_MESSAGE, VERIFY_EMAIL_LINK_EXPIRY_DAYS,
+    SIGN_UP_PASSWORD_WRONG_MESSAGE, STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE,
+    STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE, STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE,
+    UNVERIFIED_SIGN_IN_MESSAGE, VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE,
+    VERIFICATION_LINK_EXPIRED_MESSAGE, VERIFICATION_LINK_INVALID_MESSAGE,
+    VERIFY_EMAIL_LINK_EXPIRY_DAYS,
 };
 use crate::account_mail::{
     mask_email_address, AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent,
     AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
-    ExtendedAccountMailKind, SsoSignInProjectLink, StatusPageEmailDelivery,
-    UndeliveredAccountMailer, PRODUCT_NAME,
+    ExtendedAccountMailKind, NewPassword, SignInBegunWith, SsoSignInProjectLink,
+    StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
@@ -68,7 +77,7 @@ use crate::crypto_tokens::{
     generate_backup_codes, generate_opaque_token, generate_totp_secret, hash_backup_code,
     parse_cookie_header, totp_otp_url, BuiltCookie, CredentialGuard,
     DashboardPrivateUserSessionClaims, DecodeOptions, FormPrivateUserSessionClaims, JsonWebToken,
-    JsonWebTokenPurpose, MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims,
+    JsonWebTokenPurpose, MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims, SameSite,
     SessionSignOutClaims, SsoSignInClaims, StatusPageSessionClaims, StatusPageSignOutClaims,
     TwoFactorRequirementAccount, UserSessionClaims, UserSessionCookieInput,
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS, SIGN_IN_AUTHENTICATOR_APP_NAME,
@@ -79,7 +88,7 @@ use crate::identity_provider_sign_out::{
     post_logout_redirect_uri, OidcSessionSignIn, GLOBAL_OIDC, PROJECT_OIDC,
 };
 use crate::invitation_email_window::InvitationEmailWindow;
-use crate::invitation_sso_sign_in;
+use crate::invitation_sso_sign_in::{self, PickedProvider};
 use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
 use crate::message_page;
 use crate::oidc::{
@@ -87,9 +96,10 @@ use crate::oidc::{
     complete_oidc_code_exchange_with_name_claim, evaluate_provider_sign_in_gate,
     fetch_oidc_discovery, is_valid_email, read_oidc_discovery, usable_id_token_algorithms,
     verify_oidc_state_cookie, ExistingProviderUser, GoogleSignIn, MicrosoftSignIn,
-    MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoSignIn, OidcAuthParameters,
-    OidcEmailVerificationGate, OidcHttpFetcher, OidcScope, OidcStateCookiePayload,
-    ProviderSignInAccountCheck, ProviderSignInDecision, MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
+    MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoHandOffRequest, MobileSsoSignIn,
+    OidcAuthParameters, OidcEmailVerificationGate, OidcHttpFetcher, OidcScope,
+    OidcStateCookiePayload, ProviderSignInAccountCheck, ProviderSignInDecision,
+    MOBILE_SSO_CODE_TTL, MOBILE_SSO_FLOW_TTL, MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
     MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE, MOBILE_SSO_HAND_OFF_FAILED_ERROR, OIDC_RESPONSE_REFUSAL,
     OIDC_STATE_COOKIE_TTL_SECONDS, SSO_REQUIRED_SIGN_IN_MESSAGE, SSO_REQUIRED_SIGN_UP_MESSAGE,
 };
@@ -104,10 +114,7 @@ use crate::passkeys::{
 };
 use crate::password_rule::{password_validation_error, supplied_password_error};
 use crate::project_sso_confirmation::{
-    confirm_account_page, confirm_new_account_page, expired_link_page, invalid_link_page,
-    is_confirmation_signature_valid, is_project_sso_kind, outcome_page, project_name,
-    read_new_account_token, request_confirmation, request_confirmation_for_new_account,
-    PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
+    request_confirmation, request_confirmation_for_new_account, second_step_page,
 };
 use crate::reauthentication::is_reauthentication_confirmed;
 use crate::request_fields::{self, present_password, typed_text, TextType};
@@ -146,6 +153,7 @@ use crate::session_length::{
     SessionLengths, REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
 };
 use crate::sign_up_attempt::{self, SignUpAttemptKind};
+use crate::sso_consent::{ConsentProvider, ProviderToConfirm};
 use crate::two_factor_wrong_codes::{CodeCheck, TwoFactorCodeKind, TwoFactorWrongCodes};
 use crate::verification_resend::{
     evaluate, fence_retry_after_seconds, generate_sign_up_resend_token, resend_reply,
@@ -174,8 +182,8 @@ use ou_runtime::app_metrics::access::{count_auth_attempt, AuthMethod};
 use ou_security::disposable_email::{domain_of, DISPOSABLE_EMAIL_SIGN_IN_TITLE};
 use ou_security::email_domain_blocklist;
 use ou_security::{
-    build_rate_limit_response, ip_allowlist_allows, CaptchaVerifier, IdentityRateLimitBucket,
-    SameOriginRequest,
+    build_rate_limit_response, ip_allowlist_allows, CaptchaVerifier, ClientIp,
+    IdentityRateLimitBucket, SameOriginRequest,
 };
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
@@ -1054,7 +1062,6 @@ fn user_webauthn_routes() -> Router<Arc<IdentityAppState>> {
 
 #[cfg(test)]
 mod tests {
-    use super::proved_address::confirm_address_in;
     use super::*;
 
     /// Two sign-ins that both found one live link: only the first to spend

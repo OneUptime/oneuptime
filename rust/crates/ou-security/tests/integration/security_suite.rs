@@ -975,10 +975,13 @@ async fn cluster_key_authorization_middleware_enforces_all_invariants(
     let mut hdrs = HeaderMap::new();
     hdrs.insert(CLUSTER_KEY_HEADER, HeaderValue::from_static("val"));
     hdrs.insert("x-clusterkey", HeaderValue::from_static("val"));
+    hdrs.append(header::COOKIE, HeaderValue::from_static("theme=dark"));
+    hdrs.append(header::COOKIE, HeaderValue::from_static("user-token=val"));
     hdrs.insert("x-keep", HeaderValue::from_static("yes"));
-    let stripped = ClusterKeyAuthorization::without_cluster_key_headers(&hdrs);
+    let stripped = ClusterKeyAuthorization::without_oneuptime_credentials(&hdrs);
     assert!(!stripped.contains_key(CLUSTER_KEY_HEADER));
     assert!(!stripped.contains_key("x-clusterkey"));
+    assert!(!stripped.contains_key(header::COOKIE));
     assert_eq!(
         stripped.get("x-keep").and_then(|v| v.to_str().ok()),
         Some("yes")

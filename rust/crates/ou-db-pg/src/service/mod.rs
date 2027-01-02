@@ -15,12 +15,13 @@ use crate::metadata::{
 };
 use crate::milestones::{ActivationMilestone, ProjectMilestones, ProjectMilestonesRelay};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::query::values::out_of_envelope;
 use crate::query::{
-    extract_uuid, quote_ident, quote_table_ident, unwrap_typed_wire_scalar, FindStrategy,
-    ScopePredicate, ScopedQueryBranch,
+    extract_uuid, quote_ident, quote_table_ident, FindStrategy, ScopePredicate, ScopedQueryBranch,
 };
 use crate::rbac::{
-    effective_column_permissions, stamp_tenant_on_create, ColumnWithholdingPlan, RbacEngine,
+    effective_column_permissions, granted_labels_condition_for_unlabelled, stamp_tenant_on_create,
+    ColumnWithholdingPlan, RbacEngine,
 };
 use crate::read_replica::ReadReplicaRouter;
 use crate::record_privacy::{
@@ -34,7 +35,6 @@ use crate::written_rows::RowsWritten;
 use chrono::{DateTime, Utc};
 use ou_crypto::{
     encrypt, generate_password_salt, hash_password, legacy_hash_bare, read_stored_value,
-    ENCRYPTED_VALUE_PREFIX,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -49,6 +49,7 @@ use uuid::Uuid;
 mod aggregate;
 mod audit_changes;
 mod create;
+mod delete;
 pub(crate) mod direct_writes;
 mod emitters;
 mod events_and_diff;
@@ -235,11 +236,6 @@ pub struct CountResult {
     /// `true` when `up_to` capped the count.
     pub is_capped: bool,
 }
-
-/// The related rows a read fills in, by id: a boxed future, as the read of them is itself a
-/// read that may fill in related rows of its own.
-type RelatedRows<'a> =
-    Pin<Box<dyn Future<Output = Result<HashMap<Uuid, PgRow>, DbError>> + Send + 'a>>;
 
 /// The ids of the related records a reader sees, read as `read_rows` reads, which reads them.
 pub(crate) type SeenIds<'a> =
@@ -650,6 +646,12 @@ impl PgService {
         }
     }
 
+    /// Encrypts or hashes what `row` gives the columns of `table` that are kept so, and refuses what
+    /// is no text there. What is protected is the value that is stored, out of any envelope, and
+    /// every one is: a text that looks encrypted or hashed is what somebody typed or what another
+    /// server answered, in a write on OneUptime's own behalf too. Kept as it came, a stored
+    /// ciphertext would be read out to whoever sends it back, and a hash would be a password of its
+    /// sender's choice. What has encrypted or hashed a value itself writes it with its own SQL.
     fn protect_write_columns(
         &self,
         table: &PgTableDescriptor,
@@ -703,54 +705,42 @@ impl PgService {
             let Some(mut val) = row.get(col.name).cloned() else {
                 continue;
             };
+            let is_protected = col.encrypted || col.hashed || lookup_hash.is_some();
+            if val.is_object() {
+                unwrap_hashed_string_for_unhashed_column(col, &mut val);
+                let inside = if is_protected {
+                    out_of_envelope(col, &val)?
+                } else {
+                    None
+                };
+                val = inside.unwrap_or(val);
+                row.insert(col.name.to_string(), val.clone());
+            }
             // A JSON column keeps its shape, and the texts in it that are secrets are encrypted.
             // An empty text is read below as any secret's is.
             if is_encrypted_json(col) && !val.is_null() && val.as_str() != Some("") {
-                let stored = encrypt_json_for_write(
-                    &val,
-                    encrypted_fields(table.table_name, col.name),
-                    self.key_of(table, col.name)?,
-                    is_root,
-                );
+                let fields = encrypted_fields(table.table_name, col.name);
+                if fields.is_some() && !val.is_object() && !val.is_array() {
+                    return Err(DbError::BadData(format!(
+                        "{} must be a JSON object or a list.",
+                        col.name
+                    )));
+                }
+                let stored = encrypt_json_for_write(&val, fields, self.key_of(table, col.name)?);
                 row.insert(col.name.to_string(), stored);
                 continue;
             }
-            if val.is_object() {
-                unwrap_hashed_string_for_unhashed_column(col, &mut val);
-                if val.is_string() {
-                    row.insert(col.name.to_string(), val.clone());
-                }
-            }
-            let is_protected = col.encrypted || col.hashed || lookup_hash.is_some();
-            let mut is_null_value = val.is_null();
+            let is_null_value = val.is_null();
             let raw_str_opt = match &val {
                 Value::Null => None,
                 Value::String(s) => Some(s.clone()),
-                Value::Object(map) => {
-                    if is_protected {
-                        match unwrap_typed_wire_scalar(&val)? {
-                            Value::Null => {
-                                is_null_value = true;
-                                row.insert(col.name.to_string(), Value::Null);
-                                None
-                            }
-                            Value::String(s) => Some(s),
-                            _ => {
-                                return Err(DbError::BadData(format!(
-                                    "{} must be a string.",
-                                    col.name
-                                )));
-                            }
-                        }
-                    } else {
-                        map.get("value")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string)
-                    }
-                }
                 _ if is_protected => {
                     return Err(DbError::BadData(format!("{} must be a string.", col.name)));
                 }
+                Value::Object(map) => map
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
                 _ => None,
             };
 
@@ -774,30 +764,27 @@ impl PgService {
             };
 
             if let Some((_, _, hash_col, is_object_id)) = lookup_hash {
-                if !(is_root && raw_str.starts_with(ENCRYPTED_VALUE_PREFIX)) {
-                    let normalized = if is_object_id {
-                        raw_str.trim().to_ascii_lowercase()
-                    } else {
-                        raw_str.to_string()
-                    };
-                    if normalized.is_empty() {
-                        row.insert(hash_col.to_string(), Value::Null);
-                    } else {
-                        let hash = legacy_hash_bare(&normalized, self.key_of(table, col.name)?);
-                        row.insert(hash_col.to_string(), Value::String(hash));
-                    }
+                let normalized = if is_object_id {
+                    raw_str.trim().to_ascii_lowercase()
+                } else {
+                    raw_str.to_string()
+                };
+                if normalized.is_empty() {
+                    row.insert(hash_col.to_string(), Value::Null);
+                } else {
+                    let hash = legacy_hash_bare(&normalized, self.key_of(table, col.name)?);
+                    row.insert(hash_col.to_string(), Value::String(hash));
                 }
             }
 
-            if col.encrypted && !(is_root && raw_str.starts_with(ENCRYPTED_VALUE_PREFIX)) {
+            if col.encrypted {
                 let cipher = encrypt(raw_str, self.key_of(table, col.name)?);
                 row.insert(col.name.to_string(), Value::String(cipher));
-            } else if col.hashed && !(is_root && raw_str.starts_with("scrypt$")) {
+            } else if col.hashed {
                 // Hashed with the column's own salt column, as Node's `hashSaltColumn` names it
                 // for every hashed column there is (`password` -> `passwordSalt`,
                 // `masterPassword` -> `masterPasswordSalt`): a fresh salt unless a root write
-                // names one. Non-root writes always hash with a fresh salt, even if the value
-                // begins with `scrypt$`.
+                // names one.
                 let salt_column = format!("{}Salt", col.name);
                 let hashed = if find_column(table, &salt_column).is_some() {
                     let salt = if is_root {
@@ -891,6 +878,21 @@ impl PgService {
                 labels_by_row.entry(src).or_default().push(dst);
             }
         }
+        // The rows of a table without labels go by those of the records they name: which of them
+        // each list of labels reaches, looked up once.
+        let mut reached_by: HashMap<&[Uuid], HashSet<Uuid>> = HashMap::new();
+        if label_links.is_none() {
+            for labels in plan.columns_kept_to_labels.values() {
+                if reached_by.contains_key(labels.as_slice()) {
+                    continue;
+                }
+                let condition = granted_labels_condition_for_unlabelled(table, labels);
+                let reached = self
+                    .read_seen_ids(table, row_ids.to_vec(), condition.into_iter().collect())
+                    .await?;
+                reached_by.insert(labels, reached);
+            }
+        }
 
         let (owners_by_row, always_owned) = if plan.columns_kept_to_owners.is_empty() {
             (HashMap::new(), HashSet::new())
@@ -916,16 +918,19 @@ impl PgService {
 
         for row in rows {
             let rid = row.get("_id").and_then(|v| extract_uuid(v).ok());
-            let row_labels = rid
-                .and_then(|id| labels_by_row.get(&id))
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let is_reached_by = |labels: &[Uuid]| {
+                rid.is_some_and(|id| {
+                    let own = labels_by_row.get(&id);
+                    own.is_some_and(|own| own.iter().any(|label| labels.contains(label)))
+                        || reached_by.get(labels).is_some_and(|ids| ids.contains(&id))
+                })
+            };
             let (ou, ot) = rid
                 .and_then(|id| owners_by_row.get(&id))
                 .map(|(u, t)| (u.as_slice(), t.as_slice()))
                 .unwrap_or((&[], &[]));
             let row_is_owned = rid.is_some_and(|id| always_owned.contains(&id));
-            plan.apply_to_row_with_owned(row, row_labels, ou, ot, row_is_owned);
+            plan.apply_to_row_with_owned(row, is_reached_by, ou, ot, row_is_owned);
         }
         Ok(())
     }

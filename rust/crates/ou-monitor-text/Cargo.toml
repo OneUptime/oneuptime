@@ -14,7 +14,7 @@ testkit = []
 [dependencies]
 chrono.workspace = true
 ou-config.workspace = true
-ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.2.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 ou-network-events.workspace = true
 percent-encoding.workspace = true

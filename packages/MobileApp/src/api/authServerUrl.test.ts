@@ -205,6 +205,7 @@ async function storeSession(): Promise<void> {
     accessToken: ACCESS_TOKEN,
     refreshToken: REFRESH_TOKEN,
     refreshTokenExpiresAt: REFRESH_EXPIRES_AT,
+    serverUrl: SERVER_URL,
   });
 }
 
@@ -538,6 +539,7 @@ describe("logout", () => {
       accessToken: "second-access-token",
       refreshToken: "second-refresh-token",
       refreshTokenExpiresAt: REFRESH_EXPIRES_AT,
+      serverUrl: SERVER_URL,
     });
 
     const tokens: StoredTokens | null = await getTokens();
@@ -546,6 +548,7 @@ describe("logout", () => {
       accessToken: "second-access-token",
       refreshToken: "second-refresh-token",
       refreshTokenExpiresAt: REFRESH_EXPIRES_AT,
+      serverUrl: SERVER_URL,
     });
     expect(getCachedAccessToken()).toBe("second-access-token");
   });
@@ -583,6 +586,22 @@ describe("logout revokes the session at the server", () => {
     expect(clientPostSpy()).toHaveBeenCalledTimes(1);
     expect(lastRevokeUrl()).toBe(`${SERVER_URL}/identity/logout`);
     expect(lastRevokeConfig()["baseURL"]).toBe("");
+  });
+
+  test("posts to the server that issued the session, wherever the app is connected by then", async () => {
+    /*
+     * The address can have moved to another server with the session still
+     * stored. No other server can end it, and its refresh token is not for
+     * them to see.
+     */
+    await storeSession();
+    await setServerUrl(CANDIDATE_URL);
+
+    await logout();
+
+    expect(clientPostSpy()).toHaveBeenCalledTimes(1);
+    expect(lastRevokeUrl()).toBe(`${SERVER_URL}/identity/logout`);
+    expect(await getTokens()).toBeNull();
   });
 
   test("sends the refresh token flat, not inside the `data` envelope", async () => {

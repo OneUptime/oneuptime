@@ -6,7 +6,7 @@
 //! (`onlyWhereSeen`), and only the machines that have had the part are judged.
 
 use super::TelemetryMonitorEvaluator;
-use serde_json::Value;
+use crate::metric_formula::SeriesAttributes;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -14,17 +14,27 @@ use uuid::Uuid;
 const REGION: &str = "openstack.region.name";
 const MACHINE: &str = "openstack_exporter_host";
 
+/// The region and the name of each machine of a cloud that was seen with something.
+pub(super) struct MachinesSeen(HashSet<(String, String)>);
+
+impl MachinesSeen {
+    /// Whether the series with these labels is of one of them.
+    pub(super) fn have(&self, labels: &SeriesAttributes) -> bool {
+        let label = |key: &str| labels.get(key).cloned().unwrap_or_default();
+        self.0.contains(&(label(REGION), label(MACHINE)))
+    }
+}
+
 impl TelemetryMonitorEvaluator {
-    /// Leaves in `series` those of the machines of the cloud that have `fact`. A read that fails
-    /// fails the check: judging every machine would page for the ones that never had the part,
-    /// and judging none would resolve what is open.
-    pub(super) async fn keep_machines_seen_with(
+    /// The machines of the cloud that have `fact`. A read that fails fails the check: judging
+    /// every machine would page for the ones that never had the part, and judging none would
+    /// resolve what is open.
+    pub(super) async fn machines_seen_with(
         &self,
         project_id: Uuid,
         cloud: &str,
         fact: &str,
-        series: &mut Vec<Value>,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<MachinesSeen, sqlx::Error> {
         let machines: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT DISTINCT machine."regionName", machine."name"
                FROM "OpenStackResource" machine
@@ -42,20 +52,9 @@ impl TelemetryMonitorEvaluator {
         .bind(fact)
         .fetch_all(&self.pool)
         .await?;
-        let machines: HashSet<(String, String)> = machines
+        let machines = machines
             .into_iter()
-            .map(|(region, name)| (region.unwrap_or_default(), name.unwrap_or_default()))
-            .collect();
-        series.retain(|series| {
-            let label = |key: &str| {
-                let value = series.get("labels").and_then(|labels| labels.get(key));
-                value
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            };
-            machines.contains(&(label(REGION), label(MACHINE)))
-        });
-        Ok(())
+            .map(|(region, name)| (region.unwrap_or_default(), name.unwrap_or_default()));
+        Ok(MachinesSeen(machines.collect()))
     }
 }

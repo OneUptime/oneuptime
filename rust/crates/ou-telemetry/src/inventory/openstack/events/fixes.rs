@@ -2,7 +2,8 @@
 //! cloud's feed (Node's `OpenStackFixChangeEntries`): one event for each part it was about, so
 //! each part's Feed tab and its charts say it, in the attributes those read. Each says who
 //! approved it, or that nobody was asked: who decided this is the first question of a person
-//! who sees a change to production.
+//! who sees a change to production. Of a fix for a private incident or alert, which fewer people
+//! may read than the cloud, they say that it ran, where, when and how it ended.
 
 use super::{
     attribute, change_attribute, short_host_name, CHART_HOST_ATTRIBUTE, CHART_ID_ATTRIBUTE,
@@ -10,7 +11,8 @@ use super::{
     RESOURCE_TYPE,
 };
 use crate::change_detection::own_change_entries::{
-    attribute as own_attribute, attributes, clamp, AiCommand, BY_ONEUPTIME_AI, MAX_TEXT_LENGTH,
+    attribute as own_attribute, attributes, clamp, AiCommand, BY_ONEUPTIME_AI,
+    FOR_A_PRIVATE_RECORD, MAX_TEXT_LENGTH,
 };
 use crate::inventory::openstack::kind;
 use chrono::SecondsFormat;
@@ -85,6 +87,15 @@ impl Fix<'_> {
         }
     }
 
+    /// What ran: the operation, or, for a private record, only that it was a fix.
+    fn what(&self) -> &str {
+        if self.command.is_private {
+            "fix"
+        } else {
+            &self.change.route
+        }
+    }
+
     /// `describeApproval`.
     fn approval_text(&self) -> String {
         let Some(approval) = &self.approval else {
@@ -100,11 +111,16 @@ impl Fix<'_> {
 
     /// `describeWhatHappened`.
     fn what_happened(&self, what: &str) -> String {
+        let (ran, rolled_back) = if self.command.is_private {
+            ("ran a", "rolled back a")
+        } else {
+            ("ran", "rolled back with")
+        };
         match self.outcome() {
             Outcome::Accepted if self.is_rollback => {
-                format!("OneUptime AI rolled back with {what}")
+                format!("OneUptime AI {rolled_back} {what}")
             }
-            Outcome::Accepted => format!("OneUptime AI ran {what}"),
+            Outcome::Accepted => format!("OneUptime AI {ran} {what}"),
             Outcome::Failed => {
                 format!("OneUptime AI's {what} failed, and may have changed something")
             }
@@ -120,7 +136,8 @@ impl Fix<'_> {
         let outcome = self.outcome();
         let some = |text: &str| Some(text.to_string());
         let id = |id: Option<Uuid>| id.map(|id| id.to_string());
-        let approval = self.approval.as_ref();
+        let told = |text: Option<String>| text.filter(|_| !command.is_private);
+        let approval = self.approval.as_ref().filter(|_| !command.is_private);
         let approved_by = approval.and_then(|approval| approval.name.clone());
         attributes([
             (change_attribute::SOURCE, some(BY_ONEUPTIME_AI)),
@@ -135,7 +152,7 @@ impl Fix<'_> {
             ),
             (
                 own_attribute::COMMAND,
-                Some(clamp(&command.command, MAX_TEXT_LENGTH)),
+                told(Some(clamp(&command.command, MAX_TEXT_LENGTH))),
             ),
             (change_attribute::RESOURCE_TYPE, some(RESOURCE_TYPE)),
             (
@@ -143,8 +160,11 @@ impl Fix<'_> {
                 id(command.resource.as_ref().map(|(_, id)| *id)),
             ),
             (change_attribute::CLOUD_PROVIDER, some(CLOUD_PROVIDER)),
-            (change_attribute::CLOUD_OPERATION, some(&self.change.route)),
-            ("oneuptime.runner_job.id", id(Some(command.job_id))),
+            (
+                change_attribute::CLOUD_OPERATION,
+                told(some(&self.change.route)),
+            ),
+            ("oneuptime.runner_job.id", told(id(Some(command.job_id)))),
             (
                 "oneuptime.ai.step",
                 some(if self.is_rollback { "rollback" } else { "fix" }),
@@ -180,24 +200,32 @@ impl Fix<'_> {
             ),
             (
                 "oneuptime.auto_remediation_suggestion.id",
-                id(command.suggestion_id),
+                told(id(command.suggestion_id)),
             ),
-            (own_attribute::AI_RUN_ID, id(command.ai_run_id)),
-            (own_attribute::INCIDENT_ID, id(command.incident_id)),
-            (own_attribute::ALERT_ID, id(command.alert_id)),
+            (own_attribute::AI_RUN_ID, told(id(command.ai_run_id))),
+            (own_attribute::INCIDENT_ID, told(id(command.incident_id))),
+            (own_attribute::ALERT_ID, told(id(command.alert_id))),
         ])
     }
 
     /// `buildEntry`: that `what` ran on one part, which `part` says.
     fn entry(&self, what: &str, part: BTreeMap<String, String>) -> ParsedChangeEventEntry {
-        let approval = self.approval_text();
-        let mut description = vec![
-            clamp(&self.command.command, MAX_TEXT_LENGTH),
-            format!("It was {approval}."),
-        ];
-        if let Some(failure) = self.failure.as_deref().filter(|text| !text.is_empty()) {
-            description.push(clamp(failure, MAX_FAILURE_LENGTH));
-        }
+        let (title, description) = if self.command.is_private {
+            (self.what_happened(what), FOR_A_PRIVATE_RECORD.to_string())
+        } else {
+            let approval = self.approval_text();
+            let mut description = vec![
+                clamp(&self.command.command, MAX_TEXT_LENGTH),
+                format!("It was {approval}."),
+            ];
+            if let Some(failure) = self.failure.as_deref().filter(|text| !text.is_empty()) {
+                description.push(clamp(failure, MAX_FAILURE_LENGTH));
+            }
+            (
+                format!("{}, {approval}", self.what_happened(what)),
+                description.join("\n"),
+            )
+        };
         let mut attributes = self.common_attributes();
         attributes.extend(part);
         ParsedChangeEventEntry {
@@ -208,11 +236,8 @@ impl Fix<'_> {
                 "remediation"
             }
             .to_string(),
-            title: clamp(
-                &format!("{}, {approval}", self.what_happened(what)),
-                MAX_CHANGE_EVENT_TITLE_LENGTH,
-            ),
-            description: clamp(&description.join("\n"), MAX_CHANGE_EVENT_DESCRIPTION_LENGTH),
+            title: clamp(&title, MAX_CHANGE_EVENT_TITLE_LENGTH),
+            description: clamp(&description, MAX_CHANGE_EVENT_DESCRIPTION_LENGTH),
             attributes,
         }
     }
@@ -227,7 +252,7 @@ impl Fix<'_> {
         let host = read.and_then(|read| read.host.as_deref());
         let some = |text: &str| Some(text.to_string());
         self.entry(
-            &format!("{} on {name}", self.change.route),
+            &format!("{} on {name}", self.what()),
             attributes([
                 (change_attribute::CLOUD_RESOURCE_ID, some(id)),
                 (change_attribute::CLOUD_RESOURCE_NAME, some(name)),
@@ -266,7 +291,7 @@ impl Fix<'_> {
         let some = |text: &str| Some(text.to_string());
         if let Some(host) = &change.service_host {
             return vec![self.entry(
-                &format!("{} on {host}", change.route),
+                &format!("{} on {host}", self.what()),
                 attributes([
                     (attribute::PART_KIND, some(kind::SERVICE)),
                     (attribute::PART_NAME, some(NOVA_COMPUTE)),
@@ -284,7 +309,7 @@ impl Fix<'_> {
         let host = agent.as_ref().and_then(|agent| agent.host.as_deref());
         let on_host = host.map(|host| format!(" on {host}")).unwrap_or_default();
         vec![self.entry(
-            &format!("{} on {}{on_host}", change.route, binary.unwrap_or(id)),
+            &format!("{} on {}{on_host}", self.what(), binary.unwrap_or(id)),
             attributes([
                 (attribute::PART_KIND, some(kind::SERVICE)),
                 (attribute::PART_ID, some(id)),
@@ -303,12 +328,17 @@ impl Fix<'_> {
     /// `describeOpenStackFixForFeed`, and the command.
     fn feed_line(&self) -> MarkdownText {
         let change = self.change;
+        let what = self.what();
         let what = match (change.instance_ids.len(), &change.service_host) {
-            (0..=1, Some(host)) => format!("{} on {host}", change.route),
-            (0..=1, None) => change.route.clone(),
-            (instances, _) => format!("{} on {instances} instances", change.route),
+            (0..=1, Some(host)) => format!("{what} on {host}"),
+            (0..=1, None) => what.to_string(),
+            (instances, _) => format!("{what} on {instances} instances"),
         };
-        let said = format!("{}, {}.", self.what_happened(&what), self.approval_text());
+        let happened = self.what_happened(&what);
+        if self.command.is_private {
+            return FeedMarkdown::text_in_line(&format!("{happened}. {FOR_A_PRIVATE_RECORD}"));
+        }
+        let said = format!("{happened}, {}.", self.approval_text());
         let command = FeedMarkdown::code(&self.command.command);
         FeedMarkdown::template(
             &["", " ", ""],

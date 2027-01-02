@@ -428,9 +428,9 @@ pub async fn find_campaign_of_address(
     own.push_identifier(clickhouse.database());
     own.push_sql(".SecurityEventItemV1");
     push_campaign_window(&mut own, project_id, start_time, end_time);
+    push_event_filter(&mut own, service_filter);
     own.push_sql(" AND principalIp IN ");
     own.push_text_in_list(&unique_spellings, true);
-    push_event_filter(&mut own, service_filter);
 
     let own_rows = clickhouse
         .query_readonly_statement_json_values(&own, &settings)
@@ -453,6 +453,7 @@ pub async fn find_campaign_of_address(
     others.push_identifier(clickhouse.database());
     others.push_sql(".SecurityEventItemV1");
     push_campaign_window(&mut others, project_id, start_time, end_time);
+    push_event_filter(&mut others, service_filter);
     others.push_sql(" AND principalIp != '' AND principalIp NOT IN ");
     others.push_text_in_list(&unique_spellings, true);
     others.push_sql(" AND ");
@@ -461,7 +462,6 @@ pub async fn find_campaign_of_address(
     others.push_text_in_list(&user_agents, true);
     others.push_sql(" AND substring(targetResource, 1, 300) IN ");
     others.push_text_in_list(&targets, true);
-    push_event_filter(&mut others, service_filter);
     others.push_sql(" GROUP BY sourceIp ORDER BY requestCount DESC, sourceIp ASC LIMIT ");
     others.push_param(ChParamType::Int64, (limit.max(1) + 1).to_string());
 

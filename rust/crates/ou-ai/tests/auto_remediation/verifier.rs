@@ -3,6 +3,7 @@
 //! have to act, in the channels; a fix that helped resolves its incident where its rule says so.
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::auto_remediation::stranded::settle_stranded_suggestions;
 use ou_ai::auto_remediation::verifier::{verify_remediations, VerificationReport};
 use ou_ai::{evaluate_rules_for_alert, evaluate_rules_for_incident};
 use ou_model_hooks::feed::{GREEN_500, RED_500};
@@ -106,6 +107,45 @@ async fn a_fix_that_brought_the_service_back_resolves_the_incident_and_says_so()
     let again = sweep(&world, now + Duration::minutes(5)).await?;
     assert_eq!(again, VerificationReport::default());
     assert_eq!(said(&world).await?.len(), 1);
+    Ok(())
+}
+
+/// A job finds its fixes among those of all projects: the stranded ones, those still watched, and
+/// those whose undo was cut short. Another project has one of each whose plan cannot be read.
+#[tokio::test]
+async fn a_plan_that_cannot_be_read_holds_up_no_other_fix() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let now = Utc::now();
+    world.monitor_down().await?;
+    let runbook = world.runbook("Restart checkout").await?;
+    world
+        .runbook_rule("Incident", "Checkout is down", runbook, true)
+        .await?;
+    fix_the_incident(&world).await?;
+    let rule = world.ai_rule("Incident", "Checkout").await?;
+    let stranded = world.planning_fix("Incident", rule).await?;
+    world
+        .end_run(world.run_of(stranded).await?, "Error", now)
+        .await?;
+    sqlx::query(
+        r#"WITH other AS (
+             INSERT INTO "Project" (version, name, slug) VALUES (1, 'Bank', 'bank')
+             RETURNING "_id"
+           )
+           INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "executionMode",
+               "suggestionType", "status", "verificationStatus", "commandPlan", "createdAt",
+               "verificationCompletedAt")
+           SELECT 1, other."_id", 'FullAuto', 'CommandPlan', fix.status, fix.verification,
+                  '{"commands": 1e400}', now() - interval '1 hour', now() - interval '1 hour'
+           FROM other, (VALUES ('Planning', NULL), ('AutoExecuted', 'Pending'),
+                               ('AutoExecuted', 'Failed')) AS fix (status, verification)"#,
+    )
+    .execute(&world.pool)
+    .await?;
+
+    let settled = settle_stranded_suggestions(&world.services, now, &|| true).await?;
+    assert_eq!((settled.nothing_done, settled.failed), (1, 0));
+    assert_eq!(sweep(&world, now).await?, still_watching(1));
     Ok(())
 }
 

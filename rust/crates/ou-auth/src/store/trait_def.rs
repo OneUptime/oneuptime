@@ -3,6 +3,7 @@
 use super::*;
 use crate::account_mail::{JobOf, SpentBackupCode};
 use crate::request_origin::SignedInFrom;
+use crate::sso_consent::{AskedConsent, ConsentProvider, ProjectSsoConsent};
 use ou_db_pg::job_with_record::JobWithRecord;
 
 /// Pluggable persistence backend for all OneUptime Identity HTTP routers.
@@ -59,6 +60,14 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// address that `read` had not, its owner gets with it, in every project they
     /// are in, what a member starts with ([`crate::member_set_up`]).
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError>;
+    /// [`IdentityStore::update_user`] of an account whose address nobody has proved
+    /// ([`IdentityStore::is_address_unproved`]), also where it counts as verified from now on: the
+    /// own provider of a project vouches for it.
+    async fn update_unproved_user(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+    ) -> Result<(), AuthError>;
     /// Gives the account `read` its new password, written as [`IdentityStore::update_user`]
     /// writes it, and ends all its live sessions as a reset password ends them: both, or after
     /// an error neither. `spends` is the registration token that is spent with it; when that
@@ -85,6 +94,29 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Whether anybody has ever signed in to `user_id`'s account, a session that has ended
     /// since included.
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError>;
+    /// Whether the address of `user_id`'s account counts as verified although nobody has proved
+    /// it: a server that could not email it a link signed it up, or only the own provider of a
+    /// project vouched for it, which whoever signs up may have. Whoever has used the account since
+    /// need not be who reads the mailbox. It ends with the first proof: a new password by an
+    /// emailed link, a link that verifies the address or changes it, or one of the two below.
+    async fn is_address_unproved(&self, user_id: &str) -> Result<bool, AuthError>;
+    /// Notes that who uses `user_id`'s account reads the mailbox of its address.
+    async fn note_address_proved(&self, user_id: &str) -> Result<(), AuthError>;
+    /// Gives the account `read`, whose address nobody had proved, to who proves it now: writes
+    /// what `changed` changes of it, as [`IdentityStore::update_user`] does, ends its sessions,
+    /// and removes what else whoever used it may have added to sign in with: its passkeys,
+    /// authenticator apps, backup codes and connected MCP clients. The app `own_app` stays, as who
+    /// proves the address has just set it up. All of it, or nothing and `false` where somebody
+    /// proved the address first.
+    async fn give_to_owner_of_address(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        own_app: Option<&str>,
+    ) -> Result<bool, AuthError>;
+    /// Ends the live sessions of `user_id`'s account that were signed in to without single
+    /// sign-on, and removes the MCP clients that were connected to it without.
+    async fn end_sign_ins_without_sso(&self, user_id: &str) -> Result<(), AuthError>;
     /// Where the sessions kept of `user_id`'s account were signed in to from, those that have
     /// ended included: each device and place once.
     async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError>;
@@ -98,7 +130,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         attribution: Option<&SignUpAttribution>,
     ) -> Result<Option<UserRecord>, AuthError>;
     /// Creates a new user record and persists any sanitized visitor attribution
-    /// columns (`utm*`, `gad*`, `clickIds`, `firstTouchAttribution`) (#14045).
+    /// columns (`utm*`, `gad*`, `clickIds`, `firstTouchAttribution`) (#14045). A verified address
+    /// with a password that somebody chose is one that nobody proved
+    /// ([`IdentityStore::is_address_unproved`]).
     async fn create_user_with_attribution(
         &self,
         user: UserRecord,
@@ -264,6 +298,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         authenticator: TotpAuthenticatorRecord,
     ) -> Result<(), AuthError>;
+    /// Marks the authenticator app `id` of the account as verified, when it is still there: one
+    /// that was removed since it was read stays removed. Says whether it was there.
+    async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError>;
     /// Removes the account's unverified authenticator apps, as a finished
     /// enrolment does (`UserTotpAuthService.deleteBy` where `isVerified: false`).
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError>;
@@ -318,9 +355,11 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         email: &str,
     ) -> Result<Vec<InvitationRecord>, AuthError>;
-    /// Whether `project_id` requires single sign-on and manages its people's
-    /// sign-in with it (`Project.requireSsoForLogin` and `manageSignInWithSso`).
-    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError>;
+    /// Whether the single sign-on of `projects` manages the sign-in of somebody who is in them
+    /// and in no other: each requires it and manages its people's sign-in with it
+    /// (`Project.requireSsoForLogin` and `manageSignInWithSso`), and at least one is not
+    /// blocked. A blocked project's providers sign nobody in, so it manages nobody's sign-in.
+    async fn projects_manage_sign_in(&self, projects: &HashSet<String>) -> Result<bool, AuthError>;
     /// Projects `user_id` has joined (accepted invitations only) that have an
     /// enabled project SAML or OIDC provider, ordered by project name ascending,
     /// up to `limit` rows (`SsoSignInLinksEmail.findProjects`, #13904).
@@ -368,7 +407,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         domain: &str,
     ) -> Result<Vec<DiscoveredProvider>, AuthError>;
 
-    /// Whether any project has an enabled SAML or OIDC provider
+    /// Whether any project that is not blocked has an enabled SAML or OIDC provider
     /// (`SsoSignInMethods.hasProjectSsoProviders`).
     async fn has_enabled_project_sso_providers(&self) -> Result<bool, AuthError>;
 
@@ -401,7 +440,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Lists enabled Global SAML & OIDC providers.
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError>;
     async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError>;
-    /// Lists enabled SAML & OIDC providers owned by `owner_id` (project, status page, dashboard, form).
+    /// Lists enabled SAML & OIDC providers owned by `owner_id` (project, status page, dashboard, form):
+    /// none of a blocked project's.
     async fn list_scoped_saml_providers(
         &self,
         owner_id: &str,
@@ -410,10 +450,21 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         owner_id: &str,
     ) -> Result<Vec<OidcProviderConfig>, AuthError>;
-    /// Finds a single SAML provider by ID.
+    /// Finds a single SAML provider by ID, to sign somebody in with: a blocked project's own sign
+    /// nobody in, and is not found.
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError>;
-    /// Finds a single OIDC provider by ID.
+    /// Finds a single OIDC provider by ID, as [`Self::find_saml_provider`] does.
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError>;
+    /// Finds a single SAML provider by ID, to sign somebody out of: a blocked project's too.
+    async fn find_saml_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError>;
+    /// Finds a single OIDC provider by ID, to sign somebody out of: a blocked project's too.
+    async fn find_oidc_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError>;
     /// Optional configured `nameClaimName` on an OIDC provider (`#14488` Finding 16).
     async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError>;
 
@@ -429,17 +480,35 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_id: &str,
         object_id: &str,
     ) -> Result<bool, AuthError>;
-    /// Project SSO hosted mailbox consent check & grant.
-    async fn has_project_sso_consent(
+    /// The consent the account `user_id` gave to `provider` of `project_id`, as it is set up
+    /// now, if one holds: the one given past a second step first.
+    ///
+    /// It holds while its person is in the project, and for as long as an emailed link works
+    /// after it was given: somebody new to the project joins it by signing in with it.
+    async fn find_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
+        provider: &ConsentProvider,
+    ) -> Result<Option<ProjectSsoConsent>, AuthError>;
+    /// Keeps the link that asks for a consent, before its person is handed it.
+    async fn ask_project_sso_consent(&self, asked: &AskedConsent) -> Result<(), AuthError>;
+    /// The link that carries `token`, until it is spent or ended. It may have expired.
+    async fn find_asked_project_sso_consent(
+        &self,
+        token: &str,
+    ) -> Result<Option<AskedConsent>, AuthError>;
+    /// Records that the account `user_id` lets `provider` of `project_id` sign it in, in place
+    /// of every link and consent of theirs for that provider. Spends the link `spends`, if one is
+    /// named: `false`, with nothing recorded, when it was spent or ended before, or expired.
+    async fn give_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        provider: &ConsentProvider,
+        is_second_step_passed: bool,
+        spends: Option<&str>,
     ) -> Result<bool, AuthError>;
-    async fn grant_project_sso_consent(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<(), AuthError>;
     /// Valid teams of `project_id`, and adding `user_id` to `team_ids` respecting seat limits.
     async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError>;
     async fn add_user_to_project_teams(
@@ -479,7 +548,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// (`SsoManagedSignIn.isManagedBySsoFor`, `#14488` Finding 5): never a
     /// master admin's; everybody else's while the server requires single
     /// sign-on; otherwise while they have a project and every one they are in
-    /// or invited to requires it and manages sign-in with it.
+    /// or invited to requires it and manages sign-in with it, as
+    /// [`Self::projects_manage_sign_in`] says.
     async fn is_user_managed_by_sso(&self, user: &UserRecord) -> Result<bool, AuthError> {
         if user.is_master_admin {
             return Ok(false);
@@ -490,15 +560,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         let mut projects = self.user_projects(&user.id).await?;
         let invitations = self.find_pending_invitations(&user.email).await?;
         projects.extend(invitations.into_iter().map(|i| i.project_id));
-        if projects.is_empty() {
-            return Ok(false);
-        }
-        for project in &projects {
-            if !self.manages_sign_in_with_sso(project).await? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        self.projects_manage_sign_in(&projects).await
     }
 
     /// Reseller lookup.

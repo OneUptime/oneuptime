@@ -13,6 +13,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -149,6 +150,7 @@ async fn kept_seconds(
 
 #[tokio::test]
 async fn a_change_event_is_kept_as_long_as_what_it_marks() -> TestResult {
+    keep_fixed_times();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
     let mock = MockClickHouse::start(|_| (200, String::new())).await?;
@@ -199,6 +201,7 @@ async fn a_change_event_is_kept_as_long_as_what_it_marks() -> TestResult {
 
 #[tokio::test]
 async fn without_postgres_a_change_of_a_resource_keeps_the_routes_default() -> TestResult {
+    keep_fixed_times();
     let mock = MockClickHouse::start(|_| (200, String::new())).await?;
     let router = routes(&mock, None)?;
     assert_eq!(kept_seconds(&router, None).await?, 365 * DAY_SECONDS);
@@ -355,6 +358,7 @@ async fn a_telemetry_row_is_kept_as_long_as_its_resource_keeps_its_kind() -> Tes
 
 #[tokio::test]
 async fn a_cost_allocation_keeps_its_clusters_retention_from_its_windows_start() -> TestResult {
+    keep_fixed_times();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
     seed_kinds(&pool).await?;
@@ -381,6 +385,7 @@ async fn a_cost_allocation_keeps_its_clusters_retention_from_its_windows_start()
 
 #[tokio::test]
 async fn a_monitor_log_keeps_the_installations_monitor_log_retention() -> TestResult {
+    keep_fixed_times();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
     let mock = MockClickHouse::start(|_| (200, String::new())).await?;
@@ -413,6 +418,7 @@ impl ou_db_pg::enterprise_features::EnterpriseFeatures for Lapsed {
 
 #[tokio::test]
 async fn without_telemetry_retention_a_created_row_keeps_its_projects_default() -> TestResult {
+    keep_fixed_times();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
     seed_kinds(&pool).await?;

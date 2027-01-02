@@ -32,12 +32,16 @@ const ADDRESS_PATTERN: RegExp =
 
 const DEFAULT_PORTS: Record<string, string> = { http: "80", https: "443" };
 
-interface Address {
+export interface Address {
   origin: string;
   path: string;
 }
 
-function parseAddress(value: string): Address | null {
+/**
+ * An http(s) address as the app compares them: letter case, the default port and a slash at the
+ * end make no difference. Null for anything else, and for an address with a user part.
+ */
+export function parseAddress(value: string): Address | null {
   const match: RegExpMatchArray | null = value.match(ADDRESS_PATTERN);
 
   if (!match) {

@@ -675,6 +675,15 @@ async fn global_config_root_columns_validations_announcements_and_cache() -> Tes
 // 3. Runner
 // ---------------------------------------------------------------------------
 
+/// A text as a request may send it: plain, or in the envelope of a typed value.
+fn spellings_of(text: &str) -> [Value; 3] {
+    [
+        json!(text),
+        json!({ "_type": "Name", "value": text }),
+        json!({ "_type": "URL", "value": text }),
+    ]
+}
+
 #[tokio::test]
 async fn runner_invariants_default_clearing_cache_and_bundled_delete_guard() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -683,20 +692,22 @@ async fn runner_invariants_default_clearing_cache_and_bundled_delete_guard() -> 
     let root = InteractionProps::root();
     let owner = owner_props(&h);
 
-    // Non-root cannot create kubernetes-agent/ runner
-    let bad_k8s = h
-        .service
-        .create(
-            tbl,
-            row(json!({
-                "projectId": h.project_id.to_string(),
-                "name": "kubernetes-agent/prod"
-            })),
-            &owner,
-            vec![],
-        )
-        .await;
-    assert!(matches!(bad_k8s, Err(DbError::BadData(_))));
+    // Non-root cannot create kubernetes-agent/ runner, however the name is sent
+    for name in spellings_of("kubernetes-agent/prod") {
+        let bad_k8s = h
+            .service
+            .create(
+                tbl,
+                row(json!({ "projectId": h.project_id.to_string(), "name": name })),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert!(
+            matches!(bad_k8s, Err(DbError::BadData(ref refusal)) if refusal.contains("reserved")),
+            "{name}: {bad_k8s:?}"
+        );
+    }
 
     // Global runner cannot have projectId or canRunAiCommands=true
     let bad_global_proj = h
@@ -927,7 +938,10 @@ async fn kubernetes_agent_runner_cannot_be_renamed_and_posture_guards_capabiliti
         "kubernetes-agent/other",
         "plain-runner",
         " kubernetes-agent/auto-c1 ",
-    ] {
+    ]
+    .into_iter()
+    .flat_map(spellings_of)
+    {
         let renamed = h
             .service
             .update_by(
@@ -938,6 +952,31 @@ async fn kubernetes_agent_runner_cannot_be_renamed_and_posture_guards_capabiliti
         assert!(
             matches!(renamed, Err(DbError::BadData(ref msg)) if msg.contains("cannot be renamed")),
             "expected rename refusal for {new_name:?}, got: {renamed:?}"
+        );
+    }
+
+    // And no other runner takes such a name.
+    let plain = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "projectId": h.project_id.to_string(), "name": "plain" })),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let plain_id = Uuid::parse_str(plain.record["_id"].as_str().ok_or("no plain runner")?)?;
+    for name in spellings_of("kubernetes-agent/prod") {
+        let renamed = h
+            .service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(plain_id, row(json!({ "name": name })), owner.clone()),
+            )
+            .await;
+        assert!(
+            matches!(renamed, Err(DbError::BadData(ref msg)) if msg.contains("reserved")),
+            "{name}: {renamed:?}"
         );
     }
 
@@ -1641,6 +1680,211 @@ async fn runbook_execution_and_runner_job_privacy_and_pending_hints() -> TestRes
         assert_eq!(counted.count, sees as u64);
     }
 
+    // A job its reader may not see is found by no way of writing its ID, nor once the run, the
+    // private incident or the chat it belongs to is deleted. A chat's job is its own person's: a
+    // Project Owner, who reads the private incident's, does not read it either.
+    let found = async |reader: &InteractionProps, id: Value| -> Result<(usize, u64), DbError> {
+        let job = row(json!({ "projectId": h.project_id.to_string(), "_id": id }));
+        let select = row(json!({ "_id": true }));
+        let read = h
+            .service
+            .find_by(
+                job_tbl,
+                job.clone(),
+                Some(&select),
+                None,
+                0,
+                50,
+                reader,
+                false,
+            )
+            .await?;
+        let counted = h.service.count_by(job_tbl, job, None, reader, false);
+        Ok((read.rows.len(), counted.await?.count))
+    };
+    let owner = owner_props(&h);
+    let hidden = [
+        (&bob_member, &job_priv_id),
+        (&alice_member, &job_chat_id),
+        (&owner, &job_chat_id),
+    ];
+    let shown = [
+        (&alice_member, &job_priv_id),
+        (&bob_member, &job_chat_id),
+        (&owner, &job_priv_id),
+    ];
+    for (jobs, finds) in [(hidden, (0, 0)), (shown, (1, 1))] {
+        for (reader, id) in jobs {
+            let uuid = Uuid::parse_str(id)?;
+            let object = json!({ "_type": "ObjectID", "value": id });
+            for written in [
+                json!(uuid.simple().to_string()),
+                json!(uuid.braced().to_string()),
+                json!(uuid.urn().to_string()),
+                json!(format!(" {} ", id.to_uppercase())),
+                object.clone(),
+                json!({ "_type": "Includes", "value": [object] }),
+                json!({ "_type": "Includes", "value": [uuid.simple().to_string()] }),
+            ] {
+                assert_eq!(found(reader, written.clone()).await?, finds, "{written}");
+            }
+        }
+    }
+    for (table, id) in [
+        ("Incident", priv_inc_id),
+        ("RunbookExecution", exec_id),
+        ("AIRun", ai_run_id),
+    ] {
+        let delete = format!(r#"UPDATE "{table}" SET "deletedAt" = now() WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(delete))
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        for (reader, id) in hidden {
+            assert_eq!(found(reader, json!(id)).await?, (0, 0), "{table} deleted");
+        }
+    }
+
+    Ok(())
+}
+
+/// A call of an MCP server that OneUptime AI sends through a Runner holds what was asked and what
+/// was answered. It is read by those who read the AI run it was made for: one of a security case's
+/// run by a server admin alone, and one that names no run by nobody but OneUptime.
+#[tokio::test]
+async fn a_call_of_an_mcp_server_through_a_runner_is_read_by_those_who_read_its_ai_run(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let state: Uuid = sqlx::query_scalar(
+        r##"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState")
+            VALUES (1, $1, 'Created', 'created', '#ff0000', 1, TRUE) RETURNING "_id""##,
+    )
+    .bind(h.project_id)
+    .fetch_one(&pool)
+    .await?;
+    let severity: Uuid = sqlx::query_scalar(
+        r##"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+            VALUES (1, $1, 'SEV1', 'sev1', '#ff0000', 1) RETURNING "_id""##,
+    )
+    .bind(h.project_id)
+    .fetch_one(&pool)
+    .await?;
+    // A private incident, whose owner is Alice, and one that everybody reads.
+    let mut incidents = Vec::new();
+    for is_private in [true, false] {
+        let incident: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId",
+                   "incidentSeverityId", "isPrivate")
+               VALUES (1, $1, 'Breach', gen_random_uuid()::text, $2, $3, $4) RETURNING "_id""#,
+        )
+        .bind(h.project_id)
+        .bind(state)
+        .bind(severity)
+        .bind(is_private)
+        .fetch_one(&pool)
+        .await?;
+        incidents.push(incident);
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerUser" (version, "projectId", "incidentId", "userId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(h.project_id)
+    .bind(incidents[0])
+    .bind(h.user_id)
+    .execute(&pool)
+    .await?;
+
+    // A call of Bob's chat, one of the investigation of each incident, one of each run OneUptime
+    // starts for a security case, and one of no run.
+    let bob = Some(h.other_user_id);
+    let case = Some(Uuid::new_v4());
+    let (private, public) = (Some(incidents[0]), Some(incidents[1]));
+    for (call, run) in [
+        ("chat", Some(("Chat", bob, None, None))),
+        ("private", Some(("Investigation", None, private, None))),
+        ("public", Some(("Investigation", None, public, None))),
+        ("response", Some(("SecurityCaseResponse", None, None, case))),
+        ("triage", Some(("Investigation", None, None, case))),
+        ("unnamed", None),
+    ] {
+        let run: Option<Uuid> = match run {
+            None => None,
+            Some((run_type, asker, incident, security_case)) => Some(
+                sqlx::query_scalar(
+                    r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "userId",
+                           "triggeredByIncidentId", "triggeredBySecurityCaseId")
+                       VALUES (1, $1, $2, 'Completed', $3, $4, $5) RETURNING "_id""#,
+                )
+                .bind(h.project_id)
+                .bind(run_type)
+                .bind(asker)
+                .bind(incident)
+                .bind(security_case)
+                .fetch_one(&pool)
+                .await?,
+            ),
+        };
+        sqlx::query(
+            r#"INSERT INTO "RunnerJob" (version, "projectId", "aiRunId", origin, "stepId",
+                   "stepType", status, script, output, "timeoutInMs", "claimDeadlineAt")
+               VALUES (1, $1, $2, 'Runbook', $3, 'McpProxy', 'Succeeded', '', 'logs', 30000,
+                   now())"#,
+        )
+        .bind(h.project_id)
+        .bind(run)
+        .bind(call)
+        .execute(&pool)
+        .await?;
+    }
+
+    let reads = ["ReadRunbookExecution"];
+    let readers: [(InteractionProps, &[&str]); 5] = [
+        (member_props(&h, h.user_id, &reads), &["private", "public"]),
+        (
+            member_props(&h, h.other_user_id, &reads),
+            &["chat", "public"],
+        ),
+        (owner_props(&h), &["private", "public"]),
+        (
+            InteractionProps::master_admin(Some(h.user_id.to_string())),
+            &["chat", "private", "public", "response", "triage"],
+        ),
+        (
+            InteractionProps::root(),
+            &["chat", "private", "public", "response", "triage", "unnamed"],
+        ),
+    ];
+    let jobs = table("RunnerJob")?;
+    let of_the_project = row(json!({ "projectId": h.project_id.to_string() }));
+    for (reader, calls) in readers {
+        let read = h
+            .service
+            .find_by(
+                jobs,
+                of_the_project.clone(),
+                Some(&row(json!({ "stepId": true }))),
+                None,
+                0,
+                50,
+                &reader,
+                false,
+            )
+            .await?;
+        let mut told: Vec<&str> = read
+            .rows
+            .iter()
+            .filter_map(|job| job.get("stepId").and_then(Value::as_str))
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, calls, "{reader:?}");
+        let counted = h
+            .service
+            .count_by(jobs, of_the_project.clone(), None, &reader, false)
+            .await?;
+        assert_eq!(counted.count, calls.len() as u64, "{reader:?}");
+    }
     Ok(())
 }
 
@@ -2882,27 +3126,37 @@ async fn telemetry_source_map_validation_storage_hydration_and_cleanup() -> Test
         sm_content
     );
 
-    // find_by re-hydrates & inflates content transparently when requested
-    let found = h
-        .service
-        .find_by(
-            tbl,
-            row(json!({ "_id": sm_id.to_string() })),
-            Some(&row(
-                json!({ "_id": true, "bundlePath": true, "content": true }),
-            )),
-            None,
-            0,
-            1,
-            &owner,
-            false,
-        )
-        .await?;
-    let hydrated = found.rows.first().ok_or("missing hydrated map")?;
-    assert_eq!(
-        hydrated.get("content").and_then(Value::as_str),
-        Some(sm_content.as_str())
-    );
+    // find_by re-hydrates & inflates content transparently when requested, whether the columns it
+    // is found by are not named or said to be left out.
+    for left_out in [None, Some(json!(false)), Some(Value::Null)] {
+        let mut select = row(json!({ "_id": true, "bundlePath": true, "content": true }));
+        let found_by = ["projectId", "serviceId", "contentHash"];
+        for column in found_by {
+            select.extend(left_out.clone().map(|value| (column.to_string(), value)));
+        }
+        let found = h
+            .service
+            .find_by(
+                tbl,
+                row(json!({ "_id": sm_id.to_string() })),
+                Some(&select),
+                None,
+                0,
+                1,
+                &owner,
+                false,
+            )
+            .await?;
+        let hydrated = found.rows.first().ok_or("missing hydrated map")?;
+        assert_eq!(
+            hydrated.get("content").and_then(Value::as_str),
+            Some(sm_content.as_str()),
+            "{left_out:?}"
+        );
+        for column in found_by {
+            assert_eq!(hydrated.get(column), None, "{left_out:?}");
+        }
+    }
 
     // Deleting the sole referencing TelemetrySourceMap cleans up TelemetrySourceMapContent!
     h.service
@@ -3059,6 +3313,15 @@ async fn workspace_project_auth_token_strips_legacy_keys_for_root_and_cascades_d
     assert!(!misc.contains_key("appAccessToken"));
     assert!(!misc.contains_key("appAccessTokenExpiresAt"));
     assert!(!misc.contains_key("lastAppTokenIssuedAt"));
+    // Nor does a search tell them: the owner's finds nothing by what is left out of the answer.
+    let token = json!({ "_type": "Search", "value": "legacy-secret" });
+    let searched = row(json!({ "miscData": { "appAccessToken": token } }));
+    let counted = h
+        .service
+        .count_by(proj_tok_tbl, searched, None, &owner, false)
+        .await;
+    let refused = counted.err().ok_or("the token was compared")?.to_string();
+    assert!(refused.contains("protected column 'miscData'"), "{refused}");
 
     // Seed two WorkspaceUserAuthTokens: one MicrosoftTeams (should cascade), one Slack (should stay!)
     h.service
@@ -3238,6 +3501,78 @@ async fn a_runners_key_and_default_are_set_and_read_only_by_those_who_may() -> T
         .and_then(Value::as_str)
         .is_some_and(|key| !key.is_empty()));
     assert_eq!(admins.record.get("isProjectDefault"), Some(&json!(true)));
+    Ok(())
+}
+
+/// A Runner's key is changed only where a permission to change it reaches, however many Runners its
+/// caller may edit: who chooses the key of one signs in as it, and is handed its jobs and their
+/// secrets. What they may edit of the others, they still edit.
+#[tokio::test]
+async fn a_runners_key_is_changed_only_where_the_permission_to_change_it_reaches() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("Runner")?;
+    let (_, payments) = labelled_runbooks(&h, &pool).await?;
+    let runner = async |name: &str| -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"INSERT INTO "Runner" (version, "projectId", name, slug, key)
+               VALUES (1, $1, $2, $2, $3) RETURNING "_id""#,
+        )
+        .bind(h.project_id)
+        .bind(name)
+        .bind(format!("first key of {name}"))
+        .fetch_one(&pool)
+        .await
+    };
+    let (labelled, owned) = (runner("labelled").await?, runner("owned").await?);
+    sqlx::query(r#"INSERT INTO "RunnerLabel" ("runnerId", "labelId") VALUES ($1, $2)"#)
+        .bind(labelled)
+        .bind(payments)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "RunnerOwnerUser" (version, "projectId", "runnerId", "userId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(h.project_id)
+    .bind(owned)
+    .bind(h.user_id)
+    .execute(&pool)
+    .await?;
+    let key_of = async |id: Uuid| -> Result<String, sqlx::Error> {
+        sqlx::query_scalar(r#"SELECT key FROM "Runner" WHERE "_id" = $1"#)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+    };
+
+    let admin = || UserPermission::allow("RunbookAdmin");
+    for (grant, reached, other) in [
+        (limited_to(payments, admin()), labelled, owned),
+        (owned_only(admin()), owned, labelled),
+    ] {
+        let everywhere = ["Viewer", "EditRunner"].map(UserPermission::allow);
+        let permissions = everywhere.into_iter().chain([grant]).collect();
+        let editor = user_props_with_perms(h.user_id, h.project_id, permissions);
+        let update = |id: Uuid, data: Value| {
+            let by_id = UpdateBy::by_id(id, row(data), editor.clone());
+            h.service.update_by(tbl, by_id)
+        };
+        let chosen = json!({ "key": format!("a-key-of-my-own-choosing-{reached}") });
+        let (of_reached, of_other) = (key_of(reached).await?, key_of(other).await?);
+
+        let refused = update(other, chosen.clone()).await;
+        assert!(
+            matches!(&refused, Err(DbError::NotAuthorized(m)) if m.starts_with("Your access lets you change the Agent Key of some Runners, but not of this one.")),
+            "{refused:?}"
+        );
+        assert_eq!(key_of(other).await?, of_other);
+        let described = json!({ "description": "Runs the nightly jobs" });
+        assert_eq!(update(other, described).await, Ok(1));
+
+        assert_eq!(update(reached, chosen).await, Ok(1));
+        assert_ne!(key_of(reached).await?, of_reached);
+    }
     Ok(())
 }
 

@@ -425,7 +425,7 @@ VM はすべて正確に名前で指定します。govc は単なる名前を、
 | **常に人が必要** | `openstack server evacuate 358ee736-ba74-40ba-a354-7ead413c5df6` — 何台のインスタンスの退避でも、どのモードでも、許可リストの内容にかかわらず。Nova はホストがダウンしてからでないと退避を受け付けないためです |
 | **決して不可** | `openstack server delete 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack volume delete 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack project delete 9aee824cac87464292adffc328de1662`、`openstack user list`、`openstack role add --user a --project b c`、`openstack quota set --instances 100 abc`、`openstack security group delete abc`、`openstack server set --state active 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack volume set --state available 358ee736-ba74-40ba-a354-7ead413c5df6`、`openstack compute service set --down compute-01 nova-compute`、`openstack server stop 358ee736-ba74-40ba-a354-7ead413c5df6`、およびここに載っていないすべてのコマンド |
 
-修正のカードには、エージェントが読み取った内容に基づいて、変更が影響するインスタンスとプロジェクトの数と、それが何かが表示されます。`openstack dry-run <change>` がその読み取りで、調査でも実行できます。エージェントが全体を読み取れない退避は提案されません。各修正は、影響した各部分のフィードと、クラウドのフィードに、承認した人とともに変更イベントとして残ります。コールドの `server migrate` は、人が確定するまでインスタンスを `VERIFY_RESIZE` のままにし、OneUptime AI がそれを確定することは決してありません。
+修正のカードには、エージェントが読み取った内容に基づいて、変更が影響するインスタンスとプロジェクトの数と、それが何かが表示されます。`openstack dry-run <change>` がその読み取りで、調査でも実行できます。エージェントが全体を読み取れない退避は提案されません。各修正は、影響した各部分のフィードと、クラウドのフィードに、承認した人とともに変更イベントとして残ります。非公開のインシデントやアラートの場合は、修正が実行されたことだけを伝えます。コールドの `server migrate` は、人が確定するまでインスタンスを `VERIFY_RESIZE` のままにし、OneUptime AI がそれを確定することは決してありません。
 
 ほかのリソースと異なり、ここでの修正は、あなたが二段階でオプトインするまでオフのままです。`ONEUPTIME_AI_ALLOW_WRITES=true` だけでは **AI に許可する操作** はオフのままで、変更用の認証情報がなければ何も行いません。[OpenStack エージェントのガイド](/docs/telemetry/openstack#変更用の認証情報)に、クラウドのデプロイ方法ごとに、必要最小限の権限でその認証情報を作る方法があります。
 

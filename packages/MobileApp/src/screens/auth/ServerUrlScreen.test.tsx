@@ -11,6 +11,7 @@ import {
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import type { MockedFunction } from "jest-mock";
 import ServerUrlScreen from "./ServerUrlScreen";
+import { clearTokens, storeTokens } from "../../storage/keychain";
 import {
   clearServerUrl,
   getServerUrl,
@@ -57,6 +58,9 @@ const mockValidateServerUrl: MockedFunction<ValidateServerUrl> =
   jest.fn<ValidateServerUrl>();
 const mockSetNeedsServerUrl: MockedFunction<SetNeedsServerUrl> =
   jest.fn<SetNeedsServerUrl>();
+const mockLogout: MockedFunction<() => Promise<void>> =
+  jest.fn<() => Promise<void>>();
+const mockCancelTwoFactor: MockedFunction<() => void> = jest.fn<() => void>();
 const mockNavigate: MockedFunction<Navigate> = jest.fn<Navigate>();
 const mockGoBack: MockedFunction<() => void> = jest.fn<() => void>();
 let mockCanGoBack: boolean = false;
@@ -88,7 +92,11 @@ jest.mock("../../api/auth", () => {
 jest.mock("../../hooks/useAuth", () => {
   return {
     useAuth: () => {
-      return { setNeedsServerUrl: mockSetNeedsServerUrl };
+      return {
+        setNeedsServerUrl: mockSetNeedsServerUrl,
+        logout: mockLogout,
+        cancelTwoFactor: mockCancelTwoFactor,
+      };
     },
   };
 });
@@ -181,12 +189,16 @@ beforeEach(async (): Promise<void> => {
   mockSystemScheme = "light";
   mockValidateServerUrl.mockReset();
   mockSetNeedsServerUrl.mockReset();
+  mockLogout.mockReset();
+  mockCancelTwoFactor.mockReset();
   mockNavigate.mockReset();
   mockGoBack.mockReset();
   mockCanGoBack = false;
   mockPopTo = undefined;
 
   mockValidateServerUrl.mockResolvedValue(true);
+  mockLogout.mockResolvedValue(undefined);
+  await clearTokens();
 
   /*
    * The AsyncStorage fake is one Map for the whole file, so a url stored by
@@ -359,6 +371,98 @@ describe("A server that answers", () => {
     await waitFor(async (): Promise<void> => {
       expect(await getServerUrl()).toBe(probed);
     });
+  });
+});
+
+/*
+ * A sign-in can still be under way behind this screen: its session is stored
+ * before its backup codes are shown, and it can be answered while the new
+ * server is being reached. What it brought is for the server it was made on.
+ */
+describe("A sign-in at the last server, still there", () => {
+  const LAST_URL: string = "https://oneuptime.last.example";
+
+  async function signInAtLast(): Promise<void> {
+    await storeTokens({
+      accessToken: "last-access-token",
+      refreshToken: "last-refresh-token",
+      refreshTokenExpiresAt: "2099-01-01T00:00:00.000Z",
+      serverUrl: LAST_URL,
+    });
+  }
+
+  // The address the app was on when it was asked to sign out.
+  let signedOutOn: string | null = null;
+
+  beforeEach(async (): Promise<void> => {
+    await setServerUrl(LAST_URL);
+    signedOutOn = null;
+    mockLogout.mockImplementation(async (): Promise<void> => {
+      signedOutOn = await getServerUrl();
+      await clearTokens();
+    });
+  });
+
+  test("is signed out of before the address changes", async () => {
+    await signInAtLast();
+    await render(<ServerUrlScreen />);
+
+    await connectWith(SELF_HOSTED_URL);
+
+    expect(mockLogout).toHaveBeenCalledTimes(1);
+    expect(signedOutOn).toBe(LAST_URL);
+    expect(await getServerUrl()).toBe(SELF_HOSTED_URL);
+  });
+
+  test("and so it is when it was answered while the new one was being reached", async () => {
+    mockValidateServerUrl.mockImplementation(async (): Promise<boolean> => {
+      await signInAtLast();
+      return true;
+    });
+    await render(<ServerUrlScreen />);
+
+    await connectWith(SELF_HOSTED_URL);
+
+    expect(signedOutOn).toBe(LAST_URL);
+    expect(await getServerUrl()).toBe(SELF_HOSTED_URL);
+  });
+
+  test("its second step is dropped, with the password that waits for it", async () => {
+    await render(<ServerUrlScreen />);
+
+    await connectWith(SELF_HOSTED_URL);
+
+    expect(mockCancelTwoFactor).toHaveBeenCalledTimes(1);
+  });
+
+  test("the same server again signs nobody out", async () => {
+    await signInAtLast();
+    await render(<ServerUrlScreen />);
+
+    await connectWith(`${LAST_URL}/`);
+
+    expect(mockLogout).not.toHaveBeenCalled();
+    expect(await getServerUrl()).toBe(LAST_URL);
+  });
+
+  test("with nobody signed in there is no sign-out, which would drop a link waiting for the sign-in", async () => {
+    await render(<ServerUrlScreen />);
+
+    await connectWith(SELF_HOSTED_URL);
+
+    expect(mockLogout).not.toHaveBeenCalled();
+  });
+
+  test("a server that was not reached leaves everything as it is", async () => {
+    await signInAtLast();
+    mockValidateServerUrl.mockResolvedValue(false);
+    await render(<ServerUrlScreen />);
+
+    await connectWith(SELF_HOSTED_URL);
+
+    expect(mockLogout).not.toHaveBeenCalled();
+    expect(mockCancelTwoFactor).not.toHaveBeenCalled();
+    expect(await getServerUrl()).toBe(LAST_URL);
   });
 });
 

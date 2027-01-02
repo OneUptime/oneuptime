@@ -21,12 +21,13 @@ const MADE_MS: i64 = 1_767_225_600_000;
 const FAR_MS: i64 = 4_102_444_800_000;
 
 /// Where an account's rows are, and the column that says whose they are.
-const TABLES: [(&str, &str); 5] = [
+const TABLES: [(&str, &str); 6] = [
     ("User", "_id"),
     ("UserTotpAuth", "userId"),
     ("UserWebAuthn", "userId"),
     ("UserTwoFactorBackupCode", "userId"),
     ("UserSession", "userId"),
+    ("UserProjectSsoConsent", "userId"),
 ];
 
 /// An account with everything one can hold.
@@ -88,6 +89,18 @@ impl Account {
                WHERE "_id" = $1"#,
         )
         .bind(Uuid::parse_str(&id)?)
+        .execute(pool)
+        .await?;
+        // They let a project's single sign-on sign them in, and were emailed a link that asks for
+        // another of its providers: a deleted row until it is answered.
+        sqlx::query(
+            r#"WITH p AS (INSERT INTO "Project" ("_id", "version", "name", "slug")
+                          VALUES (gen_random_uuid(), 1, 'Acme', $1::text) RETURNING "_id")
+               INSERT INTO "UserProjectSsoConsent" ("_id", "version", "projectId", "userId", "deletedAt")
+               SELECT gen_random_uuid(), 1, p."_id", $1::uuid, asked
+               FROM p, unnest(ARRAY[NULL, now()]) AS asked"#,
+        )
+        .bind(&id)
         .execute(pool)
         .await?;
         let session = auth(pool).create_session(&id, true, None, None).await?;
@@ -196,6 +209,10 @@ async fn a_change_of_an_account_writes_what_it_is_about_and_nothing_else() -> Te
         (
             AccountChange::TwoFactorAuth(false),
             vec!["User.enableTwoFactorAuth"],
+        ),
+        (
+            AccountChange::TwoFactorAuth(true),
+            vec!["UserProjectSsoConsent 2 -> 0"],
         ),
         (
             AccountChange::SecondStepsRemoved,

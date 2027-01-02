@@ -12,9 +12,10 @@
 //! Every route acts as a signed-in person, in the project of the request, who may add code
 //! repositories to it - what connecting GitHub asks (Node's `GitHubConnectAccess`: a member,
 //! a credential that may make changes, the plan code repositories are sold on, and
-//! permission to create code repositories). A route that changes something is refused while
-//! the server has Code switched off, before anything else is asked. What each does is
-//! [`CodeRepositoryConnector`]'s: it checks the token with the Git server through the
+//! permission to create code repositories) - and not only with some labels: what is connected
+//! carries none, and a connection is the whole project's. A route that changes something is
+//! refused while the server has Code switched off, before anything else is asked. What each
+//! does is [`CodeRepositoryConnector`]'s: it checks the token with the Git server through the
 //! guarded transport, and keeps it encrypted. No route ever answers with a token.
 
 use std::collections::HashMap;
@@ -31,11 +32,12 @@ use ou_base_api::router::{middleware_error_answer, route_error_answer};
 use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy};
 use ou_code_host::connector::CodeRepositoryConnector;
 use ou_code_host::hosts::http::{CodeHostTransport, GuardedTransport};
+use ou_db_pg::create_scope::create_scope;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::table_permission::CODE_REPOSITORY;
 use ou_db_pg::{
-    plan_required_message, DatabaseRequestType, DbError, InteractionProps, PgService, PlanType,
-    UserType, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
+    find_table, plan_required_message, DatabaseRequestType, DbError, InteractionProps, PgService,
+    PlanType, UserType, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
 use serde_json::{json, Map, Value};
@@ -46,6 +48,10 @@ use uuid::Uuid;
 /// `GITHUB_CONNECT_PERMISSION_MESSAGE`).
 pub const CODE_CONNECT_PERMISSION_MESSAGE: &str =
     "You do not have permission to add code repositories to this project.";
+
+/// What a refused connection says to someone who may add code repositories, but only with some
+/// labels. The Dashboard locks its buttons with the same words (`GitHubConnectLock.ts`).
+pub const CODE_CONNECT_LABELS_MESSAGE: &str = "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.";
 
 /// A request made by no one, to a route that needs someone
 /// (`DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
@@ -356,7 +362,23 @@ fn assert_may_start(
     if !may_create {
         return Err(refused());
     }
+    if adds_only_with_labels(props) {
+        return Err(DbError::NotAuthorized(
+            CODE_CONNECT_LABELS_MESSAGE.to_string(),
+        ));
+    }
     Ok((project_id, Uuid::parse_str(user_id).ok()))
+}
+
+/// Whether every permission the caller holds to add a code repository to their project is limited
+/// to labels: an ordinary create refuses them one without any of those
+/// (`PgService::check_create_scope_of`), which every repository that is connected is.
+pub fn adds_only_with_labels(props: &InteractionProps) -> bool {
+    if props.is_root || props.is_master_admin {
+        return false;
+    }
+    find_table("CodeRepository")
+        .is_none_or(|table| !create_scope(table, props).granted_label_ids.is_empty())
 }
 
 /// A feature that needs `required` is refused a project on a lower plan (Node's

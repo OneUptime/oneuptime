@@ -1,9 +1,15 @@
-//! What a request is refused with that gives something else where an ID belongs (Node's
-//! `UUIDColumnFilter`): a sentence that names the field and what it was given, said before the
-//! database, or a hook, looks for the record.
+//! The IDs of a write as the database stores them, and what a request is refused with that gives
+//! something else where an ID belongs (Node's `UUIDColumnFilter`): a sentence that names the field
+//! and what it was given, said before the database, or a hook, looks for the record.
+//!
+//! PostgreSQL reads an ID however it is written: in capitals, without its hyphens, in braces, after
+//! `urn:uuid:`. A check that reads fewer spellings than it lets through the very record it guards,
+//! so every ID a write names a record by is made the one text that is stored before anything reads
+//! the write ([`make_ids_one_text`]).
 
 use crate::metadata::{find_column, find_relation};
 use crate::props::DbError;
+use crate::query::values::holds_more_than_its_value;
 use crate::query::{extract_uuid, EXAMPLE_UUID};
 use crate::typed_values::refused_value;
 use ou_schema_ir::PgTableDescriptor;
@@ -19,22 +25,35 @@ pub(crate) fn invalid_id_in_data(column: &str, value: &Value) -> DbError {
     invalid_id(column, value, "data")
 }
 
-fn is_typed_id(value: &Value) -> bool {
+/// Whether `value` is an ID as the wire writes one, `{"_type": "ObjectID", "value": ...}`.
+pub(crate) fn is_typed_id(value: &Value) -> bool {
     value.get("_type").and_then(Value::as_str) == Some("ObjectID")
+}
+
+/// Whether `value` is a typed ID that holds more than the ID.
+fn is_id_with_more(value: &Value) -> bool {
+    is_typed_id(value) && value.as_object().is_some_and(holds_more_than_its_value)
 }
 
 fn invalid_id(column: &str, value: &Value, place: &str) -> DbError {
     let in_quotes = |text: &str| Value::from(refused_value(text)).to_string();
     let mut example = format!("\"{EXAMPLE_UUID}\"");
+    let both_forms =
+        format!(", sent as text or as {{\"_type\": \"ObjectID\", \"value\": \"{EXAMPLE_UUID}\"}}");
     let given = match value {
         Value::String(text) => in_quotes(text),
         _ if is_typed_id(value) => {
             let id = value.get("value").and_then(Value::as_str);
-            format!("the ObjectID {}", in_quotes(id.unwrap_or_default()))
+            let id = in_quotes(id.unwrap_or_default());
+            if is_id_with_more(value) {
+                example.push_str(&both_forms);
+                format!("the ObjectID {id}, which holds more than its value")
+            } else {
+                format!("the ObjectID {id}")
+            }
         }
         Value::Object(_) | Value::Array(_) => {
-            example.push_str(", sent as text or as {\"_type\": \"ObjectID\", \"value\": ");
-            example.push_str(&format!("\"{EXAMPLE_UUID}\"}}"));
+            example.push_str(&both_forms);
             let kind = if value.is_array() { "list" } else { "object" };
             format!("the {kind} {}", refused_value(&value.to_string()))
         }
@@ -61,13 +80,80 @@ fn is_no_id(value: &Value) -> bool {
     !is_blank_id(value) && extract_uuid(value).is_err()
 }
 
+/// Makes `id`, which `field` names a record by, the text it is stored as. Nothing, and what is no
+/// ID, stays for [`refuse_values_that_are_no_id`]; an ID that holds another besides is refused.
+fn make_id_one_text(field: &str, id: &mut Value) -> Result<(), DbError> {
+    if is_id_with_more(id) {
+        return Err(invalid_id_in_data(field, id));
+    }
+    if let Ok(read) = extract_uuid(id) {
+        *id = Value::String(read.to_string());
+    }
+    Ok(())
+}
+
+/// Makes what `field` names `record` by the text its ID is stored as: the record is given as its
+/// ID, or as itself, which names it by its `_id`, or else by its `id`. Of the two one is left, for
+/// one reader and another to read the same.
+fn make_record_one_text(field: &str, record: &mut Value) -> Result<(), DbError> {
+    if is_typed_id(record) {
+        return make_id_one_text(field, record);
+    }
+    let Value::Object(fields) = record else {
+        return make_id_one_text(field, record);
+    };
+    for key in ["_id", "id"] {
+        if let Some(id) = fields.get_mut(key) {
+            make_id_one_text(field, id)?;
+        }
+    }
+    if fields.contains_key("id") && no_id_in(fields).is_none() {
+        let other = fields.remove("id").unwrap_or_default();
+        if fields.get("_id").is_none_or(is_blank_id) {
+            fields.insert("_id".to_string(), other);
+        }
+    }
+    Ok(())
+}
+
+/// Makes every ID a write names a record by, its own among them, the one text it is stored as, in
+/// ID columns and through relations, and refuses one that holds more than the ID. Every check and
+/// hook after this reads the record the write is for, and the row holds the same one. What is no
+/// ID stays, for [`refuse_values_that_are_no_id`]; an ID in a settings object does too, which the
+/// checks of that object read.
+pub(crate) fn make_ids_one_text(
+    table: &PgTableDescriptor,
+    data: &mut Map<String, Value>,
+) -> Result<(), DbError> {
+    for (name, value) in data.iter_mut() {
+        if find_column(table, name).is_some_and(|column| column.sql_type == "uuid") {
+            make_id_one_text(name, value)?;
+        } else if find_relation(table, name).is_some() {
+            match value {
+                Value::Array(records) => {
+                    for record in records {
+                        make_record_one_text(name, record)?;
+                    }
+                }
+                record => make_record_one_text(name, record)?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The first of the two IDs a record may be named by, as itself, that is no ID.
+fn no_id_in(fields: &Map<String, Value>) -> Option<&Value> {
+    ["_id", "id"]
+        .iter()
+        .filter_map(|key| fields.get(*key))
+        .find(|id| is_no_id(id))
+}
+
 /// What a relation names `record` by that is no ID: the record is given as its ID, or as itself.
 fn no_id_of(record: &Value) -> Option<&Value> {
     match record {
-        Value::Object(fields) if !is_typed_id(record) => ["_id", "id"]
-            .iter()
-            .filter_map(|key| fields.get(*key))
-            .find(|id| is_no_id(id)),
+        Value::Object(fields) if !is_typed_id(record) => no_id_in(fields),
         Value::String(_) | Value::Object(_) => Some(record).filter(|id| is_no_id(id)),
         _ => None,
     }
@@ -162,6 +248,78 @@ mod tests {
                     "Invalid ID for \"incidentSeverityId\" in the data: {given}. {AN_ID_IS}, {as_sent}."
                 )
             );
+        }
+        Ok(())
+    }
+
+    /// `sent` as the checks of a write to `table` read it, or what it is refused with.
+    fn read_as_stored(table: &str, sent: Value) -> Result<Result<Value, String>, String> {
+        let table = find_table(table).ok_or_else(|| format!("no {table}"))?;
+        let mut data = sent.as_object().cloned().ok_or("an object")?;
+        let read = make_ids_one_text(table, &mut data);
+        Ok(read
+            .map(|()| Value::Object(data))
+            .map_err(|refusal| refusal.to_string()))
+    }
+
+    #[test]
+    fn every_id_of_a_write_is_the_one_text_that_is_stored() -> Result<(), String> {
+        let id = "abcdef00-1111-4111-8111-00000000000a";
+        for written in ou_testkit::spellings_of_an_id(id) {
+            let typed = json!({ "_type": "ObjectID", "value": written });
+            let sent = json!({
+                "_id": written,
+                "title": written,
+                "incidentSeverityId": typed,
+                "currentIncidentState": { "id": written, "name": "Created" },
+                "incidentSeverity": written,
+                "monitors": [written, typed, { "_id": typed }, { "_id": "", "id": typed }],
+            });
+            let stored = json!({
+                "_id": id,
+                "title": written,
+                "incidentSeverityId": id,
+                "currentIncidentState": { "name": "Created", "_id": id },
+                "incidentSeverity": id,
+                "monitors": [id, id, { "_id": id }, { "_id": id }],
+            });
+            assert_eq!(read_as_stored("Incident", sent)?, Ok(stored), "{written}");
+        }
+        // Nothing, and what is no ID, are for the checks that come next.
+        let blank = json!({ "_type": "ObjectID", "value": "" });
+        for sent in [
+            json!({ "incidentSeverityId": null, "incidentSeverity": "", "monitors": [] }),
+            json!({ "incidentSeverityId": blank, "monitors": [blank, null, { "name": "nope" }] }),
+            json!({ "incidentSeverityId": "nope", "incidentSeverity": { "_id": ID, "id": 7 } }),
+            json!({ "monitors": "nope", "noSuchField": ID.to_uppercase() }),
+        ] {
+            assert_eq!(read_as_stored("Incident", sent.clone())?, Ok(sent));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_typed_id_holds_its_value_and_nothing_else() -> Result<(), String> {
+        let other = "22222222-2222-4222-8222-222222222222";
+        for value in [ID, "", "nope"] {
+            for beside in ["_id", "id", "name"] {
+                let id = json!({ "_type": "ObjectID", "value": value, beside: other });
+                for (field, sent) in [
+                    ("incidentSeverityId", id.clone()),
+                    ("incidentSeverity", id.clone()),
+                    ("incidentSeverity", json!({ "_id": id })),
+                    ("monitors", json!([ID, id])),
+                    ("monitors", json!([{ "id": id }])),
+                ] {
+                    assert_eq!(
+                        read_as_stored("Incident", json!({ field: sent }))?,
+                        Err(format!(
+                            "Invalid ID for \"{field}\" in the data: the ObjectID \"{value}\", which holds more than its value. {AN_ID_IS}, sent as text or as {{\"_type\": \"ObjectID\", \"value\": \"550e8400-e29b-41d4-a716-446655440000\"}}."
+                        )),
+                        "{beside}"
+                    );
+                }
+            }
         }
         Ok(())
     }

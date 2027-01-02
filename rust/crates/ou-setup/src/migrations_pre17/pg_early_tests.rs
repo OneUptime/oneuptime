@@ -9,6 +9,7 @@ use super::{
 use crate::migrations_17x::{DomainDataMigrationRunner, DomainMigrationFuture};
 use crate::test_support::{allow, migrated, refuse, TestResult};
 use chrono::{Duration, TimeZone, Utc};
+use ou_db_pg::testing::UnreadableRows;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -490,11 +491,13 @@ async fn pre17_early_pg_migrations_and_noop_domain_dispatch_execute_end_to_end()
         "LowercaseDomains",
         "AddDefaultIncidentRolesToExistingProjects",
     ];
+    let unreadable = UnreadableRows::beside(&pool).await?;
     for name in early_migrations {
         run_pre17_data_migration(name, &pool, "test-secret", None, None)
             .await
             .ok_or("expected Some")??;
     }
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
 
     // Add an Observer role without icon + null out GlobalConfig.instanceId so the final 3 early migrations fire!
     sqlx::query(

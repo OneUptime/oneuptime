@@ -331,6 +331,47 @@ async fn a_recurring_scan_is_saved_with_an_interval_of_at_least_15_minutes() -> 
     Ok(())
 }
 
+/// A new device takes the probe that its site names while the project may use that one: its own, or
+/// one that serves every project and so has none. A probe of another project reads no device of
+/// this one, whatever it is marked as.
+#[tokio::test]
+async fn a_site_gives_its_devices_a_probe_that_the_project_may_use() -> TestResult {
+    let api = or_skip!(Api::start(register_network_hooks).await?);
+    let (site, probe) = (Uuid::new_v4(), api.own_probe().await?);
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "probeId")
+           VALUES ($1, 1, $2, 'Store', 'store', $3)"#,
+    )
+    .bind(site)
+    .bind(api.project)
+    .bind(probe)
+    .execute(&api.pool)
+    .await?;
+    let (own, other) = (Some(api.project), Some(api.other_project().await?));
+    for (name, project, is_marked, is_given) in [
+        ("own", own, false, true),
+        ("own-marked", own, true, true),
+        ("global", None, true, true),
+        ("other", other, false, false),
+        ("other-marked", other, true, false),
+    ] {
+        sqlx::query(r#"UPDATE "Probe" SET "projectId" = $1, "isGlobalProbe" = $2"#)
+            .bind(project)
+            .bind(is_marked)
+            .execute(&api.pool)
+            .await?;
+        let device = json!({ "name": name, "hostname": format!("{name}.lan"), "siteId": site });
+        let id = id_of(&ok(api.create("network-device", device).await?));
+        let given: Option<Uuid> =
+            sqlx::query_scalar(r#"SELECT "probeId" FROM "NetworkDevice" WHERE "_id" = $1::uuid"#)
+                .bind(id)
+                .fetch_one(&api.pool)
+                .await?;
+        assert_eq!(given, is_given.then_some(probe), "{name}");
+    }
+    Ok(())
+}
+
 /// A device's own polling interval is a minute at least, on a create and on an edit. One that was
 /// saved with less goes on as it did, and the rest of it can be changed.
 #[tokio::test]

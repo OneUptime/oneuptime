@@ -91,6 +91,12 @@ impl NewRecord {
         }
     }
 
+    /// The memory to write it, if there is as much now.
+    pub(crate) fn memory(&self) -> Option<TextMemory> {
+        let texts = self.columns.values().filter_map(Value::as_str);
+        TextMemory::of_filled_in(texts.map(str::len).sum()).ok()
+    }
+
     /// It, as one that is open.
     pub(crate) fn as_open(&self) -> OpenRecord {
         let stands_for = items(self.columns.get("rolledUpSeriesFingerprints")).iter();

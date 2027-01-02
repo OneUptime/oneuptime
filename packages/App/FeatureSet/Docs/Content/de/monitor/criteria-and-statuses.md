@@ -61,6 +61,8 @@ Ab zwei Filtern erscheint darunter die **Abgleichsbedingung**: **Alle** bedeutet
 
 Filter, die jede Prüfung messen, etwa **Ist online**, **Antwort-Statuscode** und **Antwortzeit (in ms)**, bieten **Diese Kriterien über einen Zeitraum hinweg auswerten** an. Damit wird ein Fenster der letzten Prüfungen statt nur der neuesten bewertet; es beginnt mit den letzten 5 Minuten und **Alle Werte**, was erst zutrifft, wenn jede Prüfung im Fenster zugetroffen hat. Das Fenster kann bis zu 24 Stunden lang sein und die Prüfungen zählen, wie [Ein Fenster von Prüfungen bewerten](#ein-fenster-von-prüfungen-bewerten) erklärt. Siehe [Auswertung über einen Zeitraum](/docs/monitor/website-monitor#über-einen-zeitraum-auswerten).
 
+Ein Monitor kann bis zu 500 Kriterien mit zusammen bis zu 1.000 Filtern haben, und der Wert eines Filters kann bis zu 10.000 Zeichen lang sein. Bei einem Monitor mit mehreren Schritten gilt das für jeden Schritt. Teilen Sie einen größeren auf mehrere Monitore auf.
+
 ### Aktionen
 
 Jede Aktion ist ein Schalter unter **Aktionen**:

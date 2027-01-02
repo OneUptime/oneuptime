@@ -27,6 +27,14 @@ export const TWO_FACTOR_MESSAGES: {
 export const INCOMPLETE_VERIFICATION_LINK_MESSAGE: string =
   "This verification link is incomplete. Open the link from the email again, or sign in to get a new one.";
 
+/*
+ * A verification link opened with a password that is not the one chosen at
+ * sign-up. The page tells it from a dead link by these words, which the
+ * server answers with exactly.
+ */
+export const SIGN_UP_PASSWORD_WRONG_MESSAGE: string =
+  "That is not the password chosen at sign-up. Check it and try again, or verify your email without it.";
+
 // A reset-password link that reached OneUptime without its token.
 export const INCOMPLETE_RESET_LINK_MESSAGE: string =
   "This password reset link is incomplete. Open the link from the email again, or ask for a new one on the Forgot Password page.";

@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Volledige toegang tot het hele platform, inclusief dit admin-dashboard.",
       "masterAdminSwitchOffDescription": "Alleen toegang tot de projecten waarvan deze gebruiker lid is.",
       "masterAdminGrantConfirmTitle": "Deze gebruiker hoofdbeheerder maken?",
-      "masterAdminGrantConfirmDescription": "Diegene krijgt volledige toegang tot het hele platform: elk project, elke gebruiker en dit admin-dashboard, inclusief anderen hoofdbeheerder maken.",
+      "masterAdminGrantConfirmDescription": "Diegene krijgt volledige toegang tot het hele platform en wordt overal afgemeld. Om opnieuw in te loggen heeft diegene een wachtwoord of de single sign-on van de server zelf nodig.",
       "masterAdminGrantConfirmButton": "Hoofdbeheerder maken",
       "masterAdminRevokeConfirmTitle": "Hoofdbeheerderstoegang intrekken?",
       "masterAdminRevokeConfirmDescription": "Deze persoon verliest de toegang tot dit admin-dashboard. De projecten waarvan hij of zij lid is, blijven zoals ze zijn.",
@@ -7699,5 +7699,6 @@
   "Delivery Report Callback URL": "Callback-URL voor bezorgrapporten",
   "Delivery Report Secret": "Geheim voor bezorgrapporten",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Vul dit HTTPS-eindpunt in bij uw AWS SNS-onderwerpabonnement voor SMS-bezorgstatusgebeurtenissen.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten.",
+  "Not found.": "Niet gevonden."
 }

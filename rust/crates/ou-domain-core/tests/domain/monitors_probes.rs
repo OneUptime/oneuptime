@@ -2001,7 +2001,11 @@ async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
     assert_eq!(explicit.json["change"]["progress"]["total"], 1);
 
     // deleteTemplateWhenDone requires Delete on MonitorTemplate (`#13942`).
-    fx.make_member(&["EditProjectMonitor", "ReadMonitorTemplate"]);
+    fx.make_member(&[
+        "EditProjectMonitor",
+        "ReadProjectMonitor",
+        "ReadMonitorTemplate",
+    ]);
     fx.post(uri)
         .by_member()
         .json(json!({
@@ -3585,6 +3589,52 @@ async fn reading_a_group_or_a_template_takes_its_models_permission() -> TestResu
     Ok(())
 }
 
+/// A group's status events are its monitors' status history: who may read
+/// the group and its monitors, and not that history, is not told them.
+#[tokio::test]
+async fn a_groups_timeline_takes_the_read_of_status_history() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let timeline = format!("/api/monitor-group/timeline/{GROUP}");
+    let reads_both = ["ReadMonitorGroup", "ReadProjectMonitor"];
+    fx.make_member(&reads_both);
+    fx.post(&format!("/api/monitor-group/current-status/{GROUP}"))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
+    let refused = "You do not have permission to read this monitor group's status history.";
+    fx.post(&timeline)
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
+
+    // A team's block on the history holds, whatever else is allowed.
+    fx.make_member_rows(vec![
+        UserPermission::allow("ProjectMember"),
+        UserPermission::block("ReadMonitorStatusTimeline").with_team(OWNERS_TEAM, Some("Ops")),
+    ]);
+    fx.post(&timeline)
+        .by_member()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You are not authorized to read Monitor Status Event because Read Monitor Status Timeline is in the \"Ops\" team's permission block list.",
+        );
+
+    let [group, monitors] = reads_both;
+    fx.make_member(&[group, monitors, "ReadMonitorStatusTimeline"]);
+    let reply = fx.post(&timeline).by_member().send().await?;
+    reply.assert_ok();
+    assert!(reply.json["data"].is_array());
+    // A key reads what its permissions let it, as before.
+    let reply = fx.post(&timeline).with_viewer_api_key().send().await?;
+    reply.assert_ok();
+    Ok(())
+}
+
 /// A group, a template or a monitor whose labels the caller's grants do not
 /// reach is not found, and a block on a label takes the records carrying it
 /// away; a monitor of the group the caller may not change is not switched.
@@ -3796,5 +3846,67 @@ async fn the_monitor_routes_ask_each_models_permission_in_nodes_words() -> TestR
         .send()
         .await?;
     reply.assert_ok();
+    Ok(())
+}
+
+/// A team's block on monitors holds for the changes of their template,
+/// whatever else the person is allowed: one blocked from reading monitors
+/// sees no change of them, one blocked from editing them makes none.
+#[tokio::test]
+async fn a_block_on_monitors_holds_for_changes_of_their_template() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    seed_template_changes(&fx).await?;
+    let change = "/api/monitor-template-change";
+    let reads = [
+        format!("{change}/change/{CHANGE}"),
+        format!("{change}/template/{TEMPLATE}/active"),
+        format!("{change}/project/active"),
+        format!("{change}/auto-import-rule/{RULE}/monitors"),
+    ];
+    let writes = [
+        format!("{change}/start"),
+        format!("{change}/change/{CHANGE}/stop"),
+        format!("{change}/change/{STOPPED_CHANGE}/retry"),
+    ];
+    let see_refused =
+        "You may not see this project's monitors, so you cannot see changes of their template.";
+    let change_refused = "You may not edit monitors in this project, so you cannot change their template. Ask a Project Owner or Project Admin.";
+    let start = json!({ "monitorTemplateId": TEMPLATE, "allLinkedToTemplate": true });
+    for blocked in ["ReadProjectMonitor", "EditProjectMonitor"] {
+        fx.make_member_rows(vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block(blocked).with_team(OWNERS_TEAM, Some("Ops")),
+        ]);
+        for uri in &writes {
+            fx.post(uri)
+                .by_member()
+                .json(start.clone())
+                .send()
+                .await?
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, change_refused);
+        }
+        for uri in &reads {
+            let reply = fx.get(uri).by_member().send().await?;
+            if blocked == "ReadProjectMonitor" {
+                reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, see_refused);
+            } else {
+                assert_ne!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+            }
+        }
+    }
+    // Nothing was stopped, nor started.
+    let running = stored_template_change(&fx, CHANGE).await?;
+    assert_eq!(running.stop_requested_at_ms, None);
+    let changes = fx.store.list_monitor_template_changes(PROJECT).await?;
+    assert_eq!(changes.len(), 3);
+
+    // Without the block the same person stops it.
+    fx.make_member(&["ProjectMember"]);
+    fx.post(&format!("{change}/change/{CHANGE}/stop"))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
     Ok(())
 }

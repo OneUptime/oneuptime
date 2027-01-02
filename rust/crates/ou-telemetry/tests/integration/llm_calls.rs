@@ -141,6 +141,22 @@ fn row_of_json(attributes: &Value) -> SpanItemV3 {
     row_of(&attributes.as_object().cloned().unwrap_or_default(), &[], 1)
 }
 
+/// No price is looked up for a name longer than any model's. The call is stored as one of an
+/// unknown model is: with its name and its tokens, and with the cost that it gives itself.
+#[test]
+fn a_call_of_a_model_with_a_very_long_name_costs_what_it_says_itself() {
+    let model = format!("{}gpt-4o", "us.".repeat(1_000));
+    let mut call = json!({
+        "gen_ai.request.model": model,
+        "gen_ai.usage.input_tokens": 1_000,
+    });
+    let row = row_of_json(&call);
+    assert_eq!(row.llm_request_model, Some(model));
+    assert_eq!((row.llm_input_tokens, row.llm_cost), (1_000, 0.0));
+    call["gen_ai.usage.cost"] = json!(0.25);
+    assert_eq!(row_of_json(&call).llm_cost, 0.25);
+}
+
 /// The issues of the call once a pipeline has left it with `status`, and its question.
 fn stored(row: &SpanItemV3, status: i32) -> (Vec<String>, String) {
     let mut row = row.clone();

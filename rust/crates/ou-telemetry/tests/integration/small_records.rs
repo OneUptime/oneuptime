@@ -303,9 +303,12 @@ async fn others_have_their_turns_while_a_request_is_read() -> TestResult {
     let records = [0x12, 0].repeat(20_000);
     let points = message(5, &[0x0a, 0].repeat(20_000));
     let metric = message(2, &[message(1, b"load"), points].concat());
+    // One span, which reports many exceptions.
+    let span = message(2, &message(11, &message(2, b"exception")).repeat(2_000));
     for (signal, records) in [
         ("logs", &records),
         ("traces", &records),
+        ("traces", &span),
         ("metrics", &metric),
         ("profiles", &records),
     ] {

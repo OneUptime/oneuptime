@@ -289,7 +289,18 @@
     "continueToSignIn": "Doorgaan naar inloggen",
     "linkInvalidTitle": "Deze verificatielink is niet meer geldig",
     "requestNewLinkDescription": "Als je link is verlopen of niet meer werkt, kunnen we je per e-mail een nieuwe sturen.",
-    "tryAgain": "Opnieuw proberen"
+    "tryAgain": "Opnieuw proberen",
+    "passwordTitle": "Bevestig je e-mailadres",
+    "passwordDescription": "Voer het wachtwoord in dat je koos toen je je registreerde met {{email}}.",
+    "passwordButton": "E-mailadres bevestigen",
+    "wrongPassword": "Dat is niet het wachtwoord dat bij de registratie is gekozen. Controleer het en probeer het opnieuw, of bevestig je e-mailadres zonder wachtwoord.",
+    "withoutPasswordDescription": "Ken je het wachtwoord niet? Je kunt je e-mailadres ook zonder bevestigen. Het wachtwoord dat bij de registratie is gekozen werkt dan niet meer, ook niet voor iemand anders die het kent.",
+    "withoutPasswordButton": "Bevestigen zonder wachtwoord",
+    "passwordRemovedDescription": "Het wachtwoord dat bij de registratie is gekozen werkt niet meer.",
+    "choosePasswordButton": "Een nieuw wachtwoord kiezen",
+    "signInNeededTitle": "Meld je aan om je e-mailadres te wijzigen",
+    "signInNeededDescription": "Deze link wijzigt het e-mailadres van een OneUptime-account in {{email}}. Is het jouw account, meld je dan in deze browser aan met het huidige e-mailadres en open de link opnieuw.",
+    "signInNeededNotYours": "Heb je hier niet om gevraagd, dan kun je deze pagina sluiten. Er is niets gewijzigd."
   },
   "resendVerificationEmail": {
     "button": "Verificatie-e-mail opnieuw versturen",

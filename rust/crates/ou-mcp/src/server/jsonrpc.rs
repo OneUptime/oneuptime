@@ -16,11 +16,14 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use ou_config::js_json::JsValue;
+use ou_runtime::answer_memory;
 use ou_runtime::app_metrics::automation;
 use ou_security::qs;
 use ou_wire::keys_as_written;
 use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
+use std::fmt::Display;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -33,6 +36,17 @@ use super::*;
 // ============================================================================
 // 5. MCP Streamable HTTP Endpoints (`/mcp`, `/mcp/tools`, `/mcp/health`)
 // ============================================================================
+
+/// What the answers to one batch may come to before no more of its requests are run. A lone
+/// request is always answered whole.
+const MAX_BATCH_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+/// The same for a caller who showed no credential, or none that is somebody's. The longest answer
+/// they get, the list of all tools, has half a megabyte.
+const MAX_UNVERIFIED_BATCH_ANSWER_BYTES: usize = 2 * 1024 * 1024;
+/// What a request of a batch is answered when the answers before it came to more than that.
+const BATCH_ANSWERS_TOO_LARGE: &str = "The answers to this batch are too large to send together, so this request was not run. Send it again in a smaller batch.";
+/// What it is answered when other requests hold the memory that the answers need.
+const ANSWER_MEMORY_HELD: &str = "OneUptime is answering many large requests right now, so this request was not run. Send it again in a moment.";
 
 /// Every value a query gives `toolsets`, as Express's query parser (`qs`) gathers them: the
 /// parameter repeated, or written `toolsets[]`, makes an array of its values. qs's other forms
@@ -124,13 +138,20 @@ pub(super) async fn mcp_post_handler(
         Err(ch) => return challenge_to_response(ch),
     };
 
-    // 4. Lazy RequestGate BEFORE JSON-RPC dispatch
+    // 4. No more messages than one batch may hold, before any tool that they name is looked up
+    if parsed.as_array().map_or(0, Vec::len) > MAX_JSONRPC_BATCH_SIZE {
+        let message =
+            format!("Invalid Request: Batch must not exceed {MAX_JSONRPC_BATCH_SIZE} messages");
+        return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, &message);
+    }
+
+    // 5. Lazy RequestGate BEFORE JSON-RPC dispatch
     let explicit = explicit_toolsets.as_deref();
     if let Err(ch) = check_lazy_request_gate(&state, &parsed, explicit, &cred) {
         return challenge_to_response(ch);
     }
 
-    // 5. MCP-Protocol-Version negotiation (an unusable header is dropped on `initialize`)
+    // 6. MCP-Protocol-Version negotiation (an unusable header is dropped on `initialize`)
     let proto_hdr = headers
         .get(HEADER_MCP_PROTOCOL_VERSION)
         .and_then(|v| v.to_str().ok());
@@ -149,7 +170,7 @@ pub(super) async fn mcp_post_handler(
         _ => {}
     }
 
-    // 6. Accept header negotiation (Node reads repeated headers as one, joined with ", ")
+    // 7. Accept header negotiation (Node reads repeated headers as one, joined with ", ")
     let accept = joined_header(&headers, header::ACCEPT);
     let format = negotiate_response_format(accept.as_deref());
     if format == ResponseFormat::Unacceptable {
@@ -162,72 +183,96 @@ pub(super) async fn mcp_post_handler(
         return transport_refusal_with(StatusCode::NOT_ACCEPTABLE, -32000, &message, data);
     }
 
-    // 7. A body under a label the route does not read, refused as the SDK's transport refuses it
+    // 8. A body under a label the route does not read, refused as the SDK's transport refuses it
     if !read_as_json {
         let message = "Unsupported Media Type: Content-Type must be application/json";
         return transport_refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, -32000, message);
     }
 
-    // 8. The messages, read and refused as the MCP SDK's transport reads and refuses them
+    // 9. The messages, read and refused as the MCP SDK's transport reads and refuses them
     let items = match parsed {
         Value::Array(items) => items,
         single => vec![single],
     };
-    if items.len() > MAX_JSONRPC_BATCH_SIZE {
-        let message =
-            format!("Invalid Request: Batch must not exceed {MAX_JSONRPC_BATCH_SIZE} messages");
-        return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, &message);
-    }
+    let initializes_among_others = items.len() > 1 && items.iter().any(is_initialize_request);
     let Some(messages) = items
-        .iter()
+        .into_iter()
         .map(read_jsonrpc_message)
         .collect::<Option<Vec<_>>>()
     else {
         let message = "Parse error: Invalid JSON-RPC message";
         return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_PARSE_ERROR, message);
     };
-    if messages.len() > 1 && items.iter().any(is_initialize_request) {
+    if initializes_among_others {
         let message = "Invalid Request: Only one initialization request is allowed";
         return transport_refusal(StatusCode::BAD_REQUEST, JSONRPC_INVALID_REQUEST, message);
     }
 
-    // 9. Each request answered in turn; notifications and responses are answered with nothing
-    let mut responses = Vec::new();
-    for (index, message) in messages.iter().enumerate() {
-        if let JsonRpcMessage::Request(request) = message {
-            let explicit = explicit_toolsets.as_deref();
-            let sort_order = sort_orders.get(index).map(Vec::as_slice);
-            let sort_order = sort_order.unwrap_or_default();
-            let answer = dispatch_jsonrpc_request(&state, request, sort_order, explicit, &cred);
-            responses.push(answer.await);
+    // 10. Each request answered in turn; notifications and responses are answered with nothing.
+    //     An answer is kept as the text that is sent. Once the answers hold as much as they may,
+    //     the requests that are left are told to come again. The answer that was made last is
+    //     sent all the same, as it may be the only word of something that was done.
+    let most_bytes = match &cred {
+        McpCredential::OAuth(_)
+        | McpCredential::ApiKey {
+            identity: Some(_), ..
+        } => MAX_BATCH_ANSWER_BYTES,
+        McpCredential::None | McpCredential::ApiKey { identity: None, .. } => {
+            MAX_UNVERIFIED_BATCH_ANSWER_BYTES
+        }
+    };
+    let mut answers = String::new();
+    let mut answered = 0;
+    let mut not_run = None;
+    for (index, message) in messages.into_iter().enumerate() {
+        let JsonRpcMessage::Request(request) = message else {
+            continue;
+        };
+        let answer = match not_run {
+            Some(why) => jsonrpc_error(request.id, -32000, why).to_string(),
+            None => {
+                let explicit = explicit_toolsets.as_deref();
+                let sort_order = sort_orders.get(index).map(Vec::as_slice);
+                let sort_order = sort_order.unwrap_or_default();
+                dispatch_jsonrpc_request(&state, request, sort_order, explicit, &cred).await
+            }
+        };
+        let (before, after) = match format {
+            ResponseFormat::ServerSentEvents => ("event: message\ndata: ", "\n\n"),
+            _ if answered == 0 => ("", ""),
+            _ => (",", ""),
+        };
+        answers.extend([before, answer.as_str(), after]);
+        answered += 1;
+        if answers.len() > most_bytes {
+            not_run = not_run.or(Some(BATCH_ANSWERS_TOO_LARGE));
+        } else if answer_memory::hold(answers.len()).is_err() {
+            not_run = not_run.or(Some(ANSWER_MEMORY_HELD));
         }
     }
 
-    // 10. Answered as the SDK's stateless transport answers - with no session, and nothing said
+    // 11. Answered as the SDK's stateless transport answers - with no session, and nothing said
     //     of the version: nothing to answer is a 202; otherwise a lone answer as itself and
     //     several as an array, or each as an event of its own on an event stream.
-    if responses.is_empty() {
+    if answered == 0 {
         return StatusCode::ACCEPTED.into_response();
     }
     match format {
         ResponseFormat::ServerSentEvents => {
-            let events: String = responses
-                .iter()
-                .map(|response| format!("event: message\ndata: {response}\n\n"))
-                .collect();
             let headers = [
                 (header::CONTENT_TYPE, "text/event-stream"),
                 (header::CACHE_CONTROL, "no-cache, no-transform"),
                 (HeaderName::from_static("x-accel-buffering"), "no"),
             ];
-            (StatusCode::OK, headers, events).into_response()
+            (StatusCode::OK, headers, answers).into_response()
         }
         ResponseFormat::Json | ResponseFormat::Unacceptable => {
-            let body = match <[Value; 1]>::try_from(responses) {
-                Ok([one]) => one,
-                Err(several) => Value::Array(several),
-            };
-            (StatusCode::OK, Json(body)).into_response()
+            if answered > 1 {
+                answers.insert(0, '[');
+                answers.push(']');
+            }
+            let headers = [(header::CONTENT_TYPE, "application/json")];
+            (StatusCode::OK, headers, answers).into_response()
         }
     }
 }
@@ -238,7 +283,7 @@ fn sort_orders(parsed: &Value, body: &[u8]) -> Vec<Vec<String>> {
     let Value::Array(messages) = parsed else {
         return vec![sort_order_of(parsed, body)];
     };
-    let texts: Vec<&RawValue> = serde_json::from_slice(body).unwrap_or_default();
+    let texts: Vec<&RawValue> = serde_json::borrowed_from_slice(body).unwrap_or_default();
     messages
         .iter()
         .zip(texts)
@@ -265,10 +310,11 @@ fn sort_order_of(message: &Value, text: &[u8]) -> Vec<String> {
 
 /// A JSON-RPC request: a message that expects an answer.
 #[derive(Debug)]
-struct JsonRpcRequest<'a> {
-    id: &'a Value,
-    method: &'a str,
-    params: Option<&'a Map<String, Value>>,
+struct JsonRpcRequest {
+    id: Value,
+    method: String,
+    /// An object, if any.
+    params: Option<Value>,
 }
 
 /// What a JSON-RPC message is, read as the MCP SDK's transport reads one
@@ -276,8 +322,8 @@ struct JsonRpcRequest<'a> {
 /// (`notifications/initialized`, `notifications/cancelled`, ...) and a client's answers to a
 /// server's requests - this server sends none - are taken and answered with nothing.
 #[derive(Debug)]
-enum JsonRpcMessage<'a> {
-    Request(JsonRpcRequest<'a>),
+enum JsonRpcMessage {
+    Request(JsonRpcRequest),
     NotificationOrResponse,
 }
 
@@ -309,14 +355,14 @@ fn has_valid_meta(object: &Map<String, Value>) -> bool {
     }
 }
 
-fn read_jsonrpc_message(value: &Value) -> Option<JsonRpcMessage<'_>> {
+fn read_jsonrpc_message(mut value: Value) -> Option<JsonRpcMessage> {
     let message = value
         .as_object()
         .filter(|m| m.get("jsonrpc").and_then(Value::as_str) == Some("2.0"))?;
     let has_only = |members: &[&str]| message.keys().all(|key| members.contains(&key.as_str()));
-    let params = match message.get("params") {
-        None => None,
-        Some(Value::Object(params)) if has_valid_meta(params) => Some(params),
+    let has_params = match message.get("params") {
+        None => false,
+        Some(Value::Object(params)) if has_valid_meta(params) => true,
         Some(_) => return None,
     };
     let id = message.get("id");
@@ -324,9 +370,10 @@ fn read_jsonrpc_message(value: &Value) -> Option<JsonRpcMessage<'_>> {
         Some(Value::String(method)) => match id {
             Some(id) if is_request_id(id) && has_only(&["jsonrpc", "id", "method", "params"]) => {
                 Some(JsonRpcMessage::Request(JsonRpcRequest {
-                    id,
-                    method,
-                    params,
+                    id: id.clone(),
+                    method: method.clone(),
+                    // Taken and not copied: they may be as long as a body.
+                    params: has_params.then(|| value["params"].take()),
                 }))
             }
             None if has_only(&["jsonrpc", "method", "params"]) => {
@@ -402,41 +449,44 @@ pub(super) fn joined_header(headers: &HeaderMap, name: HeaderName) -> Option<Str
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-/// Answers one request as Node's `McpServer` does: it offers tools alone, so `initialize`,
-/// `ping`, `tools/list` and `tools/call` are answered and every other method is "Method not
-/// found" (the SDK's `Protocol`). A request asking for a task is refused before its params are
-/// read, as the server offers no tasks; params that do not fit the SDK's schema for the method
-/// are refused with zod's issue list (`sdk_schema`).
+/// The text of the answer to one request, which is answered as Node's `McpServer` does: it offers
+/// tools alone, so `initialize`, `ping`, `tools/list` and `tools/call` are answered and every
+/// other method is "Method not found" (the SDK's `Protocol`). A request asking for a task is
+/// refused before its params are read, as the server offers no tasks; params that do not fit the
+/// SDK's schema for the method are refused with zod's issue list (`sdk_schema`).
 async fn dispatch_jsonrpc_request(
     state: &McpState,
-    request: &JsonRpcRequest<'_>,
+    request: JsonRpcRequest,
     sort_order: &[String],
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
-) -> Value {
-    let params = request.params.cloned().map(Value::Object);
-    let params = params.as_ref();
-    let (id, method) = (request.id.clone(), request.method);
-    let read: fn(Option<&Value>) -> Result<(), String> = match method {
+) -> String {
+    let JsonRpcRequest {
+        id,
+        method,
+        mut params,
+    } = request;
+    let refused = |code: i64, message: &str| jsonrpc_error(id.clone(), code, message).to_string();
+    let read: fn(Option<&Value>) -> Result<(), String> = match method.as_str() {
         "initialize" => sdk_schema::read_initialize_params,
         "ping" => |_: Option<&Value>| Ok(()),
         "tools/list" => sdk_schema::read_list_tools_params,
         "tools/call" => sdk_schema::read_call_tool_params,
-        _ => return jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, "Method not found"),
+        _ => return refused(JSONRPC_METHOD_NOT_FOUND, "Method not found"),
     };
-    if sdk_schema::asks_for_task(params) {
+    if sdk_schema::asks_for_task(params.as_ref()) {
         let message = format!("Server does not support task creation (required for {method})");
-        return jsonrpc_error(id, JSONRPC_INTERNAL_ERROR, &message);
+        return refused(JSONRPC_INTERNAL_ERROR, &message);
     }
-    if let Err(issues) = read(params) {
-        return jsonrpc_error(id, JSONRPC_INTERNAL_ERROR, &issues);
+    if let Err(issues) = read(params.as_ref()) {
+        return refused(JSONRPC_INTERNAL_ERROR, &issues);
     }
-    let member = |name: &str| params.and_then(|p| p.get(name));
-    match method {
+    match method.as_str() {
         "initialize" => {
             // The version asked for when it is spoken, else the newest (the SDK's
             // `_oninitialize`); no session is opened, as none is in stateless mode.
-            let requested = member("protocolVersion").and_then(Value::as_str);
+            let requested = params.as_ref().and_then(|p| p.get("protocolVersion"));
+            let requested = requested.and_then(Value::as_str);
             let agreed = requested
                 .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
                 .unwrap_or(LATEST_PROTOCOL_VERSION);
@@ -445,35 +495,33 @@ async fn dispatch_jsonrpc_request(
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": MCP_SERVER_NAME, "version": state.server_version },
             });
-            jsonrpc_ok(id, result)
+            jsonrpc_ok(&id, &result)
         }
         "tools/list" => {
-            let list: Vec<Value> = state
+            let list = state
                 .catalog
-                .list_tools(explicit_toolsets, state.write_policy)
-                .into_iter()
-                .map(McpToolDescriptor::to_mcp_wire_json)
-                .collect();
-            jsonrpc_ok(id, json!({ "tools": list }))
+                .tool_list_json(explicit_toolsets, state.write_policy);
+            jsonrpc_ok(&id, list)
         }
         "tools/call" => {
-            let name = member("name").and_then(Value::as_str).unwrap_or_default();
-            let arguments = member("arguments")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let arguments = params.as_mut().and_then(|p| p.get_mut("arguments"));
+            let arguments = match arguments.map(Value::take) {
+                Some(Value::Object(arguments)) => arguments,
+                _ => Map::new(),
+            };
+            let name = params.as_ref().and_then(|p| p.get("name"));
+            let name = name.and_then(Value::as_str).unwrap_or_default();
             let called = call_tool(state, name, &arguments, sort_order, explicit_toolsets, cred);
             match called.await {
-                Ok(result) => jsonrpc_ok(id, result),
+                Ok(result) => jsonrpc_ok(&id, &result),
                 // As the SDK Node uses words its own errors (`McpError`).
-                Err(message) => jsonrpc_error(
-                    id,
+                Err(message) => refused(
                     JSONRPC_METHOD_NOT_FOUND,
                     &format!("MCP error {JSONRPC_METHOD_NOT_FOUND}: {message}"),
                 ),
             }
         }
-        _ => jsonrpc_ok(id, json!({})),
+        _ => jsonrpc_ok(&id, "{}"),
     }
 }
 
@@ -559,10 +607,17 @@ async fn call_tool_uncounted(
                 Some(NOT_OFFERED_YET_SUGGESTION),
             ));
         }
-        Err(refusal) => return Err(refusal.message()),
+        Err(ToolCallRefusal::Unknown { name, .. }) => {
+            let suggestions =
+                state
+                    .catalog
+                    .closest_tools(&name, explicit_toolsets, state.write_policy);
+            return Err(ToolCallRefusal::Unknown { name, suggestions }.message());
+        }
+        Err(refusal @ ToolCallRefusal::NotInToolsets { .. }) => return Err(refusal.message()),
     };
     // `oneuptime_call_read_tool` runs the read-only tool it names, as that tool is run.
-    let mut target_arguments: Option<Map<String, Value>> = None;
+    let mut target_arguments = None;
     let tool = if tool.name == CALL_READ_TOOL_NAME {
         match resolve_read_tool_call(state, arguments, explicit_toolsets) {
             Ok((target, target_args)) => {
@@ -580,7 +635,7 @@ async fn call_tool_uncounted(
     } else {
         tool
     };
-    let arguments = target_arguments.as_ref().unwrap_or(arguments);
+    let arguments = target_arguments.as_deref().unwrap_or(arguments);
     if matches!(cred, McpCredential::None) && tool.access != McpToolAccess::Public {
         // Node's generated tools say where to learn more; its workflow tools do not.
         let message = match tool.table_name {
@@ -622,7 +677,7 @@ async fn call_tool_uncounted(
         success: result.is_ok(),
     });
     Ok(match result {
-        Ok(value) => tool_result(&value),
+        Ok(value) => tool_result(value),
         Err(failure) => {
             // A write OneUptime asks a person about is never retried (getAsksAPersonSuggestion).
             let asks = is_asks_in_every_mode_failure(&failure.message);
@@ -660,14 +715,17 @@ pub(super) fn is_asks_in_every_mode_failure(message: &str) -> bool {
 /// Why `oneuptime_call_read_tool` runs nothing, and what to do next.
 type ReadToolCallRefusal = (String, String);
 
+/// The tool that `oneuptime_call_read_tool` runs, and with which arguments.
+type ReadToolCall<'a> = (&'a McpToolDescriptor, Cow<'a, Map<String, Value>>);
+
 /// What `oneuptime_call_read_tool` runs (`resolveReadToolCall`): the read-only tool its `tool`
 /// names, among those the request may call, with its `arguments` - or what it is told instead,
 /// and what to do next.
 pub(super) fn resolve_read_tool_call<'a>(
     state: &'a McpState,
-    arguments: &Map<String, Value>,
+    arguments: &'a Map<String, Value>,
     explicit_toolsets: Option<&[&str]>,
-) -> Result<(&'a McpToolDescriptor, Map<String, Value>), ReadToolCallRefusal> {
+) -> Result<ReadToolCall<'a>, ReadToolCallRefusal> {
     let Some(target_name) = arguments
         .get("tool")
         .and_then(Value::as_str)
@@ -680,8 +738,8 @@ pub(super) fn resolve_read_tool_call<'a>(
         ));
     };
     let target_args = match arguments.get("arguments") {
-        None => Map::new(),
-        Some(Value::Object(args)) => args.clone(),
+        None => Cow::Owned(Map::new()),
+        Some(Value::Object(args)) => Cow::Borrowed(args),
         Some(_) => {
             return Err((
                 "Parameter 'arguments' must be a JSON object.".to_owned(),
@@ -757,10 +815,10 @@ pub(super) fn resolve_read_tool_call<'a>(
 
 /// A tool's result as Node answers it (`toToolResult`, `textToToolResult`): its JSON as text for
 /// every client, and as `structuredContent` too when it is an object.
-pub(super) fn tool_result(value: &Value) -> Value {
+pub(super) fn tool_result(value: Value) -> Value {
     let mut result = json!({ "content": [{ "type": "text", "text": value.to_string() }] });
     if value.is_object() {
-        result["structuredContent"] = value.clone();
+        result["structuredContent"] = value;
     }
     result
 }
@@ -804,12 +862,9 @@ pub(super) fn api_error_result(
     })
 }
 
-pub(super) fn jsonrpc_ok(id: Value, result: Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result
-    })
+/// The text of the answer to the request `id`, whose `result` is written as JSON.
+fn jsonrpc_ok(id: &Value, result: impl Display) -> String {
+    format!(r#"{{"id":{id},"jsonrpc":"2.0","result":{result}}}"#)
 }
 
 pub(super) fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
@@ -871,7 +926,12 @@ pub(super) async fn mcp_delete_handler() -> StatusCode {
 pub(super) async fn mcp_tools_rest_handler(
     State(state): State<Arc<McpState>>,
     RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     let explicit = match requested_toolsets(query.as_deref()) {
         Ok(toolsets) => toolsets,
         Err(invalid) => {

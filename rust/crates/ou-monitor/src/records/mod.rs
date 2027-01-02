@@ -23,7 +23,7 @@ use crate::grouping::{
 use crate::incoming_request::{to_storable_json, INCOMING_REQUEST};
 use crate::json::{is_uuid, items, truthy};
 use crate::record_text::{
-    js_trim, kept_title, render_markdown, render_text, storage_map, title_storage_map, Json,
+    js_trim, kept_title, render_markdown_in, render_text_in, storage_map, title_storage_map, Json,
     MonitorIdentity, SeriesWords, MAX_RECORD_TITLE_LENGTH,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -365,8 +365,8 @@ impl ProjectStates {
 /// its criteria read ([`read_criteria_values`]); `Null` when it has none.
 pub(crate) fn steps_of_row(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
     let mut steps = row
-        .try_get::<Option<Value>, _>("monitorSteps")?
-        .unwrap_or(Value::Null);
+        .try_get::<Option<ou_db_pg::StoredJson>, _>("monitorSteps")?
+        .map_or(Value::Null, |steps| steps.0);
     read_criteria_values(&mut steps);
     Ok(steps)
 }
@@ -1052,6 +1052,7 @@ mod message;
 mod series_pass;
 mod series_rollup;
 mod store;
+mod text_memory;
 mod waiting;
 
 use cloud_parents::SeriesOfParents;
@@ -1063,6 +1064,7 @@ pub(crate) use series_pass::{Opened, OwnRecords, RecordToOpen, SeriesToOpen};
 pub(crate) use series_rollup::{name_of_series, MAX_SERIES_RECORDS_PER_EVALUATION};
 pub(crate) use store::read_project_states;
 pub use store::MonitorRecords;
+use text_memory::TextMemory;
 use waiting::{is_written, NewRecord};
 pub(crate) use waiting::{WaitingRecord, WAITING_RECORDS_QUEUE};
 

@@ -110,7 +110,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
     ],
     version: "0.167.4",
-    digest: "6e31dc4c177b3704650624518782585b3c588a7f5385a9680a1277710a5b62df",
+    digest: "157c5c921f2a8a96ff9ba629cb17e9f893dcd5d908cb65613cdc0719570a1a25",
   },
   /*
    * 0.165.1: the compose file hands the AI agent beside the collector its
@@ -132,7 +132,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DatabaseAgent/configs",
     ],
     version: "0.167.2",
-    digest: "86882d7920275d9430ef3a1f6210745abec4687e67232711e12c892f8a992141",
+    digest: "6497eafdefa63e662ac143a6823605a95d1cb3d768ee072f5ef4f57e04203c91",
   },
   /*
    * The Proxmox, OpenStack, Ceph and VMware agents' compose files (and
@@ -158,7 +158,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/ProxmoxAgent/otel-collector-config.yaml",
     ],
     version: "0.167.2",
-    digest: "afd97cd9a4e85069d8184848884ebfb18c063ddaab29989fdbc83cee8cebd35e",
+    digest: "88ee45efe2e5d11fd6eff8d1afe4702358c04f9aedf2faef0265b1fdd5ea499f",
   },
   /*
    * The logs and traces profiles' compose files and collector configs, on
@@ -187,7 +187,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/OpenStackAgent/otel-collector-traces.yaml",
     ],
     version: "0.167.2",
-    digest: "e25a82f0da274a1bd8c41f6b92b0b6ba486f7d39af269c9a558ab8a0121238d9",
+    digest: "57b34d87ead4ec4bc9bd0c611516a5c1580f37f73d2514dc6dd527ef08bff283",
   },
   {
     kind: AgentKind.CephAgent,
@@ -197,7 +197,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/CephAgent/otel-collector-config.yaml",
     ],
     version: "0.167.2",
-    digest: "6ef49b1172243e3b0b21f8e49be38ef647aa2ab38c34aac71de4950390e99de8",
+    digest: "7a8e64cf6f85569fd615f71d3ac4aeb37e4fffec8c538a2a4a62ecdc05aab395",
   },
   /*
    * 0.167.2: how many alarms vCenter has triggered on each host and
@@ -212,7 +212,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/VMwareAgent/otel-collector-config.yaml",
     ],
     version: "0.167.3",
-    digest: "f4e324706f1bf03984a1762f2c0c4e2d21386cc106e7a5e68d3ca963dc63ef46",
+    digest: "4f4139286b3be33176f2a8b36f65c665cc27cc76fc419cab50f91e7bb487814e",
   },
   /*
    * 0.165.1: NetApp ONTAP, Dell PowerStore and Dell PowerScale beside Pure
@@ -252,7 +252,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/StorageArrayAgent/otel-collector-config.powerscale.yaml",
     ],
     version: "0.167.2",
-    digest: "a6cfd8e16bb4308563ec1ac56f2bd290926723a8be8e732e7c1033ea4f7d23ca",
+    digest: "8a21efcb90cc9875fde6fbcceecb5dec8880077b45d8104fcb25e1cd1684239e",
   },
   /*
    * Its files first ship in 18.0.0 (17.3.0 has no XCP-ng agent), so a change
@@ -277,7 +277,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/XcpNgAgent/otel-collector-config.yaml",
     ],
     version: "0.167.1",
-    digest: "94c236a791f236c0367a6654153ec34679be4364f9bf492e12baa8cacdb7367c",
+    digest: "de77c63c916c4ac112d9d61b645b70525a261ab3fa76b48655008b1cb924ddea",
   },
 ];
 

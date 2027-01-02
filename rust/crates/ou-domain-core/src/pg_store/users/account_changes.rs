@@ -6,6 +6,7 @@ use super::{at, failed, id_of, SYSTEM_ACTOR};
 use crate::state::{AccountChange, BackupCodeSet};
 use crate::DomainError;
 use chrono::Utc;
+use ou_db_pg::project_sso_consents::end_consents_of;
 use sqlx::postgres::PgArguments;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -43,7 +44,12 @@ pub(super) async fn write(
                      "version" = "version" + 1, "updatedAt" = now()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             );
-            wrote_a_row(write, account.bind(id).bind(is_asked)).await
+            let is_written = wrote_a_row(write, account.bind(id).bind(is_asked)).await?;
+            // They confirm single sign-on again, with their second step.
+            if is_asked {
+                end_consents_of(write, &[id]).await.map_err(failed)?;
+            }
+            Ok(is_written)
         }
         AccountChange::SecondStepsRemoved => {
             let is_there = hold_account(write, id).await?;

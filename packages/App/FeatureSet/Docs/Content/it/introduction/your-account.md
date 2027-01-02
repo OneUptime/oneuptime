@@ -42,7 +42,7 @@ Fai clic sulla tua foto in alto a destra e scegli **Profilo utente**. La pagina 
 
 Fai clic su **Modifica: Utente** e cambia ciò che ti serve:
 
-- **E-mail**: l'indirizzo con cui accedi. Se lo cambi, OneUptime invia un link al nuovo indirizzo, e il tuo indirizzo cambia quando lo apri. Fino ad allora accedi con quello attuale, e **Annulla modifica** ferma la modifica. L'indirizzo di un amministratore principale cambia subito. Se il link scade, **Invia di nuovo il link** ne invia uno nuovo. Ogni volta che il tuo indirizzo cambia, OneUptime invia un'e-mail all'indirizzo che avevi.
+- **E-mail**: l'indirizzo con cui accedi. Se lo cambi, OneUptime invia un link al nuovo indirizzo, e il tuo indirizzo cambia quando lo apri in un browser in cui hai effettuato l'accesso. Fino ad allora accedi con quello attuale, e **Annulla modifica** ferma la modifica. L'indirizzo di un amministratore principale cambia subito. Se il link scade, **Invia di nuovo il link** ne invia uno nuovo. Ogni volta che il tuo indirizzo cambia, OneUptime invia un'e-mail all'indirizzo che avevi.
 - **Nome completo**: il nome che il tuo team vede in tutto OneUptime.
 - **Fuso orario**: il fuso orario in cui la dashboard mostra e legge gli orari, e quello degli orari nelle notifiche che ti vengono inviate.
 - **Formato dell'ora**: **12 ore** (5:14 PM) o **24 ore** (17:14), per ogni orario che la dashboard mostra, grafici compresi, e per gli orari nelle notifiche che ti vengono inviate. **Automatico (dal tuo browser)**, l'impostazione predefinita, segue il tuo browser nella dashboard, e le notifiche usano allora le 12 ore, tranne le due che hanno sempre scritto i loro orari nel formato a 24 ore: il promemoria di un turno di reperibilità e la notifica di un passaggio di un caso di sicurezza che non regge più.
@@ -81,7 +81,7 @@ Una nuova password disconnette tutti i dispositivi dal tuo account, e qualsiasi 
 
 Ogni pagina che imposta una password chiede lo stesso: la registrazione, il link di reimpostazione di **Password dimenticata?**, questa pagina e **Imposta password** di un amministratore del server. Una password impostata prima di questa regola continua a funzionare finché non la cambi.
 
-Finché l'indirizzo di un nuovo account non è confermato, nessuno può accedere con la sua password. Se prima accedi in un altro modo, ad esempio con Google, Microsoft, SSO o un link di accesso, questo conferma il tuo indirizzo e rimuove la password, perché potrebbe averla scelta qualcun altro. OneUptime ti avvisa via email quando succede, e con **Password dimenticata?** ne imposti una nuova.
+Finché l'indirizzo di un nuovo account non è confermato, nessuno può accedere con la sua password. Nel browser in cui ti sei registrato, il link che OneUptime ti invia via email lo conferma subito. In qualsiasi altro browser la pagina chiede la password che hai scelto: inseriscila, oppure fai clic su **Verifica senza password**, che la rimuove. Se prima accedi in un altro modo, ad esempio con Google, Microsoft, SSO o un link di accesso, questo conferma il tuo indirizzo e rimuove anche la password, perché potrebbe averla scelta qualcun altro. OneUptime ti avvisa via email quando succede, e con **Password dimenticata?** ne imposti una nuova. Su un server che non può inviare email, la password funziona subito. Lì viene rimossa la prima volta che accedi con Google, Microsoft o l'SSO del server stesso, e con essa le passkey, l'autenticazione a due fattori e i client MCP collegati dell'account. L'account viene anche disconnesso ovunque altrove, e una pagina te lo dice. L'accesso con l'SSO di un progetto non rimuove nulla.
 
 ### Aggiungere una passkey
 
@@ -110,7 +110,7 @@ Il link funziona una sola volta, per 15 minuti, e un link più recente lo sostit
 
 ### Attivare l'autenticazione a due fattori
 
-L'autenticazione a due fattori si applica quando accedi con la tua password o con un link ricevuto via email. Si attiva solo quando il tuo secondo passaggio funziona, quindi non ti chiede mai un passaggio che non hai.
+L'autenticazione a due fattori si applica quando accedi con la tua password o con un link ricevuto via email. Si attiva solo quando il tuo secondo passaggio funziona, quindi non ti chiede mai un passaggio che non hai. Su OneUptime Cloud, la chiede anche il single sign-on, una volta per ogni provider che ti fa accedere.
 
 :::steps
 ### Scegliere il secondo passaggio
@@ -144,12 +144,12 @@ Se non hai ancora codici di backup, OneUptime te li mostra una sola volta, e hai
 
 Su un server che richiede il single sign-on, accedi solo tramite il provider di identità della tua organizzazione, come Okta o Microsoft Entra ID, e OneUptime non imposta per te password, passkey né autenticazione a due fattori. Il **Profilo utente** non ha quindi la sezione **Sicurezza**, e la sua **Panoramica** indica il tuo provider in **Single Sign-On**. Cambia la password e il secondo passaggio presso il tuo provider di identità. Quello che avevi configurato prima resta salvato: torna a funzionare solo se il server smette di richiedere il single sign-on, a meno che un amministratore del server non lo cancelli, e in quel caso ricevi un'email. Gli amministratori principali mantengono le proprie impostazioni di **Sicurezza**.
 
-Lo stesso accade quando ogni progetto a cui appartieni richiede il single sign-on e ha attivo **Gestisci l'accesso con l'SSO**. La tua password ti fa ancora accedere a OneUptime, ma ogni progetto chiede l'SSO, quindi OneUptime non imposta per te nessuna nuova password, passkey o secondo passaggio:
+Lo stesso accade quando ogni progetto a cui appartieni richiede il single sign-on e ha attivo **Gestisci l'accesso con l'SSO**. Una password che hai già ti fa ancora accedere a OneUptime, ma ogni progetto chiede l'SSO, quindi OneUptime non imposta per te nessuna nuova password, passkey o secondo passaggio:
 
 - **Un progetto che non lo fa**: appena sei membro di un progetto, o vieni invitato in uno, che non richiede l'SSO o non ha attivo **Gestisci l'accesso con l'SSO**, la tua sezione **Sicurezza** torna. La **Panoramica** indica allora quei progetti in **Single Sign-On**, come motivo per cui le impostazioni sono tue. Lasciare quel progetto te le toglie di nuovo.
 - **Progetti con provider diversi**: se tutti i tuoi progetti gestiscono l'accesso, ciascuno con il proprio provider di identità, la **Panoramica** indica ogni provider.
-- **Gli amministratori principali** mantengono sempre le proprie impostazioni di **Sicurezza**.
-- **Quello che avevi configurato prima** resta salvato. Può cancellarlo un amministratore del server, e anche un proprietario di tutti i progetti a cui appartieni; ricevi un'email quando lo fanno.
+- **Gli amministratori principali** mantengono sempre le proprie impostazioni di **Sicurezza**, con un'eccezione: su un server che non può inviare email, se sei diventato amministratore principale dopo esserti registrato, il tuo primo accesso con l'SSO del server stesso rimuove quello che avevi configurato. Imposta allora una nuova password: è il tuo modo di accedere quando il provider non funziona.
+- **Quello che avevi configurato prima** resta salvato, tranne su un server che non può inviare email: lì il tuo primo accesso con l'SSO del server stesso, Google o Microsoft lo rimuove, perché potrebbe averlo configurato qualcun altro. Può cancellarlo un amministratore del server, e anche un proprietario di tutti i progetti a cui appartieni; ricevi un'email quando lo fanno.
 
 ### Confermare che sei tu
 
@@ -165,7 +165,7 @@ La finestra **Conferma che sei tu** chiede la tua password e, finché l'autentic
 
 Dopo la conferma, non ti viene chiesto di nuovo per 10 minuti in quel browser. Cinque tentativi sbagliati disconnettono quel browser, ma non bloccano mai il tuo account: accedi di nuovo e riprova. OneUptime ti invia un'email quando succede, e ogni volta che un codice di backup conferma che sei tu.
 
-Su un server self-hosted, gli amministratori principali confermano allo stesso modo che sono loro prima di cambiare il modo in cui un'altra persona accede, eliminare l'account di un'altra persona, rendere qualcuno amministratore principale, cambiare i provider di single sign-on o le impostazioni email del server, far aggiungere persone ai team senza invito, o creare una chiave API master o riattivarla. La chiave API master non può fare queste modifiche.
+Su un server self-hosted, gli amministratori principali confermano allo stesso modo che sono loro prima di cambiare il modo in cui un'altra persona accede, eliminare l'account di un'altra persona, rendere qualcuno amministratore principale, cambiare i provider di single sign-on o le impostazioni email del server, far aggiungere persone ai team senza invito, ottenere il link di invito di chi non ha ancora una password, o creare una chiave API master o riattivarla. La chiave API master non può fare queste modifiche.
 
 Il nuovo accesso conta solo se il tuo provider di identità dice che hai effettuato l'accesso dopo che OneUptime ti ci ha mandato. Se il provider ti fa accedere con una sessione che ha già, senza chiederti la password, non conferma nulla: esci prima dal provider, poi fai clic su **Accedi di nuovo**. Dove il tuo server consente di accedere con un link inviato via email, **Accedi in un altro modo** fa questo al suo posto. Cosa chiede OneUptime a ciascun provider, e cosa può cambiare un amministratore quando il nuovo accesso non conferma nulla:
 
@@ -224,7 +224,7 @@ Quell'indirizzo ha già un account OneUptime, quindi la registrazione non ha cre
 :::
 
 :::details Il mio indirizzo e-mail non è cambiato
-Il tuo indirizzo cambia solo quando apri il link che OneUptime ha inviato al nuovo indirizzo. Il link funziona per 24 ore: una volta scaduto, il tuo profilo lo indica, e **Invia di nuovo il link** ne invia uno nuovo. Se un altro account usa già quell'indirizzo, l'e-mail inviata lì lo dice, e il tuo indirizzo resta com'è.
+Il tuo indirizzo cambia solo quando apri il link che OneUptime ha inviato al nuovo indirizzo, e solo in un browser in cui hai effettuato l'accesso al tuo account. Il link funziona per 24 ore: una volta scaduto, il tuo profilo lo indica, e **Invia di nuovo il link** ne invia uno nuovo. Se un altro account usa già quell'indirizzo, l'e-mail inviata lì lo dice, e il tuo indirizzo resta com'è.
 :::
 
 :::details Ho ricevuto un'e-mail che dice che il mio indirizzo e-mail è stato cambiato
@@ -236,11 +236,11 @@ Quando qualcuno accede con la sola password, da un dispositivo o da un paese da 
 :::
 
 :::details Ho perso la mia app di autenticazione
-Al secondo passaggio dell'accesso, scegli **Hai perso l'accesso alla tua app di autenticazione?** e inserisci uno dei tuoi codici di backup. Poi apri **Sicurezza → Autenticazione a due fattori** e aggiungi la nuova app. Senza codici di backup, chiedi a un amministratore della tua installazione di OneUptime di reimpostare l'autenticazione a due fattori del tuo account. Se sei l'unico, vedi [Far rientrare un amministratore principale](/docs/self-hosted/hardening#far-rientrare-un-amministratore-principale).
+Al secondo passaggio dell'accesso, scegli **Hai perso l'accesso alla tua app di autenticazione?** e inserisci uno dei tuoi codici di backup. Poi apri **Sicurezza → Autenticazione a due fattori** e aggiungi la nuova app. Senza codici di backup, chiedi a un amministratore della tua installazione di OneUptime di reimpostare l'autenticazione a due fattori del tuo account. Se sei l'unico, vedi [Far rientrare un amministratore principale](/docs/self-hosted/hardening#far-rientrare-un-amministratore-principale). Su OneUptime Cloud, scrivi invece a support@oneuptime.com oppure, se l'SSO gestisce il tuo accesso, chiedi a un Proprietario del progetto di cancellare le tue impostazioni di accesso.
 :::
 
 :::details L'accesso mi chiede di aspettare prima di provare un altro codice
-Dopo cinque codici sbagliati di fila, ogni codice successivo attende prima di essere controllato: un minuto, poi due, poi quattro e così via, fino a un'ora. OneUptime conta i codici sbagliati del tuo account da qualunque luogo vengano inseriti, ti invia un'e-mail quando iniziano le attese e ricomincia a contare quando inserisci un codice giusto. Aspetta e riprova, accedi con una chiave di sicurezza, oppure scegli **Hai perso l'accesso alla tua app di autenticazione?** e inserisci un codice di backup. Se non hai inserito tu quei codici, qualcuno conosce la tua password o può leggere la tua e-mail, e l'e-mail inviata da OneUptime ti dice quale delle due cose. Se quella persona può leggere la tua e-mail, prima cambia la password del tuo account e-mail e rimuovi qualsiasi inoltro che non hai impostato tu: una nuova password di OneUptime da sola non le impedisce di chiedere un altro link di accesso. Poi reimposta la tua password con **Password dimenticata?** nella pagina di accesso, il che pone fine all'attesa e a qualsiasi link di accesso già inviato.
+Dopo cinque codici sbagliati di fila, ogni codice successivo attende prima di essere controllato: un minuto, poi due, poi quattro e così via, fino a un'ora. OneUptime conta i codici sbagliati del tuo account da qualunque luogo vengano inseriti, ti invia un'e-mail quando iniziano le attese e ricomincia a contare quando inserisci un codice giusto. Aspetta e riprova, accedi con una chiave di sicurezza, oppure scegli **Hai perso l'accesso alla tua app di autenticazione?** e inserisci un codice di backup. Se non hai inserito tu quei codici, qualcuno conosce la tua password, può leggere la tua e-mail o, su OneUptime Cloud, ha fatto l'accesso come te con il single sign-on di un progetto, e l'e-mail inviata da OneUptime ti dice quale delle tre cose. Se quella persona può leggere la tua e-mail, prima cambia la password del tuo account e-mail e rimuovi qualsiasi inoltro che non hai impostato tu: una nuova password di OneUptime da sola non le impedisce di chiedere un altro link di accesso. Poi reimposta la tua password con **Password dimenticata?** nella pagina di accesso, il che pone fine all'attesa e a qualsiasi link di accesso già inviato. Su OneUptime Cloud, da quel momento nessun progetto può farti accedere con il suo single sign-on finché non lo confermi di nuovo dalla tua e-mail: se quella persona è arrivata da lì, avvisa anche un amministratore del progetto.
 :::
 
 :::details Gli orari nella dashboard sono sfasati di un'ora

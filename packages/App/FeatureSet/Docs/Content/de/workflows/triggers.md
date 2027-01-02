@@ -96,7 +96,7 @@ sequenceDiagram
 
 | Wert                     | Was er enthält                                                                                                       |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| **Anfrage-Header**      | Jeden Header der Anfrage, nach Namen in Kleinbuchstaben, etwa `content-type`.                                        |
+| **Anfrage-Header**      | Jeden Header der Anfrage außer `Cookie`, nach Namen in Kleinbuchstaben, etwa `content-type`.                         |
 | **Abfrageparameter der Anfrage** | Die Abfrageparameter in der URL, nach Namen.                                                                         |
 | **Anfragetext**         | Den Body, den der Aufrufer gesendet hat. Ein JSON-Body, gesendet mit `Content-Type: application/json` oder einem `+json`-Typ wie den CloudEvents von Azure Event Grid, lässt sich Feld für Feld lesen, ebenso JSON, das als reiner Text gesendet wird, wie Amazon SNS es sendet. Jeder andere reine Text ist der Text selbst. |
 

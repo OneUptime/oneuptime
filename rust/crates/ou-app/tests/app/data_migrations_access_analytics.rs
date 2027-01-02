@@ -909,18 +909,28 @@ async fn pre17_analytics_and_platform_migrations_backfill_postgres_and_clickhous
     let exec_log_id = Uuid::new_v4();
     let exec_tl_id = Uuid::new_v4();
     let ack_time = Utc::now() - Duration::minutes(10);
+    // Nobody can read how far the other project is.
+    let unreadable = seed_project(pool, "Unreadable", None).await?;
     sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
-           ("_id", "version", "projectId", "status", "statusMessage", "userNotificationEventType",
-            "acknowledgedByUserId", "acknowledgedAt")
-           VALUES ($1, 1, $2, 'Completed', 'ok', 'Test Page', $3, $4)"#,
+        r#"UPDATE "Project" SET "welcomeChecklistState" = '{"unreadable": 1e400}' WHERE "_id" = $1"#,
     )
-    .bind(exec_log_id)
-    .bind(project_id)
-    .bind(user_tz)
-    .bind(ack_time)
+    .bind(unreadable)
     .execute(pool)
     .await?;
+    for (log, project) in [(exec_log_id, project_id), (Uuid::new_v4(), unreadable)] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
+               ("_id", "version", "projectId", "status", "statusMessage",
+                "userNotificationEventType", "acknowledgedByUserId", "acknowledgedAt")
+               VALUES ($1, 1, $2, 'Completed', 'ok', 'Test Page', $3, $4)"#,
+        )
+        .bind(log)
+        .bind(project)
+        .bind(user_tz)
+        .bind(ack_time)
+        .execute(pool)
+        .await?;
+    }
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline"
            ("_id", "version", "projectId", "onCallDutyPolicyExecutionLogId", "status", "statusMessage", "userNotificationEventType")
@@ -965,6 +975,13 @@ async fn pre17_analytics_and_platform_migrations_backfill_postgres_and_clickhous
         .and_then(Value::as_array)
         .ok_or("expected testPageAcknowledgedByUserIds in welcomeChecklistState")?;
     assert_eq!(acked_ids.len(), 2);
+    let is_as_it_was: bool = sqlx::query_scalar(
+        r#"SELECT "welcomeChecklistState" = '{"unreadable": 1e400}' FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(unreadable)
+    .fetch_one(pool)
+    .await?;
+    assert!(is_as_it_was);
     // Second run is a no-op (merge returns None -> tx rollback path)
     runner
         .run_domain_migration("NoteTestPagesAcknowledgedBeforeFirstSteps")

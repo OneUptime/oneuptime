@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
     AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
-    ExtendedAccountMailKind, SsoSignInProjectLink, StatusPageEmailDelivery,
+    ExtendedAccountMailKind, NewPassword, SignInBegunWith, SsoSignInProjectLink,
+    StatusPageEmailDelivery,
 };
 use ou_auth::message_limits::MessageLimits;
 use ou_auth::passkeys::InMemoryChallengeStore;
@@ -236,6 +237,38 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
             r#"<a href="https://oneuptime.test/accounts/forgot-password">Set a new password</a>"#,
         ),
         (
+            AccountMailKind::SignInSettingsRemoved {
+                new_password: NewPassword::IfWanted,
+            },
+            "Your OneUptime sign-in settings were removed",
+            None,
+            r#"set a new one:<br/><br/><a href="https://oneuptime.test/accounts/forgot-password">Set a new password</a>"#,
+        ),
+        (
+            AccountMailKind::SignInSettingsRemoved {
+                new_password: NewPassword::NotTheirs,
+            },
+            "Your OneUptime sign-in settings were removed",
+            None,
+            "signed it out everywhere else.<br/><br/>Phone numbers, webhooks and other notification methods are still there. In each of your projects, look through them in User Settings &gt; Notification Methods, and remove any that you did not add.<br/><br/>You can go on signing in the way you just did.",
+        ),
+        (
+            AccountMailKind::SignInSettingsRemoved {
+                new_password: NewPassword::Now,
+            },
+            "Your OneUptime sign-in settings were removed",
+            None,
+            r#"You are a master admin of this server and need a password to get in when single sign-on does not work, so set a new one now:<br/><br/><a href="https://oneuptime.test/accounts/forgot-password">Set a new password</a>"#,
+        ),
+        (
+            AccountMailKind::SignInSettingsRemoved {
+                new_password: NewPassword::JustSet,
+            },
+            "Your OneUptime sign-in settings were removed",
+            None,
+            "We removed any passkeys, security keys, authenticator apps, backup codes and connected MCP clients it had, and signed out every device that was signed in to it.",
+        ),
+        (
             AccountMailKind::StatusPageForgotPassword,
             "Password Reset Request for Acme Status",
             Some("https://status.acme.test/reset-password/tok-sp-reset"),
@@ -275,7 +308,15 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
         );
     }
 
-    assert_eq!(sent.lock().len(), 12);
+    let sent = sent.lock();
+    assert_eq!(sent.len(), 16);
+    // Nobody is asked to set a password whom single sign-on signs in, or who has just set one.
+    let removed = "Your OneUptime sign-in settings were removed";
+    let mut advised = Vec::new();
+    for mail in sent.iter().filter(|mail| mail.subject == removed) {
+        advised.push(mail.html.contains("/accounts/forgot-password"));
+    }
+    assert_eq!(advised, [true, false, true, false]);
     Ok(())
 }
 
@@ -481,6 +522,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: Some(sp_delivery.clone()),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                sso_provider: None,
                 language: None,
             },
             "status@acme.test",
@@ -499,6 +541,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: None,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                sso_provider: None,
                 language: None,
             },
             "noreply@oneuptime.test",
@@ -517,6 +560,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: Some(sp_delivery.clone()),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                sso_provider: None,
                 language: None,
             },
             "status@acme.test",
@@ -535,6 +579,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: Some(sp_delivery),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                sso_provider: None,
                 language: None,
             },
             "status@acme.test",
@@ -553,6 +598,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: None,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                sso_provider: None,
                 language: None,
             },
             "noreply@oneuptime.test",
@@ -579,6 +625,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 }),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                sso_provider: None,
                 language: None,
             },
             "status@acme.test",
@@ -605,6 +652,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                 status_page_delivery: None,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                sso_provider: None,
                 language: None,
             },
             "noreply@oneuptime.test",
@@ -636,6 +684,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
                     },
                 ],
                 has_more_sso_projects: false,
+                sso_provider: None,
                 language: None,
             },
             "noreply@oneuptime.test",
@@ -728,6 +777,7 @@ async fn sso_sign_in_links_are_written_in_the_language_of_their_reader() -> Test
                 sign_in_url: "https://oneuptime.test/accounts/sso/proj-pay".to_string(),
             }],
             has_more_sso_projects: false,
+            sso_provider: None,
             language: language.map(str::to_string),
         };
         mailer.send_extended(mail).await;
@@ -757,6 +807,52 @@ async fn sso_sign_in_links_are_written_in_the_language_of_their_reader() -> Test
     Ok(())
 }
 
+/// Wrong codes after a project's single sign-on name its provider: whoever entered them has neither
+/// the password nor the mailbox. A reset password ends what it may do. An owner whom no link to one
+/// is emailed is not sent there, and is told whom to turn to.
+#[tokio::test]
+async fn wrong_codes_after_single_sign_on_name_its_provider() -> TestResult {
+    let (service, sent) = sending(StubEmailStore::default());
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+    for is_managed in [false, true] {
+        let mail = AccountSecurityMail {
+            to: "ada@example.com".to_string(),
+            event: AccountSecurityEvent::WrongTwoFactorCodes {
+                in_a_row: 5,
+                begun_with: SignInBegunWith::ProjectSso {
+                    provider: "\"Okta\" (acme.okta.com)".to_string(),
+                    project_name: "Acme <b>Ops</b>".to_string(),
+                    is_managed,
+                },
+            },
+            origin: RequestOriginEmailVars::default(),
+            language: None,
+        };
+        mailer.send_security(mail).await;
+        let messages = sent.lock();
+        let html = &messages.last().ok_or("no email")?.html;
+        let says = |words: &str| html.contains(words);
+        for words in [
+            "Someone signed in as you through",
+            "(acme.okta.com)",
+            "Acme &lt;b&gt;Ops&lt;/b&gt;",
+            "Wrong codes in a row:",
+        ] {
+            assert!(says(words), "{words}: {html}");
+        }
+        for words in ["the password of your", "sign-in link", "read your email"] {
+            assert!(!says(words), "{words}: {html}");
+        }
+        let reset = "https://oneuptime.test/accounts/forgot-password";
+        assert_eq!(says(reset), !is_managed, "{html}");
+        let ends = "until you confirm it again from your email";
+        assert_eq!(says(ends), !is_managed, "{html}");
+        let turns_to = "Tell an admin of that project now";
+        assert_eq!(says(turns_to), is_managed, "{html}");
+    }
+    Ok(())
+}
+
 /// What an account's owner is told was done with their account: each email says what, when, from
 /// where and on which device, and leads to where they can act on it.
 #[tokio::test]
@@ -771,9 +867,9 @@ async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
     };
     let reset = "https://oneuptime.test/accounts/forgot-password";
     let two_factor = "https://oneuptime.test/dashboard/user-profile/two-factor-auth";
-    let wrong = |is_link_sign_in| AccountSecurityEvent::WrongTwoFactorCodes {
+    let wrong = |begun_with| AccountSecurityEvent::WrongTwoFactorCodes {
         in_a_row: 5,
-        is_link_sign_in,
+        begun_with,
     };
     let used = |remaining| AccountSecurityEvent::BackupCodeUsed {
         remaining,
@@ -787,13 +883,13 @@ async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
     let used_subject = "A backup code was used to sign in to your OneUptime account";
     let cases = [
         (
-            wrong(false),
+            wrong(SignInBegunWith::Password),
             wrong_subject,
             "Someone entered the password",
             reset,
         ),
         (
-            wrong(true),
+            wrong(SignInBegunWith::EmailedLink),
             wrong_subject,
             "someone can read your email",
             reset,
@@ -901,11 +997,12 @@ async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
     Ok(())
 }
 
-/// Whoever administers a project chooses its name: the email that asks to confirm the project's
-/// single sign-on prints it as text, never as HTML, and says when and from where the address was
+/// Whoever administers a project chooses its name and its providers': the email that asks to
+/// confirm one prints both as text, never as HTML, and says when and from where the address was
 /// signed in. An address with no account yet is told that confirming sets one up.
 #[tokio::test]
-async fn the_email_about_a_projects_single_sign_on_names_the_project_as_text() -> TestResult {
+async fn the_email_about_a_projects_single_sign_on_names_provider_and_project_as_text() -> TestResult
+{
     let (service, sent) = sending(StubEmailStore::default());
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
     for (kind, asks, expires) in [
@@ -937,6 +1034,7 @@ async fn the_email_about_a_projects_single_sign_on_names_the_project_as_text() -
             status_page_delivery: None,
             sso_projects: Vec::new(),
             has_more_sso_projects: false,
+            sso_provider: Some(r#""<i>Okta</i>" (acme.okta.example)"#.to_string()),
             language: None,
         };
         mailer.send_extended(mail).await;
@@ -944,8 +1042,9 @@ async fn the_email_about_a_projects_single_sign_on_names_the_project_as_text() -
         let html = &messages.last().ok_or("no email")?.html;
         assert!(!html.contains("<b>Acme</b>"), "{html}");
         for words in [
-            "Someone just signed in through the single sign-on of the OneUptime project",
-            "&lt;b&gt;Acme&lt;/b&gt;",
+            "Someone just signed in through &quot;&lt;i&gt;Okta&lt;/i&gt;&quot; (acme.okta.example), a single sign-on provider of the OneUptime project &quot;&lt;b&gt;Acme&lt;/b&gt;&quot;, as ada@example.com.",
+            "Confirming lets this provider sign you in to your whole OneUptime account from now on, not only to this project. You only need to do this once for each provider.",
+            "This provider cannot sign in to your OneUptime account unless the button above is used.",
             asks,
             expires,
             "https://oneuptime.test/identity/confirm/tok-sso",

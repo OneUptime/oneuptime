@@ -466,6 +466,8 @@ pub(super) async fn invitation_link(
     let link = if is_registered {
         format!("{origin}/accounts")
     } else {
+        // Whoever opens the link is signed in to the account, as with a set-password link.
+        reauthentication::assert_session_confirmed(&state, &props).await?;
         let token = Uuid::new_v4().to_string();
         let lives_for_ms = REGISTRATION_LINK_EXPIRY_DAYS.saturating_mul(86_400_000);
         let expires_at_ms = state.now_ms().saturating_add(lives_for_ms);
@@ -1280,21 +1282,21 @@ pub(super) async fn leave_team(
         ));
     }
 
-    let mut set = HashSet::new();
-    set.insert(member.id.to_ascii_lowercase());
     if let Some(pool) = state.store.pg_pool() {
-        assert_may_leave_team(&state, pool, &headers, qp, &props, &member).await?;
-        enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
+        let goes = assert_may_leave_team(&state, pool, &headers, qp, &props, &member).await?;
+        enforce_team_minimum_member_invariant(&state, &member.project_id, &goes).await?;
         let service = pg_service_for_team_member(&state, pool);
         let tm_table = find_table("TeamMember").ok_or_else(|| {
             DomainError::Internal("TeamMember table missing from schema.".to_string())
         })?;
-        let member_uuid = Uuid::parse_str(&member.id)
-            .map_err(|_| DomainError::BadData("Invalid team member ID.".to_string()))?;
+        // By their IDs, also where an invitation is accepted at this moment.
+        let ids = json!({ "_type": "Includes", "value": goes });
+        let query = Map::from_iter([("_id".to_string(), ids)]);
         service
-            .delete_one_by_id(tm_table, member_uuid, false, &InteractionProps::root())
+            .delete_by(tm_table, DeleteBy::new(query, InteractionProps::root()))
             .await?;
     } else {
+        let set = HashSet::from([member.id.to_ascii_lowercase()]);
         enforce_team_minimum_member_invariant(&state, &member.project_id, &set).await?;
         let deleted = state.store.delete_team_member(&member.id).await?;
         if deleted {

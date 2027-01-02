@@ -1,6 +1,17 @@
 {
-  "through": "19.1.0",
+  "through": "19.2.0",
   "releases": [
+    {
+      "version": "19.2.0",
+      "breakingChanges": [
+        "Access: Check what roles limited to labels still reach: the limit now holds for the notes of a security case, reports about a table and the like (131fc00)",
+        "Identity: On a server without email, tell your people that their first sign-in with its SSO, Google or Microsoft removes the password they have (82d6ed1)",
+        "Keys: A project can't take over the key of another project's monitor, workflow, form or telemetry; if you set keys yourself, give each record its own (9910b1c)",
+        "Mobile App: If the mobile app reaches your server under another address than HOST, change it in the app: signing in refuses a link that another server made (1db8d0d)",
+        "Permissions: An AI client connected as Read only no longer gets the key that runs a workflow; replace the keys it could read (e37a066)",
+        "Security: On GKE, synthetic monitors of the cluster's own services now need allowPrivateNetworkMonitors: true, as other monitors do (4a166f6)"
+      ]
+    },
     {
       "version": "19.1.0",
       "breakingChanges": [

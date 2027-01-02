@@ -781,7 +781,6 @@ impl PgPlatformStore {
             r#"SELECT sp."_id",
                       sp."projectId",
                       sp."name",
-                      sp."slug",
                       sp."isArchived",
                       sp."coverImageFileId",
                       sp."logoFileId",
@@ -859,7 +858,6 @@ impl PgPlatformStore {
         let id = id_text(&row, "_id").map_err(failed)?;
         let project_id = id_text(&row, "projectId").map_err(failed)?;
         let name: String = row.try_get("name").map_err(failed)?;
-        let slug: Option<String> = row.try_get("slug").map_err(failed)?;
 
         if is_archived {
             return Ok(Some(StatusPageMasterPageRecord {
@@ -867,7 +865,6 @@ impl PgPlatformStore {
                 project_id,
                 is_archived: true,
                 name,
-                slug,
                 ..StatusPageMasterPageRecord::default()
             }));
         }
@@ -928,7 +925,6 @@ impl PgPlatformStore {
             project_on_forms_plan,
             is_archived: false,
             name,
-            slug,
             cover_image_file_id: cover_image_file_uuid.map(|u| u.to_string()),
             logo_file_id: logo_file_uuid.map(|u| u.to_string()),
             dark_theme_logo_file_id: dark_theme_logo_file_uuid.map(|u| u.to_string()),

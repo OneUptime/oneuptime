@@ -23,12 +23,14 @@
 //! - A PRIVATE INCIDENT, ALERT OR EPISODE is read by its owners alone, so never by the run, unless
 //!   it is the subject.
 //! - A RECORD READ THROUGH OTHERS - a status timeline through its monitor, a note through its
-//!   incident, a team note through its service - is left out with any record it names that is
-//!   left out: the records the label rule weighs a model without labels of its own by
-//!   ([`crate::labelled_references`]), and the one a model without owners of its own takes them
-//!   from ([`crate::owned_scope::owned_through`]). A permission of its own held only by owner or
-//!   label narrows it through them as well. All of it is one condition on the record's id
-//!   ([`ReadAudience::kept_condition`]).
+//!   incident, a team note through its service, an announcement through its status pages - is left
+//!   out with any record it names that is left out: the records the label rule weighs a model
+//!   without labels of its own by ([`crate::labelled_references`]), those it is on a list of, and
+//!   the one a model without owners of its own takes them from
+//!   ([`crate::owned_scope::owned_through`]). One that belongs to a record without labels goes
+//!   with what that one names in its turn: a security case's note with the case's incident. A
+//!   permission of its own held only by owner or label narrows it through them as well. All of it
+//!   is one condition on the record's id ([`ReadAudience::kept_condition`]).
 //! - A RUN OF ONEUPTIME AI is left out with the insight, the exception or the service it is for,
 //!   which the audience reads as it reads any other ([`crate::ai_run_privacy`]).
 //!
@@ -57,14 +59,14 @@ use uuid::Uuid;
 use crate::ai_run_privacy;
 use crate::deleted_resource_limits::{self, has_telemetry, SetApartKinds};
 use crate::hooks::FindBy;
-use crate::labelled_references::labelled_references;
+use crate::labelled_references::{followed_references, labelled_references, FollowedReference};
 use crate::metadata::{
     find_column, find_table, operational_wildcard_for, OwnerTableEntry, OwnerTableRegistry,
 };
 use crate::owned_scope::{leaves_reads_alone, owned_through};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{quote_ident, ParamBinder, ScopePredicate, SqlParam};
-use crate::rbac::{label_join_of, RbacEngine};
+use crate::rbac::{label_join_of, labelled_parent_list, RbacEngine};
 
 /// The kinds whose private records their owners alone read (`PRIVATE_KINDS`): never read for an
 /// audience, unless named.
@@ -155,6 +157,20 @@ pub enum AudienceCondition {
         /// What such a record meets to leave the row out, on the record.
         condition: Box<AudienceCondition>,
     },
+    /// The row is on no record of `table` that meets `condition`, by the table that lists what
+    /// it is on.
+    IsOnNoRecordWhere {
+        /// The list (`"AnnouncementStatusPage"`).
+        join_table: String,
+        /// Its column naming the row (`"announcementId"`).
+        source_fk: String,
+        /// Its column naming the record (`"statusPageId"`).
+        target_fk: String,
+        /// The table of the records (`"StatusPage"`).
+        table: String,
+        /// What such a record meets to leave the row out, on the record.
+        condition: Box<AudienceCondition>,
+    },
     /// The row's `column` names no deleted resource that `kinds` set apart
     /// ([`crate::deleted_resource_limits`]).
     NamesNoDeletedSetApart {
@@ -233,6 +249,21 @@ impl AudienceCondition {
                 let condition = condition.compile(&record, binder)?;
                 Ok(format!(
                     "({named} IS NULL OR NOT EXISTS (SELECT 1 FROM {table} {record} WHERE {record}.\"_id\" = {named} AND {condition}))"
+                ))
+            }
+            Self::IsOnNoRecordWhere {
+                join_table,
+                source_fk,
+                target_fk,
+                table,
+                condition,
+            } => {
+                let (join_table, source_fk) = (quote_ident(join_table)?, quote_ident(source_fk)?);
+                let (table, target_fk) = (quote_ident(table)?, quote_ident(target_fk)?);
+                let (link, record) = (binder.next_alias("al"), binder.next_alias("ar"));
+                let condition = condition.compile(&record, binder)?;
+                Ok(format!(
+                    "NOT EXISTS (SELECT 1 FROM {join_table} {link} JOIN {table} {record} ON {record}.\"_id\" = {link}.{target_fk} WHERE {link}.{source_fk} = {alias}.\"_id\" AND {condition})"
                 ))
             }
             Self::NamesNoDeletedSetApart { column, kinds } => {
@@ -516,17 +547,31 @@ impl ReadAudience {
     /// `through`: the permissions of a record read through this one narrow it by owners or labels
     /// themselves. The records named inside a reference are weighed by their own owners, labels
     /// and privacy only, never their own references in turn: what the label rule follows, one
-    /// record further than the one read.
+    /// record further than the one read - and past each record without labels that the row follows
+    /// ([`followed_references`]).
     pub fn kept_condition(
         &self,
         table: &PgTableDescriptor,
         through: NarrowedThrough,
         follow_references: bool,
     ) -> Option<AudienceCondition> {
-        let mut parts: Vec<AudienceCondition> = Vec::new();
-        if follow_references {
-            parts.extend(self.reference_parts(table));
-        }
+        let parts = if follow_references {
+            let own = self.narrowed_through(table);
+            self.reference_parts(table, own, followed_references(table))
+        } else {
+            Vec::new()
+        };
+        self.kept_with(table, through, parts)
+    }
+
+    /// [`Self::kept_condition`], of the `parts` that weigh a record by what it names and of those
+    /// that weigh it by itself.
+    fn kept_with(
+        &self,
+        table: &PgTableDescriptor,
+        through: NarrowedThrough,
+        mut parts: Vec<AudienceCondition>,
+    ) -> Option<AudienceCondition> {
         if is_private_kind(table) {
             parts.push(AudienceCondition::FlagOff {
                 column: PRIVATE_COLUMN.to_string(),
@@ -575,6 +620,11 @@ impl ReadAudience {
         through: NarrowedThrough,
     ) -> Option<AudienceCondition> {
         let kept = self.kept_condition(table, through, false)?;
+        Some(self.left_out(table, kept))
+    }
+
+    /// The records of `table` in the audience's project that `kept` does not keep.
+    fn left_out(&self, table: &PgTableDescriptor, kept: AudienceCondition) -> AudienceCondition {
         let mut parts = Vec::with_capacity(2);
         if let Some(tenant) = table.tenant_column {
             parts.push(AudienceCondition::ColumnIn {
@@ -583,7 +633,7 @@ impl ReadAudience {
             });
         }
         parts.push(AudienceCondition::Not(Box::new(kept)));
-        Some(AudienceCondition::All(parts))
+        AudienceCondition::All(parts)
     }
 
     /// THE CONDITIONS A READ OF A MODEL TAKES FOR THE AUDIENCE (`getConditions`): the one that
@@ -609,11 +659,16 @@ impl ReadAudience {
     /// naming them (`getReferenceParts`): the key names no record of its kinds the audience
     /// leaves out, or none at all. A key that can name a record of any kind is weighed against
     /// every kind that leaves records out. A permission of the model's own held only by owner or
-    /// label weighs those records by their owners or labels too. Where any of this weighs a row
-    /// that is to say what it is about, one that says nothing is left out
-    /// ([`crate::owned_scope::SaysKind`]).
-    fn reference_parts(&self, table: &PgTableDescriptor) -> Vec<AudienceCondition> {
-        let through = self.narrowed_through(table);
+    /// label weighs those records by their owners or labels too (`through`). Where any of this
+    /// weighs a row that is to say what it is about, one that says nothing is left out
+    /// ([`crate::owned_scope::SaysKind`]). The records of `followed` are weighed by what they
+    /// name as well ([`Self::follows_none_left_out`]).
+    fn reference_parts(
+        &self,
+        table: &PgTableDescriptor,
+        through: NarrowedThrough,
+        followed: &[FollowedReference],
+    ) -> Vec<AudienceCondition> {
         let mut parts: Vec<AudienceCondition> = Vec::new();
         let mut weigh = |column: &'static str, kinds: &[&'static PgTableDescriptor]| {
             parts.extend(self.names_none_left_out(column, kinds, through));
@@ -621,7 +676,13 @@ impl ReadAudience {
                 parts.extend(self.names_none_deleted(column, kinds, through));
             }
         };
-        for (column, kinds) in references(table) {
+        for (column, mut kinds) in references(table) {
+            kinds.retain(|kind| {
+                let is_followed = |followed: &FollowedReference| {
+                    followed.column == column && followed.table.table_name == kind.table_name
+                };
+                !followed.iter().any(is_followed)
+            });
             weigh(column, &kinds);
         }
         let any_kind = any_kind_columns(table);
@@ -638,7 +699,70 @@ impl ReadAudience {
             column: says.column.to_string(),
             values: model.kinds().map(ToString::to_string).collect(),
         }));
+        parts.extend(
+            followed
+                .iter()
+                .filter_map(|followed| self.follows_none_left_out(followed, through)),
+        );
+        parts.extend(self.on_none_left_out(table, through));
         parts
+    }
+
+    /// The row is on no record the audience leaves out - an announcement, on its status pages - and
+    /// was on none a label sets apart that is deleted ([`crate::deleted_resource_limits`]). Empty
+    /// when it leaves out none of them.
+    fn on_none_left_out(
+        &self,
+        table: &PgTableDescriptor,
+        through: NarrowedThrough,
+    ) -> Vec<AudienceCondition> {
+        let Some((list, _)) = labelled_parent_list(table) else {
+            return Vec::new();
+        };
+        let Some(listed) = find_table(&list.parent_table) else {
+            return Vec::new();
+        };
+        let on_none = self.set_apart_condition(listed, through).map(|set_apart| {
+            AudienceCondition::IsOnNoRecordWhere {
+                join_table: list.join_table,
+                source_fk: list.child_fk,
+                target_fk: list.parent_fk,
+                table: list.parent_table,
+                condition: Box::new(set_apart),
+            }
+        });
+        let was_on_none = self.is_set_apart_by_labels(listed, through).then(|| {
+            AudienceCondition::NamesNoDeletedSetApart {
+                column: "_id".to_string(),
+                kinds: SetApartKinds {
+                    by_owner: Vec::new(),
+                    by_label: vec![table.table_name],
+                },
+            }
+        });
+        on_none.into_iter().chain(was_on_none).collect()
+    }
+
+    /// The row's key names no record without labels that the audience leaves out, by its owners or
+    /// by a record it names in its turn ([`followed_references`]); `None` when it leaves out none.
+    /// It reads that record by its own permissions too, as it does the rows that follow it.
+    fn follows_none_left_out(
+        &self,
+        followed: &FollowedReference,
+        through: NarrowedThrough,
+    ) -> Option<AudienceCondition> {
+        let own = self.narrowed_through(followed.table);
+        let through = NarrowedThrough {
+            owners: through.owners || own.owners,
+            labels: through.labels || own.labels,
+        };
+        let parts = self.reference_parts(followed.table, through, &followed.through);
+        let kept = self.kept_with(followed.table, through, parts)?;
+        Some(AudienceCondition::NamesNoRecordWhere {
+            column: followed.column.to_string(),
+            table: followed.table.table_name.to_string(),
+            condition: Box::new(self.left_out(followed.table, kept)),
+        })
     }
 
     /// The row's `column` names no record left out of any of `kinds`

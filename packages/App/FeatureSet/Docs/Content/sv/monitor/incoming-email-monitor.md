@@ -85,7 +85,7 @@ Regler för anpassade adresser:
 
 - 3 till 64 tecken: gemener, siffror, punkter (`.`), bindestreck (`-`) och understreck (`_`), utan två punkter i rad. Den måste börja och sluta med en bokstav eller en siffra. Versaler görs om till gemener åt dig.
 - Domänen är alltid serverns domän för inkommande e-post.
-- Namnet får inte redan användas av en annan monitor. Alla projekt på servern delar domänen för inkommande e-post, så namnet måste vara unikt bland dem alla.
+- Namnet får inte redan användas av en annan monitor och inte heller tidigare ha använts av ett annat projekt. Alla projekt på servern delar domänen för inkommande e-post, så namnet måste vara unikt bland dem alla.
 - Namn på formen `monitor-{id}` och `workflow-{id}` är reserverade för genererade adresser. Namn på brevlådor som hör till själva domänen är också reserverade: `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` och `webmaster`.
 
 En anpassad adress är lika mycket en inloggningsuppgift som en genererad: alla som känner till den kan skicka e-post som den här monitorn utvärderar. Genererade adresser är i praktiken omöjliga att gissa, men ett kort, uppenbart namn är det inte. Välj något som är svårt att gissa om det spelar roll för dig.

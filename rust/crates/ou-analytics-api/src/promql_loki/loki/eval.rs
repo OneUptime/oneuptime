@@ -11,7 +11,7 @@ use super::pipeline::{
     room_for_lines, run_log_unwrap, run_rich_pipeline, series_of, too_much_of_lines, RichLogStage,
     LOGQL_ERROR_LABEL,
 };
-use super::source::{LogRows, LogSource, LOG_COLUMNS};
+use super::source::{LogRange, LogRows, LogSource, LOG_COLUMNS};
 use super::windows::{SeriesTally, Tally, Windows};
 use ou_config::TextRoom;
 use std::time::Duration;
@@ -314,11 +314,10 @@ fn counts_statement(
         }
     }
     stmt.push_sql(" FROM ");
-    source.append_logs(&mut stmt, &range.selector, windows.logs());
+    source.append_logs(&mut stmt, &range.selector, LogRange::Windows(windows));
     for matcher in &range.selector.stream.matchers {
         append_label_value_matcher_sql(&mut stmt, matcher);
     }
-    windows.append_filter(&mut stmt);
     stmt.push_sql(&format!(
         " GROUP BY {group_by} LIMIT {}",
         MAX_COUNTS.saturating_add(1)
@@ -451,8 +450,7 @@ async fn read_logs(
 ) -> Result<RangeLogs, PromEvalError> {
     let windows = Windows::of(range, times_ms)?;
     let mut stmt = Statement::from_sql(format!("SELECT {LOG_COLUMNS} FROM "));
-    source.append_logs(&mut stmt, &range.selector, windows.logs());
-    windows.append_filter(&mut stmt);
+    source.append_logs(&mut stmt, &range.selector, LogRange::Windows(windows));
     stmt.push_sql(&format!(" LIMIT {}", MAX_LINES.saturating_add(1)));
     let range = range.clone();
 

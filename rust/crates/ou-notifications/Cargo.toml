@@ -37,7 +37,7 @@ ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-markdown.workspace = true
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks" }
 ou-runtime.workspace = true
 ou-security.workspace = true
 ou-tz.workspace = true
@@ -91,7 +91,7 @@ ou-testkit.workspace = true
 # Servers of every kind of TLS.
 ou-tls = { workspace = true, features = ["testing"] }
 # The job that tells a status page's subscribers: a preview is compared with what it sends.
-ou-workers = { version = "19.1.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.2.0", path = "../ou-workers", features = ["testkit"] }
 rcgen.workspace = true
 rustls.workspace = true
 sha1.workspace = true

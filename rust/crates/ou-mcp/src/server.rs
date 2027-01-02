@@ -88,7 +88,8 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
 ];
 /// Latest protocol revision spoken by this server.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
-/// SSE heartbeat comment interval on `GET /mcp/events` (`25 seconds`).
+/// SSE heartbeat comment interval on `GET /mcp/events` (`25 seconds`): at each, the stream asks
+/// again whether its caller may still read the events.
 pub const MCP_EVENTS_HEARTBEAT_SECS: u64 = 25;
 /// SSE client reconnect delay hint on `GET /mcp/events` (`5000 ms`).
 pub const MCP_EVENTS_RETRY_MS: u64 = 5_000;
@@ -447,6 +448,7 @@ fn ceiling_of(limit: RequestBodyLimit, passed: JsonElementLimit) -> usize {
     match passed {
         JsonElementLimit::Values => limit.values,
         JsonElementLimit::ObjectsArraysAndStrings => limit.objects_arrays_and_strings,
+        JsonElementLimit::UncountedValues => 0,
     }
 }
 
@@ -730,7 +732,11 @@ pub const MCP_WEBHOOKS_WRITE_PERMISSIONS: &[&str] = &[
 #[async_trait]
 pub trait ProjectEventAccessGuard: Send + Sync + std::fmt::Debug {
     /// Returns `true` if `project_id` has been blocked (HTTP 403 `project_blocked`).
-    async fn is_project_blocked(&self, project_id: &str) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// When that could not be read (HTTP 500 `server_error`).
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, String>;
 
     /// Returns `Some(message)` if API-key access to `project_id` is cut off by plan limits
     /// (HTTP 402 `payment_required`).
@@ -1567,9 +1573,9 @@ async fn rate_limit(
     state.oauth.rate_limiter.check(bucket, &client, None).await
 }
 
-/// Counts a `POST /mcp` request against its client (3000 per window) and, when it carries a
-/// credential, against that credential (1500 per window), together, as Node's `McpRequest`
-/// bucket counts them.
+/// Counts a request to `POST /mcp`, `GET /mcp/tools`, `GET /mcp/events` or `/mcp/webhooks`
+/// against its client (3000 per window) and, when it carries a credential, against that
+/// credential (1500 per window), together, as Node's `McpRequest` bucket counts them.
 async fn check_mcp_request_rate_limits(
     state: &McpState,
     headers: &HeaderMap,

@@ -387,10 +387,12 @@ OneUptime répond à un export dès que les données sont en file d'attente, et 
 | `413` | — | La requête dépasse la limite de taille. | Envoyez des lots plus petits. |
 | `415` | — | `Content-Encoding` non pris en charge. | Utilisez `gzip`, `deflate` ou `zstd`, ou aucune compression. |
 | `422` | `PERMISSION_DENIED` | La clé est désactivée, ou c'est une clé Navigateur utilisée hors de ses origines autorisées. | Réactivez la clé, ou envoyez avec une clé Serveur. |
-| `429` | `RESOURCE_EXHAUSTED` | La **Limite de requêtes par minute** de la clé est atteinte. | Rien au début : les exportateurs réessaient après le délai `Retry-After`. Augmentez la limite si cela se répète. |
+| `429` | `RESOURCE_EXHAUSTED` | La **Limite de requêtes par minute** de la clé est atteinte, ou le projet a envoyé d'un coup la télémétrie de très nombreux jours passés différents. La réponse précise laquelle des deux causes s'applique. | Rien au début : les exportateurs réessaient après le délai `Retry-After`. Si cela se répète, augmentez la limite ou envoyez l'ancienne télémétrie dans l'ordre chronologique. Un collector qui l'envoie dans un autre ordre a besoin de `max_elapsed_time: 0` sous `retry_on_failure`, sinon il abandonne ce qui est refusé pendant quelques minutes. |
 | `503` | `UNAVAILABLE` | OneUptime démarre, ou la file d'ingestion est indisponible. | Rien : les exportateurs OTLP réessaient d'eux-mêmes après un `503`, une fois écoulé le délai `Retry-After` (5 secondes). |
 
 `401`, `402`, `413`, `415` et `422` sont des erreurs définitives pour les exportateurs OTLP : l'exportateur abandonne le lot et journalise l'erreur au lieu de réessayer.
+
+Un enregistrement qui dépasse 64 Mo une fois décompressé est refusé avec `413`. Les métriques de plus de 400 jours (`TELEMETRY_MAX_AGE_DAYS` sur une installation auto-hébergée) sont écartées. Les logs, spans et profils aussi anciens sont stockés à l'heure de leur arrivée, comme tout ce qui est daté de plus d'un jour en avance ou de plus de dix ans : les graphiques et les moniteurs le comptent dans la journée en cours. Un log, un span ou un profil conserve alors l'heure avec laquelle il a été envoyé dans l'attribut `oneuptime.original_time`. Envoyez donc un historique plus ancien uniquement vers une installation auto-hébergée, après y avoir augmenté ce paramètre.
 
 ### Redémarrages et mises à niveau
 

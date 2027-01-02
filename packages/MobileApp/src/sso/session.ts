@@ -14,7 +14,8 @@
  * is waiting for (./handOff):
  *
  *   - a one-time code with that sign-in's state, redeemed with its verifier
- *     at the server it started on - what every server since #9989 sends;
+ *     at the server it started on - what every server since #9989 sends -
+ *     unless the link names another server than that one;
  *   - a link carrying the session itself only when that server, asked when
  *     the sign-in started, said it does not hand back codes - a server from
  *     before #9989;
@@ -24,6 +25,7 @@
 
 import { exchangeSsoCode } from "../api/sso";
 import { storeTokens } from "../storage/keychain";
+import { isConnectedTo, SERVER_CHANGED_MESSAGE } from "../storage/serverUrl";
 import { storeGlobalSsoToken, storeSsoToken } from "../storage/ssoTokens";
 import { getFriendlyErrorMessage } from "../utils/error";
 import {
@@ -39,6 +41,7 @@ import {
   readPendingSsoHandOff,
   type PendingSsoHandOff,
 } from "./handOff";
+import { parseAddress, type Address } from "./projectLink";
 import { clearAllSsoDenials, clearProjectSsoDenial } from "./ssoDenials";
 
 export type CompleteSsoLoginOutcome =
@@ -57,6 +60,37 @@ export type CompleteSsoLoginOutcome =
 // What a callback for a sign-in the app is not waiting for is answered with.
 export const SSO_SIGN_IN_NOT_STARTED_MESSAGE: string =
   "This sign-in was not started in this app, or took too long. Please sign in with single sign-on again.";
+
+const HTTP_SCHEME: RegExp = /^http:/;
+
+/**
+ * Why a code is not sent to `serverUrl`, the server the app signs in to, when `serverOrigin`, the
+ * one its link names, is another: whoever runs the first would be signed in to the second as this
+ * person. Null when they are the same.
+ *
+ * A server behind a proxy that holds its certificate may take its own address for http. The other
+ * way round is another server: over http, others on the network could read the code.
+ */
+function refusalOfAnotherServersCode(
+  serverOrigin: string,
+  serverUrl: string,
+): string | null {
+  const madeBy: Address | null = parseAddress(serverOrigin);
+  const signsInTo: Address | null = parseAddress(serverUrl);
+
+  if (!madeBy || !signsInTo) {
+    return UNVERIFIED_SSO_CALLBACK_MESSAGE;
+  }
+
+  if (
+    madeBy.origin === signsInTo.origin ||
+    madeBy.origin.replace(HTTP_SCHEME, "https:") === signsInTo.origin
+  ) {
+    return null;
+  }
+
+  return `This sign-in is for ${madeBy.origin}, but this app signs in to ${signsInTo.origin}. Tap Change Server on the sign-in screen, enter ${madeBy.origin}, then sign in again.`;
+}
 
 /**
  * Persists the result of an SSO callback URL - once it is the callback of
@@ -103,6 +137,20 @@ export async function completeSsoLoginFromUrl(
     // One code per sign-in, redeemed or not.
     await clearPendingSsoHandOff();
 
+    // Started on a server the app has left: its session is of no use here.
+    if (!(await isConnectedTo(handOff.serverUrl))) {
+      return { status: "error", message: SERVER_CHANGED_MESSAGE };
+    }
+
+    const refusal: string | null =
+      parsed.serverOrigin === undefined
+        ? null
+        : refusalOfAnotherServersCode(parsed.serverOrigin, handOff.serverUrl);
+
+    if (refusal) {
+      return { status: "error", message: refusal };
+    }
+
     let redeemed: SsoCallbackSuccess;
 
     try {
@@ -116,7 +164,7 @@ export async function completeSsoLoginFromUrl(
       return { status: "error", message: getFriendlyErrorMessage(error) };
     }
 
-    return persistSsoSignIn(redeemed);
+    return persistSsoSignIn(redeemed, handOff.serverUrl);
   }
 
   /*
@@ -128,7 +176,7 @@ export async function completeSsoLoginFromUrl(
   }
 
   try {
-    return await persistSsoSignIn(parsed);
+    return await persistSsoSignIn(parsed, handOff.serverUrl);
   } finally {
     await clearPendingSsoHandOff();
   }
@@ -140,8 +188,9 @@ export async function completeSsoLoginFromUrl(
  */
 async function persistSsoSignIn(
   signIn: SsoCallbackSuccess,
+  serverUrl: string,
 ): Promise<CompleteSsoLoginOutcome> {
-  await storeTokens(signIn.tokens);
+  await storeTokens({ ...signIn.tokens, serverUrl });
 
   if (signIn.globalSsoToken) {
     await storeGlobalSsoToken(signIn.globalSsoToken);

@@ -4,6 +4,7 @@ use super::*;
 use crate::member_set_up::verified_address_on;
 use ou_db_pg::check_text_length;
 use ou_db_pg::page_addresses::{custom_domains_of, PageAddresses};
+use ou_db_pg::project_sso_consents::end_consents_of;
 use ou_db_pg::typed_values::stored_url;
 use ou_db_pg::{DbError, PostgresErrorTranslator};
 use serde_json::Map;
@@ -31,6 +32,7 @@ pub(super) fn check_name(name: &str) -> Result<(), AuthError> {
 
 /// Writes what `changed` changes of the account `read` in `conn`'s transaction, and nothing else;
 /// with an address that is verified now, what its owner starts with in each project they are in.
+/// With two-factor authentication turned on, the consents given without it end.
 pub(super) async fn write_account(
     conn: &mut PgConnection,
     read: &UserRecord,
@@ -81,13 +83,64 @@ pub(super) async fn write_account(
             r#", "newUnverifiedTemporaryEmail" = NULL, "newUnverifiedTemporaryEmailExpires" = NULL"#,
         );
     }
+    if changed.is_email_verified && !read.is_email_verified {
+        update.push(r#", "isEmailUnproved" = NULL"#);
+    }
     update
         .push(r#" WHERE "_id" = "#)
         .push_bind(id)
         .push(r#" AND "deletedAt" IS NULL"#);
     update.build().execute(&mut *conn).await.map_err(failed)?;
+    if changed.enable_two_factor_auth && !read.enable_two_factor_auth {
+        end_consents_of(&mut *conn, &[id]).await.map_err(failed)?;
+    }
     if changed.is_email_verified && !(read.is_email_verified && read.email == changed.email) {
         verified_address_on(conn, id).await.map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// Notes that the address of the account `user` is proved, and says whether nobody had proved it
+/// until now ([`IdentityStore::is_address_unproved`]). An account with two-factor authentication
+/// is left as it is, unless `also_with_two_factor`.
+pub(super) async fn note_proved(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+    also_with_two_factor: bool,
+) -> Result<bool, AuthError> {
+    let done = sqlx::query(
+        r#"UPDATE "User" SET "isEmailUnproved" = NULL
+           WHERE "_id" = $1 AND "isEmailUnproved" AND "deletedAt" IS NULL
+             AND ($2 OR "enableTwoFactorAuth" IS NOT TRUE)"#,
+    )
+    .bind(user)
+    .bind(also_with_two_factor)
+    .execute(executor)
+    .await
+    .map_err(failed)?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Removes what else than its password and its sessions opens the account `user`: passkeys and
+/// security keys, authenticator apps other than `own_app`, backup codes, and the MCP clients
+/// connected to it.
+pub(super) async fn remove_other_ways_in(
+    conn: &mut PgConnection,
+    user: Uuid,
+    own_app: Option<Uuid>,
+) -> Result<(), AuthError> {
+    let other_apps = sqlx::query(
+        r#"DELETE FROM "UserTotpAuth" WHERE "userId" = $1 AND "_id" IS DISTINCT FROM $2"#,
+    );
+    let removed = other_apps.bind(user).bind(own_app).execute(&mut *conn);
+    removed.await.map_err(failed)?;
+    for statement in [
+        r#"DELETE FROM "UserWebAuthn" WHERE "userId" = $1"#,
+        r#"DELETE FROM "UserTwoFactorBackupCode" WHERE "userId" = $1"#,
+        r#"DELETE FROM "McpOAuthGrant" WHERE "userId" = $1"#,
+    ] {
+        let removed = sqlx::query(statement).bind(user).execute(&mut *conn).await;
+        removed.map_err(failed)?;
     }
     Ok(())
 }
@@ -118,10 +171,10 @@ pub(super) async fn insert_account(
            "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
            "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
            "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution",
-           "createdAt", "updatedAt")
+           "isEmailUnproved", "createdAt", "updatedAt")
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
            $17, 1, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31,
-           $32, $33, $34, now(), now())"#,
+           $32, $33, $34, $35, now(), now())"#,
     )
     .bind(id)
     .bind(&user.email)
@@ -157,6 +210,7 @@ pub(super) async fn insert_account(
     .bind(&attr.utm.gad_campaign_id)
     .bind(click_ids)
     .bind(first_touch)
+    .bind(user.starts_with_unproved_address().then_some(true))
     .execute(executor)
     .await
     .map_err(failed)?;
@@ -453,6 +507,15 @@ pub(super) fn invitation_of(row: &PgRow) -> Result<InvitationRecord, sqlx::Error
 // Single sign-on providers
 // ============================================================================
 
+/// What a provider is read for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProviderUse {
+    /// To sign people in, which the providers of a project that is blocked or gone do not do.
+    SignIn,
+    /// To sign people out of it again, which a blocked project's go on doing.
+    SignOut,
+}
+
 /// One of the tables a kind of provider is kept in.
 pub(super) struct ProviderTable {
     pub(super) table: &'static str,
@@ -554,7 +617,7 @@ pub(super) const OIDC_TABLES: [ProviderTable; 5] = [
 ];
 
 impl ProviderTable {
-    pub(super) fn select(&self, columns: &str) -> String {
+    pub(super) fn select(&self, columns: &str, provider_use: ProviderUse) -> String {
         let owner = self.owner.map_or_else(
             || "NULL::uuid".to_string(),
             |column| format!(r#""{column}""#),
@@ -569,9 +632,16 @@ impl ProviderTable {
         } else {
             "false"
         };
+        let of_an_open_project = match (self.owner, provider_use) {
+            (Some("projectId"), ProviderUse::SignIn) => {
+                r#" AND "projectId" IN (SELECT "_id" FROM "Project"
+                    WHERE "deletedAt" IS NULL AND "isBlocked" = false)"#
+            }
+            _ => "",
+        };
         format!(
             r#"SELECT {columns}, {owner} AS "ownerId", {sign_out} AS "signsOut",
-               {sign_up} AS "noSignUp" FROM "{}" WHERE "deletedAt" IS NULL"#,
+               {sign_up} AS "noSignUp" FROM "{}" WHERE "deletedAt" IS NULL{of_an_open_project}"#,
             self.table
         )
     }
@@ -641,14 +711,14 @@ impl PgIdentityStore {
 
     pub(super) async fn provider_rows(
         &self,
-        table: &ProviderTable,
+        (table, provider_use): (&ProviderTable, ProviderUse),
         columns: &str,
         condition: &str,
         bind: Option<Uuid>,
     ) -> Result<Vec<PgRow>, AuthError> {
         let sql = format!(
             r#"{} AND {condition} ORDER BY "createdAt""#,
-            table.select(columns)
+            table.select(columns, provider_use)
         );
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         if let Some(bind) = bind {
@@ -803,13 +873,14 @@ impl PgIdentityStore {
     pub(super) async fn saml_providers(
         &self,
         tables: &[&ProviderTable],
+        provider_use: ProviderUse,
         condition: &str,
         bind: Option<Uuid>,
     ) -> Result<Vec<SamlProviderConfig>, AuthError> {
         let mut found = Vec::new();
         for table in tables {
             for row in self
-                .provider_rows(table, SAML_COLUMNS, condition, bind)
+                .provider_rows((table, provider_use), SAML_COLUMNS, condition, bind)
                 .await?
             {
                 found.push(self.saml_of(table, &row).await?);
@@ -821,13 +892,14 @@ impl PgIdentityStore {
     pub(super) async fn oidc_providers(
         &self,
         tables: &[&ProviderTable],
+        provider_use: ProviderUse,
         condition: &str,
         bind: Option<Uuid>,
     ) -> Result<Vec<OidcProviderConfig>, AuthError> {
         let mut found = Vec::new();
         for table in tables {
             for row in self
-                .provider_rows(table, OIDC_COLUMNS, condition, bind)
+                .provider_rows((table, provider_use), OIDC_COLUMNS, condition, bind)
                 .await?
             {
                 found.push(self.oidc_of(table, &row).await?);
@@ -1114,6 +1186,15 @@ impl PgIdentityStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(failed)
+    }
+
+    /// Whether the server's email is set up, also while nobody can decrypt its secret. Fails only
+    /// while the settings cannot be read.
+    pub async fn is_email_set_up(&self) -> Result<bool, AuthError> {
+        let stored = self.read_server_email_row().await?;
+        let config = self.server_email_config_of(stored.as_ref(), "unreadable")?;
+        let env = &self.environment;
+        Ok(eval_can_send_email_publicly(config.as_ref(), env))
     }
 
     /// The email settings of [`Self::read_server_email_row`]. A secret that cannot be

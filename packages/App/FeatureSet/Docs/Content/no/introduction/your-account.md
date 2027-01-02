@@ -42,7 +42,7 @@ Klikk på bildet ditt øverst til høyre, og velg **Brukerprofil**. Siden **Over
 
 Klikk på **Rediger Bruker**, og endre det du trenger:
 
-- **E-post**: adressen du logger inn med. Endrer du den, sender OneUptime en lenke til den nye adressen, og adressen din endres når du åpner den. Frem til da logger du inn med den nåværende, og **Avbryt endring** stopper endringen. En hovedadministrators egen adresse endres med en gang. Utløper lenken, sender **Send lenken på nytt** en ny. Hver gang adressen din endres, sender OneUptime en e-post til adressen du hadde.
+- **E-post**: adressen du logger inn med. Endrer du den, sender OneUptime en lenke til den nye adressen, og adressen din endres når du åpner den i en nettleser der du er logget inn. Frem til da logger du inn med den nåværende, og **Avbryt endring** stopper endringen. En hovedadministrators egen adresse endres med en gang. Utløper lenken, sender **Send lenken på nytt** en ny. Hver gang adressen din endres, sender OneUptime en e-post til adressen du hadde.
 - **Fullt navn**: navnet teamet ditt ser overalt i OneUptime.
 - **Tidssone**: tidssonen dashbordet viser og leser tider i, og den som brukes for tidene i varslinger til deg.
 - **Tidsformat**: **12 timer** (5:14 PM) eller **24 timer** (17:14), for alle tider dashbordet viser, også i diagrammene, og for tidene i varslinger til deg. **Automatisk (fra nettleseren din)**, standardvalget, følger nettleseren din i dashbordet, og varslinger bruker da 12 timer, bortsett fra de to som alltid har skrevet tidene sine med 24 timer: påminnelsen om en vakt og et trinn i en sikkerhetssak som ikke lenger holder.
@@ -81,7 +81,7 @@ Et nytt passord logger alle enheter ut av kontoen din, og enhver tilbakestilling
 
 Alle sider som angir et passord, krever det samme: registrering, tilbakestillingslenken fra **Glemt passord?**, denne siden og en serveradministrators **Angi passord**. Et passord du anga før denne regelen, fortsetter å virke til du endrer det.
 
-Inntil adressen til en ny konto er bekreftet, kan ingen logge inn med passordet. Logger du først inn på en annen måte, for eksempel med Google, Microsoft, SSO eller en innloggingslenke, bekrefter det adressen din og fjerner passordet, fordi noen andre kan ha valgt det. OneUptime sender deg en e-post når det skjer, og med **Glemt passord?** angir du et nytt.
+Inntil adressen til en ny konto er bekreftet, kan ingen logge inn med passordet. I nettleseren du registrerte deg i, bekrefter lenken i e-posten fra OneUptime den med en gang. I alle andre nettlesere ber siden om passordet du valgte: Skriv det inn, eller klikk på **Bekreft uten passord**, som fjerner det. Logger du først inn på en annen måte, for eksempel med Google, Microsoft, SSO eller en innloggingslenke, bekrefter det adressen din og fjerner også passordet, fordi noen andre kan ha valgt det. OneUptime sender deg en e-post når det skjer, og med **Glemt passord?** angir du et nytt. På en server som ikke kan sende e-post, virker passordet med en gang. Der fjernes det første gang du logger inn med Google, Microsoft eller serverens egen SSO, og med det kontoens passnøkler, tofaktorautentisering og tilkoblede MCP-klienter. Kontoen logges også ut alle andre steder, og en side forteller deg det. En innlogging med et prosjekts egen SSO fjerner ingenting.
 
 ### Legg til en passnøkkel
 
@@ -110,7 +110,7 @@ Lenken virker én gang, i 15 minutter, og en nyere lenke erstatter den. Du kan �
 
 ### Slå på tofaktorautentisering
 
-Tofaktorautentisering gjelder når du logger på med passordet ditt eller en lenke på e-post. Den slås først på når det andre trinnet ditt virker, så den ber aldri om et trinn du ikke har.
+Tofaktorautentisering gjelder når du logger på med passordet ditt eller en lenke på e-post. Den slås først på når det andre trinnet ditt virker, så den ber aldri om et trinn du ikke har. På OneUptime Cloud ber også enkel pålogging om den, én gang for hver leverandør som logger deg inn.
 
 :::steps
 ### Velg det andre trinnet
@@ -144,12 +144,12 @@ Har du ingen reservekoder ennå, viser OneUptime dem deretter én gang, og du er
 
 På en server som krever enkel pålogging, logger du bare på gjennom organisasjonens identitetsleverandør, for eksempel Okta eller Microsoft Entra ID, og OneUptime setter ikke opp passord, passnøkkel eller tofaktorautentisering for deg. **Brukerprofil** har da ingen del som heter **Sikkerhet**, og **Oversikt** der viser leverandøren din under **Enkel pålogging**. Endre passordet og det andre trinnet hos identitetsleverandøren din. Det du har satt opp før, blir lagret: Det virker først igjen hvis serveren slutter å kreve enkel pålogging, med mindre en serveradministrator fjerner det, og da får du en e-post. Hovedadministratorer beholder sine egne innstillinger under **Sikkerhet**.
 
-Det samme skjer når alle prosjektene du hører til, krever enkel pålogging og har **Styr pålogging med SSO** slått på. Passordet ditt logger deg fortsatt på OneUptime, men alle prosjektene ber om SSO, så OneUptime setter ikke opp nytt passord, ny passnøkkel eller nytt andre trinn for deg:
+Det samme skjer når alle prosjektene du hører til, krever enkel pålogging og har **Styr pålogging med SSO** slått på. Et passord du allerede har, logger deg fortsatt på OneUptime, men alle prosjektene ber om SSO, så OneUptime setter ikke opp nytt passord, ny passnøkkel eller nytt andre trinn for deg:
 
 - **Et prosjekt som ikke gjør det**: Så snart du er medlem av eller invitert til et prosjekt som ikke krever SSO eller ikke har **Styr pålogging med SSO** slått på, kommer delen **Sikkerhet** tilbake. **Oversikt** viser da disse prosjektene under **Enkel pålogging**, som grunnen til at innstillingene er dine. Forlater du det prosjektet, mister du dem igjen.
 - **Prosjekter med ulike leverandører**: Styrer alle prosjektene dine påloggingen, hvert med sin egen identitetsleverandør, viser **Oversikt** hver leverandør.
-- **Hovedadministratorer** beholder alltid sine egne innstillinger under **Sikkerhet**.
-- **Det du har satt opp før**, blir lagret. En serveradministrator kan fjerne det, og det kan også en eier av alle prosjektene du hører til; du får en e-post når det skjer.
+- **Hovedadministratorer** beholder alltid sine egne innstillinger under **Sikkerhet**, med ett unntak: Er du på en server som ikke kan sende e-post, blitt hovedadministrator etter registreringen, fjerner den første påloggingen din med serverens egen SSO det du hadde satt opp. Angi da et nytt passord: Det er veien inn når leverandøren ikke virker.
+- **Det du har satt opp før**, blir lagret, bortsett fra på en server som ikke kan sende e-post: Der fjerner den første påloggingen din med serverens egen SSO, Google eller Microsoft det, fordi noen andre kan ha satt det opp. En serveradministrator kan fjerne det, og det kan også en eier av alle prosjektene du hører til; du får en e-post når det skjer.
 
 ### Bekreft at det er deg
 
@@ -165,7 +165,7 @@ Dialogen **Bekreft at det er deg** ber om passordet ditt og, mens tofaktorautent
 
 Når du har bekreftet, blir du ikke spurt igjen på 10 minutter i den nettleseren. Fem feil forsøk logger av den nettleseren, men låser aldri kontoen din: Logg på igjen, og prøv en gang til. OneUptime sender deg en e-post når det skjer, og hver gang en reservekode bekrefter at det er deg.
 
-På en selvhostet server bekrefter hovedadministratorer på samme måte at det er dem, før de endrer hvordan noen andre logger på, sletter kontoen til noen andre, gjør noen til hovedadministrator, endrer serverens leverandører for enkel pålogging eller e-postinnstillinger, lar folk bli lagt til i team uten invitasjon, eller oppretter en hoved-API-nøkkel eller slår den på igjen. Hoved-API-nøkkelen kan ikke gjøre disse endringene.
+På en selvhostet server bekrefter hovedadministratorer på samme måte at det er dem, før de endrer hvordan noen andre logger på, sletter kontoen til noen andre, gjør noen til hovedadministrator, endrer serverens leverandører for enkel pålogging eller e-postinnstillinger, lar folk bli lagt til i team uten invitasjon, henter invitasjonslenken til noen som ikke har passord ennå, eller oppretter en hoved-API-nøkkel eller slår den på igjen. Hoved-API-nøkkelen kan ikke gjøre disse endringene.
 
 Å logge på igjen teller bare når identitetsleverandøren din sier at du logget på etter at OneUptime sendte deg dit. Logger leverandøren deg på med en økt den allerede har, uten å be om passordet ditt, bekrefter det ingenting: Logg først av hos leverandøren, og klikk så på **Logg på igjen**. Der serveren din lar deg logge på med en lenke på e-post, gjør **Logg på på en annen måte** det i stedet. Hva OneUptime ber hver leverandør om, og hva en administrator kan endre når en ny pålogging ikke bekrefter noe:
 
@@ -224,7 +224,7 @@ Den adressen har allerede en OneUptime-konto, så registreringen opprettet og en
 :::
 
 :::details E-postadressen min har ikke endret seg
-Adressen din endres først når du åpner lenken OneUptime sendte til den nye adressen. Lenken virker i 24 timer: Har den utløpt, står det på profilen din, og **Send lenken på nytt** sender en ny. Bruker en annen konto allerede den adressen, står det i e-posten som ble sendt dit, og adressen din forblir som den er.
+Adressen din endres først når du åpner lenken OneUptime sendte til den nye adressen, og bare i en nettleser der du er logget inn på kontoen din. Lenken virker i 24 timer: Har den utløpt, står det på profilen din, og **Send lenken på nytt** sender en ny. Bruker en annen konto allerede den adressen, står det i e-posten som ble sendt dit, og adressen din forblir som den er.
 :::
 
 :::details Jeg fikk en e-post om at e-postadressen min er endret
@@ -236,11 +236,11 @@ Når noen logger inn med passordet ditt alene, fra en enhet eller et land kontoe
 :::
 
 :::details Jeg har mistet autentiseringsappen min
-Ved det andre steget av innloggingen velger du **Mistet tilgangen til autentiseringsappen din?** og skriver inn en av reservekodene dine. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til den nye appen. Uten reservekoder ber du en administrator av OneUptime-installasjonen din om å tilbakestille tofaktorautentiseringen på kontoen din. Er du den eneste, se [Slipp en hovedadministrator inn igjen](/docs/self-hosted/hardening#slipp-en-hovedadministrator-inn-igjen).
+Ved det andre steget av innloggingen velger du **Mistet tilgangen til autentiseringsappen din?** og skriver inn en av reservekodene dine. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til den nye appen. Uten reservekoder ber du en administrator av OneUptime-installasjonen din om å tilbakestille tofaktorautentiseringen på kontoen din. Er du den eneste, se [Slipp en hovedadministrator inn igjen](/docs/self-hosted/hardening#slipp-en-hovedadministrator-inn-igjen). På OneUptime Cloud skriver du i stedet til support@oneuptime.com, eller du ber, hvis SSO styrer påloggingen din, en Prosjekteier om å fjerne påloggingsinnstillingene dine.
 :::
 
 :::details Innloggingen ber meg vente før jeg prøver en ny kode
-Etter fem feil koder på rad venter hver neste kode før den blir sjekket: ett minutt, så to, så fire og så videre, opptil en time. OneUptime teller feil koder for kontoen din uansett hvor de skrives inn, sender deg en e-post når ventetidene begynner, og begynner å telle på nytt når du skriver inn en riktig kode. Vent og prøv igjen, logg inn med en sikkerhetsnøkkel, eller velg **Mistet tilgangen til autentiseringsappen din?** og skriv inn en reservekode. Hvis det ikke var du som skrev inn de kodene, kjenner noen passordet ditt eller kan lese e-posten din, og e-posten OneUptime har sendt deg, sier hvilket av dem. Hvis de kan lese e-posten din, må du først endre passordet til e-postkontoen din og fjerne all videresending du ikke har satt opp selv: et nytt OneUptime-passord alene hindrer dem ikke i å be om en ny innloggingslenke. Tilbakestill deretter passordet ditt med **Glemt passord?** på innloggingssiden, som avslutter ventetiden og gjør enhver innloggingslenke som allerede er sendt, ugyldig.
+Etter fem feil koder på rad venter hver neste kode før den blir sjekket: ett minutt, så to, så fire og så videre, opptil en time. OneUptime teller feil koder for kontoen din uansett hvor de skrives inn, sender deg en e-post når ventetidene begynner, og begynner å telle på nytt når du skriver inn en riktig kode. Vent og prøv igjen, logg inn med en sikkerhetsnøkkel, eller velg **Mistet tilgangen til autentiseringsappen din?** og skriv inn en reservekode. Hvis det ikke var du som skrev inn de kodene, kjenner noen passordet ditt, kan lese e-posten din eller har på OneUptime Cloud logget inn som deg med enkel pålogging i et prosjekt, og e-posten OneUptime har sendt deg, sier hvilket av dem. Hvis de kan lese e-posten din, må du først endre passordet til e-postkontoen din og fjerne all videresending du ikke har satt opp selv: et nytt OneUptime-passord alene hindrer dem ikke i å be om en ny innloggingslenke. Tilbakestill deretter passordet ditt med **Glemt passord?** på innloggingssiden, som avslutter ventetiden og gjør enhver innloggingslenke som allerede er sendt, ugyldig. På OneUptime Cloud kan ingen prosjekter deretter logge deg inn med enkel pålogging før du bekrefter den på nytt fra e-posten din: kom de den veien, si det også til en administrator i prosjektet.
 :::
 
 :::details Tidene i dashbordet er en time feil

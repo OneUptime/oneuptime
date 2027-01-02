@@ -29,13 +29,12 @@ use std::collections::{HashMap, HashSet};
 
 /// `L1_PERMISSION_CACHE_TTL_MS`.
 const L1_TTL_MS: i64 = 30_000;
-/// `PERMISSION_ROWS_VERSION`: the last of `PERMISSION_ROW_MIGRATIONS`. A set Valkey keeps from
-/// before is read again from the rows.
-pub(crate) const PERMISSION_ROWS_VERSION: i64 = 1_809_186_970_000;
+/// `PERMISSION_ROWS_VERSION`: the last migration that changed permission rows
+/// (`RemovePermissionsOfDeletedLabels`). A set Valkey keeps from before is read again from the
+/// rows.
+pub(crate) const PERMISSION_ROWS_VERSION: i64 = 1_809_359_210_000;
 /// How long a person's teams in a project are kept.
 const TEAM_IDS_TTL_MS: i64 = 60_000;
-/// `LIMIT_MAX`.
-const LIMIT_MAX: i64 = 10_000;
 /// `AccessTokenService.INVALIDATION_CHUNK_SIZE`: how many sets are dropped from Valkey at once.
 const INVALIDATION_CHUNK_SIZE: usize = 100;
 /// `UserPermissionUtil.TEAMLESS_PERMISSIONS`: the rows a member holds without a team.
@@ -75,6 +74,24 @@ pub(crate) fn teamless(permission: &str) -> UserPermission {
         team_id: None,
         team_name: None,
     }
+}
+
+/// What a person's set in a project is kept as in this process, and their teams there: the same
+/// for every spelling of the two ids.
+fn member_key(user_id: &str, project_id: &str) -> String {
+    format!("{}:{}", user_id.to_lowercase(), project_id.to_lowercase())
+}
+
+/// What Valkey keeps a person's set in a project under, in one place for every spelling too.
+fn tenant_key(user_id: &str, project_id: &str) -> String {
+    let (user_id, project_id) = (user_id.to_lowercase(), project_id.to_lowercase());
+    format!("project-permissions-{user_id}:{project_id}")
+}
+
+/// What Valkey keeps a person's global set under.
+fn global_key(user_id: &str) -> String {
+    let user_id = user_id.to_lowercase();
+    format!("user-{user_id}")
 }
 
 /// A failure of Valkey: answered as Node's `GlobalCache` answers one, as a 500.
@@ -304,8 +321,9 @@ fn global_from_json(cached: &Map<String, Value>) -> UserGlobalAccessPermission {
 }
 
 /// The teams a person is on in a project, each once: those of the memberships they accepted
-/// there. A membership that names no team is no team of theirs, as `getTeamIdsForUser` reads it
-/// (Node's read failed on one, #14066).
+/// there, all of them, as a team left out would leave out what it blocks. A membership that
+/// names no team is no team of theirs, as `getTeamIdsForUser` reads it (Node's read failed on
+/// one, #14066).
 async fn read_team_ids(
     pool: &PgPool,
     user_id: &str,
@@ -316,11 +334,10 @@ async fn read_team_ids(
         INNER JOIN "Team" t ON t."_id" = tm."teamId" AND t."deletedAt" IS NULL
         WHERE tm."userId" = $1::uuid AND tm."projectId" = $2::uuid AND tm."hasAcceptedInvitation" = true
             AND tm."deletedAt" IS NULL
-        ORDER BY tm."createdAt" DESC, tm."_id" ASC LIMIT $3"#,
+        ORDER BY tm."createdAt" DESC, tm."_id" ASC"#,
     )
     .bind(user_id)
     .bind(project_id)
-    .bind(LIMIT_MAX)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
@@ -334,7 +351,10 @@ async fn read_team_ids(
 
 /// What `team_ids`, the teams a person is on in a project, grant them there now
 /// (`refreshUserTenantAccessPermission`, nothing kept): the rows of every one of them, after the
-/// two every member holds, and `ProjectUser`; `None` for a person who is on none.
+/// two every member holds, and `ProjectUser`; `None` for a person who is on none. A row whose
+/// labels are all deleted is for nothing that is left, and is not among them: read without its
+/// labels, it would be for the whole project. One for what its holder owns is, as its labels do not
+/// limit it.
 async fn read_tenant_permission(
     pool: &PgPool,
     project_id: &str,
@@ -355,6 +375,14 @@ async fn read_tenant_permission(
         INNER JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
         WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = $2::uuid
             AND tp."deletedAt" IS NULL
+            AND (
+                tp."scope" = 'Owned'
+                OR NOT EXISTS (SELECT 1 FROM "TeamPermissionLabel" tpl
+                            WHERE tpl."teamPermissionId" = tp."_id")
+                OR EXISTS (SELECT 1 FROM "TeamPermissionLabel" tpl
+                           JOIN "Label" l ON l."_id" = tpl."labelId" AND l."deletedAt" IS NULL
+                           WHERE tpl."teamPermissionId" = tp."_id")
+            )
         ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
     )
     .bind(team_ids)
@@ -466,8 +494,7 @@ impl PgAuthResolver {
         };
         let begun = self.global_permissions.begin();
         let marks = [marks::person(user_id)];
-        let Some(cached) =
-            read_kept_set(cache.as_ref(), &format!("user-{user_id}"), &marks).await?
+        let Some(cached) = read_kept_set(cache.as_ref(), &global_key(user_id), &marks).await?
         else {
             return Ok(None);
         };
@@ -502,8 +529,7 @@ impl PgAuthResolver {
                 .collect(),
             global_permissions: GLOBAL_PERMISSIONS.map(String::from).to_vec(),
         };
-        let key = format!("user-{user_id}");
-        self.share_set(&key, &global_json(&permission), marks)
+        self.share_set(&global_key(user_id), &global_json(&permission), marks)
             .await?;
         self.global_permissions.keep(
             begun,
@@ -529,7 +555,8 @@ impl PgAuthResolver {
                 .refresh_tenant_permission(user_id, project_id, false)
                 .await;
         };
-        if global.project_ids.iter().any(|id| id == project_id) {
+        let is_this_one = |id: &String| id.eq_ignore_ascii_case(project_id);
+        if global.project_ids.iter().any(is_this_one) {
             return Ok(Some(cached));
         }
         let permission = self
@@ -548,7 +575,7 @@ impl PgAuthResolver {
         user_id: &str,
         project_id: &str,
     ) -> Result<Option<UserTenantAccessPermission>, DbError> {
-        let l1_key = format!("{}:{}", user_id.to_lowercase(), project_id.to_lowercase());
+        let l1_key = member_key(user_id, project_id);
         let now_ms = self.now_ms();
         let hit = self.tenant_permissions.get(&l1_key, now_ms);
         if hit.is_some() {
@@ -558,7 +585,7 @@ impl PgAuthResolver {
             return Ok(None);
         };
         let begun = self.tenant_permissions.begin();
-        let key = format!("project-permissions-{user_id}:{project_id}");
+        let key = tenant_key(user_id, project_id);
         let marks = [marks::person(user_id), marks::project(project_id)];
         let Some(cached) = read_kept_set(cache.as_ref(), &key, &marks).await? else {
             return Ok(None);
@@ -586,8 +613,8 @@ impl PgAuthResolver {
         project_id: &str,
         clear_if_not_member: bool,
     ) -> Result<Option<UserTenantAccessPermission>, DbError> {
-        let key = format!("project-permissions-{user_id}:{project_id}");
-        let l1_key = format!("{}:{}", user_id.to_lowercase(), project_id.to_lowercase());
+        let key = tenant_key(user_id, project_id);
+        let l1_key = member_key(user_id, project_id);
         let begun = self.tenant_permissions.begin();
         let marks = [marks::person(user_id), marks::project(project_id)];
         let marks = self.marks_for_new_sets(&marks).await?;
@@ -602,8 +629,8 @@ impl PgAuthResolver {
             }
             return Ok(None);
         };
-        self.share_set(&key, &tenant_json(project_id, &permission), marks)
-            .await?;
+        let set = tenant_json(&project_id.to_lowercase(), &permission);
+        self.share_set(&key, &set, marks).await?;
         self.tenant_permissions
             .keep(begun, &l1_key, permission.clone(), L1_TTL_MS, self.now_ms());
         Ok(Some(permission))
@@ -616,7 +643,7 @@ impl PgAuthResolver {
         user_id: &str,
         project_id: &str,
     ) -> Result<Vec<String>, DbError> {
-        let key = format!("{user_id}:{project_id}");
+        let key = member_key(user_id, project_id);
         let now_ms = self.now_ms();
         if let Some(team_ids) = self.team_ids.get(&key, now_ms) {
             return Ok(team_ids);
@@ -644,7 +671,7 @@ impl PgAuthResolver {
         user_id: &str,
         project_id: &str,
     ) -> Result<(), DbError> {
-        self.team_ids.forget(&format!("{user_id}:{project_id}"));
+        self.team_ids.forget(&member_key(user_id, project_id));
         let Err(error) = self.rebuild_permissions(user_id, project_id).await else {
             self.announce(AccessChange::PermissionsChanged {
                 user_id: Some(user_id.to_string()),
@@ -709,9 +736,9 @@ impl PgAuthResolver {
             });
             let keys: Vec<String> = projects
                 .iter()
-                .map(|(project_id, _)| format!("project-permissions-{user_id}:{project_id}"))
+                .map(|(project_id, _)| tenant_key(user_id, project_id))
                 .collect();
-            let global_key = format!("user-{user_id}");
+            let global_key = global_key(user_id);
             let global = marks::under(&global, &[&person]);
             let mut writes = vec![cache.set(&global_key, global, marks::LIFETIME)];
             for (((project_id, teams), key), project) in
@@ -742,9 +769,10 @@ impl PgAuthResolver {
         Ok(())
     }
 
-    /// Every permission row of the teams of `projects`, read at once, each under the project it
-    /// is granted in when it is granted there on a team of theirs, newest first
-    /// (`buildUserTenantAccessPermissions`); none read when they are on no team.
+    /// Every permission row of the teams of `projects`, read at once as [`read_tenant_permission`]
+    /// reads those of one, each under the project it is granted in when it is granted there on a
+    /// team of theirs, newest first (`buildUserTenantAccessPermissions`); none read when they are
+    /// on no team.
     async fn permission_rows_of(
         &self,
         projects: &[(String, Vec<String>)],
@@ -782,6 +810,14 @@ impl PgAuthResolver {
             INNER JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
             WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = ANY($2::uuid[])
                 AND tp."deletedAt" IS NULL
+                AND (
+                    tp."scope" = 'Owned'
+                    OR NOT EXISTS (SELECT 1 FROM "TeamPermissionLabel" tpl
+                                WHERE tpl."teamPermissionId" = tp."_id")
+                    OR EXISTS (SELECT 1 FROM "TeamPermissionLabel" tpl
+                               JOIN "Label" l ON l."_id" = tpl."labelId" AND l."deletedAt" IS NULL
+                               WHERE tpl."teamPermissionId" = tp."_id")
+                )
             ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
         )
         .bind(&team_ids)
@@ -827,15 +863,14 @@ impl PgAuthResolver {
         user_id: &str,
         project_id: &str,
     ) -> Result<(), DbError> {
-        let user_key = user_id.to_lowercase();
-        self.global_permissions.forget(&user_key);
+        self.global_permissions.forget(&user_id.to_lowercase());
         self.tenant_permissions
-            .forget(&format!("{user_key}:{}", project_id.to_lowercase()));
+            .forget(&member_key(user_id, project_id));
         if let Some(cache) = &self.shared_cache {
             let (mark, global, tenant) = futures::future::join3(
                 cache.delete(&marks::person(user_id)),
-                cache.delete(&format!("user-{user_id}")),
-                cache.delete(&format!("project-permissions-{user_id}:{project_id}")),
+                cache.delete(&global_key(user_id)),
+                cache.delete(&tenant_key(user_id, project_id)),
             )
             .await;
             changed(mark)?;
@@ -862,13 +897,7 @@ impl PgAuthResolver {
         let members: Vec<(&str, &str)> = members
             .iter()
             .copied()
-            .filter(|(user_id, project_id)| {
-                seen.insert(format!(
-                    "{}:{}",
-                    user_id.to_lowercase(),
-                    project_id.to_lowercase()
-                ))
-            })
+            .filter(|(user_id, project_id)| seen.insert(member_key(user_id, project_id)))
             .collect();
         let mut seen_projects = HashSet::new();
         let projects: Vec<&str> = members
@@ -918,15 +947,12 @@ impl PgAuthResolver {
     /// One person's set in a project, dropped here and in Valkey, where a server of an older
     /// release goes by it alone.
     async fn drop_tenant_permission(&self, user_id: &str, project_id: &str) {
-        self.tenant_permissions.forget(&format!(
-            "{}:{}",
-            user_id.to_lowercase(),
-            project_id.to_lowercase()
-        ));
+        self.tenant_permissions
+            .forget(&member_key(user_id, project_id));
         let Some(cache) = &self.shared_cache else {
             return;
         };
-        let key = format!("project-permissions-{user_id}:{project_id}");
+        let key = tenant_key(user_id, project_id);
         if let Err(error) = changed(cache.delete(&key).await) {
             tracing::error!(%error, user_id, project_id, "A person's permission set could not be dropped from Valkey; it is served until it runs out.");
         }
@@ -940,15 +966,14 @@ impl PgAuthResolver {
             self.global_permissions.forget(&user_key);
             match project_id {
                 Some(project_id) => {
-                    self.tenant_permissions
-                        .forget(&format!("{user_key}:{}", project_id.to_lowercase()));
-                    self.team_ids.forget(&format!("{user_id}:{project_id}"));
+                    let key = member_key(user_id, project_id);
+                    self.tenant_permissions.forget(&key);
+                    self.team_ids.forget(&key);
                 }
                 None => {
                     let prefix = format!("{user_key}:");
                     self.tenant_permissions
                         .forget_keys(|key| key.starts_with(&prefix));
-                    let prefix = format!("{user_id}:");
                     self.team_ids.forget_keys(|key| key.starts_with(&prefix));
                 }
             }
@@ -956,8 +981,7 @@ impl PgAuthResolver {
             let suffix = format!(":{}", project_id.to_lowercase());
             self.tenant_permissions
                 .forget_keys(|key| key.ends_with(&suffix));
-            self.team_ids
-                .forget_keys(|key| key.to_lowercase().ends_with(&suffix));
+            self.team_ids.forget_keys(|key| key.ends_with(&suffix));
         }
     }
 }

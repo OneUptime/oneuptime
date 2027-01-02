@@ -5,6 +5,8 @@
 use crate::common::{
     custom_smtp, sends_email, user, App, NoFetcher, TestResult, HOST, PROJECT, SECRET, TEAM,
 };
+use crate::provider_pages::set_cookies;
+use crate::verification_link::{kept, open};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -175,9 +177,9 @@ async fn a_new_address_gets_an_unverified_account_and_its_welcome() -> TestResul
     let (status, _, _) = app.post("/api/identity/login", login.clone()).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // The accounts app's verification page, as Node writes it.
-    let verify = json!({ "data": { "token": { "_type": "ObjectID", "value": token } } });
-    let (status, _, answer) = app.post("/api/identity/verify-email", verify).await?;
+    // The accounts app's verification page, in another browser than the one that signed up.
+    let given = json!({ "password": password() });
+    let (status, _, answer) = open(&app, &token, given, &[]).await?;
     assert_eq!(
         (status, answer),
         (
@@ -476,7 +478,8 @@ async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> Tes
 
     let theirs = link(&account.id.to_ascii_uppercase(), "ada@example.com", live);
     app.store.save_email_verification_token(theirs).await?;
-    let (status, _, _) = app.post("/api/identity/verify-email", verify).await?;
+    let given = json!({ "password": password() });
+    let (status, _, _) = open(&app, TOKEN, given, &[]).await?;
     assert_eq!(status, StatusCode::OK);
     assert!(app.account("ada@example.com").await?.is_email_verified);
     Ok(())
@@ -581,10 +584,10 @@ fn cloud_for_e2e() -> Result<App, Box<dyn std::error::Error>> {
 
 /// The end-to-end stack's sign-up (`submitSignup`): the answer hands it the
 /// welcome's token, kept already, which it follows as the email's link
-/// would, and then it signs in.
+/// would, in the same browser, and then it signs in.
 async fn with_the_test_seam_on_a_new_address_is_handed_its_kept_welcome_token() -> TestResult {
     let app = cloud_for_e2e()?;
-    let (status, _, answer) = app
+    let (status, headers, answer) = app
         .post("/api/identity/signup", sign_up("Ada@Example.com"))
         .await?;
     assert_eq!(status, StatusCode::OK);
@@ -613,8 +616,7 @@ async fn with_the_test_seam_on_a_new_address_is_handed_its_kept_welcome_token() 
     let mailed = token_after(&sent[0], &format!("{SERVER}/accounts/verify-email/"))?;
     assert_eq!(mailed, token);
 
-    let verify = json!({ "data": { "token": { "_type": "ObjectID", "value": token } } });
-    let (status, _, answer) = app.post("/api/identity/verify-email", verify).await?;
+    let (status, _, answer) = open(&app, &token, json!({}), &kept(&headers)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let login = json!({ "data": { "email": "ada@example.com", "password": password() } });
     let (status, _, answer) = app.post("/api/identity/login", login).await?;
@@ -952,7 +954,8 @@ async fn self_hosted_with_email_set_by_environment_proves_address_by_email() -> 
         .await?;
     assert_eq!(status, StatusCode::OK, "{second}");
     assert_eq!(second["_miscData"]["emailVerificationRequired"], true);
-    assert!(!headers.contains_key(header::SET_COOKIE), "{headers:?}");
+    let set = set_cookies(&headers);
+    assert!(!set.iter().any(|c| c.starts_with("user-token=")), "{set:?}");
     let mail = app.outbox().await?;
     assert_eq!(mail.len(), 2, "{mail:?}");
     assert_eq!(mail[1].kind, AccountMailKind::SignUpWelcome);

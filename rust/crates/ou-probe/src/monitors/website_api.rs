@@ -28,6 +28,7 @@ use ou_http_kit::{
     most_telling, multipart_form_of_text, pinned_client_direct, unanswered_reason, AddressTier,
     NotConnected, SsrfError, SsrfPolicy,
 };
+use ou_security::http_guards::{count_json_values, RequestBodyLimit};
 use ou_tls::{Check, Connector, Identity, Options, TlsError, Watcher};
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
@@ -480,10 +481,26 @@ impl HttpMonitorOutcome {
         !self.is_online && !self.is_timeout && self.refusal != Some(Refusal::InvalidTarget)
     }
 
-    /// The answer's body read as JSON, `None` when it is none.
+    /// The answer's body read as JSON ([`read_json`]).
     pub(crate) fn json(&self) -> Option<Value> {
-        serde_json::from_str(self.response_body.as_deref()?).ok()
+        read_json(self.response_body.as_deref()?)
     }
+}
+
+/// The most JSON values that are read from an answer, the names of fields counted too. One can
+/// take a hundred times the memory of its text, so that its length alone bounds little. All that
+/// Atlassian says of the 5,000 components that a check reports at most has 135,000.
+const MAX_ANSWER_JSON_VALUES: usize = 250_000;
+
+/// `text` read as JSON, `None` when it is none or has more values than are read.
+pub(crate) fn read_json(text: &str) -> Option<Value> {
+    let limit = RequestBodyLimit {
+        values: MAX_ANSWER_JSON_VALUES,
+        objects_arrays_and_strings: MAX_ANSWER_JSON_VALUES,
+        ..RequestBodyLimit::large()
+    };
+    count_json_values(text.as_bytes(), limit).ok()?;
+    serde_json::from_str(text).ok()
 }
 
 /// Why a request was refused, most before anything was sent (the TS probe's `BadDataException`s):

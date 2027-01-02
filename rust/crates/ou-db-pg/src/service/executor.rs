@@ -5,13 +5,14 @@ use super::*;
 use crate::empty_values::falls_back_to_its_default;
 use crate::hooks::create_limit::{decide, CreateLimit};
 use crate::job_with_record::JobWithRecord;
+use crate::kept_statements::{execute_by_itself, fetch_by_itself, statement, ByItself};
 use crate::metadata::{find_column, find_relation, join_table_columns};
 use crate::props::{DbError, InteractionProps};
 use crate::query::{
     compile_m2m_batch_read, decode_bytea_value, decode_pg_bytea_hex, extract_uuid,
-    is_virtual_column, quote_ident, quote_table_ident, select_column_sql, unwrap_typed_wire_scalar,
-    validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch, SelectPlan, SortItem, SqlParam,
-    COUNT_BY_GROUP_MAX_GROUPS,
+    is_virtual_column, quote_ident, quote_table_ident, select_column_sql, single_pk_lookup_id,
+    unwrap_typed_wire_scalar, validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch,
+    SelectPlan, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::read_replica::ReplicaReads;
@@ -202,6 +203,12 @@ pub struct UpdateExecRequest {
     pub entries: Vec<JobWithRecord>,
     /// Caller props.
     pub props: InteractionProps,
+}
+
+impl UpdateExecRequest {
+    fn changes_a_list(&self) -> bool {
+        !self.m2m_replacements.is_empty() || self.list_changes.iter().flatten().next().is_some()
+    }
 }
 
 /// Metadata attached to `Delete` execution.
@@ -504,11 +511,7 @@ impl SqlxPgExecutor {
             let params_owned = params.to_vec();
             if let Some(rows) = replica
                 .run_read(move |conn| {
-                    Box::pin(async move {
-                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                            .fetch_all(conn)
-                            .await
-                    })
+                    Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
                 })
                 .await?
             {
@@ -519,11 +522,7 @@ impl SqlxPgExecutor {
         let params_owned = params.to_vec();
         self.primary
             .execute_with(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
+                Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
             })
             .await
     }
@@ -574,8 +573,13 @@ impl RecordReader {
     /// they take more than their room: with an error after which the connection is closed, and
     /// PostgreSQL works no further on the rest.
     async fn read(self, conn: &mut PgConnection) -> Result<Vec<PgRow>, sqlx::Error> {
-        let query = bind_sqlx_params(sqlx::query(compiled_sql(&self.sql)), &self.params);
-        let mut rows = query.fetch(conn);
+        let mut by_itself = ByItself::begin(conn, &self.sql, &self.params).await?;
+        let records = self.records(by_itself.connection()).await;
+        by_itself.end(records).await
+    }
+
+    async fn records(&self, conn: &mut PgConnection) -> Result<Vec<PgRow>, sqlx::Error> {
+        let mut rows = statement(&self.sql, &self.params).fetch(conn);
         let mut records = Vec::new();
         while let Some(row) = rows.try_next().await? {
             let Some(record) = self.record_of(&row).map_err(end_read)? else {
@@ -610,6 +614,13 @@ fn failed_read(error: sqlx::Error, table: &str) -> DbError {
         },
         error => PostgresErrorTranslator::translate_sqlx(&error, Some(table)),
     }
+}
+
+/// The table of the records whose owners `owner_user_table` names.
+pub(super) fn records_owned_in(owner_user_table: &str) -> Result<&'static str, DbError> {
+    OwnerTableRegistry::owned_in(owner_user_table)
+        .map(|kind| kind.table_name)
+        .ok_or_else(|| DbError::Database(format!("{owner_user_table} names owners of no record.")))
 }
 
 /// A failure of the database itself (no connection, no transaction), or of a step no input
@@ -945,12 +956,7 @@ async fn insert_with_record(
     let CompiledSql { sql, params } = with_record.compiled.clone();
     let inserted = tx
         .run(move |conn| {
-            Box::pin(async move {
-                bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
-                    .execute(conn)
-                    .await
-                    .map(|_| ())
-            })
+            Box::pin(async move { statement(&sql, &params).execute(conn).await.map(|_| ()) })
         })
         .await;
     let table = with_record.table.table_name;
@@ -983,7 +989,7 @@ impl LockedList for SqlxLockedList {
             let params_owned = compiled.params;
             tx.run(move |conn| {
                 Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                    statement(&sql_owned, &params_owned)
                         .execute(conn)
                         .await
                         .map(|_| ())
@@ -1098,7 +1104,7 @@ async fn delete_in(
                 for read in &reads {
                     read.before(conn).await?;
                 }
-                let rows = bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
+                let rows = statement(&sql, &params)
                     .fetch_all(&mut *conn)
                     .await
                     .map_err(refused)?;
@@ -1239,15 +1245,19 @@ async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result
         }
         None => None,
     };
+    // Who may change a row can depend on one of its lists, its labels. PostgreSQL reads them as
+    // they were when the `UPDATE` began, also where it then waited for somebody who changed them:
+    // a list written after that would undo their change. So it begins once the row is held.
+    let is_held = !req.writes.is_empty() || req.awaited.is_some();
+    let held = single_pk_lookup_id(&req.branches).filter(|_| req.changes_a_list() && !is_held);
+    if let Some(id) = held {
+        stored_columns(tx, req.table, id, &["_id"], true).await?;
+    }
     let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
     let params_owned = req.compiled.params.clone();
     let written = tx
         .run(move |conn| {
-            Box::pin(async move {
-                bind_sqlx_params(sqlx::query(compiled_sql(&returning)), &params_owned)
-                    .fetch_all(conn)
-                    .await
-            })
+            Box::pin(async move { statement(&returning, &params_owned).fetch_all(conn).await })
         })
         .await;
     let written = written
@@ -1425,11 +1435,9 @@ impl PgExecutor for SqlxPgExecutor {
         let insert_params = req.compiled.params.clone();
         let inserted = tx
             .run(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&insert_sql)), &insert_params)
-                        .fetch_one(conn)
-                        .await
-                })
+                Box::pin(
+                    async move { statement(&insert_sql, &insert_params).fetch_one(conn).await },
+                )
             })
             .await;
         let inserted = inserted
@@ -1494,24 +1502,20 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
-        let changes_no_list =
-            req.m2m_replacements.is_empty() && req.list_changes.iter().flatten().next().is_none();
         let goes_alone = req.limits.is_empty()
             && req.writes.is_empty()
             && req.job.is_none()
             && req.awaited.is_none()
             && req.entries.is_empty();
-        if changes_no_list && goes_alone {
+        if !req.changes_a_list() && goes_alone {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let res = self
                 .primary
                 .execute_with(move |conn| {
-                    Box::pin(async move {
-                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                            .execute(conn)
-                            .await
-                    })
+                    Box::pin(
+                        async move { execute_by_itself(conn, &sql_owned, &params_owned).await },
+                    )
                 })
                 .await;
             let res = res.map_err(|e| {
@@ -1537,11 +1541,7 @@ impl PgExecutor for SqlxPgExecutor {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let rows = self.primary.execute_with(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
+                Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
             });
             let rows = rows.await.map_err(refused)?;
             let deleted_ids: Vec<Uuid> = rows
@@ -1574,11 +1574,7 @@ impl PgExecutor for SqlxPgExecutor {
         let params_owned = compiled.params;
         let rows = tx
             .run(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
+                Box::pin(async move { statement(&sql_owned, &params_owned).fetch_all(conn).await })
             })
             .await;
         let rows = rows
@@ -1615,11 +1611,7 @@ impl PgExecutor for SqlxPgExecutor {
         let rows = self
             .primary
             .execute_with(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
+                Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
             })
             .await;
         let rows =
@@ -1647,12 +1639,15 @@ impl PgExecutor for SqlxPgExecutor {
         let q_ut = quote_ident(owner_user_table)?;
         let q_tt = quote_ident(owner_team_table)?;
         let q_fk = quote_ident(fk_col)?;
-        let u_sql = format!(
-            "SELECT {q_fk}, \"userId\" FROM {q_ut} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
-        );
-        let t_sql = format!(
-            "SELECT {q_fk}, \"teamId\" FROM {q_tt} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
-        );
+        let q_records = quote_table_ident(records_owned_in(owner_user_table)?)?;
+        // An owner row of another project than its record's makes nobody its owner.
+        let owners = |owner_column: &str, owners: &str| {
+            format!(
+                "SELECT o.{q_fk}, o.\"{owner_column}\" FROM {owners} o INNER JOIN {q_records} r ON r.\"_id\" = o.{q_fk} AND r.\"projectId\" = o.\"projectId\" WHERE o.{q_fk} = ANY($1::uuid[]) AND o.\"deletedAt\" IS NULL"
+            )
+        };
+        let u_sql = owners("userId", &q_ut);
+        let t_sql = owners("teamId", &q_tt);
         let ids_u = record_ids.to_vec();
         let u_rows = self
             .primary

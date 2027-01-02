@@ -1,4 +1,5 @@
 import LabelAccess from "../../Types/LabelAccess/LabelAccess";
+import { RecordPartModel } from "../../Types/LabelAccess/RecordParts";
 import { OwnedKindModel } from "../../Types/Database/AccessControl/KindsWithOwners";
 import { formatNameList } from "./NameList";
 import PermissionGate, {
@@ -61,7 +62,8 @@ export interface ColumnSortLock {
 
 export type SortLockModel = ColumnPermissionCheckableModel &
   LabelledGateModel &
-  OwnedKindModel;
+  OwnedKindModel &
+  RecordPartModel;
 
 /*
  * Why the reader may not sort `model`'s records by `column`, or null when

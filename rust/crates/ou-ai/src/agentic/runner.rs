@@ -22,6 +22,7 @@ use crate::tool_frame::{answers_in_pages, without_citation};
 use crate::tool_serialize::Serialized;
 use async_trait::async_trait;
 use ou_runtime::app_metrics::automation;
+use ou_runtime::turns::set_apart;
 use serde::{Deserialize, Serialize};
 #[cfg(any(test, feature = "testkit"))]
 use serde_json::json;
@@ -1642,8 +1643,11 @@ impl StepRun<'_> {
                 .max_schema_repair_attempts
                 .unwrap_or(DEFAULT_SCHEMA_REPAIR_ATTEMPTS)
                 .min(MAX_SCHEMA_REPAIR_ATTEMPTS);
+            // Reading a long answer may take seconds, in which the server does its other work.
+            let read =
+                |answer: &str| set_apart(|| parse_and_validate_structured_output(answer, &schema));
             let mut candidate = raw_content;
-            let mut parsed = parse_and_validate_structured_output(&candidate, &schema);
+            let mut parsed = read(&candidate);
             let mut repairs = 0u32;
             while let Err(failure) = &parsed {
                 if repairs >= max_repairs {
@@ -1670,7 +1674,7 @@ impl StepRun<'_> {
                 }
                 self.messages.push(LLMMessage::user(repair));
                 candidate = self.call_model(None, deadline_at_ms).await?.content;
-                parsed = parse_and_validate_structured_output(&candidate, &schema);
+                parsed = read(&candidate);
             }
             let result = match parsed {
                 Err(failure) => AgenticStepRunResult {

@@ -7,7 +7,8 @@
 //! them. It moves the report to its next send in the report's time zone, and marks it sent
 //! only when it reached someone: a report whose costs cannot be read goes to no one, with
 //! no zeros, and to everyone a minute later when they can. A run that ends halfway is gone on
-//! with, and nobody gets a report twice.
+//! with, and nobody gets a report twice. One job sends the reports of every project: what ends
+//! one of them on a panic holds up none of the others.
 //! The Reports page's preview and the copy a person sends themselves read the same
 //! figures as the person asking. Each test checks what was sent, posted and written.
 
@@ -26,6 +27,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::testing::UnreadableRows;
 use ou_db_pg::{
     find_table, InteractionProps, PermissionScope, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -47,6 +49,7 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
+use ou_runtime::job_failures::heard;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
@@ -66,6 +69,8 @@ const SECRET: &str = "cloud-cost-reports-test-secret";
 const SIGNING: &str = "cloud-cost-reports-test-signing";
 const SLACK_TOKEN: &str = "xoxb-cloud-cost-reports";
 const REPORT_NAME: &str = "Weekly spend";
+/// An email to this address ends on an error in OneUptime's own code.
+const PANICS: &str = "panics@example.com";
 /// The Microsoft Teams team Finance, and its channel Costs.
 const TEAM: &str = "11111111-1111-1111-1111-111111111111";
 const TEAMS_CHANNEL: &str = "19:costs@thread.tacv2";
@@ -135,6 +140,7 @@ impl MailTransport for Keeping {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        assert_ne!(message.to, PANICS, "no such sum");
         self.0 .0.lock().push(message.clone());
         Ok(None)
     }
@@ -766,6 +772,7 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
         .await?;
     let (fake, slack_url) = start_slack().await?;
     let sender = w.sender(&clickhouse, &slack_url)?;
+    let _ = UnreadableRows::that_nobody_reads(&pool).await?;
 
     // A minute after it fell due, the job sends it once.
     let now = due() + Duration::seconds(45);
@@ -1078,6 +1085,72 @@ async fn a_report_whose_run_ended_halfway_is_gone_on_with() -> TestResult {
     let asked = fake.asked();
     let posts = asked.iter().filter(|one| one.path == "/chat.postMessage");
     assert_eq!(posts.count(), 1);
+    Ok(())
+}
+
+/// A report of another project that is due an hour before the one of [`world`], at 23:00 in New
+/// York, and next on the last day a date can hold, once the email to its one reader is sent.
+async fn report_that_ends_on_a_panic(pool: &PgPool) -> Result<Uuid, AnyError> {
+    let (project, report) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Other', $2, 1)"#,
+    )
+    .bind(project)
+    .bind(format!("other-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    let admins = team(pool, project, "Admins", "ProjectAdmin").await?;
+    let bea = person(pool, project, admins, "Bea Admin", "bea@example.com").await?;
+    let day = NaiveDate::from_ymd_opt(2026, 12, 13).ok_or("no such day")?;
+    let first = at("2026-12-14T04:00:00Z");
+    sqlx::query(
+        r#"INSERT INTO "CloudCostReport" ("_id", "version", "projectId", "name", "isEnabled",
+               "scope", "period", "recurringInterval", "sendFirstReportAt", "nextSendAt",
+               "timezone", "emailAddresses", "outsideRecipientsSetByUserId", "isSentToGroupTeams")
+           VALUES ($1, 1, $2, 'Once', TRUE, 'AllAccounts', 'LastWeek', $3, $4, $4,
+               'America/New_York', $5, $6, FALSE)"#,
+    )
+    .bind(report)
+    .bind(project)
+    .bind(json!({
+        "_type": "Recurring",
+        "value": {"intervalType": "Day", "intervalCount": (NaiveDate::MAX - day).num_days()}
+    }))
+    .bind(first)
+    .bind(json!([PANICS]))
+    .bind(bea)
+    .execute(pool)
+    .await?;
+    Ok(report)
+}
+
+#[tokio::test]
+async fn a_report_that_ends_on_a_panic_holds_up_no_other_project() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let w = world(&pool, &clickhouse, due()).await?;
+    let (_fake, slack_url) = start_slack().await?;
+    let sender = w.sender(&clickhouse, &slack_url)?;
+    let other = report_that_ends_on_a_panic(&pool).await?;
+
+    let now = due() + Duration::seconds(45);
+    let (sent, failed) = heard(send_due(&sender, now, None)).await;
+    assert_eq!(sent?, 1);
+    assert_eq!(w.outbox.count(), 3, "{:?}", w.outbox.0.lock());
+    let (next, last_sent, _) = w.sends().await?;
+    assert_eq!(next, Some(at("2026-12-21T07:00:00Z")));
+    assert_eq!(last_sent, Some(now));
+
+    // The other one's run says so, and it is due no more before the calendar ends.
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].count, 1);
+    assert!(failed[0].first_error.contains("no such sum"), "{failed:?}");
+    let next = r#"SELECT "nextSendAt" FROM "CloudCostReport" WHERE "_id" = $1"#;
+    let next: DateTime<Utc> = sqlx::query_scalar(next)
+        .bind(other)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(next, ou_tz::latest());
     Ok(())
 }
 

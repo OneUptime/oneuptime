@@ -8,6 +8,7 @@ import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
 import StatusPageAnnouncement from "../../../Models/DatabaseModels/StatusPageAnnouncement";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
+import WorkspaceUserGroup from "../../../Models/DatabaseModels/WorkspaceUserGroup";
 import RecordParts, {
   PARTS_NAMING_OTHER_LABELLED_RECORDS,
 } from "../../../Types/LabelAccess/RecordParts";
@@ -47,6 +48,21 @@ describe("the record a part is read through", () => {
       key: "",
       isList: true,
     });
+  });
+
+  // A Slack user group follows any number of schedules, other teams' among them.
+  test("an on-call user group is read through the schedules it follows", () => {
+    const group: WorkspaceUserGroup = new WorkspaceUserGroup();
+
+    expect(RecordParts.getRecordOf(group)).toEqual({
+      tableName: "OnCallDutyPolicySchedule",
+      key: "",
+      isList: true,
+    });
+    expect(RecordParts.namesOnlyItsRecord(group)).toBe(false);
+    expect(RecordParts.getOtherRecordRelations(group)).toEqual([
+      "onCallDutyPolicySchedules",
+    ]);
   });
 
   test("a record with labels of its own is no part, nor is a model read through nothing", () => {

@@ -14,26 +14,32 @@
 //!   it, before their session is asked to confirm anything.
 //! - A new password ends what was given under the old one: every session, and the reset and
 //!   sign-in links already sent. A blocked person's sessions end, and so do a new master
-//!   admin's signed in without the second step the server requires of them. Every server hears
-//!   of an account blocked, made a master admin, or deleted, and reads it again.
+//!   admin's signed in without the second step the server requires of them. Two-factor
+//!   authentication turned on ends the consents given without it: each project's single
+//!   sign-on asks for both. Every server hears of an account blocked, made a master admin, or
+//!   deleted, and reads it again.
 //! - An account in a project is not deleted.
+//! - Whether a password is its person's own, and the links that sign them in, are written by
+//!   OneUptime alone.
 //!
 //! What OneUptime writes itself (root: a reset link, single sign-on, SCIM, the Admin
 //! Dashboard's own routes) is not asked to confirm, and ends the same sessions.
 
+use crate::column_writers::column_write_refusal;
 use crate::defaults::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 use crate::deps::{HookCache, ServerEmailStatus, UserSeatLimitChecker};
 use crate::js;
-use crate::resource_defaults::validate_new_password_for;
+use crate::resource_defaults::validate_new_password;
 use crate::user_totp_auth::{
     assert_reauthenticated, count_verified_two_factor_methods, is_master_admin_two_factor_required,
     ReauthenticationPurpose,
 };
 use async_trait::async_trait;
+use ou_db_pg::project_sso_consents::end_consents_of;
 use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy,
-    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate,
-    PgRow, UpdateBy,
+    DatabaseRequestType, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
@@ -83,8 +89,43 @@ mod revoked_reason {
     pub(super) const EMAIL_CHANGED: &str = "Email changed";
     /// `SessionEndCause.AccountBlocked`.
     pub(super) const ACCOUNT_BLOCKED: &str = "User blocked";
+    /// `SessionEndCause.MadeMasterAdmin`, as the refresh of a session a project's provider opened
+    /// ends it too (`ou-auth`).
+    pub(super) const MADE_MASTER_ADMIN: &str = "Made a master admin";
     /// `SessionEndCause.TwoFactorRequired`.
     pub(super) const TWO_FACTOR_REQUIRED: &str = "Two factor auth required by admin";
+}
+
+/// What OneUptime keeps of how an account signs in, and writes itself: whether its password was
+/// made up for it, and the links that were sent. They decide who is asked for two-factor
+/// authentication and who a link signs in, so a master admin sets none of them by hand, where no
+/// confirmation is asked.
+const SIGN_IN_COLUMNS_ONEUPTIME_WRITES: [&str; 6] = [
+    "isPasswordGenerated",
+    "passwordSalt",
+    "resetPasswordToken",
+    "resetPasswordExpires",
+    "magicLinkToken",
+    "magicLinkExpires",
+];
+
+/// Refuses a write by anybody but OneUptime of [`SIGN_IN_COLUMNS_ONEUPTIME_WRITES`].
+fn refuse_sign_in_columns_oneuptime_writes(
+    write: DatabaseRequestType,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let named = SIGN_IN_COLUMNS_ONEUPTIME_WRITES
+        .into_iter()
+        .find(|column| !props.is_root && data.contains_key(*column));
+    named.map_or(Ok(()), |column| {
+        Err(DbError::BadData(column_write_refusal(
+            write,
+            USER_TABLE,
+            column,
+            &[],
+        )))
+    })
 }
 
 /// Where an account's wrong second-step codes are counted (`TwoFactorWrongCodes`).
@@ -440,7 +481,7 @@ fn writes_password(data: &Map<String, Value>) -> bool {
 /// Refuses a change to how someone signs in while single sign-on manages it
 /// (`SsoManagedSignIn.assertMayChangeLocalSignIn`): while the server requires it, or while every
 /// project they are in, an invitation not accepted yet included, requires it and manages
-/// sign-in with it. Never a master admin.
+/// sign-in with it, and at least one of them is not blocked. Never a master admin.
 pub(crate) async fn assert_may_change_local_sign_in(
     ctx: HookContext<'_>,
     user_id: &str,
@@ -498,14 +539,15 @@ pub(crate) async fn assert_may_change_local_sign_in(
         ctx,
         "Project",
         json!({ "_id": { "_type": "Includes", "value": projects } }),
-        json!({ "requireSsoForLogin": true, "manageSignInWithSso": true }),
+        json!({ "requireSsoForLogin": true, "manageSignInWithSso": true, "isBlocked": true }),
         LIMIT_MAX,
     )
     .await?;
     let manages = |project: &PgRow| {
         flag(project, "requireSsoForLogin") && flag(project, "manageSignInWithSso")
     };
-    if !projects.is_empty() && projects.iter().all(manages) {
+    let is_open = |project: &PgRow| !flag(project, "isBlocked");
+    if projects.iter().any(is_open) && projects.iter().all(manages) {
         return Err(sso_managed());
     }
     Ok(())
@@ -585,28 +627,16 @@ pub(crate) async fn revoke_sessions_of(
     Ok(())
 }
 
-/// Signs out the master admins among `among` (all of them without it) whose own two-factor
-/// authentication is off, but for session `except`
-/// (`MasterAdminTwoFactorRequirement.endSessionsOfMasterAdminsWithoutIt` and
-/// `endSessionsOfNewMasterAdminsWithoutIt`): while the server requires it of them, none stays
-/// signed in with a password alone.
+/// Signs out the master admins whose own two-factor authentication is off, but for session
+/// `except` (`MasterAdminTwoFactorRequirement.endSessionsOfMasterAdminsWithoutIt`): while the
+/// server requires it of them, none stays signed in with a password alone.
 pub(crate) async fn end_sessions_of_master_admins_without_two_factor(
     ctx: HookContext<'_>,
-    among: Option<&[Uuid]>,
     except: Option<&str>,
 ) -> Result<(), DbError> {
-    let mut query = json!({
+    let query = json!({
         "isMasterAdmin": true, "enableTwoFactorAuth": false, "isPasswordGenerated": false,
     });
-    if let (Some(among), Some(query)) = (among, query.as_object_mut()) {
-        if among.is_empty() {
-            return Ok(());
-        }
-        query.insert(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": among }),
-        );
-    }
     let without: Vec<String> = rows_of(ctx, USER_TABLE, query, json!({ "_id": true }), LIMIT_MAX)
         .await?
         .iter()
@@ -615,10 +645,13 @@ pub(crate) async fn end_sessions_of_master_admins_without_two_factor(
     revoke_sessions_of(ctx, &without, revoked_reason::TWO_FACTOR_REQUIRED, except).await
 }
 
-/// The accounts whose password or email address a write changes, as they were before it.
+/// The accounts whose password or email address a write changes, or that it makes master admins,
+/// as they were before it, and those it turns two-factor authentication on for.
 struct AccountUpdateCarry {
     new_passwords: Vec<String>,
     moved_emails: Vec<String>,
+    new_master_admins: Vec<String>,
+    second_step_added: Vec<Uuid>,
 }
 
 /// What a write of an account's password or address, or of its two-factor authentication, is
@@ -644,6 +677,11 @@ impl ModelHooks for AccountWriteHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let props = &create_by.props;
+        refuse_sign_in_columns_oneuptime_writes(
+            DatabaseRequestType::Create,
+            &create_by.data,
+            props,
+        )?;
         if !props.is_root
             && props.is_master_admin
             && create_by.data.get("isMasterAdmin") == Some(&Value::Bool(true))
@@ -653,7 +691,7 @@ impl ModelHooks for AccountWriteHooks {
         }
         normalize_language_in_write(&mut create_by.data)?;
         reject_empty_password_for(create_by.data.get("password"), create_by.props.is_root)?;
-        validate_new_password_for(create_by.data.get("password"), create_by.props.is_root)?;
+        validate_new_password(create_by.data.get("password"))?;
         // Enterprise seat limit (`UserService.onBeforeCreate`, #16133): intentionally enforced
         // even for `is_root` writes because team invitations create invited users as root.
         if let Some(checker) = &self.seat_limit_checker {
@@ -686,6 +724,11 @@ impl ModelHooks for AccountWriteHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let props = update_by.props.clone();
+        refuse_sign_in_columns_oneuptime_writes(
+            DatabaseRequestType::Update,
+            &update_by.data,
+            &props,
+        )?;
         let two_factor_auth = match update_by.data.get("enableTwoFactorAuth") {
             None => None,
             Some(Value::Bool(on)) => Some(*on),
@@ -705,7 +748,11 @@ impl ModelHooks for AccountWriteHooks {
         let changes_password = writes_password(&update_by.data);
         let new_email = written_email(&update_by.data);
         let switches_two_factor_auth = two_factor_auth.filter(|_| !props.is_root);
-        let rows = if changes_password || new_email.is_some() || switches_two_factor_auth.is_some()
+        let makes_master_admins = update_by.data.get("isMasterAdmin") == Some(&Value::Bool(true));
+        let rows = if changes_password
+            || new_email.is_some()
+            || switches_two_factor_auth.is_some()
+            || makes_master_admins
         {
             ctx.service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &account_select())
@@ -727,7 +774,7 @@ impl ModelHooks for AccountWriteHooks {
         {
             assert_may_change_local_sign_in(ctx, caller).await?;
         }
-        validate_new_password_for(update_by.data.get("password"), update_by.props.is_root)?;
+        validate_new_password(update_by.data.get("password"))?;
         self.assert_sign_in_change_is_confirmed(
             ctx,
             &props,
@@ -761,12 +808,30 @@ impl ModelHooks for AccountWriteHooks {
         } else {
             Vec::new()
         };
-        if !new_passwords.is_empty() || !moved_emails.is_empty() {
+        let new_master_admins: Vec<String> = rows
+            .iter()
+            .filter(|row| makes_master_admins && !flag(row, "isMasterAdmin"))
+            .filter_map(id_of)
+            .collect();
+        let second_step_added: Vec<Uuid> = rows
+            .iter()
+            .filter(|row| {
+                switches_two_factor_auth == Some(true) && !flag(row, "enableTwoFactorAuth")
+            })
+            .filter_map(|row| Uuid::parse_str(&id_of(row)?).ok())
+            .collect();
+        if !new_passwords.is_empty()
+            || !moved_emails.is_empty()
+            || !new_master_admins.is_empty()
+            || !second_step_added.is_empty()
+        {
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
                 CarryForward::new(AccountUpdateCarry {
                     new_passwords,
                     moved_emails,
+                    new_master_admins,
+                    second_step_added,
                 }),
             ));
         }
@@ -831,21 +896,20 @@ impl ModelHooks for AccountWriteHooks {
             let blocked: Vec<String> = updated_ids.iter().map(Uuid::to_string).collect();
             revoke_sessions_of(ctx, &blocked, revoked_reason::ACCOUNT_BLOCKED, None).await?;
         }
-        if data.get("isMasterAdmin") == Some(&Value::Bool(true)) {
-            // Never fails the write, which is saved: they are asked at their next sign-in.
-            let ended = match is_master_admin_two_factor_required(ctx).await {
-                Ok(true) => {
-                    end_sessions_of_master_admins_without_two_factor(ctx, Some(updated_ids), None)
-                        .await
-                }
-                Ok(false) => Ok(()),
-                Err(err) => Err(err),
-            };
-            if let Err(err) = ended {
-                tracing::error!(error = %err, "accounts were made master admins, but the sessions of those without the two-factor authentication the server requires of them could not be ended");
-            }
-        }
         if let Some(carry) = on_update.carry_forward.take::<AccountUpdateCarry>() {
+            // They sign in again as master admins: the rules for those - a second step where the
+            // server requires one, no project's own provider - were not asked of their sessions.
+            // Never fails the write, which is saved.
+            let ended = revoke_sessions_of(
+                ctx,
+                &carry.new_master_admins,
+                revoked_reason::MADE_MASTER_ADMIN,
+                None,
+            )
+            .await;
+            if let Err(err) = ended {
+                tracing::error!(error = %err, "accounts were made master admins, but the sessions they had could not be ended");
+            }
             if !carry.new_passwords.is_empty() {
                 revoke_sessions_of(
                     ctx,
@@ -870,6 +934,12 @@ impl ModelHooks for AccountWriteHooks {
                 .collect();
             if !email_only.is_empty() {
                 revoke_sessions_of(ctx, &email_only, revoked_reason::EMAIL_CHANGED, None).await?;
+            }
+            let pool = ctx.service.primary_pool();
+            if let Some(pool) = pool.filter(|_| !carry.second_step_added.is_empty()) {
+                end_consents_of(pool, &carry.second_step_added)
+                    .await
+                    .map_err(|e| DbError::Database(e.to_string()))?;
             }
         }
         Ok(())
@@ -1143,8 +1213,10 @@ mod tests {
     use ou_schema_ir::find_pg_table;
     use serde_json::json;
 
+    /// A password is held to the rule for a new one whatever it looks like and whoever writes it,
+    /// OneUptime for somebody too: it is hashed as it is stored, and never taken for a hash.
     #[tokio::test]
-    async fn account_and_private_user_hooks_reject_non_root_spoofed_hashed_passwords(
+    async fn account_and_private_user_hooks_reject_spoofed_hashed_passwords(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let exec = Arc::new(InMemoryPgExecutor::new());
         let service = PgService::new(exec, PgServiceConfig::default());
@@ -1165,7 +1237,11 @@ mod tests {
             json!("0".repeat(64)),
         ];
 
-        for bad_pw in &spoofed_values {
+        let writers = [&non_root, &InteractionProps::root()];
+        for (bad_pw, props) in spoofed_values
+            .iter()
+            .flat_map(|value| writers.map(|props| (value, props)))
+        {
             let mut user_data = PgRow::new();
             user_data.insert("password".to_string(), bad_pw.clone());
             let err = account_hooks
@@ -1174,12 +1250,12 @@ mod tests {
                         service: &service,
                         table: user_table,
                     },
-                    CreateBy::new(user_data, non_root.clone()),
+                    CreateBy::new(user_data, props.clone()),
                 )
                 .await;
             assert!(
                 matches!(err, Err(DbError::BadData(_))),
-                "AccountWriteHooks must reject non-root spoofed password {bad_pw}: {err:?}"
+                "AccountWriteHooks must reject spoofed password {bad_pw}: {err:?}"
             );
 
             let mut sp_data = PgRow::new();
@@ -1191,31 +1267,14 @@ mod tests {
                         service: &service,
                         table: sp_user_table,
                     },
-                    CreateBy::new(sp_data, non_root.clone()),
+                    CreateBy::new(sp_data, props.clone()),
                 )
                 .await;
             assert!(
                 matches!(err, Err(DbError::BadData(_))),
-                "PrivateUserHooks must reject non-root spoofed password {bad_pw}: {err:?}"
+                "PrivateUserHooks must reject spoofed password {bad_pw}: {err:?}"
             );
         }
-
-        // Root writes carrying pre-hashed values remain accepted.
-        let mut root_user_data = PgRow::new();
-        root_user_data.insert(
-            "password".to_string(),
-            json!("scrypt$N=16384,r=8,p=1$deadbeef"),
-        );
-        account_hooks
-            .on_before_create(
-                HookContext {
-                    service: &service,
-                    table: user_table,
-                },
-                CreateBy::new(root_user_data, InteractionProps::root()),
-            )
-            .await?;
-
         Ok(())
     }
 

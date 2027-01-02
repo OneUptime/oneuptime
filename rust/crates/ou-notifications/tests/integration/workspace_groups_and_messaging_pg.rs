@@ -38,6 +38,7 @@ use ou_notifications::workspace_user_groups::manager::{
 use ou_notifications::workspace_user_groups::{
     GroupWorkspace, Problem, TeamsAppCredentials, UserGroupError, WorkspaceUserGroupSync,
 };
+use ou_wire::ExceptionCode;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
@@ -935,6 +936,136 @@ async fn workspace_user_group_manager_full_lifecycle_and_channel_history_and_pla
     messaging.refresh_announcement_card(&card_msg.record).await;
     messaging.refresh_channel_topic(&card_msg.record).await;
 
+    server.abort();
+    Ok(())
+}
+
+/// A tag in Microsoft Teams that follows only another team's schedule is refused to somebody who
+/// changes only their own team's: picked from the list, before Teams is asked for anything, and
+/// typed by its name, which takes the team's tags to find, before anything is changed there.
+#[tokio::test]
+async fn a_tag_of_another_teams_schedule_is_refused_before_teams_is_changed_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (origin, mock, server) = start_mock().await?;
+    mock.lock().teams_tags = vec![json!({
+        "id": "TAG_CHECKOUT", "displayName": "Checkout on-call", "memberCount": 1
+    })];
+    let [project, person, label, payments, checkout, tag] = [(); 6].map(|()| Uuid::new_v4());
+    let connection = json!({
+        "tenantId": TENANT_ID,
+        "botId": "teams-cid",
+        "installedTeams": {
+            "19:shop@thread.tacv2": {
+                "graphTeamId": TEAM_ID,
+                "teamsThreadId": "19:shop@thread.tacv2",
+                "name": "Shop",
+                "serviceUrl": origin
+            }
+        },
+        "availableTeams": { TEAM_ID: { "id": TEAM_ID, "name": "Shop" } }
+    });
+    for sql in [
+        format!(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ('{project}', 1, 'Shop', '{project}')"#
+        ),
+        format!(
+            r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                VALUES ('{label}', 1, '{project}', 'Payments', 'payments', '#000000')"##
+        ),
+        format!(
+            r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "version", "projectId", "name", "slug")
+               VALUES ('{payments}', 1, '{project}', 'Payments Primary', 'payments'),
+                      ('{checkout}', 1, '{project}', 'Checkout Primary', 'checkout')"#
+        ),
+        format!(
+            r#"INSERT INTO "OnCallDutyPolicyScheduleLabel" ("onCallDutyPolicyScheduleId", "labelId")
+               VALUES ('{payments}', '{label}')"#
+        ),
+        format!(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "version", "projectId", "workspaceType",
+                   "workspaceProjectId", "authToken", "miscData", "createdByActorType")
+               VALUES (gen_random_uuid(), 1, '{project}', 'MicrosoftTeams', '{TENANT_ID}',
+                   'teams-tok', '{connection}'::jsonb, 'System')"#
+        ),
+        format!(
+            r#"INSERT INTO "WorkspaceUserGroup" ("_id", "version", "projectId", "workspaceType",
+                   "workspaceGroupId", "workspaceTeamId", "name")
+               VALUES ('{tag}', 1, '{project}', 'MicrosoftTeams', 'TAG_CHECKOUT', '{TEAM_ID}',
+                   'Checkout on-call')"#
+        ),
+        format!(
+            r#"INSERT INTO "WorkspaceUserGroupOnCallDutyPolicySchedule"
+                   ("workspaceUserGroupId", "onCallDutyPolicyScheduleId")
+               VALUES ('{tag}', '{checkout}')"#
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&pool).await?;
+    }
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mut teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    teams_client.sign_in_origin_override = Some(origin.clone());
+    teams_client.graph_origin_override = Some(origin);
+    let teams_app = TeamsAppCredentials {
+        client_id: Some("teams-cid".into()),
+        client_secret: Some("teams-sec".into()),
+        tenant_id: Some(TENANT_ID.into()),
+    };
+    let engine =
+        WorkspaceUserGroupSync::new(pool.clone(), service).with_teams(teams_client, teams_app);
+    let manager = WorkspaceUserGroupManager::new(&engine);
+    // Reads every schedule, and changes those with the label.
+    let mut props = owner_props(project, person);
+    if let Some(held) = props
+        .user_tenant_access_permission
+        .get_mut(&project.to_string())
+    {
+        held.permissions = vec![
+            UserPermission::allow("OnCallViewer"),
+            UserPermission {
+                label_ids: vec![label.to_string()],
+                ..UserPermission::allow("OnCallMember")
+            },
+        ];
+    }
+
+    for (workspace_group_id, tag_name) in [
+        (Some("TAG_CHECKOUT"), None),
+        (None, Some("checkout ON-CALL")),
+    ] {
+        mock.lock().calls.clear();
+        let request = ConnectRequest {
+            on_call_duty_policy_schedule_id: payments.to_string(),
+            workspace_type: Some(GroupWorkspace::MicrosoftTeams),
+            workspace_team_id: Some(TEAM_ID.into()),
+            workspace_group_id: workspace_group_id.map(str::to_string),
+            tag_name: tag_name.map(str::to_string),
+            ..ConnectRequest::default()
+        };
+        let refused = manager.connect(&request, project, &props).await;
+        let refused = refused.err().map(|error| (error.code(), error.message()));
+        let words = "This user group follows on-call schedules that you do not have permission to change. Ask a project admin to make this change.";
+        assert_eq!(
+            refused,
+            Some((ExceptionCode::NotAuthorizedException, words.to_string()))
+        );
+        let calls = mock.lock().calls.clone();
+        if workspace_group_id.is_some() {
+            assert!(calls.is_empty(), "{calls:?}");
+        }
+        let changes =
+            |(method, path): &(String, String)| method != "GET" && !path.ends_with("/token");
+        assert!(!calls.iter().any(changes), "{calls:?}");
+    }
+    let follows: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "onCallDutyPolicyScheduleId" FROM "WorkspaceUserGroupOnCallDutyPolicySchedule""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(follows, [checkout]);
     server.abort();
     Ok(())
 }

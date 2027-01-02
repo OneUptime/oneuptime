@@ -75,6 +75,32 @@ fn says(entry: &ParsedChangeEventEntry, key: &str) -> String {
     entry.attributes.get(key).cloned().unwrap_or_default()
 }
 
+/// A request may bring hundreds of thousands of notifications, each with a copy of the names in
+/// its resource's attributes, and they are kept until all of its logs are stored.
+#[test]
+fn little_is_kept_of_a_batchs_notifications() -> Result<(), String> {
+    let event = recorded_of("instance.create.end", instance_fields(), json!({}))?.event;
+    let attributes: BTreeMap<String, String> = [
+        CLOUD_LOG_ATTRIBUTE,
+        "resource.openstack.region.name",
+        EVENT_SERVICE_ATTRIBUTE,
+        EVENT_HOST_ATTRIBUTE,
+    ]
+    .map(|key| (key.to_string(), "n".repeat(100_000)))
+    .into();
+    let mut buffer = EventBuffer::new();
+    for _ in 0..10_010 {
+        buffer.push(CLOUD_ID, &attributes, event.clone(), at(0));
+    }
+    let (_, entry) = buffer.into_entries().next().ok_or("no cloud")?;
+    assert_eq!(entry.events.len(), 10_000);
+    let kept = &entry.events[0];
+    for name in [&entry.cloud_name, &kept.region, &kept.service, &kept.host] {
+        assert_eq!(name.len(), 512);
+    }
+    Ok(())
+}
+
 #[test]
 fn an_event_as_a_change_event() -> Result<(), String> {
     let entry = entry_of(&recorded_of(

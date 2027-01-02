@@ -4,8 +4,10 @@
 //! - `#14407` #2 item 12: Billing metered `extend_trial` error propagation
 //! - `#16132`/`#16133`/`#16137`: Auth/Enterprise/GlobalConfig live PG regressions.
 
+use super::billing_change_plan_pg::{test_plans, FakeStripe};
 use super::operator_slack_webhooks_pg::{start_fake_slack, wait_for_posts};
 use super::saas_analytics::read_marketing_jobs;
+use super::site_tree_pg::until_a_write_is_stopped;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -800,6 +802,134 @@ async fn users_teams_onboarding_narrow_updates_and_billing_errors_on_postgres() 
         "metered extend_trial failure must propagate instead of succeeding: {st} {ext_err}"
     );
 
+    Ok(())
+}
+
+/// What a project's owner saves while another request about the project is on its way stays as they
+/// saved it. Each of these requests wrote the whole project back as it had read it, so a member
+/// who reads monitors and nothing more took SSO off the sign-in again by pinning a product in the
+/// same moment. They write what they are about: a pinned product and a voided invoice are not the
+/// project's at all, and wait for nobody.
+#[tokio::test]
+async fn what_its_owner_saves_in_the_same_moment_stays_on_the_project() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build_with(&pool, Some(FakeStripe::new(true)), |state| {
+        state.subscription_plans = test_plans();
+    })
+    .await?;
+    let id = parse_id(PROJECT_A)?;
+    let [member, owner] = [&h.monitor_reader_jwt, &h.owner_jwt].map(|jwt| (jwt, Some(PROJECT_A)));
+    let master = (&h.master_jwt, None);
+    let of_project = |action: &str| (Method::PUT, format!("/api/project/{PROJECT_A}/{action}"));
+    let post = |path: &str| (Method::POST, format!("/api/{path}"));
+    let trial_end = (Utc::now() + ChronoDuration::days(14)).to_rfc3339();
+    let credit = json!({ "balanceType": "SmsOrCall", "adjustmentType": "Add", "amountInUSD": 1, "reason": "Credit" });
+    for ((method, uri), (jwt, project), body, writes_the_project) in [
+        (
+            post("project-products/pins"),
+            member,
+            json!({ "pinned": ["incidents"] }),
+            false,
+        ),
+        (
+            post("project-products/visibility"),
+            owner,
+            json!({ "hidden": ["logs"] }),
+            true,
+        ),
+        (
+            post("member-onboarding/config"),
+            owner,
+            json!({ "customInstructionsTitle": "Hello SRE!" }),
+            true,
+        ),
+        (
+            of_project("change-plan"),
+            owner,
+            json!({ "data": { "paymentProviderPlanId": "price_scale_m" } }),
+            true,
+        ),
+        (
+            of_project("admin-change-plan"),
+            master,
+            json!({ "data": { "paymentProviderPlanId": "price_ent_m" } }),
+            true,
+        ),
+        (
+            of_project("extend-trial"),
+            master,
+            json!({ "data": { "trialEndsAt": trial_end } }),
+            true,
+        ),
+        (
+            of_project("adjust-balance"),
+            master,
+            json!({ "data": credit }),
+            true,
+        ),
+        (
+            of_project("admin-void-invoice"),
+            master,
+            json!({ "data": { "paymentProviderInvoiceId": "in_open" } }),
+            false,
+        ),
+    ] {
+        let save = |(is_sso_required, name, counter, balance): (bool, &'static str, i32, i32)| {
+            sqlx::query(
+                r#"UPDATE "Project"
+                   SET "requireSsoForLogin" = $2, "manageSignInWithSso" = $2, "name" = $3,
+                       "incidentCounter" = $4, "smsOrCallCurrentBalanceInUSDCents" = $5
+                   WHERE "_id" = $1"#,
+            )
+            .bind(id)
+            .bind(is_sso_required)
+            .bind(name)
+            .bind(counter)
+            .bind(balance)
+        };
+        save((false, "Alpha Project", 42, 5000))
+            .execute(&pool)
+            .await?;
+        // The request reads the project as it was before the owner's change, and writes after it.
+        let mut owners_change = pool.begin().await?;
+        save((true, "Alpha", 43, 4900))
+            .execute(&mut *owners_change)
+            .await?;
+        let mut request = Box::pin(send_json(
+            &h.app,
+            method,
+            &uri,
+            Some(jwt),
+            project,
+            Some(body),
+        ));
+        let early = tokio::select! {
+            early = &mut request => Some(early?),
+            stopped = until_a_write_is_stopped(&pool) => stopped.map(|()| None)?,
+        };
+        owners_change.commit().await?;
+        let waited = early.is_none();
+        let (status, answer) = match early {
+            Some(answer) => answer,
+            None => request.await?,
+        };
+        assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
+        let kept: (bool, bool, String, i32, i32) = sqlx::query_as(
+            r#"SELECT "requireSsoForLogin", "manageSignInWithSso", "name", "incidentCounter",
+                      "smsOrCallCurrentBalanceInUSDCents"
+               FROM "Project" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        let balance = match uri.ends_with("adjust-balance") {
+            true => 5000,
+            false => 4900,
+        };
+        let saved = (true, true, "Alpha".to_string(), 43, balance);
+        assert_eq!(kept, saved, "{uri}");
+        assert_eq!(waited, writes_the_project, "{uri}");
+    }
     Ok(())
 }
 
@@ -1655,11 +1785,8 @@ async fn links_and_waiting_address_of(
     Ok(held.bind(parse_id(user)?).fetch_one(pool).await?)
 }
 
-#[tokio::test]
-async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postgres() -> TestResult
-{
-    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let h = seed_and_build(&pool, None).await?;
+/// The master admin's session confirmed it's them, just now.
+async fn confirm_master(h: &TestHarness) -> TestResult {
     h.reauthentication
         .set(
             &format!("reauthentication:confirmed:{}", h.master_session_id),
@@ -1667,6 +1794,15 @@ async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postg
             Duration::from_secs(600),
         )
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postgres() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    confirm_master(&h).await?;
 
     // 1. Seed a live magic link token on TARGET, then run POST /api/user/:id/set-password.
     sqlx::query(
@@ -2271,6 +2407,7 @@ async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upser
     // 5. POST /api/global-config/saved-sign-in-settings/clear clears the 3 covered people
     //    (OWNER, EDITOR, TARGET) AND explicitly revokes OWNER's concurrent non-SSO session
     //    with SignInSettingsCleared's reason.
+    confirm_master(&h).await?;
     let (st, body) = send_json(
         &h.app,
         Method::POST,

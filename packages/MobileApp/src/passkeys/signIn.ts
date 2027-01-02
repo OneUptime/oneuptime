@@ -1,6 +1,6 @@
 import { exchangePasskeyCode, LoginResponse } from "../api/auth";
 import { clearTokensIfCurrent, storeTokens } from "../storage/keychain";
-import { getServerUrl } from "../storage/serverUrl";
+import { getServerUrl, SERVER_CHANGED_MESSAGE } from "../storage/serverUrl";
 import {
   openPasskeyAuthSession,
   PasskeyAuthSessionOutcome,
@@ -47,9 +47,7 @@ export async function signInWithPasskey(
       target.serverOrigin !== request.serverOrigin ||
       target.serverBaseUrl !== expectedBaseUrl
     ) {
-      throw new Error(
-        "Your server changed during sign-in. Please try again on the selected server.",
-      );
+      throw new Error(SERVER_CHANGED_MESSAGE);
     }
     return !signal.aborted;
   };
@@ -86,6 +84,7 @@ export async function signInWithPasskey(
       accessToken: response.accessToken,
       refreshToken: response.refreshToken,
       refreshTokenExpiresAt: response.refreshTokenExpiresAt,
+      serverUrl: expectedBaseUrl,
     });
   } catch (error: unknown) {
     await discardPasskeySession(response.accessToken);

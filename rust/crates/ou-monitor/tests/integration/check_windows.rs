@@ -137,8 +137,9 @@ impl Server {
     /// Queues the check of a monitor that was due at `due_at`.
     async fn queue_check(&self, monitor: Uuid, due_at: DateTime<Utc>) -> TestResult {
         let queue = PgJobQueue::new(self.project.pool.clone());
+        let ids = (self.project.seeded.project_id, monitor);
         let queued = queue
-            .enqueue(&telemetry_evaluation_job(monitor, due_at))
+            .enqueue(&telemetry_evaluation_job(ids, due_at))
             .await?;
         queued.map(|_| ()).ok_or_else(|| "a job".into())
     }

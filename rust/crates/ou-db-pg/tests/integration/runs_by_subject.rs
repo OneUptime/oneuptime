@@ -30,9 +30,9 @@ const TEAM: u128 = 2;
 const LABEL: u128 = 3;
 
 /// The hooks that hold the reads of runs, and of what names one, to the rule.
-struct ReadsOfRuns {
+pub(crate) struct ReadsOfRuns {
     /// The column that names the run; `None` for the runs themselves.
-    column: Option<&'static str>,
+    pub(crate) column: Option<&'static str>,
 }
 
 #[async_trait]

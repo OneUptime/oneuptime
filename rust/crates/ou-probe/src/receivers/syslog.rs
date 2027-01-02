@@ -481,6 +481,53 @@ mod tests {
         Ok(())
     }
 
+    /// A device may send a line in any letters, in those of another encoding too, or cut inside
+    /// one: each is heard and passed on, whichever byte of it is no character's first, and so is
+    /// what comes after it.
+    #[tokio::test]
+    async fn a_line_is_heard_wherever_its_characters_begin(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, received) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
+        let (udp, tcp) = (
+            UdpSocket::bind("127.0.0.1:0").await?,
+            TcpListener::bind("127.0.0.1:0").await?,
+        );
+        let (udp_address, tcp_address) = (udp.local_addr()?, tcp.local_addr()?);
+        let shutdown = ShutdownController::new();
+        let running =
+            receiver.run_udp_and_tcp(udp, tcp, Duration::from_millis(40), shutdown.subscribe());
+        let running = tokio::spawn(running);
+
+        let lines: [&[u8]; 6] = [
+            "<13>Größe der Datei überschritten".as_bytes(),
+            "<13>Поток закрыт по таймауту".as_bytes(),
+            // The same letters as Latin-1 writes them, and a character cut short.
+            b"<13>Gr\xf6\xdfe der Datei \xfcberschritten",
+            b"<13>ab\xe2\x82 is cut inside its third",
+            b"<13>\xff\xfe\xfd\xfc\xfb\xfa\xf9\xf8\xf7\xf6\xf5\xf4\xf3\xf2\xf1\xf0",
+            b"<13>after all of them",
+        ];
+        let device = UdpSocket::bind("127.0.0.1:0").await?;
+        let mut connection = TcpStream::connect(tcp_address).await?;
+        for line in lines {
+            device.send_to(line, udp_address).await?;
+            connection.write_all(&[line, b"\n"].concat()).await?;
+        }
+        wait_until(&|| received.lock().len() == 2 * lines.len()).await?;
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(running).await?;
+
+        let heard = received.lock().clone();
+        for line in lines {
+            let line = String::from_utf8_lossy(line);
+            let as_sent = heard.iter().filter(|heard| heard["raw"] == line.as_ref());
+            assert_eq!(as_sent.count(), 2, "{line}: {heard:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_time_without_a_year_is_in_the_year_nearest_to_when_the_probe_received_it(
     ) -> Result<(), Box<dyn std::error::Error>> {

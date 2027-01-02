@@ -35,6 +35,7 @@ const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 
 const {
+  HANDS_KEYS_ON,
   NGINX_DIRECTORY,
   getDirectives,
   getLocationBlocks,
@@ -310,7 +311,7 @@ function checkConfig(source, label, { billingEnabled }) {
        */
       assert.deepEqual(
         getDirectives(location.body, "return"),
-        getDirectives(rootLocation.body, "return"),
+        getDirectives(rootLocation.body.replace(HANDS_KEYS_ON, ""), "return"),
         `${where}: ${location.spec} redirects as location / does`,
       );
     }

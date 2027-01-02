@@ -351,6 +351,125 @@ fn writes_request_details_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// Whatever failed words it itself, and may have a token or somebody's address in it. A record goes
+/// out in emails and chats: it tells the reason masked, as its evaluation details do.
+#[tokio::test]
+async fn a_record_tells_why_a_check_failed_without_credentials_and_addresses() -> TestResult {
+    const ADDRESS: &str = "ann@example.com";
+    const TOKEN: &str = "0f1e2d3c4b5a";
+    let cause = format!("refused {ADDRESS} with token={TOKEN}");
+    let cause = cause.as_str();
+    let cases = [
+        (
+            "API",
+            json!({ "failureCause": cause,
+                "requestFailedDetails": { "errorDescription": cause, "rawErrorMessage": cause } }),
+            vec!["Is Online"],
+            vec![
+                "Cause**: ",
+                "- Error Description: ",
+                "- Raw Error Message: ",
+            ],
+        ),
+        (
+            "Network Device",
+            json!({ "failureCause": cause,
+                "pingResponse": { "isReachable": false, "failureCause": format!("{cause}, too") },
+                "snmpResponse": { "isOnline": true, "failureCause": "", "interfaceWalkFailure": cause,
+                    "tables": [{ "key": "vpn", "name": "VPN", "failureCause": cause }] } }),
+            vec![
+                "SNMP Device Is Online",
+                "Device Is Reachable (ICMP)",
+                "SNMP Table Row Is Unhealthy",
+                "SNMP Interface Is Down",
+            ],
+            vec![
+                "Cause**: ",
+                "- Ping Error: ",
+                "Device is unreachable by ping and SNMP: ",
+                "Device did not answer ping (ICMP): ",
+                "The SNMP table VPN could not be read on this check: ",
+                "The ports of the device could not be read on this check: ",
+            ],
+        ),
+        (
+            "Network Device",
+            json!({ "failureCause": cause,
+                "snmpResponse": { "isOnline": false, "failureCause": cause,
+                    "tables": [{ "key": "vpn", "name": "VPN", "failureCause": cause }] } }),
+            vec!["SNMP Walk Is Succeeding"],
+            vec!["Cause**: ", "SNMP walk failed: "],
+        ),
+        (
+            "NTP",
+            json!({ "ntpResponse": { "isOnline": false, "failureCause": cause } }),
+            vec!["NTP Is Online"],
+            vec![
+                "NTP Is Online is false. ",
+                "The NTP server did not answer: ",
+            ],
+        ),
+        (
+            "NTP",
+            json!({ "ntpResponse": { "isOnline": true, "isSynchronized": false, "failureCause": cause } }),
+            vec!["NTP Is Synchronized"],
+            vec![
+                "NTP Is Synchronized is false. ",
+                "The NTP server is not synchronized: ",
+            ],
+        ),
+        (
+            "Database",
+            json!({ "databaseMonitorResponse": {
+                "isOnline": false, "connectionError": cause, "queryError": cause,
+                "unavailableGroups": [{ "group": "Replication", "message": cause }] } }),
+            vec!["Database Is Online", "Database Collection Error"],
+            vec![
+                "- Connection Error: ",
+                "- Query Error: ",
+                "The database was not reachable: ",
+                "Collection issues: Replication: ",
+            ],
+        ),
+    ];
+    for (monitor_type, mut check, asked, told_as) in cases {
+        check["isOnline"] = json!(false);
+        // Each is asked both ways: what is met says it in other words than what is not.
+        let filters: Vec<Value> = asked
+            .iter()
+            .flat_map(|check_on| {
+                ["False", "True", "Is Empty"].map(|filter_type| {
+                    json!({ "checkOn": check_on, "filterType": filter_type,
+                        "snmpMonitorOptions": { "tableKey": "vpn", "interfaceName": "*" } })
+                })
+            })
+            .collect();
+        let step = json!({ "monitorCriteria": { "value": { "monitorCriteriaInstanceArray": [{ "value": {
+            "id": "1", "name": "Failed", "filterCondition": "Any", "filters": filters,
+        } }] } } });
+        let monitor = JudgedMonitor {
+            monitor_type,
+            now: Utc::now(),
+        };
+        let step = step.as_object().ok_or("a step")?;
+        let (verdict, summary) = judge_step(monitor, step, &check).await?;
+        let met = verdict.first_met.ok_or(monitor_type)?;
+        let results = summary.criteria_results.iter();
+        let findings = results.flat_map(|result| result.filters.iter().map(|one| &one.message));
+        let told: Vec<&String> = findings.chain([&met.root_cause]).collect();
+        let told = json!(told).to_string();
+        for start in told_as {
+            assert!(
+                told.contains(&format!("{start}refused ")),
+                "{start}: {told}"
+            );
+        }
+        assert!(!told.contains(ADDRESS), "{told}");
+        assert!(!told.contains(TOKEN), "{told}");
+    }
+    Ok(())
+}
+
 #[test]
 fn judges_edge_values_as_node_does() -> TestResult {
     use ou_monitor::criteria::judge_request_filter;

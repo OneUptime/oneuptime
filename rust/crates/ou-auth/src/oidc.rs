@@ -912,6 +912,8 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use uuid::Uuid;
 
+    const SERVER: &str = "https://oneuptime.example.com";
+
     #[derive(Debug)]
     struct MockOidcFetcher {
         responses: HashMap<String, OidcHttpResponse>,
@@ -1553,9 +1555,11 @@ mod tests {
             sso_token: None,
             project_id: None,
         };
+        let create = MobileSsoHandOff::create_authorization_code;
         let (code, deep_link) =
-            MobileSsoHandOff::create_authorization_code(&store, &taken, &sign_in).await?;
+            create(&store, &taken, &sign_in, SERVER, MOBILE_SSO_CODE_TTL).await?;
         assert!(deep_link.starts_with("oneuptime://sso-callback?code="));
+        assert!(deep_link.ends_with("&serverOrigin=https%3A%2F%2Foneuptime.example.com"));
         assert!(!deep_link.contains("acc.jwt"));
 
         // Wrong verifier fails without burning the code
@@ -2665,8 +2669,9 @@ mod tests {
             sso_token: None,
             project_id: None,
         };
+        let create = MobileSsoHandOff::create_authorization_code;
         let (bad_code, _) =
-            MobileSsoHandOff::create_authorization_code(&mem, &req, &bad_uid_signin).await?;
+            create(&mem, &req, &bad_uid_signin, SERVER, MOBILE_SSO_CODE_TTL).await?;
         assert!(MobileSsoHandOff::exchange_authorization_code(
             &mem,
             &MobileSsoExchangeRequest {

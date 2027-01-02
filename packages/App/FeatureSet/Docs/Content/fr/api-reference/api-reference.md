@@ -305,7 +305,7 @@ Status Page Domain with the same fullDomain already exists.
 
 À côté du message, le refus contient un `refusalCode` qui dit ce qui porte la valeur, et un `field` qui nomme le champ dont la valeur est prise, comme `"field": "fullDomain"`. Une valeur de plusieurs champs ensemble arrive sans `field`. Reconnaissez le refus à ce code, pas à la phrase, qui peut être reformulée :
 
-- `"refusalCode": "value_taken"` : un enregistrement en service la porte. Rien n'a été écrit, si bien que la même requête peut être renvoyée dès que cet enregistrement abandonne la valeur : le fournisseur Terraform redemande pendant 30 secondes au plus.
+- `"refusalCode": "value_taken"` : un enregistrement en service la porte. Rien n'a été écrit, si bien que la même requête peut être renvoyée dès que cet enregistrement abandonne la valeur : le fournisseur Terraform redemande pendant 30 secondes au plus. Le code vaut aussi pour une clé qu'un autre projet a eue auparavant, comme la clé secrète d'un moniteur : choisissez-en alors une autre.
 - `"refusalCode": "value_taken_by_archived"` : seul un enregistrement archivé la porte. Désarchivez cet enregistrement, ou choisissez une autre valeur : renvoyer la requête n'y change rien, et le fournisseur Terraform ne la renvoie pas.
 
 Une mise à jour qui renvoie à un enregistrement sa propre valeur, quelle que soit la casse, n'est pas un changement : les enregistrements qui partageaient une valeur auparavant peuvent donc toujours être modifiés, et recevoir chacun la leur.

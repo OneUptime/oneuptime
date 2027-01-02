@@ -2,6 +2,7 @@
 //! `IP.isInWhitelist` does.
 
 use ou_domain_platform::ip_allowlist_allows;
+use ou_security::page_ip_allowlist_entries;
 
 fn list(entries: &[&str]) -> Vec<String> {
     entries.iter().map(ToString::to_string).collect()
@@ -12,6 +13,20 @@ fn an_empty_list_lets_everyone_in_and_an_unknown_address_passes_no_list() {
     assert!(ip_allowlist_allows(&list(&[]), None));
     assert!(ip_allowlist_allows(&list(&["", "  "]), Some("203.0.113.7")));
     assert!(!ip_allowlist_allows(&list(&["203.0.113.7"]), None));
+}
+
+/// A page's list is in force as soon as anything is stored: blank lines name no address, so they
+/// let nobody in.
+#[test]
+fn a_pages_list_of_blank_lines_lets_nobody_in() {
+    let lets_in =
+        |stored: &str| ip_allowlist_allows(&page_ip_allowlist_entries(stored), Some("203.0.113.7"));
+    assert!(lets_in(""));
+    assert!(lets_in("\n 203.0.113.7 \r\n\n"));
+    assert!(!lets_in("203.0.113.8\n"));
+    for blank in ["\n", " ", "\r\n\t", "\u{a0}"] {
+        assert!(!lets_in(blank), "{blank:?}");
+    }
 }
 
 #[test]

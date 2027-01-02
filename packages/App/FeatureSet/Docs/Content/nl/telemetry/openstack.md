@@ -1571,7 +1571,7 @@ Elke wijziging heeft één spelling, in die volgorde: een andere vlagvolgorde, e
 
 **Fixes staan uit totdat u tweemaal toestemming geeft.** Op de agent `ONEUPTIME_AI_ALLOW_WRITES=true` en een referentie voor wijzigingen. Op de cloud **Wat AI mag doen** anders dan Uit, of `ONEUPTIME_AI_FIXES` op de agent. Een eerste verbinding laat ze uit, anders dan bij de andere soorten resources.
 
-**Voordat een mens een wijziging goedkeurt,** leest de agent wat ze aanraakt, en de kaart zegt hoeveel instanties en projecten, en welke. De kaart van een evacuatie zegt ook in welke toestand de host zit, en wat hij verder bevat dat het plan niet noemt. Een evacuatie die de agent niet volledig kan lezen wordt niet voorgesteld. Elke fix is een wijzigingsgebeurtenis op de feed van elk onderdeel dat ze raakte, en op die van de cloud, met wie goedkeurde.
+**Voordat een mens een wijziging goedkeurt,** leest de agent wat ze aanraakt, en de kaart zegt hoeveel instanties en projecten, en welke. De kaart van een evacuatie zegt ook in welke toestand de host zit, en wat hij verder bevat dat het plan niet noemt. Een evacuatie die de agent niet volledig kan lezen wordt niet voorgesteld. Elke fix is een wijzigingsgebeurtenis op de feed van elk onderdeel dat ze raakte, en op die van de cloud, met wie goedkeurde. Bij een privé-incident of -waarschuwing zegt die alleen dat er een fix is uitgevoerd.
 
 **Waar een wijziging mag landen.** Beide instellingen nemen `project:ID`, `host:NAME` en `instance:ID`, gescheiden door komma's, die elk een `*` mogen bevatten. Een project en een instantie gaan op hun ID's, omdat een naam hergebruikt kan worden: een vermelding die er een op een andere manier noemt houdt de agent alleen-lezen totdat ze is hersteld.
 

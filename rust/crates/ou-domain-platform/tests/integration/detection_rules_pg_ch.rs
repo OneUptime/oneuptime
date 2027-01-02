@@ -18,6 +18,9 @@ use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
 use ou_domain_platform::detection_rule_evaluator::real_time::evaluate_real_time;
+use ou_domain_platform::detection_rule_exceptions::{
+    exception_match, DetectionRuleException, KIND_VALUE,
+};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::sigma_clickhouse::compile as compile_sigma;
 use ou_domain_platform::testing::follow_ups::run_follow_ups;
@@ -1955,6 +1958,72 @@ async fn sigma_clickhouse_windash_all_exists_null_and_windows_paths_execute_and_
         );
     }
 
+    Ok(())
+}
+
+/// An event may have a class that only its sender knows, and ClickHouse has an index on the classes,
+/// those of every project. How much is read for a pattern does not tell whether one of them has it.
+#[tokio::test]
+async fn a_pattern_on_the_class_of_an_event_says_nothing_of_the_classes_of_others() -> TestResult {
+    let Some((_ch_db, ch)) = fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let project = Uuid::new_v4();
+    let events = [(project, "Badge Read"), (Uuid::new_v4(), "Door Opened")];
+    let events = events.map(|(project, class)| {
+        let mut event = sign_in_event(project, "ana", "45.62.9.9", now, now);
+        event["className"] = json!(class);
+        event
+    });
+    store_events(&ch, &events).await?;
+
+    // The rules and the exception on the classes that begin so.
+    let conditions = |beginning: &str| {
+        let rule = |line: &str| {
+            let detection = format!("  s:\n    className|{line}\n  condition: s");
+            parse_sigma_rule(&format!("title: T\ndetection:\n{detection}"))
+                .and_then(|rule| compile_sigma(&rule))
+        };
+        let exception = exception_match(&DetectionRuleException {
+            kind: KIND_VALUE.to_string(),
+            field_name: Some("className".to_string()),
+            value: Some(format!("{beginning}*")),
+            ..DetectionRuleException::default()
+        });
+        Ok::<_, String>([
+            rule(&format!("startswith: {beginning}"))?,
+            rule(&format!("re: '^{beginning}'"))?,
+            exception.ok_or("an exception of nothing")?,
+        ])
+    };
+    let of_project = |select: &str, condition: &Statement| {
+        let mut stmt = Statement::from_sql(format!(
+            "{select} FROM {}.SecurityEventItemV1 WHERE projectId = '{project}' AND (",
+            ch.database()
+        ));
+        stmt.append(condition);
+        stmt.push_sql(")");
+        stmt
+    };
+    let settings = QuerySettings::background();
+    let (own, right, wrong) = (
+        conditions("Badge")?,
+        conditions("Door")?,
+        conditions("Gate")?,
+    );
+    for (own, (right, wrong)) in own.iter().zip(right.iter().zip(&wrong)) {
+        let found = of_project("SELECT eventUid", own);
+        let found = ch.query_statement_json_values(&found, &settings).await?;
+        assert_eq!(found.len(), 1, "{}", own.sql);
+        let mut to_read = Vec::new();
+        for guess in [right, wrong] {
+            let asked = of_project("EXPLAIN ESTIMATE SELECT eventUid", guess);
+            to_read.push(ch.query_statement_json_values(&asked, &settings).await?);
+        }
+        assert_eq!(to_read[0][0]["rows"], events.len(), "{}", right.sql);
+        assert_eq!(to_read[0], to_read[1], "{}", right.sql);
+    }
     Ok(())
 }
 

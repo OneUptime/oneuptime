@@ -493,6 +493,42 @@ async fn a_case_that_is_triaged_again_starts_each_playbook_once() -> TestResult 
     Ok(())
 }
 
+/// A triage that reads the case as the one before it did changes only when it was triaged: a
+/// workflow that waits for a new read does not start again.
+#[tokio::test]
+async fn a_triage_tells_only_of_what_it_changes_on_the_case() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let shop = ai_project(&pool).await?;
+    let case = shop.open_case("Failed sign-ins", "High", ADDRESS).await?;
+    shop.triage(case, writes(benign())).await?;
+    let mut told = Vec::new();
+    for report in [benign(), malicious(None)] {
+        let before = shop.told.updated("SecurityCase").len();
+        ask_for_a_triage(&shop, case).await?;
+        shop.triage(case, writes(report)).await?;
+        let of_the_triage = (shop.told.updated("SecurityCase").into_iter().skip(before))
+            .find(|(_, columns)| columns.get("aiTriagedAt").is_some());
+        let (_, columns) = of_the_triage.ok_or("the triage told of nothing")?;
+        let columns = columns.as_object().ok_or("no columns")?;
+        let columns: Vec<String> = (columns.keys())
+            .filter(|column| *column != "_id")
+            .cloned()
+            .collect();
+        told.push(columns);
+    }
+    assert_eq!(told[0], ["aiTriagedAt"]);
+    assert_eq!(
+        told[1],
+        [
+            "aiSuggestedSecurityCasePriorityId",
+            "aiTriageReport",
+            "aiTriagedAt",
+            "aiVerdict"
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_triage_starts_the_playbooks_that_one_of_the_cases_detections_meets() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);

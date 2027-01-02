@@ -30,7 +30,7 @@ use super::prompt::{
     EXPOSURE_ASSESSMENT_TEMPERATURE,
 };
 use super::reader::{
-    may_change, may_read_access, read_access_logs, read_checklist, read_scope, read_view,
+    may_change, may_read_access_of, read_access_logs, read_checklist, read_scope, read_view,
     CaseScope, CaseStore, ReadExposure, Said, CHANGE_REFUSED_MESSAGE, NOT_ABOUT_A_STORE_MESSAGE,
 };
 use super::reads::ReadsLogged;
@@ -1070,7 +1070,13 @@ async fn to_response(
         }
         None => Vec::new(),
     };
-    let may_read_access = may_read_access(props);
+    let may_read_access = match stored {
+        Some(stored) => {
+            let store = &stored.data_store_id;
+            may_read_access_of(desk.service, desk.project_id, store, props).await?
+        }
+        None => false,
+    };
     let shown_stored = stored.map(|stored| {
         let mut shown = stored.clone();
         if !may_read_access {

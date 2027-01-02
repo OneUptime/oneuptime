@@ -10,7 +10,7 @@ name: "oneuptime/probe"
 
 # The first tag is the release the Dockerfile copies.
 tags:
-  - "19.0.0"
+  - "19.1.0"
   - "latest"
 
 # The Iron Bank image the Dockerfile builds on: Debian 12 slim, whose glibc
@@ -27,7 +27,7 @@ labels:
   org.opencontainers.image.licenses: "Apache-2.0"
   org.opencontainers.image.url: "https://oneuptime.com"
   org.opencontainers.image.vendor: "OneUptime"
-  org.opencontainers.image.version: "19.0.0"
+  org.opencontainers.image.version: "19.1.0"
   mil.dso.ironbank.image.keywords: "observability, monitoring, uptime, synthetic monitoring, probe"
   mil.dso.ironbank.image.type: "opensource"
   mil.dso.ironbank.product.name: "OneUptime"
@@ -36,8 +36,8 @@ resources:
   # The release's probe image for linux/amd64, by digest. Iron Bank's
   # pipeline pulls it and gives it the name in `tag`, which the Dockerfile's
   # release stage starts from.
-  - tag: "oneuptime/probe:19.0.0"
-    url: "docker://docker.io/oneuptime/probe@sha256:17e7bc5854475d5f13c4b4df9eda192135a224eb90408b3ae2d8feab3cd064ac"
+  - tag: "oneuptime/probe:19.1.0"
+    url: "docker://docker.io/oneuptime/probe@sha256:305bf567622434850aa537cf2d690fb4d23175edeb21be96e84b2ec7e72ee504"
 
 # The engineers the onboarding request names, by their Platform One (Repo1)
 # usernames.

@@ -15,10 +15,14 @@
 //!   and **a count is not grouped by a column read only on the records the caller or their teams
 //!   own** ([`group_refusal`], Node's `DatabaseService.countByGroup`).
 //!
-//! A column is kept so only where the read reaches further than the column: none of a table without
-//! labels (for labels) or without owners (for owners), none where every record the read reaches is
-//! one the column is read on, and none for a caller with a grant over the whole project that reads
-//! it. OneUptime itself and a server admin read everything.
+//! A record of a table without labels of its own goes by those of the records it names, as the
+//! table's own grants do ([`granted_labels_condition_for_unlabelled`]): a Runner's job by its
+//! Runner's.
+//!
+//! A column is kept so only where the read reaches further than the column: none of a table that has
+//! nothing to do with labels (for labels) or without owners (for owners), none where every record
+//! the read reaches is one the column is read on, and none for a caller with a grant over the whole
+//! project that reads it. OneUptime itself and a server admin read everything.
 
 use crate::metadata::{find_column, find_relation, operational_wildcard_for};
 use crate::owned_scope::{
@@ -28,7 +32,7 @@ use crate::props::{DatabaseRequestType, InteractionProps, UserPermission};
 use crate::query::ScopePredicate;
 use crate::rbac::{
     column_wildcard_for, effective_column_permissions, effective_relation_permissions,
-    label_join_of, HeldPermissions, RbacEngine,
+    granted_labels_condition_for_unlabelled, label_join_of, HeldPermissions, RbacEngine,
 };
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use serde_json::{Map, Value};
@@ -47,12 +51,12 @@ pub(crate) struct LabelGrant {
 
 impl LabelGrant {
     /// Node's `LabelAccess.getGrant`: what the caller's rows granting one of `permissions` reach of
-    /// `table`'s records for `op`.
+    /// a table's records. `owned_narrows`, asked only where it matters, is whether a grant scoped
+    /// to Owned reaches what its holders own alone; it reaches every record otherwise.
     fn of(
-        table: &PgTableDescriptor,
-        op: DatabaseRequestType,
         permissions: &[&str],
         held: &HeldPermissions,
+        owned_narrows: impl FnOnce() -> bool,
     ) -> Self {
         if permissions
             .iter()
@@ -86,8 +90,7 @@ impl LabelGrant {
                 owned_team_ids: None,
             };
         }
-        // A grant scoped to Owned that the scope narrows nothing of reaches every record.
-        if !narrows_records(table, op) {
+        if !owned_narrows() {
             return Self::default();
         }
         Self {
@@ -132,26 +135,38 @@ fn granting_permissions(
     accepted.iter().copied().chain(usable).collect()
 }
 
+/// What a grant limited to `label_ids` reaches of `table`'s records: those carrying one of the
+/// labels, or, of a table without labels of its own, those its own grants so limited reach. `None`
+/// when that is every record: the table has nothing to do with labels.
+fn carrying_one_of(table: &PgTableDescriptor, label_ids: &[Uuid]) -> Option<ScopePredicate> {
+    match label_join_of(table) {
+        Some((join_table, source_fk, target_fk)) => Some(ScopePredicate::HasAnyLabel {
+            join_table,
+            source_fk,
+            target_fk,
+            label_ids: label_ids.to_vec(),
+        }),
+        None => granted_labels_condition_for_unlabelled(table, label_ids),
+    }
+}
+
 /// Node's `AccessControlPermission.getColumnsKeptToLabels`, of one column or relation's read
 /// permissions: what the caller's grants that read it reach, when they are limited to labels that
-/// leave out some of the records their read of `table` reaches. None of a table without labels, or
-/// of a caller in no project.
+/// leave out some of the records their read of `table` reaches. None of a table that has nothing to
+/// do with labels, or of a caller in no project.
 fn kept_to_labels_for_permissions(
     table: &PgTableDescriptor,
     readers: &[&'static str],
     props: &InteractionProps,
     held: &HeldPermissions,
 ) -> Option<LabelGrant> {
-    if table.access_control_column.is_none() || props.normalized_tenant_id().is_none() {
-        return None;
-    }
-    if readers.is_empty() {
+    if readers.is_empty() || props.normalized_tenant_id().is_none() {
         return None;
     }
     let read = DatabaseRequestType::Read;
     let column_readers =
         granting_permissions(readers, column_wildcard_for(table, read, readers), held);
-    let column_grant = LabelGrant::of(table, read, &column_readers, held);
+    let column_grant = LabelGrant::of(&column_readers, held, || is_read_by_owners(table, readers));
     if column_grant.label_ids.is_empty() {
         return None;
     }
@@ -160,10 +175,10 @@ fn kept_to_labels_for_permissions(
         operational_wildcard_for(table, read),
         held,
     );
-    let read_grant = LabelGrant::of(table, read, &table_readers, held);
-    // Not on every record the read keeps to already.
+    let read_grant = LabelGrant::of(&table_readers, held, || narrows_records(table, read));
+    // Not on every record the read keeps to already, nor of a table no label narrows.
     let is_kept = read_grant.label_ids.is_empty() || !read_grant.is_within(&column_grant);
-    is_kept.then_some(column_grant)
+    (is_kept && carrying_one_of(table, &[]).is_some()).then_some(column_grant)
 }
 
 /// Node's `AccessControlPermission.getColumnsKeptToLabels`, of one column.
@@ -227,6 +242,14 @@ fn only_changers_read(table: &PgTableDescriptor, readers: &[&str]) -> bool {
     !readers.is_empty() && readers.iter().all(|reader| changers.contains(reader))
 }
 
+/// Whether a grant scoped to Owned reads a column of `readers` only on the records its holders own:
+/// any column of a kind such a grant reads only those of, and, of a kind it reads every record of,
+/// one only those who may change them read.
+fn is_read_by_owners(table: &PgTableDescriptor, readers: &[&str]) -> bool {
+    has_owners(table)
+        && (narrows_records(table, DatabaseRequestType::Read) || only_changers_read(table, readers))
+}
+
 /// Node's `OwnedScopePermission.getColumnsKeptToOwnersWithTeams`, of one column: the teams whose
 /// records the caller reads `column` on, beside their own, when it is one only those who may change
 /// `table`'s records read, they read it only by grants scoped to Owned, and their read of the table
@@ -254,11 +277,10 @@ fn read_where_owned_for_permissions(
     props: &InteractionProps,
     held: &HeldPermissions,
 ) -> Option<BTreeSet<Uuid>> {
-    let read = DatabaseRequestType::Read;
-    if !has_owners(table) || !(narrows_records(table, read) || only_changers_read(table, readers)) {
+    if !is_read_by_owners(table, readers) {
         return None;
     }
-    let wildcard = column_wildcard_for(table, read, readers);
+    let wildcard = column_wildcard_for(table, DatabaseRequestType::Read, readers);
     let teams = owned_only_teams(&granting_permissions(readers, wildcard, held), held)?;
     reads_past_owners(table, &teams, props).then_some(teams)
 }
@@ -439,38 +461,29 @@ pub(crate) fn group_refusal<'a>(
 /// each once: its keys, and for a filter whose key is no column, the fields of a free-text search,
 /// the columns each group of a filter of several groups compares, and the relations a filter by
 /// linked records names. A filter by owners compares none: it reads the owner tables.
-fn columns_compared(query: &Map<String, Value>, named: &mut Vec<String>) {
-    let mut add = |name: &str| {
-        if !named.iter().any(|each| each == name) {
-            named.push(name.to_string());
-        }
-    };
+fn columns_compared<'a>(query: &'a Map<String, Value>, named: &mut BTreeSet<&'a str>) {
     for (key, value) in query {
         match value.get("_type").and_then(Value::as_str) {
             Some("MultiSearch") => {
                 let fields = value.get("fields").and_then(Value::as_array);
-                for field in fields.into_iter().flatten().filter_map(Value::as_str) {
-                    add(field);
-                }
+                named.extend(fields.into_iter().flatten().filter_map(Value::as_str));
             }
             Some("FilterGroups") => {
                 let groups = value.get("groups").and_then(Value::as_array);
                 for group in groups.into_iter().flatten().filter_map(Value::as_object) {
-                    let mut in_group = Vec::new();
-                    columns_compared(group, &mut in_group);
-                    for column in &in_group {
-                        add(column);
-                    }
+                    columns_compared(group, named);
                 }
             }
             Some("LinkedTo") => {
                 let relations = value.get("relations").and_then(Value::as_object);
                 for relation in relations.into_iter().flat_map(Map::keys) {
-                    add(relation);
+                    named.insert(relation);
                 }
             }
             Some("OwnedBy") => {}
-            _ => add(key),
+            _ => {
+                named.insert(key);
+            }
         }
     }
 }
@@ -483,13 +496,8 @@ fn label_grant_predicate(
     owned_by: &impl Fn(BTreeSet<Uuid>) -> ScopePredicate,
 ) -> Option<ScopePredicate> {
     let grant = kept_to_labels_for_permissions(table, readers, props, held)?;
-    let (join_table, source_fk, target_fk) = label_join_of(table)?;
-    let carrying = ScopePredicate::HasAnyLabel {
-        join_table,
-        source_fk,
-        target_fk,
-        label_ids: grant.label_ids.into_iter().collect(),
-    };
+    let label_ids: Vec<Uuid> = grant.label_ids.into_iter().collect();
+    let carrying = carrying_one_of(table, &label_ids)?;
     Some(match grant.owned_team_ids {
         None => carrying,
         Some(teams) => ScopePredicate::Or(vec![carrying, owned_by(teams)]),
@@ -520,7 +528,7 @@ pub(crate) fn query_narrowing(
     ) {
         return Vec::new();
     }
-    let mut compared = Vec::new();
+    let mut compared = BTreeSet::new();
     columns_compared(query, &mut compared);
     let user = props
         .user_id
@@ -554,6 +562,7 @@ mod tests {
     use super::*;
     use crate::metadata::find_table;
     use crate::props::{PermissionScope, UserTenantAccessPermission};
+    use ou_schema_ir::pg_tables;
     use serde_json::json;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -821,10 +830,10 @@ mod tests {
             "linked": { "_type": "LinkedTo", "relations": { "labels": ["x"] } },
             "owners": { "_type": "OwnedBy", "userIds": ["x"] },
         });
-        let mut compared = Vec::new();
-        columns_compared(query.as_object().unwrap_or(&Map::new()), &mut compared);
-        compared.sort();
-        let mut expected = [
+        let query = query.as_object().cloned().unwrap_or_default();
+        let mut compared = BTreeSet::new();
+        columns_compared(&query, &mut compared);
+        let expected = [
             ADDRESS,
             "description",
             "labels",
@@ -832,8 +841,7 @@ mod tests {
             "name",
             "slug",
         ];
-        expected.sort_unstable();
-        assert_eq!(compared, expected);
+        assert_eq!(compared, expected.into());
     }
 
     fn narrowing_of(rows: Vec<UserPermission>, query: Value) -> TestResult<Vec<ScopePredicate>> {
@@ -1239,5 +1247,131 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// What a job ran is read by fewer than the job itself, and a job carries no labels but those
+    /// of the Runner and the cluster it names. Somebody who may read the script on a label reads it
+    /// on the jobs a grant of the jobs on that label reaches, and on no other.
+    #[test]
+    fn a_column_of_a_table_without_labels_is_read_by_the_labels_of_what_a_record_names(
+    ) -> TestResult {
+        let job = find_table("RunnerJob").ok_or("no RunnerJob table")?;
+        let read = DatabaseRequestType::Read;
+        let narrowing = |rows: Vec<UserPermission>, column: &str| {
+            let props = caller(rows);
+            let query = json!({ column: "deploy" });
+            let query = query.as_object().cloned().unwrap_or_default();
+            query_narrowing(job, &query, &props, &held(&props), read)
+        };
+        let order = |rows: Vec<UserPermission>, column: &str| {
+            let props = caller(rows);
+            sort_refusal(job, &sort_by(column), &props, &held(&props))
+        };
+        let everyone_and_payments = || {
+            vec![
+                UserPermission::allow("Viewer"),
+                on_label("ProjectMember", PAYMENTS),
+            ]
+        };
+        let payments = || vec![on_label("ProjectMember", PAYMENTS)];
+        let of_payments = {
+            let props = caller(payments());
+            RbacEngine::own_record_scope_predicates(job, &props, read, &held(&props))
+        };
+        assert_eq!(of_payments.len(), 1, "{of_payments:?}");
+        for column in ["script", "output", "payload"] {
+            assert_eq!(narrowing(everyone_and_payments(), column), of_payments);
+            assert!(order(everyone_and_payments(), column).is_some(), "{column}");
+        }
+        assert_eq!(
+            order(everyone_and_payments(), "script").as_deref(),
+            Some(
+                "Your access lets you read the Script only of the Runner Jobs carrying some labels, so you cannot sort Runner Jobs by it."
+            )
+        );
+        // Everybody who reads the jobs reads their state.
+        assert_eq!(narrowing(everyone_and_payments(), "status"), Vec::new());
+        assert_eq!(order(everyone_and_payments(), "status"), None);
+        // Nothing is left out where the jobs are read on that label alone, or the script on all.
+        let everywhere = || vec![UserPermission::allow("ProjectMember")];
+        for rows in [payments(), everywhere()] {
+            assert_eq!(narrowing(rows.clone(), "script"), Vec::new(), "{rows:?}");
+            assert_eq!(order(rows.clone(), "script"), None, "{rows:?}");
+        }
+        // A sign-on provider of the project is about nothing that carries labels: a grant on a
+        // label reads all of it.
+        let sso = find_table("ProjectSSO").ok_or("no ProjectSSO table")?;
+        let props = caller(vec![
+            UserPermission::allow("Viewer"),
+            on_label("ReadProjectSSO", PAYMENTS),
+        ]);
+        assert_eq!(
+            sort_refusal(sso, &sort_by("issuerURL"), &props, &held(&props)),
+            None
+        );
+        Ok(())
+    }
+
+    /// A Runner's key is its owners' to read, though a grant scoped to Owned reads every Runner:
+    /// one team's grant on a label beside another's on what it owns reads the key on those Runners
+    /// together, and on no other.
+    #[test]
+    fn a_column_of_its_owners_is_read_by_a_label_and_by_an_owner_together() -> TestResult {
+        let runner = find_table("Runner").ok_or("no Runner table")?;
+        let key = find_column(runner, "key").ok_or("no key column")?;
+        let props = caller(vec![
+            UserPermission::allow("Viewer"),
+            on_label("RunbookAdmin", PAYMENTS),
+            owned("RunbookAdmin", OTHER_TEAM),
+        ]);
+        let held_perms = held(&props);
+        assert_eq!(
+            kept_to_labels(runner, key, &props, &held_perms),
+            Some(LabelGrant {
+                label_ids: BTreeSet::from([Uuid::parse_str(PAYMENTS)?]),
+                owned_team_ids: Some(BTreeSet::from([Uuid::parse_str(OTHER_TEAM)?])),
+            })
+        );
+        let by_key = json!({ "key": "secret" });
+        let narrowed = query_narrowing(
+            runner,
+            by_key.as_object().ok_or("query object")?,
+            &props,
+            &held_perms,
+            DatabaseRequestType::Read,
+        );
+        assert!(
+            matches!(narrowed.as_slice(), [ScopePredicate::Or(either)] if matches!(
+                either.as_slice(),
+                [ScopePredicate::HasAnyLabel { .. }, ScopePredicate::OwnedByGrant { .. }]
+            )),
+            "{narrowed:?}"
+        );
+        assert!(sort_refusal(runner, &sort_by("key"), &props, &held_perms).is_some());
+
+        // The version a probe runs is no secret of its owners: scoped to Owned, its permission
+        // reads it on every probe.
+        let probe = find_table("Probe").ok_or("no Probe table")?;
+        let version = find_column(probe, "reportedVersion").ok_or("no reportedVersion column")?;
+        let props = caller(vec![
+            UserPermission::allow("ReadProjectMonitor"),
+            on_label("ReadProjectProbe", PAYMENTS),
+            owned("ReadProjectProbe", OTHER_TEAM),
+        ]);
+        assert_eq!(kept_to_labels(probe, version, &props, &held(&props)), None);
+        Ok(())
+    }
+
+    /// A read across projects weighs a record by the labels of every project at once
+    /// (`ColumnWithholdingPlan`): a record that names nothing with labels meets those of each.
+    #[test]
+    fn no_table_read_across_projects_goes_by_the_labels_of_what_it_names() {
+        let goes_by_others = pg_tables().iter().filter(|table| {
+            table.is_multi_tenant_query_allowed
+                && table.access_control_column.is_none()
+                && granted_labels_condition_for_unlabelled(table, &[]).is_some()
+        });
+        let names: Vec<&str> = goes_by_others.map(|table| table.table_name).collect();
+        assert_eq!(names, Vec::<&str>::new());
     }
 }

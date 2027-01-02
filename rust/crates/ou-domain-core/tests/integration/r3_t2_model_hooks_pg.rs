@@ -798,6 +798,55 @@ async fn network_discovery_scan_hooks_validate_wake_retire_and_refresh_live_regi
     Ok(())
 }
 
+/// A scan's list of credentials is rebuilt from the credential that somebody writes, one that
+/// looks encrypted too: they read back what they wrote, and not what it is the ciphertext of.
+#[tokio::test]
+async fn a_scans_credentials_read_back_as_they_were_written() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let svc = production_composed_service(&pool, Arc::new(LocalCacheBackend::new(1_000)))?;
+    let (project_id, owner_id) = seed_project_and_owner(&pool).await?;
+    let owner = project_owner(&owner_id.to_string(), &project_id.to_string());
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion")
+           VALUES ($1, 1, $2, 'Berlin', $1::text, $1::text, '1.0.0')"#,
+    )
+    .bind(probe_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let scan = create_row(
+        &svc,
+        "NetworkDeviceDiscoveryScan",
+        json!({
+            "projectId": project_id.to_string(),
+            "probeId": probe_id.to_string(),
+            "cidr": "192.168.1.0/24",
+            "isSnmpEnabled": true,
+            "snmpVersion": "V2c",
+            "snmpCommunityString": "public",
+        }),
+        &owner,
+    )
+    .await?;
+    let scan_id = Uuid::parse_str(&id_of(&scan)?)?;
+    let seen = ou_crypto::encrypt("the password of another", svc.encryption_secret());
+    let table = find_table("NetworkDeviceDiscoveryScan").ok_or("no such table")?;
+    for written in ["private", seen.as_str()] {
+        let credential = obj(json!({ "snmpCommunityString": written }))?;
+        svc.update_one_by_id(table, scan_id, credential, None, &owner)
+            .await?;
+        let configs = Map::from_iter([("snmpConfigs".to_string(), Value::Bool(true))]);
+        let scan = svc
+            .find_one_by_id(table, scan_id, Some(&configs), &owner)
+            .await?
+            .ok_or("no scan")?;
+        let kept = &scan["snmpConfigs"][0]["snmpCommunityString"];
+        assert_eq!(kept, written, "{scan:?}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn network_snmp_credential_profile_hooks_trim_name_and_bump_trap_generation() -> TestResult {
     let (_db, pool) = or_skip!(fresh_pool().await?);

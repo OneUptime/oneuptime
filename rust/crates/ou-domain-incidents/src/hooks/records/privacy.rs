@@ -53,6 +53,10 @@ pub(super) async fn ask_privacy_rules(
             .data
             .insert("isPrivate".to_string(), Value::Bool(true));
     }
+    // One whose rules are still to be read is hidden once they say so: none of them may.
+    if privacy.is_private_by_a_rule() {
+        hide_from_status_pages(kind, &mut create_by.data);
+    }
     privacy.hand_on(&mut create_by.misc_data_props);
 }
 
@@ -196,6 +200,8 @@ impl NewRecord<'_> {
                 let by = plan.map(|plan| plan.by).unwrap_or_default();
                 if by.is_empty() {
                     self.open(created).await?;
+                } else {
+                    self.hide(created).await?;
                 }
                 Ok(by)
             }
@@ -212,10 +218,36 @@ impl NewRecord<'_> {
                 );
                 let root = InteractionProps::root();
                 feeds::write_feed_entry(self.ctx.service, self.entry(said, RED_500), &root).await;
+                self.hide(created).await?;
                 Ok(PrivateBy::default())
             }
             Err(error) => Err(DbError::Database(error.to_string())),
         }
+    }
+
+    /// Keeps off the status pages a record that stays private, as one that is created private is:
+    /// making it public later does not show it on one. Somebody may have made it public since.
+    async fn hide(&self, created: &mut PgRow) -> Result<(), DbError> {
+        let (_, rule_kind) = self.kinds;
+        let mut hidden = PgRow::new();
+        hide_from_status_pages(rule_kind, &mut hidden);
+        if hidden.is_empty() {
+            return Ok(());
+        }
+        let private = object([
+            ("_id", json!(self.record.id)),
+            ("isPrivate", Value::Bool(true)),
+        ]);
+        let root = InteractionProps::root();
+        let written = self
+            .ctx
+            .service
+            .update_one_by(self.ctx.table, private, hidden.clone(), &root)
+            .await?;
+        if written > 0 {
+            created.extend(hidden);
+        }
+        Ok(())
     }
 
     /// Opens to the project a record that was private only until the rules could be read. The
@@ -275,6 +307,9 @@ impl NewRecord<'_> {
             return Ok(());
         };
         created.insert("isPrivate".to_string(), Value::Bool(true));
+        if let Some(is_shown) = created.get_mut("isVisibleOnStatusPage") {
+            *is_shown = Value::Bool(false);
+        }
         if rule_kind == RuleRecordKind::Alert {
             // The data check that it is of does not give it away.
             refresh_checks_of_alerts(self.pool, &[self.record_id]).await;

@@ -1,4 +1,9 @@
 use super::*;
+use futures::SinkExt as _;
+use ou_runtime::answer_memory;
+
+/// How many waiting packets go out on a WebSocket at a time.
+const MAX_PACKETS_PER_FLUSH: usize = 64;
 
 /// Maximum remote polling session IDs tracked per replica to bound memory.
 const MAX_REMOTE_POLLING_SESSIONS: usize = 100_000;
@@ -600,12 +605,7 @@ impl RealtimeServer {
         sink: SocketSink,
     ) -> Arc<ConnectedSocket> {
         let socket_id = format!("{}{}", Uuid::new_v4().simple(), self.bus.node_tag());
-        let sock = Arc::new(ConnectedSocket::new(
-            socket_id,
-            creds,
-            sink,
-            self.limits.max_outbound_queue_len,
-        ));
+        let sock = Arc::new(ConnectedSocket::new(socket_id, creds, sink, &self.limits));
         self.sockets
             .lock()
             .insert(sock.socket_id.clone(), sock.clone());
@@ -801,8 +801,7 @@ impl RealtimeServer {
     ) {
         match event {
             client_events::LISTEN_TO_MODEL_EVENT => {
-                let Ok(req) = serde_json::from_value::<ListenToModelEventPayload>(payload.clone())
-                else {
+                let Ok(req) = serde_json::from_value::<ListenToModelEventPayload>(payload) else {
                     answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
@@ -834,10 +833,10 @@ impl RealtimeServer {
                         }
                     }
                     JoinOutcome::AuthenticationRequired => {
-                        sock.emit_event(server_events::AUTHENTICATION_REQUIRED, payload);
+                        sock.emit_event(server_events::AUTHENTICATION_REQUIRED, json!(req));
                     }
                     JoinOutcome::SsoRequired => {
-                        sock.emit_event(server_events::SSO_AUTHORIZATION_REQUIRED, payload);
+                        sock.emit_event(server_events::SSO_AUTHORIZATION_REQUIRED, json!(req));
                     }
                     JoinOutcome::NotAuthorized
                     | JoinOutcome::InvalidRequest
@@ -859,9 +858,7 @@ impl RealtimeServer {
             }
 
             client_events::LISTEN_TO_PROJECT_USAGE => {
-                let Ok(req) =
-                    serde_json::from_value::<ListenToProjectUsagePayload>(payload.clone())
-                else {
+                let Ok(req) = serde_json::from_value::<ListenToProjectUsagePayload>(payload) else {
                     answer_join(sock, ack_id, JoinOutcome::InvalidRequest);
                     return;
                 };
@@ -888,10 +885,10 @@ impl RealtimeServer {
                         }
                     }
                     JoinOutcome::AuthenticationRequired => {
-                        sock.emit_event(server_events::AUTHENTICATION_REQUIRED, payload);
+                        sock.emit_event(server_events::AUTHENTICATION_REQUIRED, json!(req));
                     }
                     JoinOutcome::SsoRequired => {
-                        sock.emit_event(server_events::SSO_AUTHORIZATION_REQUIRED, payload);
+                        sock.emit_event(server_events::SSO_AUTHORIZATION_REQUIRED, json!(req));
                     }
                     JoinOutcome::NotAuthorized
                     | JoinOutcome::InvalidRequest
@@ -1367,6 +1364,14 @@ impl RealtimeServer {
         if is_unknown_session(&answer) {
             self.count_refusal(RealtimeConnectionErrorKind::UnknownSession);
         }
+        // It is held until the page has taken it. One there is no memory for is lost, so the
+        // page connects again.
+        if answer_memory::hold(answer.body.len()).is_err() {
+            if let Some(sock) = self.get_socket(sid) {
+                self.close_socket(&sock);
+            }
+            return polling_answer(&[EnginePacket::Close]);
+        }
         answer
     }
 
@@ -1646,25 +1651,32 @@ pub(super) async fn run_websocket_session(
     creds: HandshakeCredentials,
     upgrading: Option<Arc<ConnectedSocket>>,
 ) {
-    let (ws_tx, mut ws_rx) = ws.split();
-    let (out_tx, out_rx) =
-        mpsc::channel::<EnginePacket>(server.limits.max_outbound_queue_len.max(1));
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let (out_tx, mut out_rx) =
+        mpsc::channel::<OutboundPacket>(server.limits.max_outbound_queue_len.max(1));
     let mut probing = upgrading.is_some();
     let sock = match upgrading {
         Some(sock) => sock,
         None => {
             let sock = server.open_socket(creds, SocketSink::WebSocket(out_tx.clone()));
-            let _ = out_tx.try_send(server.open_packet(&sock.socket_id, Vec::new()));
+            sock.send_engine(server.open_packet(&sock.socket_id, Vec::new()));
             sock
         }
     };
 
-    // What the socket sends goes out on the WebSocket until a send fails.
-    let outgoing = futures::stream::unfold(out_rx, |mut out_rx| async move {
-        let pkt = out_rx.recv().await?;
-        Some((Ok(WsMessage::Text(pkt.encode().into())), out_rx))
+    // What the socket sends goes out on the WebSocket until a send fails. A packet is counted as
+    // waiting until it has gone out.
+    let writer_task = tokio::spawn(async move {
+        let mut going = Vec::new();
+        while out_rx.recv_many(&mut going, MAX_PACKETS_PER_FLUSH).await > 0 {
+            for OutboundPacket { packet, .. } in &going {
+                ws_tx.feed(WsMessage::Text(packet.encode().into())).await?;
+            }
+            ws_tx.flush().await?;
+            going.clear();
+        }
+        Ok::<_, axum::Error>(())
     });
-    let writer_task = tokio::spawn(outgoing.forward(ws_tx));
 
     let closing = sock.closing.notified();
     tokio::pin!(closing);
@@ -1686,10 +1698,9 @@ pub(super) async fn run_websocket_session(
         if probing {
             match text.as_str() {
                 "2probe" => {
-                    if out_tx
-                        .try_send(EnginePacket::Pong(Some("probe".to_string())))
-                        .is_err()
-                    {
+                    let pong = EnginePacket::Pong(Some("probe".to_string()));
+                    let pong = sock.outbound.count(pong);
+                    if pong.is_none_or(|pong| out_tx.try_send(pong).is_err()) {
                         break;
                     }
                     sock.send_engine(EnginePacket::Noop);
@@ -1727,7 +1738,7 @@ pub(super) async fn run_websocket_session(
 mod tests {
     use super::super::{
         keep_readers_before, ConnectedSocket, EnginePacket, HandshakeCredentials, PendingRelay,
-        SocketSink, MAX_PACKETS_PER_POLLING_BATCH,
+        SocketLimits, SocketSink, MAX_PACKETS_PER_POLLING_BATCH,
     };
     use super::{is_valid_session_id, poll, read_polling_batch_bounded};
     use crate::protocol::ENGINE_IO_POLLING_SEPARATOR;
@@ -1758,7 +1769,7 @@ mod tests {
             "0a".repeat(32),
             HandshakeCredentials::default(),
             SocketSink::Polling(VecDeque::new()),
-            16,
+            &SocketLimits::default(),
         ));
         let first_sock = Arc::clone(&sock);
         let first = tokio::spawn(async move { poll(&first_sock).await });

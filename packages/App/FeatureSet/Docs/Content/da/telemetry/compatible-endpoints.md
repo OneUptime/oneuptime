@@ -91,7 +91,7 @@ Mens OneUptime stadig gemmer metrikker, som et projekt har sendt tidligere, besv
 - **Native histogrammer** bliver til eksponentielle histogrammer, og native histogrammer med brugerdefinerede buckets bliver til almindelige histogrammer.
 - **Exemplars linker til traces.** Et exemplar med en label `trace_id` (eller `traceID`) knytter sit datapunkt til den trace og det span: klik på dets punkt i metrikkens diagram for at se tracen eller dens logs. Dets værdi og dets andre labels bevares ikke, og det gør et exemplar heller ikke, hvis dets datapunkt kom med en anden request.
 - **Bevares ikke:** staleness-markører og andre værdier, der er NaN eller uendelige, samt tælleres `_created`-serier. De tælles stadig som skrevet, så afsenderen ikke melder fejlede samples.
-- **Afvises:** data, som ingen version af remote write tillader, for eksempel en serie uden metriknavn eller et sample med et negativt tidsstempel. Resten af requesten gemmes, og afsenderen får `400` med det, der blev afvist.
+- **Afvises:** data, som ingen version af remote write tillader, for eksempel en serie uden metriknavn eller et sample med et negativt tidsstempel, og samples, der er mere end 400 dage gamle (`TELEMETRY_MAX_AGE_DAYS` på en selvhostet installation). Resten af requesten gemmes, og afsenderen får `400` med det, der blev afvist.
 
 ## Loki
 

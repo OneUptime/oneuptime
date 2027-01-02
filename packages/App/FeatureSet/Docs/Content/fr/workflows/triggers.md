@@ -96,7 +96,7 @@ sequenceDiagram
 
 | Valeur                   | Ce qu'elle contient                                                                                                     |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| **En-têtes de la requête**      | Chaque en-tête de la requête, par son nom en minuscules, comme `content-type`.                                          |
+| **En-têtes de la requête**      | Chaque en-tête de la requête sauf `Cookie`, par son nom en minuscules, comme `content-type`.                            |
 | **Paramètres de requête** | Les paramètres de la chaîne de requête de l'URL, par leur nom.                                                          |
 | **Corps de la requête**         | Le corps envoyé par l'appelant. Un corps JSON, envoyé avec `Content-Type: application/json` ou un type `+json` comme les CloudEvents d'Azure Event Grid, se lit champ par champ, tout comme du JSON envoyé en texte brut, comme le fait Amazon SNS. Tout autre texte brut est le texte lui-même. |
 

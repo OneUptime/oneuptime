@@ -680,6 +680,11 @@ fn a_check_that_was_not_judged_says_why() {
             "Not evaluated: this monitor cannot be checked as it is set up",
             "The query of this monitor is empty. Until that is corrected, this monitor opens and resolves nothing.",
         ),
+        (
+            MonitorEvaluationSummary::still_waits(at(65), at(5)),
+            "Not evaluated yet: this check waits for memory",
+            "This check was due at Jan 1, 2026, 00:05 UTC. Other checks of this server hold the memory that it needs, so it still waits and is tried again every few seconds. Until it is evaluated, this monitor opens and resolves nothing, and the checks that fall due meanwhile are left out.",
+        ),
     ] {
         assert_eq!(summary.events.len(), 1);
         for event in &summary.events {

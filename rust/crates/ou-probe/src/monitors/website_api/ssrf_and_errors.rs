@@ -54,6 +54,9 @@ pub(super) fn ipv4_refusal_verdict(
         {
             return Some(("documentation address", true));
         }
+        if o[0] == 34 && o[1] == 118 && (o[2] & 0xf0) == 224 {
+            return Some(("GKE cluster service address", true));
+        }
     }
     None
 }
@@ -148,6 +151,9 @@ pub(super) fn ipv6_refusal_verdict(
         }
         if s[0] == 0x2001 && s[1] == 0x0db8 {
             return Some(("documentation address", true));
+        }
+        if s[0..4] == [0x2600, 0x2d00, 0, 4] {
+            return Some(("GKE cluster service address", true));
         }
     }
     None

@@ -24,7 +24,6 @@ fn sample_master_page(project_id: &str) -> StatusPageMasterPageRecord {
         id: id.to_string(),
         project_id: project_id.to_string(),
         name: "Internal Team Name".to_string(),
-        slug: Some(format!("acme-status-{}", &id.simple().to_string()[..8])),
         page_title: Some("Acme Status".to_string()),
         page_description: Some("Live service availability".to_string()),
         copyright_text: Some("Acme Inc.".to_string()),
@@ -263,6 +262,7 @@ async fn derives_public_title_access_flags_and_never_leaks_internal_columns() ->
     assert_eq!(sp.get("enableMagicLinkLogin"), Some(&Value::Bool(false)));
     for forbidden in [
         "name",
+        "slug",
         "projectId",
         "isArchived",
         "masterPassword",
@@ -271,6 +271,26 @@ async fn derives_public_title_access_flags_and_never_leaks_internal_columns() ->
         "ipWhitelist",
     ] {
         assert!(!sp.contains_key(forbidden), "must never leak {forbidden}");
+    }
+
+    // A page with a title of its own tells nobody its internal name, in no spelling of it: a
+    // private page answers its settings to everyone.
+    let mut titled = sample_master_page(&project);
+    titled.is_public_status_page = false;
+    store.seed_status_page_master_page(titled.clone()).await?;
+    let uri = format!("/api/status-page/master-page/{}", titled.id);
+    for method in [Method::GET, Method::POST] {
+        let answer = send(&router, method, &uri, &[], None).await?;
+        assert_eq!(answer.status, StatusCode::OK);
+        let said = answer.text()?.to_lowercase();
+        assert!(said.contains("acme status"), "{said}");
+        for spelling in [
+            "internal team name",
+            "internal-team-name",
+            "internalteamname",
+        ] {
+            assert!(!said.contains(spelling), "{spelling}: {said}");
+        }
     }
 
     // Private sign-in page (no master password, SSO not required, magic link on):

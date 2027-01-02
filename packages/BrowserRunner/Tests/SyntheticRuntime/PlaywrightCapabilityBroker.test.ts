@@ -7,7 +7,14 @@ import tls from "tls";
 import { AddressInfo } from "net";
 import os from "os";
 import path from "path";
-import { Browser, BrowserContext, Page, chromium } from "playwright";
+import {
+  Browser,
+  BrowserContext,
+  Frame,
+  Page,
+  Route,
+  chromium,
+} from "playwright";
 import PlaywrightCapabilityBroker from "../../src/SyntheticRuntime/PlaywrightCapabilityBroker";
 import SyntheticEgressProxy, {
   SyntheticEgressRequestAgents,
@@ -32,6 +39,7 @@ import TestCertificateAuthority from "./Fixtures/TestCertificateAuthority";
 import SelfSignedCertificate from "./Fixtures/SslTestCertificates";
 import {
   CapabilityDescriptor,
+  LocatorChainStep,
   PlaywrightRpcRequest,
   PlaywrightRpcResponse,
   RuntimeStateSnapshot,
@@ -765,6 +773,512 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
     } finally {
       await context.close();
     }
+  });
+
+  /*
+   * Playwright's client lays the options of a call over the arguments before
+   * them, name by name. The broker therefore builds what it passes on from
+   * the method's entry in PlaywrightMethodArguments: an option that is not
+   * there can neither replace an argument that was checked nor turn on what
+   * a script may not use, and a live Playwright object goes only where
+   * Playwright takes one.
+   */
+  describe("a call's arguments", () => {
+    const CHECKED_URL: string = "https://checked.example.test/";
+    const OTHER_URL: string = "https://other.example.test/";
+    const PAGE_HTML: string = `<!doctype html><title>Arguments</title>
+      <input id="file" type="file">
+      <button id="save">Save</button><button id="cancel">Cancel</button>
+      <select id="color"><option>red</option><option>green</option></select>
+      <div id="drag" draggable="true">Drag</div><div id="drop">Drop</div>
+      <iframe srcdoc="<input id=file type=file><button id=save>Save</button>"></iframe>
+      <script>
+        window.events = [];
+        document.addEventListener("dragstart", (event) =>
+          event.dataTransfer.setData("text/plain", "dragged"));
+        document.addEventListener("dragover", (event) => event.preventDefault());
+        for (const type of ["click", "drop", "other"]) {
+          document.addEventListener(type, (event) => {
+            window.events.push(type + ":" + event.target.id + ":" +
+              (event.dataTransfer ? event.dataTransfer.getData("text/plain") : ""));
+          });
+        }
+      </script>`;
+
+    interface Callee {
+      name: string;
+      capability: CapabilityDescriptor;
+      locatorChain?: LocatorChainStep[] | undefined;
+    }
+
+    beforeEach(async () => {
+      await targetContext.route(
+        "https://*.example.test/**",
+        async (route: Route): Promise<void> => {
+          await route.fulfill({
+            status: 200,
+            contentType: "text/html",
+            body: PAGE_HTML,
+          });
+        },
+      );
+      await targetPage.goto(CHECKED_URL);
+    });
+
+    async function dispatch(
+      method: string,
+      args: unknown[],
+      callee: Callee = { name: "page", capability: pageCapability },
+    ): Promise<PlaywrightRpcResponse> {
+      return await broker.dispatch({
+        ...request(method, args, callee.capability),
+        ...(callee.locatorChain ? { locatorChain: callee.locatorChain } : {}),
+      });
+    }
+
+    async function call(
+      method: string,
+      args: unknown[],
+      callee?: Callee,
+    ): Promise<unknown> {
+      const response: PlaywrightRpcResponse = await dispatch(
+        method,
+        args,
+        callee,
+      );
+      expect(response.error).toBeUndefined();
+      return response.value;
+    }
+
+    async function refusal(
+      method: string,
+      args: unknown[],
+      callee?: Callee,
+    ): Promise<string> {
+      const response: PlaywrightRpcResponse = await dispatch(
+        method,
+        args,
+        callee,
+      );
+      expect(response.ok).toBe(false);
+      return response.error || "";
+    }
+
+    async function elementHandle(selector: string): Promise<Callee> {
+      return {
+        name: "element handle",
+        capability: (await call("waitForSelector", [
+          selector,
+          { state: "attached" },
+        ])) as CapabilityDescriptor,
+      };
+    }
+
+    async function frame(): Promise<Callee> {
+      return {
+        name: "frame",
+        capability: (await call(
+          "contentFrame",
+          [],
+          await elementHandle("iframe"),
+        )) as CapabilityDescriptor,
+      };
+    }
+
+    function locator(selector: string): Callee {
+      return {
+        name: "locator",
+        capability: pageCapability,
+        locatorChain: [{ method: "locator", args: [selector] }],
+      };
+    }
+
+    // A locator as the sandbox hands it over inside an argument.
+    function locatorArgument(
+      ...chain: Array<LocatorChainStep>
+    ): Record<string, unknown> {
+      return {
+        __oneuptimeLocator: true,
+        rootCapabilityId: pageCapability.id,
+        chain,
+      };
+    }
+
+    function pageFunction(source: string): Record<string, unknown> {
+      return { __oneuptimeFunction: true, source };
+    }
+
+    function file(name: string): Record<string, unknown> {
+      return {
+        name,
+        mimeType: "text/plain",
+        buffer: {
+          __oneuptimeBinary: true,
+          base64: Buffer.from(name).toString("base64"),
+        },
+      };
+    }
+
+    async function takeEvents(): Promise<Array<string>> {
+      return (await targetPage.evaluate(
+        "window.events.splice(0)",
+      )) as Array<string>;
+    }
+
+    test("goto opens the address that was checked, in the page and in a frame", async () => {
+      const inFrame: Callee = await frame();
+      await call("goto", [CHECKED_URL, { url: OTHER_URL }], inFrame);
+      expect(targetPage.frames()[1]?.url()).toBe(CHECKED_URL);
+
+      await call("goto", [CHECKED_URL, { url: OTHER_URL }]);
+      expect(targetPage.url()).toBe(CHECKED_URL);
+    });
+
+    test("a file input gets the files that were checked", async () => {
+      const inFrame: Callee = await frame();
+      const named: (target: Page | Frame) => Promise<unknown> = async (
+        target: Page | Frame,
+      ): Promise<unknown> => {
+        return await target.evaluate(
+          "document.querySelector('#file').files[0]?.name",
+        );
+      };
+      const replacement: Record<string, unknown> = {
+        payloads: [file("replaced.txt")],
+      };
+
+      await call("setInputFiles", ["#file", file("page.txt"), replacement]);
+      expect(await named(targetPage)).toBe("page.txt");
+
+      await call(
+        "setInputFiles",
+        [file("locator.txt"), replacement],
+        locator("#file"),
+      );
+      expect(await named(targetPage)).toBe("locator.txt");
+
+      await call(
+        "setInputFiles",
+        [file("handle.txt"), replacement],
+        await elementHandle("#file"),
+      );
+      expect(await named(targetPage)).toBe("handle.txt");
+
+      await call(
+        "setInputFiles",
+        ["#file", file("frame.txt"), replacement],
+        inFrame,
+      );
+      expect(await named(targetPage.frames()[1] as Frame)).toBe("frame.txt");
+    });
+
+    test("only the permissions that were checked are granted", async () => {
+      await call(
+        "grantPermissions",
+        [["geolocation"], { permissions: ["notifications"] }],
+        {
+          name: "context",
+          capability: broker.getBootstrapCapabilities().browserContext,
+        },
+      );
+      expect(
+        await targetPage.evaluate(
+          "navigator.permissions.query({ name: 'geolocation' }).then((status) => status.state)",
+        ),
+      ).toBe("granted");
+    });
+
+    test("an event keeps its type", async () => {
+      await call("dispatchEvent", ["#save", "click", {}, { type: "other" }]);
+      await call(
+        "dispatchEvent",
+        ["click", {}, { type: "other" }],
+        locator("#save"),
+      );
+      expect(await takeEvents()).toEqual(["click:save:", "click:save:"]);
+    });
+
+    test.each([
+      ["a function", pageFunction("(value) => value")],
+      ["a string", "1 + 1"],
+    ])(
+      "no function of the runner can be handed to a page with %s",
+      async (_form: string, script: unknown) => {
+        const options: Record<string, unknown> = { exposeFunctions: true };
+        const element: Callee = await elementHandle("#save");
+        const handle: Callee = {
+          name: "JS handle",
+          capability: (await call("evaluateHandle", [
+            pageFunction("() => window"),
+          ])) as CapabilityDescriptor,
+        };
+        const callees: Array<Callee> = [
+          { name: "page", capability: pageCapability },
+          await frame(),
+          locator("#save"),
+          element,
+          handle,
+        ];
+
+        for (const callee of callees) {
+          for (const method of ["evaluate", "evaluateHandle"]) {
+            expect({
+              callee: callee.name,
+              method,
+              error: await refusal(method, [script, null, options], callee),
+            }).toEqual({
+              callee: callee.name,
+              method,
+              error: expect.stringContaining("'exposeFunctions'"),
+            });
+          }
+        }
+        expect(
+          await refusal("addInitScript", [script, undefined, options]),
+        ).toContain("'exposeFunctions'");
+        expect(
+          await refusal("addInitScript", [script, undefined, options], {
+            name: "context",
+            capability: broker.getBootstrapCapabilities().browserContext,
+          }),
+        ).toContain("'exposeFunctions'");
+      },
+    );
+
+    test("a live page, context or locator is never a value for a page function or an option", async () => {
+      const context: CapabilityDescriptor =
+        broker.getBootstrapCapabilities().browserContext;
+      const inFrame: Callee = await frame();
+
+      for (const live of [pageCapability, context, inFrame.capability]) {
+        for (const value of [live, { nested: [live] }]) {
+          expect(
+            await refusal("evaluate", [pageFunction("() => 1"), value]),
+          ).toContain(`Playwright object (${live.type})`);
+          expect(
+            await refusal("dispatchEvent", ["#save", "click", value]),
+          ).toContain(`Playwright object (${live.type})`);
+        }
+      }
+      expect(
+        await refusal("evaluate", [
+          pageFunction("() => 1"),
+          locatorArgument({ method: "locator", args: ["#save"] }),
+        ]),
+      ).toContain("Playwright object (locator)");
+      expect(
+        await refusal("click", ["#save", { position: { x: pageCapability } }]),
+      ).toContain("Playwright object (page)");
+    });
+
+    test("what is called a locator is judged by what it leads to", async () => {
+      const context: CapabilityDescriptor =
+        broker.getBootstrapCapabilities().browserContext;
+
+      for (const [called, type] of [
+        [locatorArgument(), "page"],
+        [
+          { ...locatorArgument(), rootCapabilityId: context.id },
+          "browser-context",
+        ],
+        [
+          locatorArgument({ method: "frameLocator", args: ["iframe"] }),
+          "frame-locator",
+        ],
+      ] as Array<[Record<string, unknown>, string]>) {
+        for (const step of [
+          { method: "and", args: [called] },
+          { method: "filter", args: [{ has: called }] },
+        ]) {
+          expect(
+            await refusal("count", [], {
+              name: "locator",
+              capability: pageCapability,
+              locatorChain: [{ method: "locator", args: ["button"] }, step],
+            }),
+          ).toBe(
+            `'${step.method}' was given a Playwright object (${type}) where it does not take one.`,
+          );
+        }
+      }
+    });
+
+    test("handles and locators still go where Playwright takes them", async () => {
+      // evaluate: element and JS handles, at any depth of the value.
+      const save: CapabilityDescriptor = (await elementHandle("#save"))
+        .capability;
+      const cancel: CapabilityDescriptor = (await elementHandle("#cancel"))
+        .capability;
+      expect(
+        await call("evaluate", [
+          pageFunction(
+            "({ first, rest }) => [first.id, ...rest.map(({ element }) => element.id)]",
+          ),
+          { first: save, rest: [{ element: cancel }] },
+        ]),
+      ).toEqual(["save", "cancel"]);
+
+      // dispatchEvent: a DataTransfer made in the page, as Playwright's own example.
+      const transfer: CapabilityDescriptor = (await call("evaluateHandle", [
+        pageFunction(
+          "() => { const data = new DataTransfer(); data.setData('text/plain', 'carried'); return data; }",
+        ),
+      ])) as CapabilityDescriptor;
+      await call("dispatchEvent", [
+        "#drop",
+        "drop",
+        { dataTransfer: transfer },
+      ]);
+      await call(
+        "dispatchEvent",
+        ["drop", { dataTransfer: transfer }],
+        locator("#drop"),
+      );
+      expect(await takeEvents()).toEqual([
+        "drop:drop:carried",
+        "drop:drop:carried",
+      ]);
+
+      // selectOption: an element handle, or a list of them.
+      const green: CapabilityDescriptor = (
+        await elementHandle("#color option:nth-child(2)")
+      ).capability;
+      expect(await call("selectOption", ["#color", green])).toEqual(["green"]);
+      expect(await call("selectOption", [[green]], locator("#color"))).toEqual([
+        "green",
+      ]);
+
+      // locator options, and a locator as an argument.
+      const inner: Record<string, unknown> = locatorArgument({
+        method: "getByText",
+        args: ["Save", { exact: true }],
+      });
+      for (const step of [
+        { method: "locator", args: ["body", { has: inner }] },
+        { method: "locator", args: ["#cancel", { hasNot: inner }] },
+      ]) {
+        expect(
+          await call("count", [], {
+            name: "locator",
+            capability: pageCapability,
+            locatorChain: [step],
+          }),
+        ).toBe(1);
+      }
+      for (const [method, count] of [
+        ["and", 1],
+        ["or", 2],
+      ] as Array<[string, number]>) {
+        expect(
+          await call("count", [], {
+            name: "locator",
+            capability: pageCapability,
+            locatorChain: [
+              {
+                method: "locator",
+                args: [method === "and" ? "button" : "#cancel"],
+              },
+              { method, args: [inner] },
+            ],
+          }),
+        ).toBe(count);
+      }
+      expect(
+        await call("count", [], {
+          name: "locator",
+          capability: pageCapability,
+          locatorChain: [
+            { method: "locator", args: ["body"] },
+            { method: "locator", args: [inner] },
+            { method: "filter", args: [{ hasText: "Save", visible: true }] },
+          ],
+        }),
+      ).toBe(1);
+
+      // dragTo: a locator, here one that all() handed out.
+      const [dropTarget] = (await call(
+        "all",
+        [],
+        locator("#drop"),
+      )) as Array<CapabilityDescriptor>;
+      await call("dragTo", [dropTarget, { steps: 2 }], locator("#drag"));
+      expect(await takeEvents()).toEqual(["drop:drop:dragged"]);
+
+      // screenshot: the locators it covers up.
+      const masked: PlaywrightRpcResponse = await dispatch("screenshot", [
+        { mask: [inner], maskColor: "#00ff00" },
+      ]);
+      expect(masked.error).toBeUndefined();
+    });
+
+    test("an option Playwright acts on without documenting it still works", async () => {
+      // Two buttons match: only a script that turns `strict` off may click the first.
+      expect(
+        await refusal("click", [{ timeout: 2_000 }], locator("button")),
+      ).toContain("strict mode violation");
+      await call("click", [{ strict: false }], locator("button"));
+      expect(await takeEvents()).toEqual(["click:save:"]);
+    });
+
+    test("an option Playwright does not have is ignored, and the run's log says so once", async () => {
+      const first: PlaywrightRpcResponse = await dispatch("waitForSelector", [
+        "#save",
+        { visible: true, timeout: 5_000 },
+      ]);
+      expect(first.error).toBeUndefined();
+      expect(first.notes).toEqual([
+        "page.waitForSelector() has no option 'visible' in Playwright, so it was ignored.",
+      ]);
+      expect(
+        (await dispatch("waitForSelector", ["#save", { visible: true }])).notes,
+      ).toBeUndefined();
+
+      // In a locator's chain too, and when the call it belongs to fails.
+      const failed: PlaywrightRpcResponse = await dispatch(
+        "click",
+        [{ timeout: 1 }],
+        {
+          name: "locator",
+          capability: pageCapability,
+          locatorChain: [
+            {
+              method: "getByRole",
+              args: ["button", { name: "Missing", timeout: 5_000 }],
+            },
+          ],
+        },
+      );
+      expect(failed.ok).toBe(false);
+      expect(failed.notes).toEqual([
+        "page.getByRole() has no option 'timeout' in Playwright, so it was ignored.",
+      ]);
+    });
+
+    test("an option that was not asked for is not refused", async () => {
+      const response: PlaywrightRpcResponse = await dispatch("screenshot", [
+        { fullPage: false, path: undefined, type: "jpeg" },
+      ]);
+      expect(response.error).toBeUndefined();
+      expect(response.notes).toBeUndefined();
+    });
+
+    test("a second value for a page function is an error, as in Playwright", async () => {
+      for (const args of [
+        [1, 2],
+        [1, "two"],
+        [1, null],
+        [1, [2]],
+        [1, {}, 3],
+      ]) {
+        expect(
+          await refusal("evaluate", [pageFunction("(one) => one"), ...args]),
+        ).toContain("Too many arguments");
+      }
+      expect(await call("evaluate", [pageFunction("(one) => one"), 1])).toBe(1);
+      expect(
+        await call("evaluate", [pageFunction("(one) => one"), 1, undefined]),
+      ).toBe(1);
+    });
   });
 
   /*

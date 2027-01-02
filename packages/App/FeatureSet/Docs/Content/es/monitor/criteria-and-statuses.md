@@ -61,6 +61,8 @@ A partir de dos filtros aparece debajo la **Condición de coincidencia**: **Todo
 
 Los filtros que miden cada comprobación, como **En línea**, **Código de estado de respuesta** y **Tiempo de respuesta (en ms)**, ofrecen **Evaluar estos criterios durante un periodo de tiempo**. Juzga una ventana de comprobaciones recientes en lugar de solo la última, y empieza con los últimos 5 minutos y **Todos los valores**, que solo coincide cuando todas las comprobaciones de la ventana han coincidido. La ventana puede durar hasta 24 horas y contar las comprobaciones, como explica [Juzgar una ventana de comprobaciones](#juzgar-una-ventana-de-comprobaciones). Consulte [Evaluar durante un periodo de tiempo](/docs/monitor/website-monitor#evaluar-durante-un-periodo-de-tiempo).
 
+Un monitor puede tener hasta 500 criterios con hasta 1.000 filtros en total, y el valor de un filtro puede tener hasta 10.000 caracteres. En un monitor con varios pasos, esto vale para cada paso. Divida uno más grande en varios monitores.
+
 ### Acciones
 
 Cada acción es un interruptor en **Acciones**:

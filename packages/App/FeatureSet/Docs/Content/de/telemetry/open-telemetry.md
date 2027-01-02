@@ -387,10 +387,12 @@ OneUptime antwortet auf einen Export, sobald die Daten in der Warteschlange steh
 | `413` | — | Die Anfrage überschreitet die Größengrenze. | Senden Sie kleinere Batches. |
 | `415` | — | Nicht unterstütztes `Content-Encoding`. | Verwenden Sie `gzip`, `deflate` oder `zstd` oder keine Komprimierung. |
 | `422` | `PERMISSION_DENIED` | Der Schlüssel ist deaktiviert, oder es ist ein Browser-Schlüssel, der außerhalb seiner zulässigen Ursprünge verwendet wird. | Aktivieren Sie den Schlüssel wieder, oder senden Sie mit einem Server-Schlüssel. |
-| `429` | `RESOURCE_EXHAUSTED` | Das **Limit für Anfragen pro Minute** des Schlüssels ist erreicht. | Zunächst nichts: Exporter versuchen es nach der `Retry-After`-Zeit erneut. Erhöhen Sie das Limit, wenn es öfter vorkommt. |
+| `429` | `RESOURCE_EXHAUSTED` | Das **Limit für Anfragen pro Minute** des Schlüssels ist erreicht, oder das Projekt hat auf einmal Telemetrie von sehr vielen verschiedenen vergangenen Tagen gesendet. Die Antwort sagt, was davon zutrifft. | Zunächst nichts: Exporter versuchen es nach der `Retry-After`-Zeit erneut. Wenn es öfter vorkommt, erhöhen Sie das Limit, oder senden Sie alte Telemetrie in zeitlicher Reihenfolge. Ein Collector, der sie in anderer Reihenfolge sendet, braucht `max_elapsed_time: 0` unter `retry_on_failure`; sonst verwirft er, was einige Minuten lang abgelehnt wird. |
 | `503` | `UNAVAILABLE` | OneUptime startet gerade, oder die Ingest-Warteschlange ist nicht verfügbar. | Nichts: OTLP-Exporter wiederholen `503` von selbst, nach der Zeit aus `Retry-After` (5 Sekunden). |
 
 `401`, `402`, `413`, `415` und `422` sind für OTLP-Exporter dauerhafte Fehler: Der Exporter verwirft den Batch und protokolliert den Fehler, statt es erneut zu versuchen.
+
+Ein Eintrag, der entpackt mehr als 64 MB umfasst, wird mit `413` abgelehnt. Metriken, die mehr als 400 Tage alt sind (`TELEMETRY_MAX_AGE_DAYS` auf einer selbst gehosteten Installation), werden ausgelassen. So alte Logs, Spans und Profile werden unter der Zeit ihres Eintreffens gespeichert, ebenso alles, dessen Zeit mehr als einen Tag in der Zukunft oder mehr als zehn Jahre in der Vergangenheit liegt: Diagramme und Monitore zählen es zum heutigen Tag. Ein Log, ein Span oder ein Profil behält dann die gesendete Zeit im Attribut `oneuptime.original_time`. Senden Sie einen älteren Verlauf deshalb nur an eine selbst gehostete Installation, und erhöhen Sie dort zuerst die Einstellung.
 
 ### Neustarts und Upgrades
 

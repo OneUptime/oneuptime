@@ -59,8 +59,9 @@ const COMMAND_COLUMNS: [&str; 10] = [
     "errorMessage",
 ];
 
-/// Where a command of OneUptime AI comes from (`RunnerJobOrigin`).
-const COMMAND_ORIGINS: [&str; 2] = ["AiInvestigation", "AiRemediation"];
+/// Where a command of OneUptime AI comes from (`RunnerJobOrigin`). A call of an external MCP
+/// server that a run sends through a Runner comes from elsewhere, and is no command.
+pub(super) const COMMAND_ORIGINS: [&str; 2] = ["AiInvestigation", "AiRemediation"];
 
 /// What an entry is of. Those of one millisecond are listed in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

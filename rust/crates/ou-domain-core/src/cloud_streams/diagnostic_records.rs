@@ -521,8 +521,9 @@ struct Place {
 /// no document of records.
 fn records_of(value: &[u8]) -> Option<Vec<(String, Value)>> {
     let text = String::from_utf8_lossy(value);
-    let document: HashMap<String, &RawValue> = serde_json::from_str(&text).ok()?;
-    let records: Vec<&RawValue> = serde_json::from_str(document.get("records")?.get()).ok()?;
+    let document: HashMap<String, &RawValue> = serde_json::borrowed_from_str(&text).ok()?;
+    let records = document.get("records")?.get();
+    let records: Vec<&RawValue> = serde_json::borrowed_from_str(records).ok()?;
     Some(
         records
             .into_iter()
@@ -796,16 +797,20 @@ impl DiagnosticAccumulator<'_> {
             });
         }
         for (_, group) in self.log_groups.items {
-            self.decoded.resource_logs.push(DeliveredResource {
-                count: group.records.len(),
-                resource: json!({
-                    "resource": { "attributes": attributes_json(&group.attributes) },
-                    "scopeLogs": [{
-                        "scope": { "name": AZURE_STREAM_SCOPE_NAME },
-                        "logRecords": group.records,
-                    }],
-                }),
-            });
+            let count = group.records.len();
+            let attributes = attributes_json(&group.attributes);
+            // The records move, as they are most of what a portion takes: `json!` would copy them.
+            let logs = Value::from_iter([
+                ("scope", json!({ "name": AZURE_STREAM_SCOPE_NAME })),
+                ("logRecords", Value::Array(group.records)),
+            ]);
+            let resource = Value::from_iter([
+                ("resource", json!({ "attributes": attributes })),
+                ("scopeLogs", Value::Array(vec![logs])),
+            ]);
+            self.decoded
+                .resource_logs
+                .push(DeliveredResource { resource, count });
         }
 
         let mut sightings: Ordered<StreamSighting> = Ordered::new();

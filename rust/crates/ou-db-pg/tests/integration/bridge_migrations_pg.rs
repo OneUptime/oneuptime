@@ -9,6 +9,7 @@ use ou_db_pg::bridge_18x::{
     apply_bridge_migration_for_test, ensure_index_online_probe_for_test, BridgeMigration,
     BridgeStep,
 };
+use ou_db_pg::testing::UnreadableRows;
 use ou_db_pg::{backfill_incident_custom_field_variable_keys_on_pool, BridgeSqlParam, PgError};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -983,6 +984,7 @@ async fn bridge_forms_custom_fields_and_legacy_incident_forms() -> TestResult {
     .bind(json!(r#"{"customer_impact":"Optional"}"#))
     .execute(&mut conn)
     .await?;
+    let unreadable = UnreadableRows::beside(&pool).await?;
 
     apply_bridge_migration_for_test(&mut conn, &forms_mig, None).await?;
     let converted_forms: i64 =
@@ -991,6 +993,14 @@ async fn bridge_forms_custom_fields_and_legacy_incident_forms() -> TestResult {
             .fetch_one(&mut conn)
             .await?;
     assert_eq!(converted_forms, 2);
+    // The migration drops the old table next: a form whose settings cannot be read is kept too.
+    let left_out: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "IncidentForm" WHERE "_id" NOT IN (SELECT "_id" FROM "Form")"#,
+    )
+    .fetch_all(&mut conn)
+    .await?;
+    assert_eq!(left_out, Vec::<Uuid>::new());
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
 
     let _ = conn.close().await;
     Ok(())
@@ -1143,6 +1153,7 @@ async fn bridge_security_case_value_references_live_pg() -> TestResult {
     .bind(json!({ "priority": "ASC", "createdAt": "DESC" }))
     .execute(&mut conn)
     .await?;
+    let unreadable = UnreadableRows::beside(&pool).await?;
 
     apply_bridge_migration_for_test(
         &mut conn,
@@ -1155,6 +1166,7 @@ async fn bridge_security_case_value_references_live_pg() -> TestResult {
         None,
     )
     .await?;
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
 
     let new_pb_steps: Value =
         sqlx::query_scalar(r#"SELECT steps FROM "SecurityPlaybook" WHERE "_id" = $1"#)

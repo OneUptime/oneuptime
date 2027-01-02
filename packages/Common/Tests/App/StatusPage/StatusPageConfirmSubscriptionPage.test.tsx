@@ -154,6 +154,8 @@ let subscriberId: string;
 let navigatedTo: Array<string>;
 
 async function renderPage(channels: Channels = EMAIL_AND_SMS): Promise<void> {
+  window.history.replaceState({}, "", `/confirm-subscription/${subscriberId}`);
+
   // The page's first script took the code out of the address.
   if (code) {
     window.sessionStorage.setItem(
@@ -205,11 +207,6 @@ beforeEach(() => {
     return answer;
   });
 
-  getJestSpyOn(Navigation, "getLastParamAsObjectID").mockImplementation(
-    (): ObjectID => {
-      return new ObjectID(subscriberId);
-    },
-  );
   getJestSpyOn(Navigation, "navigate").mockImplementation(
     (route: unknown): void => {
       navigatedTo.push(String(route));
@@ -220,6 +217,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   window.sessionStorage.clear();
+  window.history.replaceState({}, "", "/");
   StatusPageInTab.set(null);
   jest.restoreAllMocks();
 });
@@ -425,6 +423,9 @@ describe("a link to confirm a subscription, opened", () => {
   test.each([
     ["no code", null, SUBSCRIBER_ID],
     ["an empty code", "", SUBSCRIBER_ID],
+    ["a path where the id goes", CODE, `..%2Felsewhere%2F${STATUS_PAGE_ID}`],
+    ["an id that is not one", CODE, "latest"],
+    ["an address that cannot be read", CODE, "not|an-id"],
   ])(
     "with %s confirms nothing, asks nothing, and offers a new link",
     async (_label: string, linkCode: string | null, id: string) => {
@@ -441,22 +442,6 @@ describe("a link to confirm a subscription, opened", () => {
       expect(subscribeAgain()).not.toBeNull();
     },
   );
-
-  test("with an id that is not one, confirms nothing and offers a new link", async () => {
-    getJestSpyOn(Navigation, "getLastParamAsObjectID").mockImplementation(
-      (): ObjectID => {
-        throw new Error("Invalid ID");
-      },
-    );
-
-    await renderPage();
-
-    await waitFor(() => {
-      expect(linkNotValidShown()).toBe(true);
-    });
-
-    expect(apiGet).not.toHaveBeenCalled();
-  });
 
   test.each([
     [

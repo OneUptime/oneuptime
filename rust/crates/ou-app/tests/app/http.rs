@@ -376,7 +376,7 @@ impl Working {
             }
         };
         let routes = Router::new()
-            .route("/incoming-request/{key}", route_post(work.clone()))
+            .route("/server-monitor/{key}", route_post(work.clone()))
             .route("/api/notification/{action}", route_post(work))
             .route("/probe/alive", route_post(|| async { "alive" }));
         let env = EnvSource::from_pairs([("HOST", "localhost")]);
@@ -436,7 +436,7 @@ impl Working {
 async fn large_requests_are_read_as_far_as_there_is_memory_for_them() -> TestResult {
     for is_packed in [false, true] {
         let server = Working::new()?;
-        let report = || server.send("/incoming-request/key", 100, is_packed);
+        let report = || server.send("/server-monitor/key", 100, is_packed);
         let mut answers = vec![report()?, report()?];
         server.until_at_work(2).await?;
         answers.push(report()?);
@@ -447,8 +447,8 @@ async fn large_requests_are_read_as_far_as_there_is_memory_for_them() -> TestRes
         assert_eq!(
             *server.at_work.lock(),
             [
-                "/incoming-request/key",
-                "/incoming-request/key",
+                "/server-monitor/key",
+                "/server-monitor/key",
                 "/api/notification/send"
             ]
         );
@@ -467,9 +467,9 @@ async fn large_requests_are_read_as_far_as_there_is_memory_for_them() -> TestRes
 #[tokio::test(start_paused = true)]
 async fn a_large_request_that_finds_no_memory_in_time_is_to_come_again() -> TestResult {
     let server = Working::new()?;
-    let first = server.send("/incoming-request/key", 200, false)?;
+    let first = server.send("/server-monitor/key", 200, false)?;
     server.until_at_work(1).await?;
-    let second = server.send("/incoming-request/key", 100, false)?.await??;
+    let second = server.send("/server-monitor/key", 100, false)?.await??;
     assert_eq!(second.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(second.header("retry-after"), "5");
     assert_eq!(
@@ -479,7 +479,7 @@ async fn a_large_request_that_finds_no_memory_in_time_is_to_come_again() -> Test
 
     server.go.add_permits(1);
     assert_eq!(first.await??.status, StatusCode::OK);
-    let again = server.send("/incoming-request/key", 100, false)?.await??;
+    let again = server.send("/server-monitor/key", 100, false)?.await??;
     assert_eq!(again.status, StatusCode::OK);
     Ok(())
 }

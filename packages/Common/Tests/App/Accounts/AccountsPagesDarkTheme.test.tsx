@@ -776,37 +776,47 @@ describe("passwords and email links", () => {
   });
 
   test.each([
-    ["verified", true],
-    ["a link that no longer works", false],
-  ])("verify email: %s", async (_state: string, verified: boolean) => {
-    window.history.replaceState(
-      {},
-      "",
-      `/accounts/verify-email/${EMAIL_TOKEN}`,
-    );
-    jest.spyOn(ModelAPI, "createOrUpdate").mockImplementation(async () => {
-      if (!verified) {
-        throw new HTTPErrorResponse(
-          400,
-          { message: "This link has expired." },
-          {},
-        );
-      }
+    ["verified", {}, "Your email is verified."],
+    ["the password asked for", { passwordRequired: true }, "Verify your email"],
+    [
+      "a new address that waits for its account's person",
+      { signInRequired: true },
+      "Sign in to change your email address",
+    ],
+    [
+      "a link that no longer works",
+      null,
+      "This verification link is no longer valid",
+    ],
+  ])(
+    "verify email: %s",
+    async (_state: string, answer: JSONObject | null, title: string) => {
+      window.history.replaceState(
+        {},
+        "",
+        `/accounts/verify-email/${EMAIL_TOKEN}`,
+      );
+      jest.spyOn(ModelAPI, "createOrUpdate").mockImplementation(async () => {
+        if (!answer) {
+          throw new HTTPErrorResponse(
+            400,
+            { message: "This link has expired." },
+            {},
+          );
+        }
 
-      return new ModelAPIHttpResponse<User>(200, {}, {});
-    });
+        const response: ModelAPIHttpResponse<User> =
+          new ModelAPIHttpResponse<User>(200, {}, {});
+        response.miscData = answer;
+        return response;
+      });
 
-    draw(<VerifyEmailPage />, `/accounts/verify-email/${EMAIL_TOKEN}`);
+      draw(<VerifyEmailPage />, `/accounts/verify-email/${EMAIL_TOKEN}`);
 
-    expect(
-      await screen.findByText(
-        verified
-          ? "Your email is verified."
-          : "This verification link is no longer valid",
-      ),
-    ).toBeInTheDocument();
-    expect(lightOnlyColours()).toEqual([]);
-  });
+      expect(await screen.findByText(title)).toBeInTheDocument();
+      expect(lightOnlyColours()).toEqual([]);
+    },
+  );
 });
 
 describe("pages other apps send a person to", () => {

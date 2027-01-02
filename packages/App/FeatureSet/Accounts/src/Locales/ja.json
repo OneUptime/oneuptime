@@ -289,7 +289,18 @@
     "continueToSignIn": "サインインに進む",
     "linkInvalidTitle": "この確認用リンクは無効になりました",
     "requestNewLinkDescription": "リンクの有効期限が切れているか、リンクが機能しない場合は、新しいリンクをメールでお送りできます。",
-    "tryAgain": "もう一度試す"
+    "tryAgain": "もう一度試す",
+    "passwordTitle": "メールアドレスの確認",
+    "passwordDescription": "{{email}} でサインアップしたときに選んだパスワードを入力してください。",
+    "passwordButton": "メールアドレスを確認",
+    "wrongPassword": "サインアップ時に選ばれたパスワードではありません。見直してもう一度お試しいただくか、パスワードなしでメールアドレスを確認してください。",
+    "withoutPasswordDescription": "パスワードがわかりませんか？パスワードなしでもメールアドレスを確認できます。その場合、サインアップ時に選ばれたパスワードは、それを知っているほかの人にとっても使えなくなります。",
+    "withoutPasswordButton": "パスワードなしで確認",
+    "passwordRemovedDescription": "サインアップ時に選ばれたパスワードは使えなくなりました。",
+    "choosePasswordButton": "新しいパスワードを選ぶ",
+    "signInNeededTitle": "メールアドレスを変更するにはサインインしてください",
+    "signInNeededDescription": "このリンクは、OneUptime アカウントのメールアドレスを {{email}} に変更します。ご自分のアカウントの場合は、このブラウザーで現在のメールアドレスを使ってサインインしてから、リンクをもう一度開いてください。",
+    "signInNeededNotYours": "心当たりがない場合は、このページを閉じてかまいません。何も変更されていません。"
   },
   "resendVerificationEmail": {
     "button": "確認メールを再送信",

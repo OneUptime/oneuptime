@@ -155,6 +155,10 @@ fn check_ipv6(ip: Ipv6Addr, block_private: bool) -> Option<BlockedAddress> {
     if starts(&[0x2001, 0x0db8]) {
         return private("documentation address");
     }
+    // 2600:2d00:0:4::/64, out of which GKE gives the Services of a cluster with IPv6 theirs.
+    if starts(&[0x2600, 0x2d00, 0, 4]) {
+        return private("GKE cluster service address");
+    }
     None
 }
 

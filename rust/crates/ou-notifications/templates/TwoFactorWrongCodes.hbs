@@ -9,13 +9,21 @@
   (AuthenticationEmail.sendTwoFactorWrongCodesEmail). It decides what the owner
   should do: a new password shuts out whoever holds the old one, but somebody
   reading the mailbox can ask for another link, so they are told to secure the
-  mailbox first.
+  mailbox first. Whoever came through a project's single sign-on
+  (ssoSignInSummary, which names its provider) has neither: a reset password
+  ends what the owner let every such provider do. An owner whose sign-in single
+  sign-on manages (isManagedBySso) is emailed no new password, so the project's
+  admins are who they turn to.
 --}}
+{{#if ssoSignInSummary}}
+{{> InfoBlock plainInfo=ssoSignInSummary }}
+{{else}}
 {{#ifCond isMagicLinkSignIn "true"}}
 {{> InfoBlock info=(concat "Someone opened a sign-in link emailed to you for your " (brandNameHtml) " account, then entered wrong codes at the second step of signing in.")}}
 {{else}}
 {{> InfoBlock info=(concat "Someone entered the password of your " (brandNameHtml) " account, then entered wrong codes at the second step of signing in.")}}
 {{/ifCond}}
+{{/if}}
 
 {{> InfoBlock info="To keep your account safe, each next code now waits before it is checked: one minute at first, then longer after each wrong code, up to an hour."}}
 
@@ -27,13 +35,23 @@
 
 {{> InfoBlock info="<strong>If this was you</strong>, check that your phone sets its clock automatically, then try again when the wait is over. A backup code or a security key also signs you in."}}
 
+{{#if ssoSignInSummary}}
+{{#if isManagedBySso}}
+{{> InfoBlock info="<strong>If this was not you</strong>, someone can sign in as you through that provider, and your second step is what keeps them out. Tell an admin of that project now: they can turn the provider off. If you cannot reach one, contact support."}}
+{{else}}
+{{> InfoBlock info=(concat "<strong>If this was not you</strong>, someone can sign in as you through that provider, and your second step is what keeps them out. Reset your " (brandNameHtml) " password now: no project's single sign-on then signs you in until you confirm it again from your email, and the wait ends for you. Then tell an admin of that project.")}}
+{{/if}}
+{{else}}
 {{#ifCond isMagicLinkSignIn "true"}}
 {{> InfoBlock info=(concat "<strong>If this was not you</strong>, someone can read your email. First, change your email account's password and remove any forwarding you did not set up: a new " (brandNameHtml) " password alone does not stop them asking for another link. Then reset your " (brandNameHtml) " password: any link already sent stops working, and the wait ends for you.")}}
 {{else}}
 {{> InfoBlock info="<strong>If this was not you</strong>, someone knows your password. Reset it now: the old password stops working, and the wait ends for you."}}
 {{/ifCond}}
+{{/if}}
 
+{{#unless isManagedBySso}}
 {{> ButtonBlock buttonText="Reset your password" buttonUrl=forgotPasswordUrl }}
+{{/unless}}
 
 {{> SupportBlock this}}
 

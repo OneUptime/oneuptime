@@ -17,7 +17,7 @@ Open the form's **On Submit** page and switch **Follow-Ups** on. Follow-ups are 
 
 ## Reply from the record's page
 
-A record a submission created shows a **Follow-Ups** card: the form it came through, the people following and the conversation. Replying takes permission to edit the record.
+A record a submission created shows a **Follow-Ups** card: the form it came through, the people following and the conversation. Seeing the card takes permission to read the record's private notes, and replying also takes permission to edit the record.
 
 - **Send Reply** emails your reply to everybody following, and keeps it as your private note on the record.
 - **Add Person** emails somebody a link of their own; **Remove** stops theirs working.

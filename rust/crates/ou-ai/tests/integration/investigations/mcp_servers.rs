@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use ou_ai::external_mcp::check::ExternalMcpSettings;
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
-use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
+use ou_ai::external_mcp::toolkit::{ExternalMcpAccess, LIST_MCP_TOOLS};
 use ou_ai::MessageRole;
 use ou_db_pg::workspace_messaging::WorkspaceRecord;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use serde_json::Value;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{Failure, ScriptedModel, TestResult, World};
+use super::{Failure, ScriptedModel, Step, TestResult, World};
+use crate::runner_calls::{connect_behind_a_runner, run_of_the_next_call};
 
 impl World {
     /// What a run reaches the project's MCP servers with.
@@ -159,5 +160,22 @@ async fn an_investigation_is_offered_the_mcp_servers_its_rules_name() -> TestRes
     }
     world.rule_with_servers("Exception", true, &[]).await?;
     assert_eq!(world.offered_for_an_exception().await?, ["cloud", "kagent"]);
+    Ok(())
+}
+
+/// What an investigation asks of an MCP server through the project's Runner is kept as that
+/// investigation's: of a private incident's, only those who see the incident read it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_through_a_runner_is_kept_as_the_investigation_s_it_is_made_for() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    connect_behind_a_runner(&world.pool, world.project).await?;
+    let incident = world.incident("Checkout is down", true).await?;
+    let asks = [Step::Tool(LIST_MCP_TOOLS, json!({}))];
+    let model = ScriptedModel::following(asks, "NO_CODE_FIX");
+    let (run, kept_for) = tokio::join!(
+        world.investigate(&incident, &model),
+        run_of_the_next_call(&world.pool)
+    );
+    assert_eq!(kept_for?, Some(run?));
     Ok(())
 }

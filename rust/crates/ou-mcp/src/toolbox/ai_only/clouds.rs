@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use ou_ai::setup_actions::words::{text as said, Sentence};
-use ou_db_pg::PgRow;
+use ou_db_pg::{wildcard_batches, PgRow};
 use ou_domain_core::cloud_reads::changes::{
     last_segment, IndexedResource, ResourceIndex, TouchedResource,
 };
@@ -165,44 +165,73 @@ fn relationships_of(resource: &PgRow, neighbours: &[PgRow]) -> Vec<CloudRow> {
     rows
 }
 
+/// A pattern that finds what ends in `end`, none of whose characters stands for another.
+fn ending_in(end: &str) -> String {
+    let mut glob = String::from("*");
+    for c in end.chars() {
+        if matches!(c, '\\' | '*' | '?') {
+            glob.push('\\');
+        }
+        glob.push(c);
+    }
+    glob
+}
+
 /// The resources of `resource`'s account that it may name, and those that may name it, as far as
 /// the caller may read them: whichever way a cloud names a resource, the name ends the same.
 async fn neighbours_of(read: Reader<'_>, resource: &PgRow) -> Result<Vec<PgRow>, ToolError> {
     let Some(account) = text(resource, "cloudAccountId") else {
         return Ok(Vec::new());
     };
+    // Those an answer does not tell of need no name.
     let ends: BTreeSet<String> = listed_on(resource)
         .into_iter()
-        .map(|(_, named)| last_segment(named.id.trim()).to_owned())
+        .take(MAX_RELATIONSHIPS)
+        .map(|(_, named)| ending_in(last_segment(named.id.trim())))
         .collect();
-    let mut groups: Vec<Value> = ends
-        .iter()
-        .map(|end| json!({ "providerResourceId": { "_type": "EndsWith", "value": end } }))
+    // One search for them all, unless their names are longer than one looks for.
+    let mut searches: Vec<Vec<Value>> = wildcard_batches(ends)
+        .into_iter()
+        .map(|ends| vec![json!({ "providerResourceId": { "_type": "Wildcard", "value": ends } })])
         .collect();
     if let Some(id) = text(resource, "providerResourceId") {
         let end = last_segment(id.trim());
-        groups.push(json!({ "cloudRelationships": { "_type": "Search", "value": end } }));
+        let names_it = json!({ "cloudRelationships": { "_type": "Search", "value": end } });
+        match searches.first_mut() {
+            Some(first) => first.push(names_it),
+            None => searches.push(vec![names_it]),
+        }
     }
-    if groups.is_empty() {
-        return Ok(Vec::new());
+    let mut neighbours: Vec<PgRow> = Vec::new();
+    let mut known = BTreeSet::new();
+    for groups in searches {
+        let found = read
+            .records(
+                "CloudResource",
+                json!({
+                    "projectId": read.project_id(),
+                    "cloudProvider": value_of(resource, "cloudProvider"),
+                    // The same account, in whatever case its id is written.
+                    "cloudAccountId": { "_type": "Wildcard", "value": account },
+                    "filterGroups": {
+                        "_type": "FilterGroups", "match": "AnyOf", "groups": groups,
+                    },
+                }),
+                json!({
+                    "_id": true, "name": true, "providerResourceId": true,
+                    "cloudResourceType": true, "cloudRelationships": true,
+                }),
+                json!({ "name": "ASC" }),
+                Page::first(MAX_NEIGHBOURS),
+            )
+            .await?;
+        neighbours.extend(
+            found
+                .into_iter()
+                .filter(|other| known.insert(text(other, "_id"))),
+        );
     }
-    read.records(
-        "CloudResource",
-        json!({
-            "projectId": read.project_id(),
-            "cloudProvider": value_of(resource, "cloudProvider"),
-            // The same account, in whatever case its id is written.
-            "cloudAccountId": { "_type": "Wildcard", "value": account },
-            "filterGroups": { "_type": "FilterGroups", "match": "AnyOf", "groups": groups },
-        }),
-        json!({
-            "_id": true, "name": true, "providerResourceId": true, "cloudResourceType": true,
-            "cloudRelationships": true,
-        }),
-        json!({ "name": "ASC" }),
-        Page::first(MAX_NEIGHBOURS),
-    )
-    .await
+    Ok(neighbours)
 }
 
 /// The values of `value`, each named by the path to it (`flattenCloudProperties`), a list's in

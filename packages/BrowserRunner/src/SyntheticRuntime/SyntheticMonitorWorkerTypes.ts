@@ -1,3 +1,4 @@
+import net from "net";
 import BrowserType from "../Types/BrowserType";
 import ScreenSizeType from "../Types/ScreenSizeType";
 import {
@@ -505,13 +506,18 @@ function isMonitorEgressPolicy(value: unknown): value is MonitorEgressPolicy {
   return (
     isRecord(value) &&
     Object.keys(value).every((key: string): boolean => {
-      return ["allowPrivateNetworkAddresses", "privateNetworkHint"].includes(
-        key,
-      );
+      return [
+        "allowPrivateNetworkAddresses",
+        "privateNetworkHint",
+        "kubernetesServiceHost",
+      ].includes(key);
     }) &&
     typeof value["allowPrivateNetworkAddresses"] === "boolean" &&
     typeof value["privateNetworkHint"] === "string" &&
-    value["privateNetworkHint"].length <= MAX_PRIVATE_NETWORK_HINT_LENGTH
+    value["privateNetworkHint"].length <= MAX_PRIVATE_NETWORK_HINT_LENGTH &&
+    (value["kubernetesServiceHost"] === undefined ||
+      (typeof value["kubernetesServiceHost"] === "string" &&
+        net.isIP(value["kubernetesServiceHost"]) !== 0))
   );
 }
 

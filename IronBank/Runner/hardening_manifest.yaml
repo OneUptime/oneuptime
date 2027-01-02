@@ -10,7 +10,7 @@ name: "oneuptime/runner"
 
 # The first tag is the release the Dockerfile copies.
 tags:
-  - "19.0.0"
+  - "19.1.0"
   - "latest"
 
 # The Iron Bank image the Dockerfile builds on: Debian 12 slim, matching the
@@ -27,7 +27,7 @@ labels:
   org.opencontainers.image.licenses: "Apache-2.0"
   org.opencontainers.image.url: "https://oneuptime.com"
   org.opencontainers.image.vendor: "OneUptime"
-  org.opencontainers.image.version: "19.0.0"
+  org.opencontainers.image.version: "19.1.0"
   mil.dso.ironbank.image.keywords: "observability, runbooks, automation, kubectl, incident response"
   mil.dso.ironbank.image.type: "opensource"
   mil.dso.ironbank.product.name: "OneUptime"
@@ -36,8 +36,8 @@ labels:
 # pulls it and gives it the name in `tag`, which the Dockerfile's release
 # stage starts from.
 resources:
-  - tag: "oneuptime/runner:19.0.0"
-    url: "docker://docker.io/oneuptime/runner@sha256:1a3d4ff5d8957e09c052095fbb4c77de12b91c1655acf3ce42d11eb5179fc14b"
+  - tag: "oneuptime/runner:19.1.0"
+    url: "docker://docker.io/oneuptime/runner@sha256:e2a171c320ceaf2ed27c7ddf3d5dfa94dafd079aa35b8bc763c9fbe3af7e8ffb"
 
 # The engineers the onboarding request names, by their Platform One (Repo1)
 # usernames.

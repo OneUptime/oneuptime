@@ -1582,7 +1582,7 @@ pub(crate) async fn keep_reviews_for_reader(
             .collect();
         (
             read_readable_incident_ids(db, project_id, &reports, props).await,
-            can_read_data_security(db, project_id, &reports, props).await,
+            can_read_data_security(db, &reports, props),
         )
     };
     for index in reviewing {
@@ -1628,13 +1628,12 @@ async fn read_readable_incident_ids(
         .collect()
 }
 
-/// `ProductionReviewReadFilter.canReadDataSecurity`: whether the reader may read Data Security's
-/// findings - what production knows of a review's Sensitive data points - read as the reader in
-/// one read. Root may; a review that knows nothing of production asks nothing; what cannot be
-/// read is not known to be theirs.
-async fn can_read_data_security(
+/// `ProductionReviewReadFilter.canReadDataSecurity`: whether the reader may read every one of
+/// Data Security's findings in the project. What production knows of a review's Sensitive data
+/// points may be drawn from any of them, so it is not for who reads those of some stores alone.
+/// Root may; a review that knows nothing of production asks nothing.
+fn can_read_data_security(
     db: &PgService,
-    project_id: Uuid,
     reports: &[Option<&Value>],
     props: &InteractionProps,
 ) -> bool {
@@ -1648,26 +1647,10 @@ async fn can_read_data_security(
             .and_then(Value::as_array)
             .is_some_and(|points| points.iter().any(|point| point.get("production").is_some()))
     });
-    if !knows_production {
-        return false;
-    }
-    let Ok(table) = table("DataStoreFinding") else {
-        return false;
-    };
-    let mut query = Map::new();
-    query.insert("projectId".to_string(), json!(project_id.to_string()));
-    db.find_by(
-        table,
-        query,
-        Some(&select_of(&["_id"])),
-        None,
-        0,
-        1,
-        props,
-        false,
-    )
-    .await
-    .is_ok()
+    knows_production
+        && table("DataStoreFinding")
+            .and_then(|findings| db.reads_every_record(findings, props))
+            .unwrap_or(false)
 }
 
 /// The review a turn ended with (`taskOutcome.productionReview`), when it holds one.

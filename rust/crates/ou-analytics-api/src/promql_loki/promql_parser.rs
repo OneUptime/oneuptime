@@ -21,6 +21,13 @@ pub enum MatchOp {
     RegexNeq,
 }
 
+impl MatchOp {
+    /// Whether it matches a pattern.
+    pub(super) fn is_regex(self) -> bool {
+        matches!(self, Self::RegexEq | Self::RegexNeq)
+    }
+}
+
 /// One `{label <op> "value"}` matcher shared by PromQL and LogQL.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LabelMatcher {

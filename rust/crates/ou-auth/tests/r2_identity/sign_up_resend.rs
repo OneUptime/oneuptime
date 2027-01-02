@@ -5,6 +5,7 @@
 //! token and the attempt's record are the ones Node's own code writes.
 
 use crate::common::{user, App, TestResult, HOST, SECRET};
+use crate::verification_link::open;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -46,6 +47,11 @@ const NODE_ISSUED_AT: &str = "2026-12-13T09:43:00Z";
 const ADA: &str = "6f1b8c2e-4d3a-4b5c-9d8e-7f6a5b4c3d2e";
 
 type BoxResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// The password the sign-ups here choose, made at run time.
+fn password() -> String {
+    ["Sign", "Up", "Password", "7"].join("-")
+}
 
 fn at(text: &str) -> BoxResult<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
@@ -431,12 +437,11 @@ fn assert_waits((status, answer): (StatusCode, Value), since: DateTime<Utc>, at_
 /// Signs up at `email`, as the accounts app does, once its email has gone:
 /// the resend token the answer hands the "check your email" page.
 async fn sign_up(app: &App, email: &str) -> BoxResult<String> {
-    let password = ["Sign", "Up", "Password", "7"].join("-");
     let body = json!({
         "data": {
             "name": "Ada Lovelace",
             "email": email,
-            "password": { "_type": "HashedString", "value": password },
+            "password": { "_type": "HashedString", "value": password() },
         },
         "miscDataProps": {},
     });
@@ -470,7 +475,7 @@ fn two_minutes_on(app: &App, email: &str, token: &str) -> BoxResult<String> {
 
 /// An attempt of `kind` for `account`, whose token was issued at `issued`,
 /// resent at each of `resent`: its token.
-async fn attempt(
+pub async fn attempt(
     app: &App,
     account: &str,
     email: &str,
@@ -491,7 +496,7 @@ async fn attempt(
 }
 
 /// `token` with its signature's first character changed.
-fn forged(token: &str) -> BoxResult<String> {
+pub fn forged(token: &str) -> BoxResult<String> {
     let (signed, sig) = token.rsplit_once('.').ok_or("no signature")?;
     let other = if sig.starts_with('A') { "B" } else { "A" };
     Ok(format!("{signed}.{other}{}", &sig[1..]))
@@ -606,12 +611,10 @@ async fn a_new_account_verified_since_is_told_so() -> TestResult {
     let sent = app.outbox().await?;
     let link = sent[0].link.as_deref().unwrap_or_default();
     let welcome = link.rsplit('/').next().unwrap_or_default().to_string();
-    let verify = json!({ "data": { "token": { "_type": "ObjectID", "value": welcome } } });
     // A mail scanner opens the link, and then the person it was sent to.
     for _ in 0..2 {
-        let (status, _, answer) = app
-            .post("/api/identity/verify-email", verify.clone())
-            .await?;
+        let given = json!({ "password": password() });
+        let (status, _, answer) = open(&app, &welcome, given, &[]).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }
     let later = two_minutes_on(&app, "ada@example.com", &token)?;

@@ -675,6 +675,24 @@ fn the_catalog_names_tools_as_node_does() -> Result<(), Box<dyn std::error::Erro
         find_closest_tool_names("abc", &["abcD", "abc2"], 5),
         vec!["abc2".to_string(), "abcD".to_string()]
     );
+
+    // A name is compared with each of the tools' letter by letter, so only one that is about as
+    // long as they are. No tool has a longer name, and a few letters too many are still a slip.
+    assert!(all.iter().all(|t| t.name.len() <= 64));
+    let written_with = |underscores: usize| {
+        let name = format!("list_incidents{}", "_".repeat(underscores));
+        find_closest_tool_names(&name, &["list_incidents"], 5)
+    };
+    assert_eq!(written_with(50), vec!["list_incidents".to_string()]);
+    assert!(written_with(51).is_empty());
+
+    // Whoever only looks a name up compares it with none.
+    let unknown = ToolCallRefusal::Unknown {
+        name: "list_incident".to_string(),
+        suggestions: Vec::new(),
+    };
+    let looked_up = catalog.resolve_callable_tool("list_incident", None, WritePolicy::default());
+    assert_eq!(looked_up.err(), Some(unknown));
     Ok(())
 }
 

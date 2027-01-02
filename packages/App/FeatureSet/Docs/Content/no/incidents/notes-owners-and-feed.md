@@ -116,7 +116,7 @@ En privat hendelse er ikke på noen statusside og gir ingen abonnenter beskjed (
 - **I Slack og Microsoft Teams** lagrer en 📣 eller 📢 på en melding i kanalen meldingen som et privat notat, og bekreftelsen sier hvorfor.
 - **Gjennom API-et, arbeidsflyter og OneUptime AI** avvises et offentlig notat på den med den samme setningen, og en tilstandsendring sendt med et slikt notat avvises i sin helhet, så tilstanden ikke endres. En SLA-regels påminnelser om offentlige notater venter til den er offentlig igjen; de private påminnelsene publiseres som vanlig.
 
-Offentlige notater som ble publisert før hendelsen ble gjort privat, blir værende. Du kan fortsatt lese, redigere og slette dem, men ingenting tilbyr å gi abonnenter beskjed om dem. Gjør hendelsen offentlig igjen, så vises de på statussidene igjen, og nye offentlige notater kan legges til. Hendelsesepisoder fungerer på samme måte.
+Offentlige notater som ble publisert før hendelsen ble gjort privat, blir værende. Du kan fortsatt lese, redigere og slette dem, men ingenting tilbyr å gi abonnenter beskjed om dem. Gjør hendelsen offentlig igjen, og slå på **Synlig på statussiden**, så vises de på statussidene igjen, og nye offentlige notater kan legges til. Hendelsesepisoder fungerer på samme måte.
 
 ## Vedlegg på notater
 

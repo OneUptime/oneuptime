@@ -1,4 +1,4 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, test } from "@jest/globals";
 import LlmMessageParser, {
   LLM_ANSWER_MAX_JSON_LENGTH,
   LlmAnswerReading,
@@ -1290,6 +1290,184 @@ describe("robustness: telemetry is untrusted input", () => {
     )[0];
     expect(media).toMatchObject({ modality: "image", mimeType: "image/png" });
     expect(JSON.stringify(content)).not.toContain("QUFBQUFBQUFBQQ");
+  });
+});
+
+/*
+ * A telemetry key is whatever its sender wrote, and every object answers to
+ * "__proto__" with the one object all others inherit from. A value rebuilt
+ * from its dotted keys must take such a key for a name like any other: it
+ * stays on that value, and nothing else on the page ever sees it.
+ */
+describe("keys named like what every object inherits", () => {
+  const EVERY_OBJECT: Attributes = Object.prototype as unknown as Attributes;
+
+  const INPUT: string = "gen_ai.input.messages";
+
+  // A message list as ingest writes it: each key with the attribute's own before it.
+  function prefixedMessages(attribute: string, key: string): string {
+    return JSON.stringify([
+      {
+        [`${attribute}.${key}`]: "yes",
+        [`${attribute}.role`]: "user",
+        [`${attribute}.parts`]: [
+          {
+            [`${attribute}.parts.type`]: "text",
+            [`${attribute}.parts.content`]: "Hello",
+          },
+        ],
+      },
+    ]);
+  }
+
+  /*
+   * Objects one in another to the parser's depth limit, where the next one
+   * is kept as JSON.parse built it: a key may not reach through that either.
+   */
+  function prefixedToTheDepthLimit(): string {
+    let prefix: string = INPUT;
+    const root: Attributes = {};
+    let at: Attributes = root;
+
+    for (let depth: number = 0; depth < 32; depth++) {
+      prefix = `${prefix}.n`;
+      const next: Attributes = {};
+      at[prefix] = next;
+      at = next;
+    }
+
+    at[`${prefix}.last`] = {};
+    at[`${prefix}.last.__proto__.polluted`] = "yes";
+
+    return JSON.stringify(root);
+  }
+
+  afterEach(() => {
+    delete EVERY_OBJECT["polluted"];
+  });
+
+  test.each([
+    [
+      "a tool's arguments",
+      {
+        "gen_ai.tool.name": "lookup",
+        "gen_ai.tool.call.arguments.__proto__.polluted": "yes",
+      },
+      [],
+    ],
+    [
+      "a tool's arguments, on a span that is no tool's",
+      {
+        "http.request.method": "GET",
+        "gen_ai.tool.call.arguments.__proto__.polluted": "yes",
+      },
+      [],
+    ],
+    [
+      "a tool's result",
+      {
+        "gen_ai.tool.name": "lookup",
+        "gen_ai.tool.call.result.__proto__.polluted": "yes",
+      },
+      [],
+    ],
+    [
+      "a tool's arguments, through a constructor",
+      {
+        "gen_ai.tool.name": "lookup",
+        "gen_ai.tool.call.arguments.constructor.prototype.polluted": "yes",
+      },
+      [],
+    ],
+    ...[INPUT, "gen_ai.output.messages", "gen_ai.system_instructions"].map(
+      (attribute: string): [string, Attributes, Array<unknown>] => {
+        return [
+          attribute,
+          { [attribute]: prefixedMessages(attribute, "__proto__.polluted") },
+          [],
+        ];
+      },
+    ),
+    [
+      "an object at the depth limit",
+      { [INPUT]: prefixedToTheDepthLimit() },
+      [],
+    ],
+    [
+      "an answer's event",
+      {},
+      [event("gen_ai.choice", { "message.message.__proto__.polluted": "yes" })],
+    ],
+    [
+      "an answer's event, in its JSON content",
+      {},
+      [
+        event("gen_ai.choice", {
+          "gen_ai.event.content": JSON.stringify({
+            "gen_ai.event.content.__proto__.polluted": "yes",
+          }),
+        }),
+      ],
+    ],
+  ] as Array<[string, Attributes, Array<unknown>]>)(
+    "%s write nothing onto other objects",
+    (_: string, attributes: Attributes, events: Array<unknown>) => {
+      const before: Array<string> = Object.getOwnPropertyNames(EVERY_OBJECT);
+
+      read(attributes, events);
+      LlmMessageParser.readAnswer({ attributes: attributes, events: events });
+
+      expect(({} as Attributes)["polluted"]).toBeUndefined();
+      expect(Object.getOwnPropertyNames(EVERY_OBJECT)).toEqual(before);
+    },
+  );
+
+  test("a tool's arguments keep them, beside the ones rebuilt from dotted keys", () => {
+    expect(
+      read({
+        "gen_ai.tool.name": "lookup",
+        "gen_ai.tool.call.arguments.city": "Paris",
+        "gen_ai.tool.call.arguments.address.zip": "75001",
+        "gen_ai.tool.call.arguments.address.street.name": "Rivoli",
+        "gen_ai.tool.call.arguments.__proto__.polluted": "yes",
+        "gen_ai.tool.call.arguments.constructor.name": "Eiffel",
+      }).tool?.arguments,
+    ).toBe(
+      `{
+  "city": "Paris",
+  "address": {
+    "zip": "75001",
+    "street": {
+      "name": "Rivoli"
+    }
+  },
+  "__proto__": {
+    "polluted": "yes"
+  },
+  "constructor": {
+    "name": "Eiffel"
+  }
+}`,
+    );
+  });
+
+  test("a message with such a key is still read", () => {
+    const content: LlmCallContent = read({
+      [INPUT]: prefixedMessages(INPUT, "__proto__.polluted"),
+    });
+
+    expect(textOf(content.input[0])).toBe("Hello");
+  });
+
+  test("a message cannot take its words from one", () => {
+    const content: LlmCallContent = read({}, [
+      event("gen_ai.user.message", {
+        "gen_ai.event.content":
+          '{"__proto__": {"role": "assistant", "content": "Not said"}}',
+      }),
+    ]);
+
+    expect(JSON.stringify(content.input)).not.toContain("Not said");
   });
 });
 

@@ -1,11 +1,11 @@
 //! Telemetry logs query, export, histogram, facet, and preview handlers.
 
 use super::*;
-use crate::telemetry_filter_sql::filter_condition;
+use crate::telemetry_filter_sql::push_filter_conditions;
 use ou_ai::insight_scan::log_pattern::{
     clamp_pattern, push_pattern_equality, push_pattern_expression,
 };
-use ou_telemetry::pipelines::compile_filter;
+use ou_telemetry::pipelines::{compile_filter, CompiledFilter};
 
 // ============================================================================
 // Logs Endpoints
@@ -86,14 +86,16 @@ pub(super) async fn logs_analytics(
     let limit = chart_rows(&req.body);
     let bucket_mins = chart_bucket_minutes(&req);
     let tz = bucket_timezone(&req.body, bucket_mins)?;
-    let append_filters = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
-        append_common_where(stmt, SIG_LOG, &req)?;
-        // By service, each log counts for the resource it is filed under, whatever its kind: these
-        // are all sources of logs, and the list beside a chart has them.
-        append_resource_kind_filters(stmt, &group_by);
-        append_log_filters(stmt, &req.body, req.hashed_addresses.as_ref());
-        measure.append_filter(stmt);
-        Ok(())
+    let append_filters = |stmt: &mut Statement, listed: &[String]| {
+        append_common_where(stmt, SIG_LOG, &req, |filters| {
+            // By service, each log counts for the resource it is filed under, whatever its kind:
+            // these are all sources of logs, and the list beside a chart has them.
+            append_resource_kind_filters(&mut filters.values, &group_by);
+            append_log_filters(filters, &req.body, req.hashed_addresses.as_ref());
+            measure.append_filter(&mut filters.attributes);
+            append_attribute_dimension_filters(&mut filters.attributes, SIG_LOG, listed);
+            Ok(())
+        })
     };
 
     let settings = QuerySettings::interactive().with_bound_scan_memory(true);
@@ -108,8 +110,7 @@ pub(super) async fn logs_analytics(
             stmt.push_sql(" AS count FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
-            append_filters(&mut stmt)?;
-            append_attribute_dimension_filters(&mut stmt, SIG_LOG, dimension);
+            append_filters(&mut stmt, dimension)?;
             stmt.push_sql(&format!(
                 " GROUP BY value HAVING value != '' ORDER BY count DESC, value LIMIT {limit}"
             ));
@@ -138,7 +139,7 @@ pub(super) async fn logs_analytics(
             stmt.push_sql(" FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
-            append_filters(&mut stmt)?;
+            append_filters(&mut stmt, &[])?;
             let groups = split_names(&group_by).join(", ");
             stmt.push_sql(&format!(
                 " GROUP BY {groups} ORDER BY count DESC, {groups} LIMIT {limit}"
@@ -169,7 +170,7 @@ pub(super) async fn logs_analytics(
             stmt.push_sql(" FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
-            append_filters(&mut stmt)?;
+            append_filters(&mut stmt, &[])?;
             push_newest_points(&mut stmt, split_names(&group_by));
 
             let rows = st
@@ -237,9 +238,11 @@ pub(super) async fn logs_error_patterns(
     );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
-    append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
-    append_default_error_severity_filter(&mut stmt, &req.body);
+    append_common_where(&mut stmt, SIG_LOG, &req, |filters| {
+        append_default_error_severity_filter(&mut filters.values, &req.body);
+        append_log_filters(filters, &req.body, req.hashed_addresses.as_ref());
+        Ok(())
+    })?;
     stmt.push_sql(&format!(
         " GROUP BY pattern HAVING pattern != '' ORDER BY count DESC LIMIT {limit}"
     ));
@@ -299,15 +302,18 @@ pub(super) async fn logs_error_pattern_correlation(
         .unwrap_or_else(|| bucket_mins.saturating_mul(60));
     let db = st.client.database();
 
-    let append_error_scope = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
-        append_common_where(stmt, SIG_LOG, &req)?;
-        append_log_filters(stmt, &req.body, req.hashed_addresses.as_ref());
-        append_default_error_severity_filter(stmt, &req.body);
-        Ok(())
+    let append_scope_with = |stmt: &mut Statement, more: &str| -> Result<(), AnalyticsApiError> {
+        append_common_where(stmt, SIG_LOG, &req, |filters| {
+            append_default_error_severity_filter(&mut filters.values, &req.body);
+            filters.values.push_sql(more);
+            append_log_filters(filters, &req.body, req.hashed_addresses.as_ref());
+            Ok(())
+        })
     };
 
+    // The pattern last: it is worked out of the whole text of each log that is left.
     let append_pattern_where = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
-        append_error_scope(stmt)?;
+        append_scope_with(stmt, "")?;
         push_pattern_equality(stmt, &pattern);
         Ok(())
     };
@@ -339,10 +345,9 @@ pub(super) async fn logs_error_pattern_correlation(
     );
     tr_stmt.push_identifier(db);
     tr_stmt.push_sql(".LogItemV3");
-    append_pattern_where(&mut tr_stmt)?;
-    tr_stmt.push_sql(
-        " AND isNotNull(traceId) AND traceId != '' GROUP BY traceId ORDER BY count DESC LIMIT 20",
-    );
+    append_scope_with(&mut tr_stmt, " AND isNotNull(traceId) AND traceId != ''")?;
+    push_pattern_equality(&mut tr_stmt, &pattern);
+    tr_stmt.push_sql(" GROUP BY traceId ORDER BY count DESC LIMIT 20");
 
     // 4. Samples
     let mut samp_stmt = Statement::from_sql(
@@ -371,11 +376,7 @@ pub(super) async fn logs_error_pattern_correlation(
     );
     co_stmt.push_identifier(db);
     co_stmt.push_sql(".LogItemV3");
-    append_error_scope(&mut co_stmt)?;
-    co_stmt.push_sql(" AND ");
-    push_pattern_expression(&mut co_stmt);
-    co_stmt.push_sql(" != ");
-    co_stmt.push_text_param(&pattern, ParamOptions::plain());
+    append_scope_with(&mut co_stmt, "")?;
     co_stmt.push_sql(&format!(
         " AND toStartOfInterval(time, INTERVAL {interval_secs} SECOND) GLOBAL IN \
          (SELECT DISTINCT toStartOfInterval(time, INTERVAL {interval_secs} SECOND) FROM "
@@ -383,7 +384,11 @@ pub(super) async fn logs_error_pattern_correlation(
     co_stmt.push_identifier(db);
     co_stmt.push_sql(".LogItemV3");
     append_pattern_where(&mut co_stmt)?;
-    co_stmt.push_sql(") GROUP BY pattern HAVING pattern != '' ORDER BY count DESC LIMIT 10");
+    co_stmt.push_sql(") AND ");
+    push_pattern_expression(&mut co_stmt);
+    co_stmt.push_sql(" != ");
+    co_stmt.push_text_param(&pattern, ParamOptions::plain());
+    co_stmt.push_sql(" GROUP BY pattern HAVING pattern != '' ORDER BY count DESC LIMIT 10");
 
     // Run each panel concurrently with graceful partial degradation (`getErrorPatternDetail`):
     // a slow/failed panel degrades to empty and is named in `failedReads` instead of failing the page.
@@ -526,8 +531,10 @@ pub(super) async fn logs_export(
     );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
-    append_common_where(&mut stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
+    append_common_where(&mut stmt, SIG_LOG, &req, |filters| {
+        append_log_filters(filters, &req.body, req.hashed_addresses.as_ref());
+        Ok(())
+    })?;
     stmt.push_sql(&format!(" ORDER BY time DESC LIMIT {limit}"));
 
     let rows = st
@@ -593,24 +600,28 @@ pub(super) async fn logs_drop_filter_estimate(
         .and_then(Value::as_str)
         .filter(|query| !query.trim().is_empty())
         .ok_or_else(|| AnalyticsApiError::BadData("filterQuery is required".to_string()))?;
-    let matches = filter_condition(
-        schema_table(SIG_LOG.table)?,
-        &compile_filter(filter_query, false),
-    );
+    let logs = schema_table(SIG_LOG.table)?;
+    let drop_filter = compile_filter(filter_query, false);
+
+    let append_filters = |stmt: &mut Statement, drop_filter: Option<&CompiledFilter>| {
+        append_common_where(stmt, SIG_LOG, &req, |filters| {
+            append_log_filters(filters, &req.body, req.hashed_addresses.as_ref());
+            if let Some(drop_filter) = drop_filter {
+                push_filter_conditions(filters, logs, drop_filter);
+            }
+            Ok(())
+        })
+    };
 
     let mut total_stmt = Statement::from_sql("SELECT count() AS totalLogs FROM ");
     total_stmt.push_identifier(st.client.database());
     total_stmt.push_sql(".LogItemV3");
-    append_common_where(&mut total_stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut total_stmt, &req.body, req.hashed_addresses.as_ref());
+    append_filters(&mut total_stmt, None)?;
 
     let mut match_stmt = Statement::from_sql("SELECT count() AS matchingLogs FROM ");
     match_stmt.push_identifier(st.client.database());
     match_stmt.push_sql(".LogItemV3");
-    append_common_where(&mut match_stmt, SIG_LOG, &req)?;
-    append_log_filters(&mut match_stmt, &req.body, req.hashed_addresses.as_ref());
-    match_stmt.push_sql(" AND ");
-    match_stmt.append(&matches);
+    append_filters(&mut match_stmt, Some(&drop_filter))?;
 
     let qs = QuerySettings::interactive()
         .with_tier(QueryGuardrailTier::Interactive)
@@ -719,16 +730,22 @@ pub(super) async fn run_bucketed_monitor_preview(
     if !req.resource_scopes.is_empty() {
         append_resource_scopes_to_statement(&mut stmt, &req.resource_scopes);
     }
+    let mut filters = Filters::default();
     if let Some(ek) = extract_opt_string_vec(filter_body, "entityKeys").filter(|v| !v.is_empty()) {
+        let stmt = &mut filters.attributes;
         stmt.push_sql(" AND hasAny(entityKeys, ");
         stmt.push_text_array_param(&ek, ParamOptions::plain());
         stmt.push_sql(")");
     }
-    if let Some(attrs) = filter_body.get("attributes").and_then(Value::as_object) {
-        append_attribute_filters(&mut stmt, attrs, validate_attribute_key)?;
-    }
-    append_signal_filters(&mut stmt, sig, filter_body, req.hashed_addresses.as_ref())?;
-    append_originals_only(&mut stmt, sig);
+    append_originals_only(&mut filters.values, sig);
+    append_signal_filters(
+        &mut filters,
+        sig,
+        filter_body,
+        req.hashed_addresses.as_ref(),
+    )?;
+    filters.push_attributes(filter_body)?;
+    filters.append_to(&mut stmt);
     if group_by_fp {
         stmt.push_sql(" GROUP BY windowStart, fingerprint ORDER BY windowStart ASC");
     } else {

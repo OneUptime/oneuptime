@@ -2,6 +2,7 @@
 //! OneUptime recommends for a cloud waits for the alerts on what it stands on (#17286).
 
 use crate::support::{TestResult, World};
+use ou_db_pg::testing::UnreadableRows;
 use ou_model_hooks::link_older_monitors;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -153,9 +154,12 @@ async fn an_older_monitor_of_an_alert_that_was_listed_later_is_linked_too() -> T
     sqlx::query(r#"DELETE FROM "MonitorDependency""#)
         .execute(&world.pool)
         .await?;
+    // Three of the four projects beside it have monitors that can be read.
+    let unreadable = UnreadableRows::beside(&world.pool).await?;
     for _ in 0..2 {
-        assert_eq!(link_older_monitors(&world.pool, &world.svc).await?, 2);
+        assert_eq!(link_older_monitors(&world.pool, &world.svc).await?, 8);
     }
+    assert_eq!(unreadable.lost(&world.pool).await?, Vec::<String>::new());
     for (rabbitmq, compute, balancers) in clouds {
         let waits_for = world.waits_for(balancers).await?;
         assert_eq!(waits_for, BTreeSet::from([rabbitmq]));

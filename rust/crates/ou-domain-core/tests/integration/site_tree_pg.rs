@@ -145,8 +145,10 @@ impl Sites {
     }
 }
 
-async fn until_a_write_is_stopped(pool: &PgPool) -> TestResult {
-    for _ in 0..400 {
+/// Waits until a write waits for another one's lock, half a minute at most: a busy machine takes
+/// long to get there.
+pub(super) async fn until_a_write_is_stopped(pool: &PgPool) -> TestResult {
+    for _ in 0..1_200 {
         let stopped: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_stat_activity
              WHERE datname = current_database() AND wait_event_type = 'Lock'",
@@ -296,7 +298,9 @@ async fn a_site_being_saved_counts_for_what_comes_after_it() -> TestResult {
                     let project = sites.project.to_string();
                     let empty = [above.to_string()];
                     match store.delete_empty_network_sites(&project, &empty).await {
-                        Ok(deleted) => Err(DbError::BadData(format!("{deleted} deleted"))),
+                        Ok(deleted) => {
+                            Err(DbError::BadData(format!("{} deleted", deleted.len())))
+                        }
                         Err(error) => Err(DbError::Database(error.to_string())),
                     }
                 }

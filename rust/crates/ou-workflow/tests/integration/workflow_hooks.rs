@@ -1014,7 +1014,7 @@ async fn a_raised_workflows_variables_are_changed_by_its_holders_alone() -> Test
     let blocked = person(OWNER, vec![UserPermission::allow("ProjectOwner"), block]);
     assert_eq!(
         not_authorized(create(&harness, variable_of(&owned, "a"), &blocked).await)?,
-        refusal
+        format!("{refusal} A block on Project Owner takes it away from you.")
     );
     let mut steps = owner();
     steps.user_type = UserType::Workflow;
@@ -1176,6 +1176,7 @@ async fn a_custom_roles_workflow_is_changed_by_who_holds_every_permission_of_it(
         not_authorized(create(&harness, variable_of("b"), &owned).await)?,
         refusal
     );
+    let refused_for_a_block = format!("{refusal} A block on Edit Workflow takes it away from you.");
     let blocked = holder(vec![
         UserPermission::allow("ReadWorkflow"),
         UserPermission::allow("EditWorkflow"),
@@ -1183,7 +1184,7 @@ async fn a_custom_roles_workflow_is_changed_by_who_holds_every_permission_of_it(
     ]);
     assert_eq!(
         not_authorized(create(&harness, variable_of("b"), &blocked).await)?,
-        refusal
+        refused_for_a_block
     );
     let everywhere = holder(vec![
         UserPermission::allow("ReadWorkflow"),
@@ -1192,7 +1193,7 @@ async fn a_custom_roles_workflow_is_changed_by_who_holds_every_permission_of_it(
     ]);
     assert_eq!(
         not_authorized(create(&harness, variable_of("b"), &everywhere).await)?,
-        refusal
+        refused_for_a_block
     );
     let elsewhere = holder(vec![
         UserPermission::allow("ReadWorkflow"),
@@ -1691,6 +1692,244 @@ async fn a_run_acts_as_project_owner_only_while_its_giver_holds_it() -> TestResu
     Ok(())
 }
 
+/// The rows of a team or a key: each a permission, whether it blocks it, and its labels.
+type Rows<'a> = &'a [(&'a str, bool, &'a [&'a str])];
+
+/// A person of a team of their own that gives them `rows`: their user id.
+async fn seed_person(pool: &PgPool, rows: Rows<'_>) -> Fallible<String> {
+    let slug = Uuid::new_v4().to_string();
+    let user = json!({ "email": format!("{slug}@example.com"), "slug": slug });
+    let user = seed(pool, "User", user, json!({})).await?;
+    let team = json!({ "projectId": PROJECT, "name": "Support", "slug": slug });
+    let team = seed(pool, "Team", team, json!({})).await?;
+    let member = json!({ "projectId": PROJECT, "teamId": team, "userId": user, "hasAcceptedInvitation": true });
+    seed(pool, "TeamMember", member, json!({})).await?;
+    for (permission, is_block, labels) in rows {
+        let scope = if labels.is_empty() { "All" } else { "Labels" };
+        let row = json!({ "projectId": PROJECT, "teamId": team, "permission": permission, "isBlockPermission": is_block, "scope": scope });
+        let id = seed(pool, "TeamPermission", row, json!({})).await?;
+        for label in *labels {
+            sqlx::query(r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1::uuid, $2::uuid)"#)
+                .bind(&id)
+                .bind(label)
+                .execute(pool)
+                .await?;
+        }
+    }
+    Ok(user)
+}
+
+/// An API key of the project that holds `rows`: its id.
+async fn seed_key(pool: &PgPool, rows: Rows<'_>) -> Fallible<String> {
+    let key = json!({
+        "projectId": PROJECT, "name": "Exports", "slug": Uuid::new_v4().to_string(),
+        "apiKey": Uuid::new_v4().to_string(), "expiresAt": "2999-01-01T00:00:00Z"
+    });
+    let key = seed(pool, "ApiKey", key, json!({})).await?;
+    for (permission, is_block, labels) in rows {
+        let row = json!({ "projectId": PROJECT, "apiKeyId": key, "permission": permission, "isBlockPermission": is_block });
+        let id = seed(pool, "ApiKeyPermission", row, json!({})).await?;
+        for label in *labels {
+            sqlx::query(r#"INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId") VALUES ($1::uuid, $2::uuid)"#)
+                .bind(&id)
+                .bind(label)
+                .execute(pool)
+                .await?;
+        }
+    }
+    Ok(key)
+}
+
+/// A workflow that was set to run as more than the default goes on, as what it runs as is weighed
+/// by the blocks of whoever set it that name one of its permissions, and no other: nobody's
+/// workflow stops because blocks are weighed by all they take once somebody sets one.
+#[tokio::test]
+async fn a_workflow_goes_on_for_a_block_that_takes_a_part_of_what_it_runs_as() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let pool = &harness.pool;
+    let label = seed_label(pool).await?;
+    let role = seed_role(pool, "Incident Bot", &[("IncidentMember", "All", &[])]).await?;
+    let run = |run_as: &'static str, person: Option<String>, key: Option<String>| {
+        let (harness, role) = (&harness, &role);
+        async move {
+            run_as::resolve_for_run(
+                &harness.pool,
+                &harness.service,
+                PROJECT,
+                Some(&json!(run_as)),
+                Some(role.as_str()),
+                person.as_deref(),
+                key.as_deref(),
+            )
+            .await
+        }
+    };
+    let of_a_label: &[&str] = &[&label];
+    for (run_as, allowed, blocked, labels, goes_on) in [
+        // A block on something that Incident Member includes, for a label or everywhere.
+        (
+            "CustomRole",
+            "IncidentMember",
+            "ReadProjectIncident",
+            of_a_label,
+            true,
+        ),
+        (
+            "CustomRole",
+            "IncidentMember",
+            "ReadProjectIncident",
+            &[],
+            true,
+        ),
+        (
+            "CustomRole",
+            "ProjectOwner",
+            "ReadProjectIncident",
+            &[],
+            true,
+        ),
+        (
+            "ProjectOwner",
+            "ProjectOwner",
+            "ReadProjectIncident",
+            &[],
+            true,
+        ),
+        // A block on the very permission stops it, as it always did.
+        (
+            "CustomRole",
+            "IncidentMember",
+            "IncidentMember",
+            of_a_label,
+            false,
+        ),
+        ("ProjectOwner", "ProjectOwner", "ProjectOwner", &[], false),
+    ] {
+        let rows: Rows<'_> = &[(allowed, false, &[]), (blocked, true, labels)];
+        let person = seed_person(pool, rows).await?;
+        let key = seed_key(pool, rows).await?;
+        for (who, person, key) in [("person", Some(person), None), ("key", None, Some(key))] {
+            let went = run(run_as, person, key).await;
+            let case = format!("{run_as} by a {who} with {allowed}, blocked from {blocked}");
+            match went {
+                Ok(grant) => {
+                    assert!(goes_on, "{case}: it went on");
+                    assert_eq!(
+                        Some(grant.run_as),
+                        run_as::read_run_as(Some(&json!(run_as)))
+                    );
+                }
+                Err(ou_workflow::WorkflowError::NotAuthorized(words)) => {
+                    assert!(!goes_on, "{case}: {words}");
+                    assert!(words.contains("no longer holds"), "{case}: {words}");
+                }
+                Err(other) => return Err(format!("{case}: {other}").into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// From now on nobody has a workflow run as what a block takes a part of from them, and nobody
+/// with such a block changes one that does, as they would be the one it runs with the permissions
+/// of. The refusal names the block. They run it by hand and decide what it asks, as before.
+#[tokio::test]
+async fn nobody_sets_a_workflow_to_run_as_what_a_block_takes_a_part_of() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let service = &harness.service;
+    let role = seed_role(
+        &harness.pool,
+        "Incident Bot",
+        &[("IncidentMember", "All", &[])],
+    )
+    .await?;
+    let as_role = (Some(json!("CustomRole")), Some(role.as_str()));
+    let as_owner = (Some(json!("ProjectOwner")), None);
+    let blocked = || {
+        UserPermission::block("ReadProjectIncident")
+            .with_team(Uuid::new_v4().to_string(), Some("Support"))
+    };
+    let member = person(
+        ADMIN,
+        vec![UserPermission::allow("IncidentMember"), blocked()],
+    );
+    // A person who owns the project takes the block off; a key of it can't.
+    let owner = person(
+        OWNER,
+        vec![UserPermission::allow("ProjectOwner"), blocked()],
+    );
+    let mut key = InteractionProps::for_api_key(PROJECT, KEY, Some("Deploys"));
+    key.user_tenant_access_permission = owner.user_tenant_access_permission.clone();
+
+    let takes = |title: &str| {
+        format!(
+            " The \"Support\" team's block on Read Incident takes part of {title} away from you."
+        )
+    };
+    let role_refused = format!(
+        "{}{}",
+        run_as::role_refused_message("Incident Bot", "IncidentMember"),
+        takes("Incident Member")
+    );
+    for (who, props, (setting, role), refusal) in [
+        ("member", &member, &as_role, Some(role_refused.clone())),
+        ("key", &key, &as_role, Some(role_refused)),
+        (
+            "key",
+            &key,
+            &as_owner,
+            Some(format!(
+                "{}{}",
+                run_as::OWNER_REFUSED_MESSAGE,
+                takes("Project Owner")
+            )),
+        ),
+        ("owner", &owner, &as_role, None),
+        ("owner", &owner, &as_owner, None),
+    ] {
+        let given = run_as::assert_may_give(service, setting.as_ref(), *role, PROJECT, props).await;
+        match refusal {
+            Some(refusal) => assert_eq!(not_authorized(given)?, refusal, "{who}"),
+            None => assert!(given.is_ok(), "{who}: {given:?}"),
+        }
+        for action in [
+            RunAsAction::Change,
+            RunAsAction::ChangeVariable,
+            RunAsAction::Run,
+            RunAsAction::Decide,
+        ] {
+            let case = format!("{who}, {setting:?}, {action:?}");
+            let acted =
+                run_as::assert_may_act(service, setting.as_ref(), *role, PROJECT, props, action)
+                    .await;
+            let sets_it = matches!(action, RunAsAction::Change | RunAsAction::ChangeVariable);
+            if who == "owner" || !sets_it {
+                assert!(acted.is_ok(), "{case}: {acted:?}");
+                continue;
+            }
+            let (run_as, name, title) = match role {
+                Some(_) => (
+                    RunAsKind::CustomRole,
+                    Some("Incident Bot"),
+                    "Incident Member",
+                ),
+                None => (RunAsKind::ProjectOwner, None, "Project Owner"),
+            };
+            let refusal = run_as::act_refusal(action, run_as, name);
+            assert_eq!(
+                not_authorized(acted)?,
+                format!("{refusal}{}", takes(title)),
+                "{case}"
+            );
+        }
+    }
+    Ok(())
+}
+
 // ============================================================================
 // A workflow that runs as more than the default
 // ============================================================================
@@ -2085,6 +2324,31 @@ async fn run_as_give_authority_global_variables_and_owned_scope_refusal() -> Tes
         "Owned-scoped permissions must not be granted to a workflow: {:?}",
         loaded_role.rows
     );
+    // Nor is one limited to labels that are all deleted: without them, it would be for the whole
+    // project.
+    let of_deleted_labels = seed(
+        &harness.pool,
+        "CustomRole",
+        json!({ "projectId": PROJECT, "name": "Role B", "slug": format!("role-b-{}", Uuid::new_v4().simple()) }),
+        json!({}),
+    )
+    .await?;
+    seed(
+        &harness.pool,
+        "CustomRolePermission",
+        json!({
+            "projectId": PROJECT,
+            "customRoleId": of_deleted_labels,
+            "permission": "MonitorMember",
+            "scope": "Labels",
+        }),
+        json!({}),
+    )
+    .await?;
+    let role_b = run_as::read_role(&harness.service, &of_deleted_labels, PROJECT)
+        .await?
+        .ok_or("Role B exists")?;
+    assert!(role_b.rows.is_empty(), "{:?}", role_b.rows);
 
     let mut wf_props = InteractionProps {
         user_type: UserType::Workflow,

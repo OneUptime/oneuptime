@@ -319,6 +319,10 @@ pub struct ExternalMcpServerConfig {
     /// client secret.
     #[serde(default)]
     pub secret_values: Vec<String>,
+    /// For a server that is a program its Runner starts: its command, arguments, working
+    /// directory and environment, as the server's settings say.
+    #[serde(default)]
+    pub stdio: Option<Value>,
     /// Whether the server is turned on; a disabled one is never handed to a Runner.
     #[serde(default = "default_true")]
     pub is_enabled: bool,
@@ -339,7 +343,24 @@ pub(super) const MCP_PROXY_SERVER_DISABLED_MESSAGE: &str =
     "The External MCP Server is disabled, so this proxy job was not sent to the Runner.";
 pub(super) const MCP_PROXY_INVALID_SERVER_MESSAGE: &str =
     "MCP proxy request did not reference a valid External MCP Server ID.";
+pub(super) const MCP_PROXY_NO_PROGRAM_MESSAGE: &str =
+    "The settings of the External MCP Server no longer name a program for the Runner to start, so this proxy job was not sent to the Runner. Try again.";
 pub(super) const MCP_PROXY_AI_UNCONFIRMED_MESSAGE: &str = "OneUptime could not confirm that OneUptime AI is enabled for this project, so the MCP proxy request was not handed to the Runner.";
+
+/// The values of the environment of the program `stdio` (the settings of a server that its Runner
+/// starts) that are kept out of what the program answers: those long enough to be a secret.
+pub(crate) fn mcp_program_secrets(stdio: Option<&Value>) -> Vec<String> {
+    let environment = stdio
+        .and_then(|stdio| stdio.get("env"))
+        .and_then(Value::as_object);
+    environment
+        .into_iter()
+        .flat_map(Map::values)
+        .filter_map(Value::as_str)
+        .filter(|value| value.len() >= 4)
+        .map(str::to_string)
+        .collect()
+}
 
 impl ExternalMcpServerConfig {
     /// The credential an `McpProxy` job carries to the Runner (`prepareMcpProxyClaim`):

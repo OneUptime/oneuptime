@@ -1007,7 +1007,7 @@ pub fn validate_status_page_write(data: &mut PgRow) -> Result<(), DbError> {
     }
 
     if let Some(ip_whitelist) = data.get("ipWhitelist") {
-        if let Some(problem) = crate::form::validate_form_ip_allowlist(ip_whitelist) {
+        if let Some(problem) = crate::form::validate_page_ip_allowlist(ip_whitelist) {
             return Err(DbError::BadData(problem));
         }
     }

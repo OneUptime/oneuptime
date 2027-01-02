@@ -1254,6 +1254,36 @@ async fn a_refresh_asks_the_provider_and_keeps_the_token_and_the_rotated_refresh
     Ok(())
 }
 
+/// What the token endpoint answers is kept and sent as it came, one that looks encrypted too:
+/// whoever set the endpoint is not sent what it is the ciphertext of.
+#[tokio::test]
+async fn a_token_that_looks_encrypted_is_kept_as_the_provider_gave_it() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let (provider, token_url) = identity_provider().await?;
+    let seen = ou_crypto::encrypt("the password of another", SECRET);
+    provider.answering(
+        200,
+        json!({ "access_token": seen, "expires_in": 3600, "refresh_token": seen }),
+    );
+    let variable = oauth_variable(&harness, &token_url, json!({})).await?;
+    let refresher = refresher(&harness, to_this_machine()?);
+    for did_refresh in [true, false] {
+        let token = refresher
+            .refresh_token(&variable, Utc::now(), Duration::from_secs(10))
+            .await?;
+        assert_eq!(token.did_refresh, did_refresh);
+        assert_eq!(token.access_token, seen);
+    }
+    refresher
+        .access_token(&variable.id, true, None, Duration::from_secs(10))
+        .await?;
+    let sent_back = ("refresh_token".to_string(), seen);
+    assert!(provider.heard()[1].form.contains(&sent_back));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_token_with_no_expiry_does_for_the_runs_that_started_before_it_was_fetched() -> TestResult
 {

@@ -128,6 +128,84 @@ async fn a_list_as_a_value_is_any_of_its_values() -> TestResult {
     Ok(())
 }
 
+/// A column holds one value, so it is each of a list's only when they are all that one.
+#[tokio::test]
+async fn a_value_is_each_of_a_list_only_when_they_are_one() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let database = Database::over(pool);
+    let day = |day: u8| format!("2026-12-0{day}T10:00:00.000Z");
+    for (at, id) in [FIRST, SECOND, THIRD].into_iter().enumerate() {
+        let number = at as u8 + 1;
+        let state = json!({
+            "name": format!("State {number}"),
+            "order": number,
+            "isResolvedState": number == 3,
+            "createdAt": day(number),
+            "description": (number < 3).then_some("Shown"),
+        });
+        database.store("IncidentState", id, state).await?;
+    }
+    let everyone = vec![FIRST, SECOND, THIRD];
+    for (field, values, found) in [
+        ("name", json!(["State 1"]), vec![FIRST]),
+        ("name", json!(["State 1", "State 1"]), vec![FIRST]),
+        ("name", json!(["State 1", "State 2"]), vec![]),
+        ("name", json!([]), everyone.clone()),
+        (
+            "_id",
+            json!([FIRST, FIRST.to_string().to_uppercase()]),
+            vec![FIRST],
+        ),
+        ("_id", json!([FIRST, SECOND]), vec![]),
+        ("order", json!([2, "2"]), vec![SECOND]),
+        ("order", json!([1, 2]), vec![]),
+        (
+            "isResolvedState",
+            json!([false, false]),
+            vec![FIRST, SECOND],
+        ),
+        ("isResolvedState", json!([false, true]), vec![]),
+        (
+            "createdAt",
+            json!([day(3), "2026-12-03T11:00:00+01:00"]),
+            vec![THIRD],
+        ),
+        ("createdAt", json!([day(1), day(3)]), vec![]),
+        // One that holds nothing is none of them.
+        (
+            "description",
+            json!(["Shown", "Shown"]),
+            vec![FIRST, SECOND],
+        ),
+    ] {
+        let filter = json!({ field: { "_type": "IncludesAll", "value": values } });
+        assert_eq!(
+            database.found("IncidentState", &filter).await?,
+            found,
+            "{filter}"
+        );
+        // And those left out are the others, one that holds nothing among them.
+        let others: Vec<Uuid> = everyone
+            .iter()
+            .copied()
+            .filter(|id| !found.contains(id))
+            .collect();
+        let none_of = json!({ "filterGroups": {
+            "_type": "FilterGroups", "match": "NoneOf", "groups": [filter]
+        } });
+        assert_eq!(
+            database.found("IncidentState", &none_of).await?,
+            others,
+            "{none_of}"
+        );
+    }
+    // However long the list.
+    let many: Vec<String> = (0..20_000).map(|at| format!("State {at}")).collect();
+    let filter = json!({ "name": { "_type": "IncludesAll", "value": many } });
+    assert!(database.found("IncidentState", &filter).await?.is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_address_is_found_as_it_was_typed() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

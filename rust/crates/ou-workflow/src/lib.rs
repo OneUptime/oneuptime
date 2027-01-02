@@ -68,7 +68,7 @@ mod zabbix;
 
 pub use api::{
     build_router, recognize_webhook_handshake, refused_approvals, start_run_by_hand,
-    strip_cluster_key_headers, AuthenticatedMember, HuntressDeliveryStore, RunByHandAsk,
+    strip_oneuptime_credentials, AuthenticatedMember, HuntressDeliveryStore, RunByHandAsk,
     WebhookHandshakeAnswer, WorkflowState, HUNTRESS_MAX_BODY_BYTES, PUBLIC_WEBHOOK_MAX_BODY_BYTES,
     SIGNED_WEBHOOK_TRIGGER_IDS,
 };

@@ -335,6 +335,22 @@ async fn a_password_waits_for_a_confirmation_and_ends_what_was_given_under_the_o
         .change(&person, &person.id, new_password.clone())
         .await?;
     assert!(asked.asks_to_confirm("OwnSignIn"), "{asked:?}");
+    // A Sign In Again does not stand for the password of an account that has one: it may have come
+    // through the own provider of a project, which vouches for anybody.
+    sqlx::query(
+        r#"UPDATE "UserSession" SET "additionalInfo" = jsonb_build_object(
+             'signInMethod', 'SAML single sign-on', 'projectId', gen_random_uuid(),
+             'signInAgain', jsonb_build_object('reauthenticatedAt', $2::text))
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&person.session)
+    .bind(Utc::now().to_rfc3339())
+    .execute(&world.pool)
+    .await?;
+    let asked = world
+        .change(&person, &person.id, new_password.clone())
+        .await?;
+    assert!(asked.asks_to_confirm("OwnSignIn"), "{asked:?}");
     assert_eq!(world.password_and_links(&person.id).await?, (true, 2));
     assert_eq!(world.ends(&person.id).await?, [None, None]);
 
@@ -609,8 +625,35 @@ async fn two_factor_authentication_is_its_owners_to_switch(world: &World) -> Tes
     .bind(&person.id)
     .execute(&world.pool)
     .await?;
+    // They and somebody else let a project's single sign-on sign them in, without a second step,
+    // and were emailed a link that asks for another of its providers: a deleted row.
+    let another = world.person(false).await?;
+    let people = [&person.id, &another.id];
+    sqlx::query(
+        r#"WITH p AS (INSERT INTO "Project" ("_id", "version", "name", "slug")
+                      VALUES (gen_random_uuid(), 1, 'Acme', $1[1]) RETURNING "_id")
+           INSERT INTO "UserProjectSsoConsent" ("_id", "version", "projectId", "userId", "deletedAt")
+           SELECT gen_random_uuid(), 1, p."_id", who::uuid, asked
+           FROM p, unnest($1::text[]) AS who, unnest(ARRAY[NULL, now()]) AS asked"#,
+    )
+    .bind(people.map(String::as_str))
+    .execute(&world.pool)
+    .await?;
+    let consents = async || {
+        sqlx::query_as::<_, (i64, i64)>(
+            r#"SELECT COUNT(*) FILTER (WHERE "userId" = $1::uuid),
+                 COUNT(*) FILTER (WHERE "userId" = $2::uuid) FROM "UserProjectSsoConsent""#,
+        )
+        .bind(&person.id)
+        .bind(&another.id)
+        .fetch_one(&world.pool)
+        .await
+    };
+    assert_eq!(consents().await?, (2, 2));
     let turned_on = world.change(&person, &person.id, on.clone()).await?;
     assert_eq!(turned_on.status, StatusCode::OK, "{turned_on:?}");
+    // Each asks their mailbox again, and for the second step.
+    assert_eq!(consents().await?, (0, 2));
     let asked = world.change(&person, &person.id, off.clone()).await?;
     assert!(asked.asks_to_confirm("OwnSignIn"), "{asked:?}");
 
@@ -699,6 +742,78 @@ async fn a_master_admins_changes_to_accounts_wait_for_theirs(world: &World) -> T
         .change(&admin, &person.id, json!({ "isMasterAdmin": true }))
         .await?;
     assert_eq!(promoted.status, StatusCode::OK, "{promoted:?}");
+    Ok(())
+}
+
+/// Whoever is made a master admin signs in again as one: the sessions they had were opened under
+/// the rules for everybody else, by a project's own provider or with a password alone. It makes
+/// no difference that the server asks no second step of its master admins, or that they have
+/// one. An account that is a master admin already stays signed in when it is written again.
+async fn whoever_is_made_a_master_admin_signs_in_again(world: &World) -> TestResult {
+    let admin = world.person(true).await?;
+    world.confirms(&admin).await?;
+    let signed_in_twice = world.person(false).await?;
+    world.session_of(&signed_in_twice.id, false).await?;
+    let with_second_step = world.person(false).await?;
+    sqlx::query(r#"UPDATE "User" SET "enableTwoFactorAuth" = true WHERE "_id" = $1::uuid"#)
+        .bind(&with_second_step.id)
+        .execute(&world.pool)
+        .await?;
+    let from_single_sign_on = world.person(false).await?;
+    sqlx::query(r#"UPDATE "User" SET "isPasswordGenerated" = true WHERE "_id" = $1::uuid"#)
+        .bind(&from_single_sign_on.id)
+        .execute(&world.pool)
+        .await?;
+    let ended = Some("Made a master admin".to_string());
+    let promoted = json!({ "isMasterAdmin": true });
+    for (person, sessions) in [
+        (&signed_in_twice, 2),
+        (&with_second_step, 1),
+        (&from_single_sign_on, 1),
+    ] {
+        let saved = world.change(&admin, &person.id, promoted.clone()).await?;
+        assert_eq!(saved.status, StatusCode::OK, "{saved:?}");
+        assert_eq!(
+            world.ends(&person.id).await?,
+            vec![ended.clone(); sessions],
+            "{}",
+            person.id
+        );
+    }
+
+    // Written again, with somebody who is none yet: only theirs end.
+    let (session, _) = world.session_of(&with_second_step.id, true).await?;
+    let another = world.person(false).await?;
+    let both = json!({ "_id": {
+        "_type": "Includes", "value": [&with_second_step.id, &another.id],
+    }});
+    world
+        .service
+        .update_by(
+            find_table("User").ok_or("no User table")?,
+            UpdateBy::new(
+                both.as_object().cloned().unwrap_or_default(),
+                promoted.as_object().cloned().unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert_eq!(
+        world.ends(&with_second_step.id).await?,
+        [ended.clone(), None]
+    );
+    assert_eq!(world.ends(&another.id).await?, std::slice::from_ref(&ended));
+    assert_eq!(world.ends(&admin.id).await?, [None]);
+
+    // Taking it away leaves them signed in, as the docs say.
+    let demoted = json!({ "isMasterAdmin": false });
+    let saved = world.change(&admin, &with_second_step.id, demoted).await?;
+    assert_eq!(saved.status, StatusCode::OK, "{saved:?}");
+    assert_eq!(
+        world.ends(&with_second_step.id).await?,
+        [ended, None],
+        "{session}"
+    );
     Ok(())
 }
 
@@ -795,6 +910,67 @@ async fn an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed
         )
         .await?;
     assert_ne!(again.status, StatusCode::OK, "{again:?}");
+    Ok(())
+}
+
+/// What OneUptime keeps of an account itself is written by nobody else, a master admin whose
+/// session confirmed it's theirs included: when it was deleted (deleting one asks first, and not
+/// while it is in a project), whether its password is its person's own, and the links it was
+/// sent.
+async fn what_oneuptime_keeps_of_an_account_is_written_by_nobody_else(world: &World) -> TestResult {
+    let admin = world.person(true).await?;
+    let person = world.person(false).await?;
+    let later = (Utc::now() + TimeDelta::days(365)).to_rfc3339();
+    let sign_in = [
+        ("isPasswordGenerated", json!(true)),
+        ("passwordSalt", json!("another")),
+        ("resetPasswordToken", json!("a-token")),
+        ("resetPasswordExpires", json!(later)),
+        ("magicLinkToken", json!("a-token")),
+        ("magicLinkExpires", json!(later)),
+    ];
+    let mut kept = vec![
+        ("deletedAt", json!(Utc::now().to_rfc3339())),
+        ("version", json!(7)),
+    ];
+    kept.extend(sign_in.clone());
+    let row = || async {
+        let row: TestResult<Value> = Ok(sqlx::query_scalar(
+            r#"SELECT to_jsonb("User") FROM "User" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&person.id)
+        .fetch_one(&world.pool)
+        .await?);
+        row
+    };
+    let before = row().await?;
+    for has_confirmed in [false, true] {
+        if has_confirmed {
+            world.confirms(&admin).await?;
+        }
+        for (column, value) in &kept {
+            let edit = json!({ "name": "Renamed", *column: value });
+            let refused = world.change(&admin, &person.id, edit).await?;
+            let words = format!("User is not allowed to update on {column} column of User. No permission allows it: the column is changed by the server, not by a request.");
+            assert_eq!(
+                (refused.status, refused.message()),
+                (StatusCode::BAD_REQUEST, words.as_str()),
+                "{refused:?}"
+            );
+        }
+        for (column, value) in &sign_in {
+            let email = format!("kept-{}@example.com", Uuid::new_v4());
+            let account = json!({ "data": { "email": email, *column: value } });
+            let refused = world.ask(&admin, Method::POST, "user", account).await?;
+            let words = format!("User is not allowed to create on {column} column of User. No permission allows it: the column is set by the server, not by a request.");
+            assert_eq!(
+                (refused.status, refused.message()),
+                (StatusCode::BAD_REQUEST, words.as_str()),
+                "{refused:?}"
+            );
+        }
+    }
+    assert_eq!(row().await?, before);
     Ok(())
 }
 
@@ -1042,6 +1218,23 @@ async fn no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(
     assert!(world.password_and_links(&person.id).await?.0);
     assert_eq!(apps(&person).await?, 0);
 
+    // A blocked project signs nobody in: what its people sign in with is theirs again.
+    let block = async |is_blocked: bool| {
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = $2 WHERE "_id" = $1::uuid"#)
+            .bind(&project)
+            .bind(is_blocked)
+            .execute(&world.pool)
+            .await
+    };
+    for (is_blocked, status) in [(true, StatusCode::OK), (false, StatusCode::BAD_REQUEST)] {
+        block(is_blocked).await?;
+        let answer = world
+            .ask(&person, Method::POST, "user-totp-auth", app.clone())
+            .await?;
+        assert_eq!(answer.status, status, "{is_blocked} {answer:?}");
+        assert_eq!(apps(&person).await?, 1);
+    }
+
     sqlx::query(r#"UPDATE "Project" SET "manageSignInWithSso" = false WHERE "_id" = $1::uuid"#)
         .bind(&project)
         .execute(&world.pool)
@@ -1050,7 +1243,7 @@ async fn no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(
         .ask(&person, Method::POST, "user-totp-auth", app)
         .await?;
     assert_eq!(added.status, StatusCode::OK, "{added:?}");
-    assert_eq!(apps(&person).await?, 1);
+    assert_eq!(apps(&person).await?, 2);
     Ok(())
 }
 
@@ -1069,8 +1262,10 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     a_server_without_email_refuses_a_persons_new_address(&world).await?;
     two_factor_authentication_is_its_owners_to_switch(&world).await?;
     a_master_admins_changes_to_accounts_wait_for_theirs(&world).await?;
+    whoever_is_made_a_master_admin_signs_in_again(&world).await?;
     a_switch_sent_as_a_word_guards_accounts_as_true_does(&world).await?;
     an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(&world).await?;
+    what_oneuptime_keeps_of_an_account_is_written_by_nobody_else(&world).await?;
     no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(&world).await?;
     the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(&world).await?;
     adding_people_without_an_invitation_is_a_confirmed_master_admins_to_turn_on(&world).await

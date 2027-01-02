@@ -93,15 +93,18 @@ struct Spans<'a> {
 
 impl Spans<'_> {
     fn select(&self, what: &str) -> Result<Statement, AnalyticsApiError> {
+        self.select_of(&Statement::new(), what)
+    }
+
+    /// Reads `what` of the spans that `kept` keeps.
+    fn select_of(&self, kept: &Statement, what: &str) -> Result<Statement, AnalyticsApiError> {
         let mut stmt = Statement::from_sql(format!("SELECT {what} FROM "));
         stmt.push_identifier(self.client.database());
         stmt.push_sql(".SpanItemV3");
-        append_common_where(&mut stmt, SIG_TRACE, self.req)?;
-        append_trace_filters(
-            &mut stmt,
-            &self.req.body,
-            self.req.hashed_addresses.as_ref(),
-        )?;
+        append_common_where(&mut stmt, SIG_TRACE, self.req, |filters| {
+            filters.values.append(kept);
+            append_trace_filters(filters, &self.req.body, self.req.hashed_addresses.as_ref())
+        })?;
         Ok(stmt)
     }
 
@@ -136,13 +139,12 @@ impl Spans<'_> {
         // One trace may have all the spans that are looked at. The next look is past the traces
         // that are known, so that each finds one more at least.
         for _ in 0..LISTED_TRACES {
-            let mut stmt = self.select("traceId")?;
-            stmt.push_sql(" AND traceId != ''");
-            stmt.push_sql(kept);
+            let mut of_traces = Statement::from_sql(format!("{kept} AND traceId != ''"));
             if !found.is_empty() {
-                stmt.push_sql(" AND traceId NOT IN ");
-                stmt.push_text_array_param(&found, ParamOptions::plain());
+                of_traces.push_sql(" AND traceId NOT IN ");
+                of_traces.push_text_array_param(&found, ParamOptions::plain());
             }
+            let mut stmt = self.select_of(&of_traces, "traceId")?;
             stmt.push_sql(&format!(" ORDER BY {by}, spanId LIMIT {SPANS_LOOKED_AT}"));
             let spans = self.read(&stmt).await?;
             for trace in spans.iter().filter_map(|span| span["traceId"].as_str()) {
@@ -169,7 +171,9 @@ impl Spans<'_> {
             return Ok(HashMap::new());
         }
         let told_by = "tuple(NOT isRootSpan, startTimeUnixNano, spanId)";
-        let mut stmt = self.select(&format!(
+        let mut of_traces = Statement::from_sql(" AND traceId IN ");
+        of_traces.push_text_array_param(traces, ParamOptions::plain());
+        let what = format!(
             "traceId, argMin(ifNull(name, ''), {told_by}) AS toldName, \
              argMin(primaryEntityId, {told_by}) AS toldEntityId, \
              argMin(startTime, {told_by}) AS toldStart, \
@@ -177,9 +181,8 @@ impl Spans<'_> {
              argMin(durationUnixNano, {told_by}) AS toldDuration, \
              max(durationUnixNano) AS longest, countIf(isRootSpan) AS roots, \
              countIf(statusCode = {FAILED}) AS failures"
-        ))?;
-        stmt.push_sql(" AND traceId IN ");
-        stmt.push_text_array_param(traces, ParamOptions::plain());
+        );
+        let mut stmt = self.select_of(&of_traces, &what)?;
         stmt.push_sql(" GROUP BY traceId");
         let rows = self.read(&stmt).await?;
         Ok(rows
@@ -290,7 +293,7 @@ pub(super) async fn metrics_insights(
     let client = &st.client;
     let mut req = prepare_signal_request(&st, &h, b, SIG_METRIC).await?;
     // The minutes know a metric's name and its resource. Any other filter is for the points.
-    let mut of_each_point = Statement::new();
+    let mut of_each_point = Filters::default();
     append_row_filters(&mut of_each_point, SIG_METRIC, &req)?;
     let sig = if of_each_point.is_empty() {
         let minute = req.start.timestamp().div_euclid(SECONDS_PER_MINUTE);
@@ -308,9 +311,12 @@ pub(super) async fn metrics_insights(
         stmt.push_identifier(client.database());
         stmt.push_sql(".");
         stmt.push_identifier(sig.table);
-        append_common_where(&mut stmt, sig, req)?;
-        append_metric_filters(&mut stmt, &req.body);
-        stmt.push_sql(" AND name != '' GROUP BY primaryEntityId ORDER BY primaryEntityId");
+        append_common_where(&mut stmt, sig, req, |filters| {
+            append_metric_filters(&mut filters.values, &req.body);
+            filters.values.push_sql(" AND name != ''");
+            Ok(())
+        })?;
+        stmt.push_sql(" GROUP BY primaryEntityId ORDER BY primaryEntityId");
         Ok(stmt)
     })
     .await?;

@@ -9,7 +9,7 @@
 
 use crate::client::collection_name;
 use crate::settings::DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use ou_schema_ir::find_ch_table;
 use ou_wire::{ndjson_rows, text_of_row};
 use std::borrow::Cow;
@@ -22,6 +22,24 @@ pub const MERGEABLE_MAX_PARTITIONS: usize = 100;
 /// Maximum partitions written by one isolated synchronous backfill slice (Node's
 /// `TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS`).
 pub const SLICE_MAX_PARTITIONS: usize = DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK as usize;
+
+/// How many days before it is stored a row may be of without counting as one of a day long past. A
+/// phone or a kiosk may be out of reach for some days, and so few of them are no load, however
+/// many send theirs.
+const RECENT_DAYS: i64 = 7;
+
+/// The first day that is not long past at `now`, as a time begins with it: `YYYY-MM-DD`.
+pub fn first_recent_day(now: DateTime<Utc>) -> String {
+    let first = now - TimeDelta::days(RECENT_DAYS);
+    first.format("%Y-%m-%d").to_string()
+}
+
+/// The column of `table` whose day its rows are kept by, each day in parts of its own. `None`
+/// where they are not kept by the day.
+pub fn day_column(table: &str) -> Option<&'static str> {
+    let by_time = table_rows_partition(table)?;
+    (by_time.unit == PartitionUnit::Day).then_some(by_time.column)
+}
 
 /// Granularity of a single-column ClickHouse time partition expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

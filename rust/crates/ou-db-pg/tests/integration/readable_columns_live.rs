@@ -14,8 +14,9 @@
 
 use ou_db_pg::testing::store_record;
 use ou_db_pg::{
-    DbError, DeleteBy, InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnUpdate, PermissionScope,
+    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -38,6 +39,7 @@ const SEVERITY: &str = "d5000000-0000-4000-8000-000000000004";
 
 const OWN_RUNNER: &str = "d5000000-0000-4000-8000-000000000005";
 const OTHER_RUNNER: &str = "d5000000-0000-4000-8000-000000000006";
+const RUNNER_OF_PAYMENTS: &str = "d5000000-0000-4000-8000-000000000007";
 
 // What sent the exceptions.
 const SERVICE_OF_PAYMENTS: &str = "e5000000-0000-4000-8000-000000000001";
@@ -281,8 +283,27 @@ async fn a_block_of_editing_on_a_label_leaves_the_keys_to_be_read() -> TestResul
         select.values_mut().for_each(|key| *key = json!(true));
         let mut expected = object(keys);
         expected.insert("_id".to_string(), json!(id));
+        let names: Vec<String> = select.keys().cloned().collect();
         let read = rows(&service, kind, (json!({}), Value::Object(select)), &blocked).await?;
         assert_eq!(read, json!([expected]), "{kind}");
+
+        // A credential that may only read is not given one, though its person may set them all:
+        // each starts something.
+        let mut reading = caller(vec![UserPermission::allow("ProjectOwner")]);
+        reading.is_read_only_credential = true;
+        for name in names {
+            let select = json!({ name.as_str(): true });
+            let read = rows(&service, kind, (json!({}), select), &reading).await;
+            if name.ends_with("SecretKey") {
+                let why = format!("A credential that may only read does not get \"{name}\" of");
+                assert!(
+                    matches!(&read, Err(DbError::NotAuthorized(said)) if said.starts_with(&why)),
+                    "{kind}.{name}: {read:?}"
+                );
+            } else {
+                assert_eq!(read?[0][&name], expected[&name]);
+            }
+        }
     }
     Ok(())
 }
@@ -295,7 +316,8 @@ async fn a_permission_scoped_to_owned_reads_every_runner_and_the_keys_of_its_own
         format!("('{id}', 1, '{PROJECT}', '{name}', '{name}', '{key}')")
     };
     run(&pool, vec![
-        format!("INSERT INTO \"Runner\" (_id, version, \"projectId\", name, slug, key) VALUES {}, {}", runner(OWN_RUNNER, "ours", "key-of-ours"), runner(OTHER_RUNNER, "theirs", "key-of-theirs")),
+        format!("INSERT INTO \"Runner\" (_id, version, \"projectId\", name, slug, key) VALUES {}, {}, {}", runner(OWN_RUNNER, "ours", "key-of-ours"), runner(OTHER_RUNNER, "theirs", "key-of-theirs"), runner(RUNNER_OF_PAYMENTS, "tills", "key-of-tills")),
+        format!("INSERT INTO \"RunnerLabel\" (\"runnerId\", \"labelId\") VALUES ('{RUNNER_OF_PAYMENTS}', '{PAYMENTS}')"),
         format!("INSERT INTO \"RunnerOwnerUser\" (_id, version, \"projectId\", \"runnerId\", \"userId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{OWN_RUNNER}', '{CALLER}')"),
         format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{STATE}', 1, '{PROJECT}', 'Identified', 'identified', '#ff0000', 1)"),
     ])
@@ -305,7 +327,7 @@ async fn a_permission_scoped_to_owned_reads_every_runner_and_the_keys_of_its_own
     let admin = caller(vec![owned("RunbookAdmin"), owned("ProjectMember")]);
     assert_eq!(
         read(&service, "Runner", "name", &admin).await?,
-        texts(&["ours", "theirs"]),
+        texts(&["ours", "theirs", "tills"]),
         "a runner is picked by its name"
     );
     assert_eq!(
@@ -315,11 +337,113 @@ async fn a_permission_scoped_to_owned_reads_every_runner_and_the_keys_of_its_own
     );
     // A runner's key is its owners' to read, however far the caller reads runners.
     for also in [owned("ProjectMember"), UserPermission::allow("Viewer")] {
-        let admin = caller(vec![owned("RunbookAdmin"), also]);
+        let admin = caller(vec![owned("RunbookAdmin"), also.clone()]);
         assert_eq!(
             read(&service, "Runner", "key", &admin).await?,
             texts(&["key-of-ours", "null"])
         );
+        // Another team gives it on a label: on those runners as well, and still on no other.
+        let on_payments = UserPermission::allow("RunbookAdmin").with_labels([PAYMENTS]);
+        let admin = caller(vec![owned("RunbookAdmin"), on_payments, also]);
+        assert_eq!(
+            read(&service, "Runner", "key", &admin).await?,
+            texts(&["key-of-ours", "key-of-tills", "null"])
+        );
+    }
+    Ok(())
+}
+
+/// A source map carries no labels of its own, but those of its service, and has the service's
+/// owners. Its contents are read by fewer than the map is: by a permission limited to a label, or
+/// to what its holder owns, on the maps of those services alone - shown, found, counted and
+/// grouped there, and no list is put in their order.
+#[tokio::test]
+async fn a_column_of_what_carries_no_labels_is_read_by_the_labels_of_what_it_names() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    let named = |id: &str, name: &str| format!("('{id}', 1, '{PROJECT}', '{name}', '{name}')");
+    let map = |of: &str, hash: &str| {
+        format!("(gen_random_uuid(), 1, '{PROJECT}', '{of}', '1.0', 'app.js', '{hash}')")
+    };
+    run(&pool, vec![
+        format!("INSERT INTO \"Service\" (_id, version, \"projectId\", name, slug) VALUES {}, {}, {}", named(SERVICE_OF_PAYMENTS, "checkout"), named(SERVICE_OF_SECRET, "vault"), named(SERVICE_UNLABELLED, "search")),
+        format!("INSERT INTO \"ServiceLabel\" (\"serviceId\", \"labelId\") VALUES ('{SERVICE_OF_PAYMENTS}', '{PAYMENTS}'), ('{SERVICE_OF_SECRET}', '{SECRET}')"),
+        format!("INSERT INTO \"ServiceOwnerUser\" (_id, version, \"projectId\", \"serviceId\", \"userId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{SERVICE_UNLABELLED}', '{CALLER}')"),
+        format!("INSERT INTO \"TelemetrySourceMap\" (_id, version, \"projectId\", \"serviceId\", \"serviceVersion\", \"bundlePath\", \"contentHash\") VALUES {}, {}, {}", map(SERVICE_OF_PAYMENTS, "hash-of-checkout"), map(SERVICE_OF_SECRET, "hash-of-vault"), map(SERVICE_UNLABELLED, "hash-of-search")),
+    ])
+    .await?;
+    let everyone = || UserPermission::allow("Viewer");
+    let admin = || UserPermission::allow("ServiceAdmin");
+    let of_payments = || admin().with_labels([PAYMENTS]);
+    let owned = || admin().with_scope(PermissionScope::Owned);
+    let (checkout, search, vault) = ("hash-of-checkout", "hash-of-search", "hash-of-vault");
+    let maps = table("TelemetrySourceMap")?;
+    for (permissions, reads) in [
+        (vec![everyone(), of_payments()], vec![checkout]),
+        (
+            vec![everyone(), of_payments(), owned()],
+            vec![checkout, search],
+        ),
+        (vec![everyone(), owned()], vec![search]),
+        // The maps of that label alone, and every map: nothing is left out of one they read.
+        (vec![of_payments()], vec![checkout]),
+        (vec![everyone(), admin()], vec![checkout, search, vault]),
+    ] {
+        let props = caller(permissions.clone());
+        let is_kept = permissions.len() > 1 && reads.len() < 3;
+        let mut shown = texts(&reads);
+        if is_kept {
+            shown.insert("null".to_string());
+        }
+        let hashes = read(&service, "TelemetrySourceMap", "contentHash", &props).await?;
+        assert_eq!(hashes, shown, "{permissions:?}");
+
+        let by_hash = || object(json!({ "contentHash": { "_type": "Search", "value": "hash" } }));
+        let found = rows(
+            &service,
+            "TelemetrySourceMap",
+            (Value::Object(by_hash()), json!({ "contentHash": true })),
+            &props,
+        )
+        .await?;
+        let found: BTreeSet<&str> = found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|map| map["contentHash"].as_str())
+            .collect();
+        assert_eq!(found, reads.iter().copied().collect(), "{permissions:?}");
+        let counted = service
+            .count_by(maps, by_hash(), None, &props, false)
+            .await?;
+        assert_eq!(counted.count, reads.len() as u64, "{permissions:?}");
+
+        if permissions.contains(&of_payments()) || !is_kept {
+            let by_hash = ["contentHash".to_string()];
+            let groups = service
+                .count_by_group(maps, Map::new(), &by_hash, &props, false)
+                .await?;
+            let groups: BTreeSet<&str> = groups
+                .groups
+                .iter()
+                .filter_map(|group| group.values["contentHash"].as_str())
+                .collect();
+            assert_eq!(groups, reads.iter().copied().collect(), "{permissions:?}");
+        }
+
+        let in_its_order = service
+            .find_by(
+                maps,
+                Map::new(),
+                Some(&object(json!({ "bundlePath": true }))),
+                Some(&object(json!({ "contentHash": "ASC" }))),
+                0,
+                100,
+                &props,
+                false,
+            )
+            .await;
+        assert_eq!(in_its_order.is_err(), is_kept, "{permissions:?}");
     }
     Ok(())
 }
@@ -888,6 +1012,274 @@ async fn an_order_through_two_relations_is_for_who_reads_every_record() -> TestR
     Ok(())
 }
 
+/// A record of the project may name one of no project: an AI provider, a probe or an AI agent the
+/// installation shares with every project, whose labels are all a project is shown of it. A filter
+/// and an order through the relation say what they compare, so they tell nothing else of it
+/// either, while they compare every column of the project's own records.
+#[tokio::test]
+async fn a_relation_tells_only_the_labels_of_a_record_outside_the_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    const ELSEWHERE: &str = "b5000000-0000-4000-8000-000000000002";
+    let id = |number: usize| format!("d9000000-0000-4000-8000-{number:012}");
+    let (ours, theirs, shared) = (
+        format!("'{PROJECT}'"),
+        format!("'{ELSEWHERE}'"),
+        "NULL".to_string(),
+    );
+    let person = |number: usize, name: &str| {
+        format!(
+            "('{}', 1, '{name}@example.com', '{name}', '{name}')",
+            id(number)
+        )
+    };
+    let provider = |number: usize, project: &str, name: &str, host: &str, maker: usize| {
+        format!(
+            "('{}', 1, {project}, '{name}', '{name}', 'OpenAI', 'https://{host}.example.com', '{{\"region\": \"{host}\"}}', '{}', {project} IS NULL)",
+            id(number),
+            id(maker)
+        )
+    };
+    let log = |number: usize, provider: usize, text: &str| {
+        format!(
+            "('{}', 1, '{PROJECT}', '{}', '{text}', 'Success')",
+            id(number),
+            id(provider)
+        )
+    };
+    let probe = |number: usize, project: &str, name: &str, place: &str| {
+        format!("('{}', 1, {project}, '{name}', '{name}', 'key-{number}', '19.1.0', '{place}', '{{\"engineId\": \"{name}\"}}', {project} IS NULL)", id(number))
+    };
+    let device = |number: usize, probe: usize, name: &str| {
+        format!(
+            "('{}', 1, '{PROJECT}', '{name}', '{name}', '{name}', '{}')",
+            id(number),
+            id(probe)
+        )
+    };
+    let agent = |number: usize, project: &str, name: &str| {
+        format!("('{}', 1, {project}, '{name}', '{name}', 'key-{number}', '19.1.0', 'Fixes code', {project} IS NULL)", id(number))
+    };
+    let pull_request = |number: usize, agent: usize, title: &str| {
+        format!(
+            "('{}', 1, '{PROJECT}', '{title}', '{}')",
+            id(number),
+            id(agent)
+        )
+    };
+    let incident = |number: usize, project: &str, probe: usize, title: &str| {
+        format!(
+            "('{}', 1, {project}, '{title}', '{title}', '{STATE}', '{SEVERITY}', '{}')",
+            id(number),
+            id(probe)
+        )
+    };
+    run(&pool, vec![
+        format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{ELSEWHERE}', 1, 'Umbrella', 'umbrella')"),
+        format!("INSERT INTO \"User\" (_id, version, email, slug, name) VALUES {}, {}, {}, {}", person(1, "mia"), person(2, "nora"), person(3, "zoe"), person(4, "ada")),
+        format!("INSERT INTO \"LlmProvider\" (_id, version, \"projectId\", name, slug, \"llmType\", \"baseUrl\", \"additionalParams\", \"createdByUserId\", \"isGlobalLlm\") VALUES {}, {}, {}, {}", provider(11, &ours, "Ours 1", "m", 1), provider(12, &ours, "Ours 2", "n", 2), provider(13, &shared, "Shared 1", "z", 3), provider(14, &shared, "Shared 2", "a", 4)),
+        format!("INSERT INTO \"LlmLog\" (_id, version, \"projectId\", \"llmProviderId\", \"statusMessage\", status) VALUES {}, {}, {}, {}", log(21, 11, "by ours 1"), log(22, 12, "by ours 2"), log(23, 13, "by shared 1"), log(24, 14, "by shared 2")),
+        format!("INSERT INTO \"Probe\" (_id, version, \"projectId\", name, slug, key, \"probeVersion\", description, \"snmpTrapReceiver\", \"isGlobalProbe\") VALUES {}, {}, {}", probe(31, &ours, "Ours", "Basement"), probe(32, &shared, "Shared", "Frankfurt"), probe(33, &theirs, "Theirs", "Attic")),
+        format!("INSERT INTO \"NetworkDevice\" (_id, version, \"projectId\", name, slug, hostname, \"probeId\") VALUES {}, {}", device(41, 31, "on ours"), device(42, 32, "on shared")),
+        format!("INSERT INTO \"AIAgent\" (_id, version, \"projectId\", name, slug, key, \"aiAgentVersion\", description, \"isGlobalAIAgent\") VALUES {}, {}", agent(51, &ours, "Ours"), agent(52, &shared, "Shared")),
+        format!("INSERT INTO \"AIAgentTaskPullRequest\" (_id, version, \"projectId\", title, \"aiAgentId\") VALUES {}, {}", pull_request(61, 51, "by ours"), pull_request(62, 52, "by shared")),
+        format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{STATE}', 1, '{PROJECT}', 'Identified', 'identified', '#ff0000', 1)"),
+        format!("INSERT INTO \"IncidentSeverity\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{SEVERITY}', 1, '{PROJECT}', 'Critical', 'critical', '#ff0000', 1)"),
+        format!("INSERT INTO \"Incident\" (_id, version, \"projectId\", title, slug, \"currentIncidentStateId\", \"incidentSeverityId\", \"createdByProbeId\") VALUES {}, {}, {}, {}", incident(71, &ours, 31, "ours by ours"), incident(72, &ours, 32, "ours by shared"), incident(73, &theirs, 33, "theirs by theirs"), incident(74, &theirs, 32, "theirs by shared")),
+    ])
+    .await?;
+
+    let allow = |role| vec![UserPermission::allow(role)];
+    let (viewer, owner) = (caller(allow("Viewer")), caller(allow("ProjectOwner")));
+    // Somebody who reads both projects, asking for what is in any of them.
+    let mut of_both = viewer.clone();
+    of_both.tenant_id = None;
+    of_both.is_multi_tenant_request = true;
+    of_both.user_tenant_access_permission.insert(
+        ELSEWHERE.to_string(),
+        UserTenantAccessPermission {
+            permissions: allow("Viewer"),
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let (logs, devices) = (("LlmLog", "statusMessage"), ("NetworkDevice", "name"));
+    let pull_requests = ("AIAgentTaskPullRequest", "title");
+    let incidents = ("Incident", "title");
+    let listed = async |(name, column): (&str, &str),
+                        query: &Value,
+                        sort: &Value,
+                        props: &InteractionProps|
+           -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let select = object(json!({ column: true }));
+        let found = service
+            .find_by(
+                table(name)?,
+                object(query.clone()),
+                Some(&select),
+                Some(&object(sort.clone())),
+                0,
+                100,
+                props,
+                false,
+            )
+            .await?;
+        let texts = found
+            .rows
+            .iter()
+            .filter_map(|row| row.get(column)?.as_str());
+        Ok(texts.map(str::to_string).collect())
+    };
+
+    let text = |value: &str| json!({ "_type": "Search", "value": value });
+    let of_our_providers = &["by ours 1", "by ours 2"][..];
+    let of_shared_providers = &["by shared 1", "by shared 2"][..];
+    for (reader, kind, filter, found) in [
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "baseUrl": text("example.com") } }),
+            of_our_providers,
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "baseUrl": { "_type": "NotNull" } } }),
+            of_our_providers,
+        ),
+        (
+            &owner,
+            logs,
+            json!({ "llmProvider": { "additionalParams": text("region") } }),
+            of_our_providers,
+        ),
+        (
+            &owner,
+            logs,
+            json!({ "llmProvider": { "createdByUserId": { "_type": "NotNull" } } }),
+            of_our_providers,
+        ),
+        (
+            &owner,
+            logs,
+            json!({ "llmProvider": { "createdByUser": { "name": { "_type": "NotNull" } } } }),
+            of_our_providers,
+        ),
+        (
+            &viewer,
+            devices,
+            json!({ "probe": { "description": { "_type": "NotNull" } } }),
+            &["on ours"],
+        ),
+        (
+            &viewer,
+            pull_requests,
+            json!({ "aiAgent": { "description": text("code") } }),
+            &["by ours"],
+        ),
+        (
+            &of_both,
+            incidents,
+            json!({ "createdByProbe": { "description": { "_type": "NotNull" } } }),
+            &["ours by ours", "theirs by theirs"],
+        ),
+        // By what every reader of the relation reads, and by which record it is.
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "name": text("shared") } }),
+            of_shared_providers,
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "isGlobalLlm": true } }),
+            of_shared_providers,
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "_id": id(13) } }),
+            &["by shared 1"],
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": id(13) }),
+            &["by shared 1"],
+        ),
+        (
+            &of_both,
+            incidents,
+            json!({ "createdByProbe": { "isGlobalProbe": true } }),
+            &["ours by shared", "theirs by shared"],
+        ),
+        // What a global probe says of itself to every project whose devices it polls.
+        (
+            &viewer,
+            devices,
+            json!({ "probe": { "snmpTrapReceiver": { "_type": "NotNull" } } }),
+            &["on ours", "on shared"],
+        ),
+    ] {
+        let found_by = listed(kind, &filter, &json!({ "_id": "ASC" }), reader).await?;
+        assert_eq!(found_by, found, "{filter}");
+    }
+
+    // Shared records stand where those that hold nothing do, each before the next by its ID.
+    for (reader, kind, sort, order) in [
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "baseUrl": "ASC" } }),
+            &["by ours 1", "by ours 2", "by shared 1", "by shared 2"][..],
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "baseUrl": "DESC" } }),
+            &["by shared 1", "by shared 2", "by ours 2", "by ours 1"],
+        ),
+        (
+            &owner,
+            logs,
+            json!({ "llmProvider": { "createdByUser": { "name": "ASC" } } }),
+            &["by ours 1", "by ours 2", "by shared 1", "by shared 2"],
+        ),
+        (
+            &viewer,
+            logs,
+            json!({ "llmProvider": { "name": "DESC" } }),
+            &["by shared 2", "by shared 1", "by ours 2", "by ours 1"],
+        ),
+        (
+            &of_both,
+            incidents,
+            json!({ "createdByProbe": { "description": "ASC" } }),
+            &[
+                "theirs by theirs",
+                "ours by ours",
+                "ours by shared",
+                "theirs by shared",
+            ],
+        ),
+    ] {
+        let order_by = listed(kind, &json!({}), &sort, reader).await?;
+        assert_eq!(order_by, order, "{sort}");
+    }
+
+    // And a read through the relation shows what it always showed of a shared one.
+    let select = json!({ "probe": { "snmpTrapReceiver": true } });
+    let by_shared = json!({ "probe": { "isGlobalProbe": true } });
+    assert_eq!(
+        rows(&service, "NetworkDevice", (by_shared, select), &viewer).await?,
+        json!([{
+            "_id": id(42),
+            "probe": { "_id": id(32), "snmpTrapReceiver": { "engineId": "Shared" } }
+        }])
+    );
+    Ok(())
+}
+
 /// Filtering a delete by a column the caller reads only on labelled records must narrow the delete
 /// to records carrying those labels, even when the caller holds project-wide Delete permission.
 #[tokio::test]
@@ -1067,6 +1459,212 @@ async fn owned_scoped_column_filter_narrows_update_and_delete_to_owned_records()
         remaining,
         json!([{ "_id": INCIDENT_OF_SECRET, "name": "Unowned Monitor" }])
     );
+    Ok(())
+}
+
+/// A hook that gives a runner a new key with every new description.
+struct NewKeyWithDescription;
+
+#[async_trait::async_trait]
+impl ModelHooks for NewKeyWithDescription {
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(description) = update_by.data.get("description").cloned() {
+            update_by.data.insert("key".to_string(), description);
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// A column is written where a permission to write it reaches, however many of the table's records
+/// its caller may change: who edits every runner, and is a Runbook Admin of some, sets the key of
+/// those and the name of each. What a hook writes beside it is held to no grant of theirs.
+#[tokio::test]
+async fn a_column_is_written_only_where_a_permission_to_write_it_reaches() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Runner", Arc::new(NewKeyWithDescription))?;
+    let hooked = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let (owned, labelled) = (Uuid::parse_str(OWN_RUNNER)?, Uuid::parse_str(OTHER_RUNNER)?);
+    run(&pool, vec![
+        format!("INSERT INTO \"Runner\" (_id, version, \"projectId\", name, slug, key) VALUES ('{owned}', 1, '{PROJECT}', 'Owned', 'owned', 'key-of-owned'), ('{labelled}', 1, '{PROJECT}', 'Labelled', 'labelled', 'key-of-labelled')"),
+        format!("INSERT INTO \"RunnerOwnerUser\" (_id, version, \"projectId\", \"runnerId\", \"userId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{owned}', '{CALLER}')"),
+        format!("INSERT INTO \"RunnerLabel\" (\"runnerId\", \"labelId\") VALUES ('{labelled}', '{PAYMENTS}')"),
+        format!("INSERT INTO \"CodeRepository\" (_id, version, \"projectId\", name, slug, \"repositoryHostedAt\", \"organizationName\", \"repositoryName\") VALUES ('{SERVICE_OF_PAYMENTS}', 1, '{PROJECT}', 'Payments', 'payments', 'GitHub', 'acme', 'payments'), ('{SERVICE_OF_SECRET}', 1, '{PROJECT}', 'Search', 'search', 'GitHub', 'acme', 'search')"),
+        format!("INSERT INTO \"CodeRepositoryLabel\" (\"codeRepositoryId\", \"labelId\") VALUES ('{SERVICE_OF_PAYMENTS}', '{PAYMENTS}')"),
+    ])
+    .await?;
+
+    let admin = || UserPermission::allow("RunbookAdmin");
+    let editor = |also: Vec<UserPermission>| {
+        let everywhere = ["Viewer", "EditRunner", "ProjectMember"].map(UserPermission::allow);
+        caller(everywhere.into_iter().chain(also).collect())
+    };
+    let of_what_they_own = editor(vec![admin().with_scope(PermissionScope::Owned)]);
+    let of_payments = editor(vec![admin().with_labels([PAYMENTS])]);
+    let of_either = editor(vec![
+        admin().with_scope(PermissionScope::Owned),
+        admin().with_labels([PAYMENTS]),
+    ]);
+    let (writes, refuses) = (true, false);
+    let refusal = DbError::NotAuthorized(
+        "Your access lets you change the Agent Key of some Runners, but not of this one. You need one of these permissions for this Runner: Project Owner, Project Admin, Runbook Admin."
+            .to_string(),
+    );
+    let runners = table("Runner")?;
+    let key_of = async |id: Uuid| -> Result<String, sqlx::Error> {
+        sqlx::query_scalar("SELECT key FROM \"Runner\" WHERE _id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+    };
+    // Nobody is told that they guessed the key of a runner whose key they do not read.
+    let guess = object(json!({ "name": "Mine", "key": "key-of-owned" }));
+    let guess = UpdateBy::by_id(owned, guess, of_payments.clone());
+    assert_eq!(
+        service.update_by(runners, guess).await,
+        Err(refusal.clone())
+    );
+    let mut keys = 0;
+    for (who, props, writes_owned, writes_labelled) in [
+        ("of what they own", &of_what_they_own, writes, refuses),
+        ("of a label", &of_payments, refuses, writes),
+        ("of either", &of_either, writes, writes),
+        ("of every runner", &editor(vec![admin()]), writes, writes),
+    ] {
+        for (runner, is_written) in [(owned, writes_owned), (labelled, writes_labelled)] {
+            for service in [&service, &hooked] {
+                let before = key_of(runner).await?;
+                let update = |data: Value| {
+                    let by_id = UpdateBy::by_id(runner, object(data), props.clone());
+                    service.update_by(runners, by_id)
+                };
+                keys += 1;
+                let (name, key) = (format!("{runner} {keys}"), format!("my-own-key-{keys}"));
+                // A form that does not show the key may send it blank: it stays as it is.
+                for data in [json!({ "name": name }), json!({ "name": name, "key": "" })] {
+                    assert_eq!(update(data).await, Ok(1), "{who}: {runner}");
+                }
+                assert_eq!(key_of(runner).await?, before, "{who}: {runner}");
+                // With the key, the rest of the same change is refused too.
+                let changed = update(json!({ "name": "Mine", "key": key })).await;
+                let expected = if is_written {
+                    Ok(1)
+                } else {
+                    Err(refusal.clone())
+                };
+                assert_eq!(changed, expected, "{who}: {runner}");
+                let is_changed = key_of(runner).await? != before;
+                assert_eq!(is_changed, is_written, "{who}: {runner}");
+                update(json!({ "name": name })).await?;
+            }
+            // The hook writes it, for somebody who may write the key of some runner.
+            let before = key_of(runner).await?;
+            let described = object(json!({ "description": format!("{who}: {runner}") }));
+            let by_id = UpdateBy::by_id(runner, described, props.clone());
+            assert_eq!(hooked.update_by(runners, by_id).await, Ok(1), "{who}");
+            assert_ne!(key_of(runner).await?, before, "{who}: {runner}");
+        }
+    }
+    // An update of more than one runner writes those the permission reaches.
+    let (of_owned, of_labelled) = (key_of(owned).await?, key_of(labelled).await?);
+    let every = UpdateBy::new(
+        object(json!({ "isGlobalRunner": false })),
+        object(json!({ "key": "one-more-key-of-my-own" })),
+        of_payments.clone(),
+    );
+    assert_eq!(service.update_by(runners, every).await, Ok(1));
+    assert_eq!(key_of(owned).await?, of_owned);
+    assert_ne!(key_of(labelled).await?, of_labelled);
+    // And an update of one that is not there is told of nothing.
+    let missing = object(json!({ "key": "a-key-of-none" }));
+    let missing = UpdateBy::by_id(Uuid::new_v4(), missing, of_payments);
+    assert_eq!(service.update_by(runners, missing).await, Ok(0));
+
+    // The commands OneUptime AI runs in a repository are written as a runbook's steps are.
+    let repositories = table("CodeRepository")?;
+    for (who, also, writes_payments, writes_search) in [
+        (
+            "of a label",
+            vec![admin().with_labels([PAYMENTS])],
+            writes,
+            refuses,
+        ),
+        (
+            "blocked on a label",
+            vec![
+                admin(),
+                UserPermission::block("EditRunbook").with_labels([PAYMENTS]),
+            ],
+            refuses,
+            writes,
+        ),
+    ] {
+        let props = editor(also);
+        for (id, is_written) in [
+            (SERVICE_OF_PAYMENTS, writes_payments),
+            (SERVICE_OF_SECRET, writes_search),
+        ] {
+            let id = Uuid::parse_str(id)?;
+            let data = object(json!({ "buildCommand": format!("make for {who}") }));
+            let changed = service.update_by(repositories, UpdateBy::by_id(id, data, props.clone()));
+            let changed = changed.await;
+            assert_eq!(changed.is_ok(), is_written, "{who}: {changed:?}");
+            // A form sends the command it shows, and saves the rest where that is as it was.
+            let command: Option<String> = sqlx::query_scalar(
+                "SELECT \"buildCommand\" FROM \"CodeRepository\" WHERE _id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            for data in [
+                json!({ "description": who }),
+                json!({ "description": who, "buildCommand": command }),
+                json!({ "buildCommand": command }),
+            ] {
+                let saved = UpdateBy::by_id(id, object(data), props.clone());
+                assert_eq!(service.update_by(repositories, saved).await, Ok(1), "{who}");
+            }
+            if is_written {
+                continue;
+            }
+            // A script or a Terraform file spells out what a repository has none of. A blank, or a
+            // switch that is off, is no change there: it is one where there is something.
+            let send = |field: &str, value: Value| {
+                let data = object(json!({ "description": who, field: value }));
+                service.update_by(repositories, UpdateBy::by_id(id, data, props.clone()))
+            };
+            for (field, blank) in [
+                ("testCommand", json!("")),
+                ("testCommand", json!("  ")),
+                ("isGlobalRunnerPicked", json!(false)),
+                ("runnerId", json!("")),
+            ] {
+                assert_eq!(send(field, blank).await, Ok(1), "{who}: {field}");
+            }
+            let taken_away = send("buildCommand", json!("")).await;
+            assert_eq!(taken_away.is_ok(), command.is_none(), "{who}");
+            assert!(send("isGlobalRunnerPicked", json!(true)).await.is_err());
+            let stored: (Option<String>, Option<String>, Option<bool>, Option<Uuid>) =
+                sqlx::query_as(
+                    "SELECT \"buildCommand\", \"testCommand\", \"isGlobalRunnerPicked\", \"runnerId\" FROM \"CodeRepository\" WHERE _id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(stored, (command, None, None, None), "{who}");
+        }
+    }
     Ok(())
 }
 

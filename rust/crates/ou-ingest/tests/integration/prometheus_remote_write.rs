@@ -13,6 +13,7 @@ use ou_ingest::auth::{MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::compatible;
 use ou_ingest::compatible_decoders::PrometheusTypes;
 use ou_ingest::wire::ProtoWriter;
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -159,6 +160,7 @@ struct Taken {
 }
 
 async fn taken(entries: &[Entry], is_v2: bool) -> TestResult<Taken> {
+    keep_fixed_times();
     let (state, keys, stored, _, _) = TelemetryState::in_memory();
     keys.upsert_key(TelemetryKeyPolicy::server(KEY_ID, PROJECT, KEY));
     let request = Request::builder()
@@ -289,6 +291,7 @@ const NEIGHBOUR: &str = "00000000-0000-4000-8000-0000000000dd";
 
 /// A server that has `cache` with others, and what it stores. `KEY` is the project's.
 fn server_with(cache: &Arc<dyn CacheBackend>, project: &str) -> (Router, Arc<MemoryIngestBuffer>) {
+    keep_fixed_times();
     let (mut state, keys, stored, _, _) = TelemetryState::in_memory();
     let neighbour = format!("{project}-neighbour");
     keys.upsert_key(TelemetryKeyPolicy::server(KEY_ID, project, KEY));

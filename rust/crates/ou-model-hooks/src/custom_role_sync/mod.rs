@@ -111,7 +111,8 @@ impl CopyChanges {
 }
 
 /// The permissions of the role its copies hold, and whether the number of its permissions, which
-/// the role keeps, was brought up to date.
+/// the role keeps, was brought up to date. They stay until the copies are written: the delete of a
+/// label holds them before their copies as well, so neither waits for the other in a circle.
 async fn load_role_permissions_and_update_count(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project_id: Uuid,
@@ -121,7 +122,8 @@ async fn load_role_permissions_and_update_count(
     let role_perm_rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
         r#"SELECT _id, permission, scope
            FROM "CustomRolePermission"
-           WHERE "projectId" = $1 AND "customRoleId" = $2 AND "deletedAt" IS NULL"#,
+           WHERE "projectId" = $1 AND "customRoleId" = $2 AND "deletedAt" IS NULL
+           ORDER BY _id FOR KEY SHARE"#,
     )
     .bind(project_id)
     .bind(custom_role_id)
@@ -182,6 +184,9 @@ async fn load_role_permissions_and_update_count(
                 scope,
             }
         })
+        // Limited to labels that are all deleted, one gives nothing: a copy without them would be
+        // for the whole project.
+        .filter(|perm| perm.scope != "Labels" || !perm.labels.is_empty())
         .collect();
     Ok((role_perms, counted.rows_affected() > 0))
 }
@@ -289,10 +294,11 @@ async fn reconcile_team_permission_copies(
         }
     }
 
-    // Delete stale TeamPermission copies BEFORE creating missing ones!
+    // Delete stale TeamPermission copies BEFORE creating missing ones! Their labels go with them,
+    // not before: whoever deletes a label has the permissions first, in this order.
     if !changes.removed.is_empty() {
         sqlx::query(
-            r#"DELETE FROM "TeamPermissionLabel" WHERE "teamPermissionId" = ANY($1::uuid[])"#,
+            r#"SELECT 1 FROM "TeamPermission" WHERE _id = ANY($1::uuid[]) ORDER BY _id FOR UPDATE"#,
         )
         .bind(&changes.removed)
         .execute(&mut **tx)
@@ -448,7 +454,7 @@ async fn reconcile_api_key_permission_copies(
 
     if !changes.removed.is_empty() {
         sqlx::query(
-            r#"DELETE FROM "ApiKeyPermissionLabel" WHERE "apiKeyPermissionId" = ANY($1::uuid[])"#,
+            r#"SELECT 1 FROM "ApiKeyPermission" WHERE _id = ANY($1::uuid[]) ORDER BY _id FOR UPDATE"#,
         )
         .bind(&changes.removed)
         .execute(&mut **tx)
@@ -718,7 +724,9 @@ impl CopyHolders {
     }
 }
 
-async fn sync_and_refresh(
+/// Reconciles the copies of a custom role ([`sync_custom_role`]), and has whoever held one that
+/// changed asked what they may do again.
+pub(crate) async fn sync_and_refresh(
     pool: &PgPool,
     cache: Option<&Arc<dyn HookCache>>,
     permissions: &PermissionRefreshRelay,
@@ -836,6 +844,54 @@ async fn role_name_of(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string())
+}
+
+/// Refuses `props` putting `given` into the role `role_id` of `project_id` when an API key has the
+/// role and they could not give the key the same: it gets what the role has. Whoever may give a
+/// permission to a team may give it to a key as well, except a Project Owner with a block that
+/// takes a part of it: for nobody else, the keys of the role are read.
+async fn assert_can_give_keys_with_role(
+    ctx: &HookContext<'_>,
+    role_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    given: &grant_ceiling::RolePermissionRow,
+) -> Result<(), DbError> {
+    let Some(labels) = grant_ceiling::api_key_copy_labels(given) else {
+        return Ok(());
+    };
+    let Err(refusal) = grant_ceiling::assert_can_grant_api_key_permission(
+        props,
+        project_id,
+        &given.permission,
+        &labels,
+    ) else {
+        return Ok(());
+    };
+    let keys = ou_db_pg::find_table("ApiKeyCustomRole").ok_or_else(|| {
+        DbError::Database("The ApiKeyCustomRole table is not in the schema.".to_string())
+    })?;
+    let mut query = Map::new();
+    for (column, id) in [("customRoleId", role_id), ("projectId", project_id)] {
+        query.insert(column.to_string(), Value::String(id.to_string()));
+    }
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    let root = InteractionProps::root();
+    let found = ctx
+        .service
+        .find_by(keys, query, Some(&select), None, 0, 1, &root, false)
+        .await?;
+    if found.rows.is_empty() {
+        return Ok(());
+    }
+    Err(match refusal {
+        DbError::NotAuthorized(why) => DbError::NotAuthorized(format!(
+            "An API key has this role, and would get {} with it. {why}",
+            grant_ceiling::permission_title_for_sentence(&given.permission)
+        )),
+        other => other,
+    })
 }
 
 /// Refuses a second row of `permission` in a role, `except_id` aside (Node's

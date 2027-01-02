@@ -12,9 +12,11 @@
 //!   headers keep their names.
 //!
 //! A text that is not our ciphertext reads as it is: it was written before its column was kept
-//! encrypted, and `CredentialsAtRest:EncryptInPlace` has not reached it yet. A text that is our
-//! ciphertext is never encrypted again, so a list read as it is stored can be written back.
+//! encrypted, and `CredentialsAtRest:EncryptInPlace` has not reached it yet. That job alone leaves
+//! a text that is our ciphertext as it is ([`encrypt_json`]): a write encrypts every text it is
+//! given ([`encrypt_json_for_write`]), and is given what the readers of the column see.
 
+use crate::query::unwrap_typed_wire_scalar;
 use ou_crypto::{encrypt, read_stored_value, ENCRYPTED_VALUE_PREFIX};
 use ou_schema_ir::PgColumnDescriptor;
 use serde_json::{Map, Value};
@@ -61,10 +63,18 @@ pub fn map_encrypted_texts(
     fields: Option<&[&str]>,
     map: &dyn Fn(&str) -> Option<String>,
 ) -> Value {
-    let text = |value: &Value| match value {
+    map_encrypted_values(value, fields, &|value| match value {
         Value::String(text) => map(text).map_or_else(|| value.clone(), Value::String),
         other => other.clone(),
-    };
+    })
+}
+
+/// `value` with what stands where its column keeps texts encrypted as `text` answers it.
+fn map_encrypted_values(
+    value: &Value,
+    fields: Option<&[&str]>,
+    text: &dyn Fn(&Value) -> Value,
+) -> Value {
     let object = |object: &Map<String, Value>| {
         object
             .iter()
@@ -95,26 +105,29 @@ pub fn map_encrypted_texts(
     }
 }
 
-/// `value` as its column stores it: each text it keeps encrypted, encrypted with `secret`. An
-/// empty text is kept as it is. When `skip_already_encrypted` is true (root / internal writes and
-/// in-place encryption jobs), a text that is already our ciphertext is kept as it is; otherwise
-/// every non-empty text is encrypted unconditionally.
-pub fn encrypt_json_for_write(
-    value: &Value,
-    fields: Option<&[&str]>,
-    secret: &str,
-    skip_already_encrypted: bool,
-) -> Value {
-    map_encrypted_texts(value, fields, &|text| {
-        (!text.is_empty() && !(skip_already_encrypted && looks_encrypted(text)))
-            .then(|| encrypt(text, secret))
-    })
+/// `value` as a write of it is stored: each text its column keeps encrypted, encrypted with
+/// `secret`, one in an envelope (`{"_type": "HashedString", "value": ...}`) too. An empty text is
+/// kept as it is. A text that looks like our ciphertext is encrypted like any other: who wrote it
+/// reads back what they wrote, and not what it is the ciphertext of.
+pub fn encrypt_json_for_write(value: &Value, fields: Option<&[&str]>, secret: &str) -> Value {
+    map_encrypted_values(
+        value,
+        fields,
+        &|value| match unwrap_typed_wire_scalar(value) {
+            Ok(Value::String(text)) if !text.is_empty() => Value::String(encrypt(&text, secret)),
+            Ok(plain) => plain,
+            Err(_) => value.clone(),
+        },
+    )
 }
 
-/// `value` as its column stores it: each text it keeps encrypted, encrypted with `secret`. An
-/// empty text, and one that is our ciphertext already, are as they are.
-pub fn encrypt_json(value: &Value, fields: Option<&[&str]>, secret: &str) -> Value {
-    encrypt_json_for_write(value, fields, secret, true)
+/// `stored` with each text its column keeps encrypted that is still as it was written encrypted
+/// with `secret`: an empty text, and one that is our ciphertext already, are as they are. For
+/// what encrypts stored values in place, and never for a value that somebody sends.
+pub fn encrypt_json(stored: &Value, fields: Option<&[&str]>, secret: &str) -> Value {
+    map_encrypted_texts(stored, fields, &|text| {
+        (!text.is_empty() && !looks_encrypted(text)).then(|| encrypt(text, secret))
+    })
 }
 
 /// `stored` as its readers see it: each ciphertext read with `secret`, or with `previous` while
@@ -188,7 +201,7 @@ mod tests {
         assert!(stored[2].as_str().is_some_and(looks_encrypted));
         assert_eq!(stored[3], 7);
         assert_eq!(decrypt_json(&stored, fields, SECRET, None), sets);
-        // Written back as it was read from the table, nothing is encrypted twice.
+        // What is stored already is not encrypted twice.
         assert_eq!(encrypt_json(&stored, fields, SECRET), stored);
         assert!(plaintexts_of(&stored, fields).is_empty());
         assert_eq!(
@@ -240,28 +253,38 @@ mod tests {
     }
 
     #[test]
-    fn non_root_write_re_encrypts_ciphertext_prefixed_json_values() {
-        let original_cipher = ou_crypto::encrypt("inner-secret", SECRET);
-        assert!(looks_encrypted(&original_cipher));
+    fn a_written_text_that_looks_encrypted_is_encrypted_as_any_other() {
+        let cipher = ou_crypto::encrypt("inner-secret", SECRET);
+        assert!(looks_encrypted(&cipher));
+        for (fields, written) in [
+            (
+                encrypted_fields("NetworkDevice", "snmpV3Auth"),
+                json!({ "username": "netops", "authKey": cipher, "privKey": "" }),
+            ),
+            (None, json!({ "X-Key": cipher, "X-Empty": "" })),
+            (None, json!([cipher, 7])),
+            (None, json!(cipher)),
+        ] {
+            let stored = encrypt_json_for_write(&written, fields, SECRET);
+            assert!(!stored.to_string().contains(&cipher), "{stored}");
+            // It reads back as it was written, never as what it is the ciphertext of.
+            assert_eq!(decrypt_json(&stored, fields, SECRET, None), written);
+        }
+    }
 
+    #[test]
+    fn a_secret_in_an_envelope_is_encrypted_as_its_text() {
         let fields = encrypted_fields("NetworkDevice", "snmpV3Auth");
-        let payload = json!({ "username": "netops", "authKey": original_cipher, "privKey": "" });
-
-        // Non-root write (`skip_already_encrypted = false`) encrypts the ciphertext-prefixed value
-        // again so decrypting returns the literal submitted string, never the inner plaintext.
-        let stored_non_root = encrypt_json_for_write(&payload, fields, SECRET, false);
-        assert_ne!(stored_non_root["authKey"], payload["authKey"]);
-        assert!(stored_non_root["authKey"]
-            .as_str()
-            .is_some_and(looks_encrypted));
-        assert_eq!(stored_non_root["privKey"], "");
+        let written = json!({
+            "username": { "_type": "Name", "value": "netops" },
+            "authKey": { "_type": "HashedString", "value": "auth-key" },
+            "privKey": { "_type": "Name", "value": null },
+        });
+        let stored = encrypt_json_for_write(&written, fields, SECRET);
+        assert!(stored["authKey"].as_str().is_some_and(looks_encrypted));
         assert_eq!(
-            decrypt_json(&stored_non_root, fields, SECRET, None),
-            payload
+            decrypt_json(&stored, fields, SECRET, None),
+            json!({ "username": written["username"], "authKey": "auth-key", "privKey": null })
         );
-
-        // Root write (`skip_already_encrypted = true`) keeps already-encrypted values intact.
-        let stored_root = encrypt_json_for_write(&payload, fields, SECRET, true);
-        assert_eq!(stored_root["authKey"], payload["authKey"]);
     }
 }

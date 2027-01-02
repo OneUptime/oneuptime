@@ -1,6 +1,8 @@
 //! Wire-compatible Engine.IO v4 and Socket.IO v4 packet codecs (including
 //! HTTP long-polling `\x1e` batch framing and WebSocket text frames).
 
+use ou_security::http_guards::{count_json_values, RequestBodyLimit};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -23,6 +25,16 @@ pub const DEFAULT_PING_TIMEOUT_MS: u64 = 20_000;
 /// bounding WebSocket frames well below tungstenite's 64 MiB default.
 pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
 
+/// The most JSON values one packet may hold. A value takes a hundred times and more the memory of
+/// its two or three characters, so the bytes alone bound nothing: one packet of 6 MiB, from somebody
+/// who is not signed in, took hundreds of megabytes to read. What OneUptime's pages send holds a few
+/// dozen, a document's edit being one string.
+pub const MAX_PACKET_JSON_VALUES: usize = 10_000;
+
+/// The longest namespace read, in bytes. OneUptime has no other than `/`, and whoever asks for
+/// another is answered with its name.
+pub const MAX_NAMESPACE_BYTES: usize = 128;
+
 /// Errors returned while decoding Engine.IO v4 or Socket.IO v4 wire frames.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -38,6 +50,9 @@ pub enum ProtocolError {
     /// Malformed JSON payload inside a packet.
     #[error("invalid JSON payload: {0}")]
     InvalidJson(String),
+    /// JSON of more values than [`MAX_PACKET_JSON_VALUES`], refused before it is read.
+    #[error("a packet's JSON holds at most {MAX_PACKET_JSON_VALUES} values")]
+    TooManyJsonValues,
     /// Malformed or missing ack ID / event array structure.
     #[error("malformed Socket.IO packet: {0}")]
     MalformedSocketPacket(&'static str),
@@ -111,11 +126,7 @@ impl EnginePacket {
         };
         let rest = chars.as_str();
         match kind {
-            '0' => {
-                let open: EngineOpenPayload = serde_json::from_str(rest)
-                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
-                Ok(Self::Open(open))
-            }
+            '0' => Ok(Self::Open(read_json(rest)?)),
             '1' => Ok(Self::Close),
             '2' => Ok(Self::Ping((!rest.is_empty()).then(|| rest.to_string()))),
             '3' => Ok(Self::Pong((!rest.is_empty()).then(|| rest.to_string()))),
@@ -294,6 +305,11 @@ impl SocketPacket {
         } else {
             "/".to_string()
         };
+        if namespace.len() > MAX_NAMESPACE_BYTES {
+            return Err(ProtocolError::MalformedSocketPacket(
+                "namespace longer than any there is",
+            ));
+        }
 
         // Optional numeric ack ID (digits before JSON body). One past u64 is refused, where
         // socket.io would take it as a float: socket.io-client numbers acks from 0 up by one.
@@ -314,10 +330,7 @@ impl SocketPacket {
         let data = if rest.is_empty() {
             None
         } else {
-            Some(
-                serde_json::from_str::<Value>(rest)
-                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?,
-            )
+            Some(read_json::<Value>(rest)?)
         };
         match (kind, data) {
             ('0', data @ (None | Some(Value::Object(_)))) => Ok(Self::Connect { namespace, data }),
@@ -352,6 +365,17 @@ impl SocketPacket {
             )),
         }
     }
+}
+
+/// The JSON a packet carries, unless it holds more values than a packet may.
+fn read_json<T: DeserializeOwned>(json: &str) -> Result<T, ProtocolError> {
+    let limit = RequestBodyLimit {
+        bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+        values: MAX_PACKET_JSON_VALUES,
+        objects_arrays_and_strings: MAX_PACKET_JSON_VALUES,
+    };
+    count_json_values(json.as_bytes(), limit).map_err(|_| ProtocolError::TooManyJsonValues)?;
+    serde_json::from_str(json).map_err(|error| ProtocolError::InvalidJson(error.to_string()))
 }
 
 /// Event names socket.io keeps for itself, which socket.io-parser refuses in an EVENT

@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use chrono::Utc;
 use ou_base_api::ProjectAuthState;
 use ou_config::EnvSource;
-use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::custom_domains::DnsLookupAnswer;
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, DOMAIN_NOT_CHANGEABLE_MESSAGE,
@@ -856,10 +856,10 @@ async fn nobody_is_signed_out_or_cleared_while_sso_is_not_required() -> TestResu
 }
 
 /// Once the server requires SSO, a master admin signs out everybody but
-/// master admins who signed in without it, and clears what everybody but
-/// master admins saved to sign in with: password, authenticator app,
-/// backup codes and security keys. Somebody with nothing saved is left
-/// alone, and so is every master admin.
+/// master admins who signed in without it, and, once they confirmed it's
+/// them, clears what everybody but master admins saved to sign in with:
+/// password, authenticator app, backup codes and security keys. Somebody
+/// with nothing saved is left alone, and so is every master admin.
 #[tokio::test]
 async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_cleared() -> TestResult
 {
@@ -901,7 +901,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
     let mut master = user(&fx, MASTER).await?;
     master.password_hash = Some("master-hash".to_string());
     master.sessions_without_sso = 2;
-    fx.store.upsert_user(master.clone()).await?;
+    fx.store.upsert_user(master).await?;
 
     let reply = fx.post(END_SESSIONS).by_master().send().await?;
     reply.assert_ok();
@@ -921,6 +921,24 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
         ]
     );
 
+    // As for one person's settings, it waits until the master admin confirmed it's them.
+    let before = serde_json::to_value(users_by_id(&fx).await?)?;
+    let refused = fx.post(CLEAR_SIGN_IN).by_master().send().await?;
+    refused.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Confirm it's you before you make this change, then try again.",
+    );
+    assert_eq!(
+        (
+            &refused.json["refusalCode"],
+            &refused.json["reauthenticationPurpose"]
+        ),
+        (&json!("reauthentication_required"), &json!("AdminChange"))
+    );
+    assert_eq!(serde_json::to_value(users_by_id(&fx).await?)?, before);
+
+    fx.confirm_master().await?;
+    let master = user(&fx, MASTER).await?;
     let reply = fx.post(CLEAR_SIGN_IN).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "peopleCleared": 2 }));
@@ -3802,6 +3820,28 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
         "CreateCodeRepository",
     ] {
         grant(&fx.resolver, MEMBER, PROJECT, &[role]);
+        fx.get(uri).by_member().send().await?.assert_ok();
+    }
+    // What is connected carries no label: a permission limited to some adds none of it, and a
+    // block for some labels takes nothing away.
+    let labels = ["a1a1a1a1-0000-4000-8000-00000000000a"];
+    let labelled = UserPermission::allow("CreateCodeRepository").with_labels(labels);
+    grant_rows(&fx.resolver, MEMBER, PROJECT, vec![labelled.clone()]);
+    fx.get(uri).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Repository connections are shared by the whole project, and your permission covers only code repositories with certain labels. Someone whose permission covers every code repository can add or change connections.",
+    );
+    for beside in [
+        UserPermission::allow("CodeMember"),
+        UserPermission::allow("CodeMember").with_scope(PermissionScope::Owned),
+    ] {
+        let block = UserPermission::block("CreateCodeRepository").with_labels(labels);
+        grant_rows(
+            &fx.resolver,
+            MEMBER,
+            PROJECT,
+            vec![labelled.clone(), beside, block],
+        );
         fx.get(uri).by_member().send().await?.assert_ok();
     }
     grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);

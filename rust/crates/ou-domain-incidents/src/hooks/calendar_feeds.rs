@@ -3,7 +3,7 @@
 //! (`OnCallDutyPolicyScheduleCalendarFeedService`, `ProjectOnCallCalendarFeedService`), their
 //! token (`CalendarFeedToken`) and the days they cover (`CalendarFeedWindow`).
 
-use super::{is_set, now_text, object, project_of, refuse, whole_number};
+use super::{is_set, now_text, object, project_of, refuse, table, whole_number};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -303,9 +303,45 @@ impl ModelHooks for ScheduleCalendarFeedHooks {
     }
 }
 
-/// A project's shared feed (`ProjectOnCallCalendarFeedService`): one per project, its token
-/// minted for it unless OneUptime minted it first, and its settings kept in bounds on every
-/// write.
+/// What switching on a project's shared feed says to somebody who may not read every schedule it
+/// shows, as publishing and rotating its link do (`OnCallCalendarAPI`).
+const PROJECT_FEED_NOT_YOURS_MESSAGE: &str = "You can see only some of this project's on-call schedules, so its calendar link is not yours to publish or rotate.";
+
+/// Refuses somebody who may not read every schedule of the project, all of which its feed shows
+/// to whoever has the link.
+fn check_reads_every_schedule(
+    ctx: HookContext<'_>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let schedules = table("OnCallDutyPolicySchedule")?;
+    match ctx.service.reads_every_record(schedules, props) {
+        Ok(true) => Ok(()),
+        // Somebody who may read none of them sees no more of them.
+        Ok(false) | Err(_) => Err(DbError::NotAuthorized(
+            PROJECT_FEED_NOT_YOURS_MESSAGE.to_string(),
+        )),
+    }
+}
+
+/// Whether the project's feed gets a new link when somebody leaves the project.
+async fn rotates_when_members_leave(
+    ctx: HookContext<'_>,
+    props: &InteractionProps,
+) -> Result<bool, DbError> {
+    let mut rotating = object([("rotateWhenMemberLeaves", json!(true))]);
+    if let Some(project_id) = &props.tenant_id {
+        rotating.insert("projectId".to_string(), json!(project_id));
+    }
+    Ok(count_feeds(ctx, rotating).await? > 0)
+}
+
+/// A project's shared feed (`ProjectOnCallCalendarFeedService`): one per project, switched on, and
+/// kept from getting a new link when somebody leaves the project, only by who may read every
+/// schedule in it, its token minted for it unless OneUptime minted it first, and its settings kept
+/// in bounds on every write.
 struct ProjectCalendarFeedHooks;
 
 #[async_trait]
@@ -315,6 +351,7 @@ impl ModelHooks for ProjectCalendarFeedHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        check_reads_every_schedule(ctx, &create_by.props)?;
         let Some(project_id) = project_of(&create_by.data, create_by.props.tenant_id.as_deref())
         else {
             return refuse("projectId is required");
@@ -331,9 +368,22 @@ impl ModelHooks for ProjectCalendarFeedHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Switching it off is open to whoever may change it, and so are its other settings - but
+        // for the one by which whoever leaves the project loses the link.
+        let data = &update_by.data;
+        let is_not = |column: &str, value: bool| {
+            data.get(column)
+                .is_some_and(|written| *written != Value::Bool(value))
+        };
+        if is_not("isEnabled", false)
+            || (is_not("rotateWhenMemberLeaves", true)
+                && rotates_when_members_leave(ctx, &update_by.props).await?)
+        {
+            check_reads_every_schedule(ctx, &update_by.props)?;
+        }
         bound_shared_feed_settings(&mut update_by.data, false)?;
         Ok(OnUpdate::new(update_by))
     }

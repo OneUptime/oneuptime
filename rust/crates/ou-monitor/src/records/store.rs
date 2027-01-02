@@ -699,7 +699,9 @@ impl MonitorRecords {
         } = input;
         let monitor_id = opening.monitor_id;
         let project_id = opening.project_id;
-        let Some(words) = words_of_record(kind, opening, template, about) else {
+        // Of what the texts take, until the record is written.
+        let mut memory = TextMemory::default();
+        let Some(words) = words_of_record(kind, opening, template, about, &mut memory) else {
             return Ok(Opened::NoTitle);
         };
         let words = words.explained(about, evidence);

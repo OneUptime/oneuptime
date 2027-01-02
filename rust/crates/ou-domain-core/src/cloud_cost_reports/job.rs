@@ -11,11 +11,14 @@
 use super::run::Run;
 use super::sender::ReportSender;
 use chrono::{DateTime, Utc};
+use ou_db_pg::StoredJson;
 use ou_model_hooks::report_schedule::{date_value, next_send_after_due};
+use ou_runtime::faults::caught;
 use ou_runtime::job_failures::one_failed;
 use ou_workers::begun_notices::{BegunNotice, BegunNoticeKind};
 use ou_workers::execution::JobDeadline;
 use serde_json::Value;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -32,9 +35,23 @@ struct DueReport {
     timezone: Option<String>,
 }
 
+impl DueReport {
+    /// The report a row of the job's query holds.
+    fn of(row: &PgRow) -> Result<Self, sqlx::Error> {
+        let interval: Option<StoredJson> = row.try_get("recurringInterval")?;
+        Ok(Self {
+            id: row.try_get("_id")?,
+            next_send_at: row.try_get("nextSendAt")?,
+            recurring_interval: interval.map(|StoredJson(interval)| interval),
+            send_first_report_at: row.try_get("sendFirstReportAt")?,
+            timezone: row.try_get("timezone")?,
+        })
+    }
+}
+
 /// Sends the reports that are due at `now` (`sendDue`), and goes on with
 /// those that are not with everyone yet: how many it sent. One that fails is
-/// logged, and the rest are still sent.
+/// logged, and the rest are still sent, whatever it ends with: a panic too.
 pub async fn send_due(
     sender: &ReportSender,
     now: DateTime<Utc>,
@@ -51,7 +68,12 @@ pub async fn send_due(
         let Some(report) = BegunNotice::next(sender.pool(), kind, now).await? else {
             break;
         };
-        match send(sender, &report, now, deadline).await {
+        let sending = async {
+            let sent = send(sender, &report, now, deadline).await;
+            sent.map_err(|error| error.to_string())
+        };
+        let ended = caught(sending).await;
+        match ended.unwrap_or_else(|panicked| Err(panicked.with_place())) {
             Ok(is_on) => sent += u64::from(is_on),
             Err(error) => {
                 tracing::error!(
@@ -79,19 +101,18 @@ async fn begin_due(pool: &PgPool, now: DateTime<Utc>) -> Result<(), sqlx::Error>
     .bind(REPORTS_PER_TICK)
     .fetch_all(pool)
     .await?;
-    for row in rows {
-        let report = DueReport {
-            id: row.try_get("_id")?,
-            next_send_at: row.try_get("nextSendAt")?,
-            recurring_interval: row.try_get("recurringInterval")?,
-            send_first_report_at: row.try_get("sendFirstReportAt")?,
-            timezone: row.try_get("timezone")?,
+    for row in &rows {
+        let id: Uuid = row.try_get("_id")?;
+        let beginning = async {
+            let report = DueReport::of(row).map_err(|error| error.to_string())?;
+            if report.recurring_interval.is_none() {
+                return Ok(false);
+            }
+            begin(pool, &report, now).await
         };
-        if report.recurring_interval.is_none() {
-            continue;
-        }
-        if let Err(error) = begin(pool, &report, now).await {
-            tracing::error!("Cloud cost report {} could not be sent: {error}", report.id);
+        let ended = caught(beginning).await;
+        if let Err(error) = ended.unwrap_or_else(|panicked| Err(panicked.with_place())) {
+            tracing::error!("Cloud cost report {id} could not be sent: {error}");
             one_failed("cloud cost reports", &error);
         }
     }

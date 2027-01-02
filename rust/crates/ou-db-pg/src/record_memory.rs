@@ -1,4 +1,5 @@
-//! What the records of one read take in memory, and how much they may.
+//! What the records of one read take in memory, and how much they may; and the same of what is
+//! asked of many projects at once, each of which gets a copy of the filter.
 //!
 //! What they take is counted while they arrive, a related record once for each record it is
 //! copied into. A read that takes more than its room ends there, and says how to ask for less. So
@@ -30,12 +31,14 @@ enum Read {
     Record,
     /// What OneUptime reads for its own work, which nobody can ask to be less.
     OwnWork,
+    /// What is asked of several projects at once, and not yet what is read there.
+    AcrossProjects,
 }
 
 impl Read {
     const fn room(self) -> usize {
         match self {
-            Self::List => 256 * MIB,
+            Self::List | Self::AcrossProjects => 256 * MIB,
             Self::Record | Self::OwnWork => 1024 * MIB,
         }
     }
@@ -50,6 +53,9 @@ impl Read {
             ),
             Self::OwnWork => DbError::Database(
                 "OneUptime stopped reading records for its own work: they hold more than 1 GB, the most it reads at once.".to_string(),
+            ),
+            Self::AcrossProjects => DbError::BadData(
+                "This request is too long to ask of so many projects at once. Filter by fewer values, or ask for one project at a time.".to_string(),
             ),
         }
     }
@@ -108,6 +114,19 @@ impl RecordMemory {
     pub(crate) fn back_to(&self, taken: usize) {
         self.taken.store(taken, Ordering::Relaxed);
     }
+}
+
+/// Refuses what is too long to ask of so many `projects` at once: for each of them, the `filter`
+/// is copied, what it compares is given to the database, and the `fields` to select and to sort by
+/// are gone through.
+pub(crate) fn check_asked_of_projects(
+    projects: usize,
+    filter: &Map<String, Value>,
+    fields: [Option<&Map<String, Value>>; 2],
+) -> Result<(), DbError> {
+    let named = fields.into_iter().flatten().map(bytes_of).sum::<usize>();
+    let for_each = named.saturating_add(bytes_of(filter).saturating_mul(2));
+    RecordMemory::of_read(Read::AcrossProjects).take(for_each.saturating_mul(projects))
 }
 
 /// What `record` takes in memory.

@@ -17,14 +17,14 @@ chrono.workspace = true
 ou-config.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
-ou-domain-platform = { version = "19.1.0", path = "../ou-domain-platform" }
+ou-domain-platform = { version = "19.2.0", path = "../ou-domain-platform" }
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-markdown.workspace = true
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
-ou-notifications = { version = "19.1.0", path = "../ou-notifications" }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks" }
+ou-notifications = { version = "19.2.0", path = "../ou-notifications" }
 ou-runtime.workspace = true
 ou-security.workspace = true
-ou-workers = { version = "19.1.0", path = "../ou-workers" }
+ou-workers = { version = "19.2.0", path = "../ou-workers" }
 reqwest.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
@@ -34,15 +34,15 @@ uuid.workspace = true
 [dev-dependencies]
 axum.workspace = true
 # What starts Code's tasks, for the step that asks OneUptime AI to fix a case's code.
-ou-ai = { version = "19.1.0", path = "../ou-ai", features = ["testkit"] }
+ou-ai = { version = "19.2.0", path = "../ou-ai", features = ["testkit"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-cache.workspace = true
 # The test ClickHouse, for the steps that read threat intel and security events.
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # The incident hooks, which number an incident a step declares.
-ou-domain-incidents = { version = "19.1.0", path = "../ou-domain-incidents" }
-ou-domain-platform = { version = "19.1.0", path = "../ou-domain-platform", features = ["testing"] }
+ou-domain-incidents = { version = "19.2.0", path = "../ou-domain-incidents" }
+ou-domain-platform = { version = "19.2.0", path = "../ou-domain-platform", features = ["testing"] }
 # A CA made as the tests run, for the CA certificate a Send Webhook step holds.
 ou-domain-security = { path = ".", features = ["testkit"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
@@ -50,7 +50,7 @@ ou-jobs.workspace = true
 # The tools OneUptime AI reads with, as the server's app installs them.
 ou-mcp.workspace = true
 ou-testkit.workspace = true
-ou-workers = { version = "19.1.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.2.0", path = "../ou-workers", features = ["testkit"] }
 parking_lot.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 url.workspace = true

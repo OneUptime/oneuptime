@@ -26,8 +26,9 @@
 # passphrase needs it in GPG_PASSPHRASE.
 #
 # A version the repository already has is left as it is, so running a
-# release's job again publishes nothing twice. The newest --keep versions
-# (10 by default) are kept; older ones are removed.
+# release's job again publishes nothing twice; only a package that older
+# systems cannot verify (see RPMSIGN) is signed again. The newest --keep
+# versions (10 by default) are kept; older ones are removed.
 #
 # Needs dpkg-deb, apt-ftparchive (apt-utils), createrepo_c (createrepo-c),
 # rpm, rpmsign, gpg, gzip and sha256sum: on Ubuntu,
@@ -94,13 +95,25 @@ if [[ -n "${GPG_PASSPHRASE:-}" ]]; then
 	GPG+=(--pinentry-mode loopback --passphrase-file "$WORK/passphrase")
 	RPMSIGN_EXTRA="--batch --pinentry-mode loopback --passphrase-file $WORK/passphrase"
 fi
-RPMSIGN=(rpmsign --addsign
+RPMSIGN=(rpmsign
 	--define "__gpg $(command -v gpg)"
 	--define "_gpg_name $SIGNING_KEY"
 	--define "_gpg_sign_cmd_extra_args $RPMSIGN_EXTRA")
 if [[ -n "${GNUPGHOME:-}" ]]; then
 	RPMSIGN+=(--define "_gpg_path $GNUPGHOME")
 fi
+# rpm 6 (Ubuntu 26.04) signs a package of its own format in a header that rpm
+# before 4.19 does not read: RHEL 8 and 9 and Amazon Linux 2023 take the
+# package for unsigned, and refuse it. --rpmv4 adds the signature that they
+# read. Older rpm has no such option, and writes that one by itself.
+if [[ "$(rpmsign --help 2>&1)" == *--rpmv4* ]]; then
+	RPMSIGN+=(--rpmv4)
+fi
+
+# Whether the package has the signature that every rpm reads.
+signed_for_every_rpm() {
+	[[ "$(rpm --query --package --queryformat '%|RSAHEADER?{yes}:{no}|' "$1" 2>/dev/null)" == yes ]]
+}
 
 gpg --batch --list-secret-keys "$SIGNING_KEY" >/dev/null 2>&1 ||
 	fail "gpg has no secret key for '$SIGNING_KEY'"
@@ -138,6 +151,10 @@ done
 published=true
 for arch in "${ARCHES[@]}"; do
 	[[ -f "${DEB_TARGET[$arch]}" && -f "${RPM_TARGET[$arch]}" ]] || published=false
+done
+# 19.0.0 and 19.1.0 were published without the signature that every rpm reads.
+for file in "$RPM"/Packages/*.rpm; do
+	[[ ! -f "$file" ]] || signed_for_every_rpm "$file" || published=false
 done
 if [[ "$published" == true ]]; then
 	echo "The repository already has $PACKAGE $VERSION; nothing to do."
@@ -191,8 +208,17 @@ for arch in "${ARCHES[@]}"; do
 		# Signed in a copy, moved into place only once signed: a package in
 		# Packages/ is one the repository serves.
 		cp "${RPM_SOURCE[$arch]}" "$WORK/unsigned.rpm"
-		"${RPMSIGN[@]}" "$WORK/unsigned.rpm" >/dev/null
+		"${RPMSIGN[@]}" --addsign "$WORK/unsigned.rpm" >/dev/null
 		mv "$WORK/unsigned.rpm" "${RPM_TARGET[$arch]}"
+	fi
+done
+
+for file in "$RPM"/Packages/*.rpm; do
+	if ! signed_for_every_rpm "$file"; then
+		echo "Signing $(basename "$file") again, for the systems that could not verify it."
+		cp "$file" "$WORK/resigned.rpm"
+		"${RPMSIGN[@]}" --resign "$WORK/resigned.rpm" >/dev/null
+		mv "$WORK/resigned.rpm" "$file"
 	fi
 done
 
@@ -344,6 +370,8 @@ for file in "$RPM"/Packages/*.rpm; do
 	checked="$(rpmkeys --dbpath "$WORK/rpmdb" --checksig "$file")"
 	[[ "$checked" == *"signatures OK"* ]] ||
 		fail "$(basename "$file") is not signed with gpg.key: $checked"
+	signed_for_every_rpm "$file" ||
+		fail "$(basename "$file") has no signature that rpm on RHEL 8 and 9 reads"
 done
 
 kept=$((${#VERSIONS[@]} > KEEP ? ${#VERSIONS[@]} - KEEP : 0))

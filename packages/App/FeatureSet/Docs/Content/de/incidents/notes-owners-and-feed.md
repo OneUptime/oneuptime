@@ -116,7 +116,7 @@ Ein privater Vorfall steht auf keiner Statusseite und benachrichtigt keine Abonn
 - **In Slack und Microsoft Teams** speichert ein 📣 oder 📢 an einer Nachricht in seinem Kanal die Nachricht als private Notiz, und die Bestätigung sagt, warum.
 - **Über die API, Workflows und OneUptime AI** wird eine öffentliche Notiz an ihm mit demselben Satz abgelehnt, und ein Statuswechsel, der mit einer solchen gesendet wird, wird vollständig abgelehnt, der Status ändert sich also nicht. Die Erinnerungen einer SLA-Regel an öffentliche Notizen warten, bis er wieder öffentlich ist; ihre privaten Erinnerungen werden wie gewohnt gepostet.
 
-Öffentliche Notizen, die gepostet wurden, bevor der Vorfall privat wurde, bleiben. Sie können sie weiterhin lesen, bearbeiten und löschen, aber nichts bietet an, Abonnenten über sie zu informieren. Machen Sie den Vorfall wieder öffentlich, erscheinen sie wieder auf seinen Statusseiten, und neue öffentliche Notizen können hinzugefügt werden. Vorfallsepisoden funktionieren genauso.
+Öffentliche Notizen, die gepostet wurden, bevor der Vorfall privat wurde, bleiben. Sie können sie weiterhin lesen, bearbeiten und löschen, aber nichts bietet an, Abonnenten über sie zu informieren. Machen Sie den Vorfall wieder öffentlich und schalten Sie **Auf Statusseite sichtbar** ein, erscheinen sie wieder auf seinen Statusseiten, und neue öffentliche Notizen können hinzugefügt werden. Vorfallsepisoden funktionieren genauso.
 
 ## Anhänge an Notizen
 

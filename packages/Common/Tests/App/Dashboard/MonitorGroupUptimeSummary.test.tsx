@@ -140,9 +140,11 @@ import MonitorGroupView from "../../../../App/FeatureSet/Dashboard/src/Pages/Mon
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import Route from "../../../Types/API/Route";
 import Color from "../../../Types/Color";
 import OneUptimeDate from "../../../Types/Date";
+import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import { MonitorGroupUptimeSummary } from "../../../Types/Monitor/MonitorGroupUptimeSummary";
 import ObjectID from "../../../Types/ObjectID";
 import { UptimeDayBucket } from "../../../Types/StatusPage/UptimeDailyAggregate";
@@ -288,6 +290,8 @@ let monitoringSummary: MonitorGroupMonitoringSummary = {
   monitorCount: 2,
   monitoringOffCount: 0,
 };
+// How the server fails a read of the group's rows: null when it answers them.
+let timelineFailure: HTTPErrorResponse | null = null;
 
 function timelineReads(): number {
   return mockGetList.mock.calls.filter((call: Array<unknown>): boolean => {
@@ -303,10 +307,16 @@ beforeEach(() => {
 
   serverAnswer = inTheZoneAsked;
   monitoringSummary = { monitorCount: 2, monitoringOffCount: 0 };
+  timelineFailure = null;
 
   mockGetList.mockReset();
   mockGetList.mockImplementation(async (...args: Array<unknown>) => {
     const request: { modelType: unknown } = args[0] as { modelType: unknown };
+
+    if (timelineFailure && request.modelType === MonitorStatusTimeline) {
+      throw timelineFailure;
+    }
+
     const data: Array<unknown> =
       request.modelType === MonitorStatus ? [OPERATIONAL, OFFLINE] : [];
     return { data, count: data.length, skip: 0, limit: 10 };
@@ -496,5 +506,50 @@ describe("the monitor group page draws its Uptime Graph from the server's days (
 
     expect(timelineReads()).toBe(1);
     expect(screen.getByTestId("day-uptime-graph")).toBeInTheDocument();
+  });
+
+  test("a reader who may not read status events: the page with no uptime, not an error in its place", async () => {
+    serverAnswer = (): null => {
+      return null;
+    };
+    timelineFailure = new HTTPErrorResponse(
+      ExceptionCode.NotAuthorizedException,
+      {
+        message:
+          "You do not have permission to read this monitor group's status history.",
+      },
+      {},
+    );
+
+    await renderOverview();
+
+    expect(timelineReads()).toBe(1);
+    expect(uptimePercent()).toBeNull();
+
+    for (const bar of bars()) {
+      expect(bar).toHaveClass(NO_DATA_BAR_CLASS_NAME);
+    }
+  });
+
+  test("rows that could not be read for another reason are said to have failed, as before", async () => {
+    serverAnswer = (): null => {
+      return null;
+    };
+    timelineFailure = new HTTPErrorResponse(
+      ExceptionCode.ServerException,
+      { message: "The status events could not be read." },
+      {},
+    );
+
+    render(
+      <MemoryRouter>
+        <MonitorGroupView {...PAGE_PROPS} />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText("The status events could not be read."),
+    ).toBeVisible();
+    expect(screen.queryByTestId("group-details")).toBeNull();
   });
 });

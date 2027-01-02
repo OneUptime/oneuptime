@@ -453,6 +453,7 @@ impl RbacEngine {
                     if member_projects.is_empty() {
                         return Ok(RbacQueryResult::of_none(q));
                     }
+                    check_asked_of_projects(member_projects.len(), &q, [raw_select, raw_sort])?;
                     let branches = member_projects
                         .into_iter()
                         .map(|pid| {
@@ -590,13 +591,23 @@ impl RbacEngine {
             Self::keep_to_current_user(table, props, DatabaseRequestType::Read, &mut query)?;
         }
 
+        let mut projects = projects_read_across(props);
+        if let Some(kept) = kept {
+            projects.retain(|tid| kept.keeps(tid));
+        }
+        check_asked_of_projects(projects.len(), &query, [raw_select, raw_sort])?;
+        // A filter that cannot be asked at all is refused once, before the check of each project
+        // goes through it.
+        let asked = ScopedQueryBranch {
+            query,
+            scope_predicates: Vec::new(),
+        };
+        let asks = std::slice::from_ref(&asked);
+        compile_branches_where(table, "t0", asks, props, false, &mut ParamBinder::new())?;
         let mut branches = Vec::new();
         let mut withholding = ColumnWithholdingPlan::default();
         let mut last_refusal = None;
-        for tid in projects_read_across(props) {
-            if kept.as_ref().is_some_and(|kept| !kept.keeps(tid)) {
-                continue;
-            }
+        for tid in projects {
             // Skip projects awaiting SSO sign-in or missing resolved tenant standing (blocked
             // or unverified projects fail closed), except on the Project table itself so UI can
             // display the SSO prompt / project picker.
@@ -617,7 +628,7 @@ impl RbacEngine {
             let pinned = props.pinned_to_tenant(tid);
             match self.check_single_tenant_query(SingleTenantQueryCheck {
                 table,
-                raw_query: &query,
+                raw_query: &asked.query,
                 raw_select,
                 raw_sort,
                 props: &pinned,
@@ -719,6 +730,7 @@ impl RbacEngine {
             props,
             &held,
             is_read_pinned_to_caller,
+            false,
         )?;
 
         // Record Scope: Labelled Blocks + (Label Grants OR Owned Grants) + @CanAccessIfCanReadOn parent scope
@@ -993,19 +1005,22 @@ impl RbacEngine {
             };
             let parent_preds =
                 self.build_record_scope_predicates(parent_table, props, read, held)?;
-            predicates.extend(or_on_other(
+            let on_parent = or_on_other(
                 parent_condition(table, &parent_rule, parent_preds),
                 &|kind| Self::own_record_scope_predicates(kind, props, read, held),
-            ));
+            );
+            // A permission that reads both narrows a row that follows its parent the same way.
+            predicates.extend(on_parent.filter(|condition| !predicates.contains(condition)));
             // Node's `BasePermission.addParentAccessToQuery`: an update also keeps to the parents
             // the caller may update - their update grants on the parent's table limited to
             // labels or to owned records, and their blocks with labels on updating it.
             if op == DatabaseRequestType::Update {
                 let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
-                predicates.extend(or_on_other(
+                let on_parent = or_on_other(
                     parent_condition(table, &parent_rule, update_preds),
                     &|kind| Self::own_record_scope_predicates(kind, props, op, held),
-                ));
+                );
+                predicates.extend(on_parent.filter(|condition| !predicates.contains(condition)));
             }
         }
 

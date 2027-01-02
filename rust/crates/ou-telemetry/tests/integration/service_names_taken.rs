@@ -4,12 +4,13 @@
 use super::key_resources::{as_protobuf, text};
 use super::otlp_http_grpc::send_h2_grpc;
 use super::service_resolution::{
-    add_service, filed, harness, logs, post_logs, services, Harness, SERVER_TOKEN,
+    add_service, filed, harness, logs, post_logs, services, Harness, LogsRequest, BROWSER_TOKEN,
+    PAGE_ORIGIN, SERVER_TOKEN,
 };
 use crate::logged::Logged;
 use chrono::Utc;
 use futures::future::try_join_all;
-use http::StatusCode;
+use http::{HeaderValue, StatusCode};
 use ou_cache::LocalCacheBackend;
 use ou_telemetry::auth::HEADER_ONEUPTIME_TOKEN;
 use ou_telemetry::otlp_grpc::{encode_grpc_frame, spawn_otlp_grpc_server, GRPC_PATH_LOGS};
@@ -187,6 +188,63 @@ async fn a_service_is_found_again_however_its_name_is_written() -> TestResult {
     Ok(())
 }
 
+/// PostgreSQL lower-cases an `İ` to an `i`, and this process to one with a dot above it. Two
+/// services may have names that are the same to the one, from before that was checked, and two
+/// that are the same to the other are different services.
+#[tokio::test]
+async fn telemetry_goes_to_the_service_that_is_spelled_so_else_to_the_oldest() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    // The first two were added by hand, without a service name.
+    let mut added = Vec::new();
+    for (shown, name, minutes_ago) in [
+        ("bİlling", None, 10),
+        ("billing", None, 5),
+        ("Dotted", Some("i\u{307}stanbul"), 10),
+        ("Plain", Some("İstanbul"), 5),
+    ] {
+        added.push(add_service(&h.pool, &h.project_id, shown, name, minutes_ago).await?);
+    }
+    let server = another_server(&h);
+    for (sent, service) in [
+        ("billing", &added[1]),
+        ("bİlling", &added[0]),
+        ("BILLING", &added[0]),
+        ("i\u{307}stanbul", &added[2]),
+        ("İstanbul", &added[3]),
+        ("istanbul", &added[3]),
+    ] {
+        let found = server.resolve_service(&h.project_id, sent).await?;
+        assert_eq!(&found.service_id, service, "{sent:?}");
+    }
+    Ok(())
+}
+
+/// An application that its telemetry made a second time would have no settings but the defaults:
+/// its visitors are recorded without the consent that the first asks for.
+#[tokio::test]
+async fn an_application_is_not_made_again_however_its_telemetry_spells_it() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let sent = ["shop-mobile", "SHOP-MOBILE", "shop-mobİle"];
+    for name in sent {
+        let mut app = resource(name);
+        app.push(text("browser.platform", "MacIntel"));
+        let (status, _, _) = post_logs(&h.app, SERVER_TOKEN, &[], logs(&[app])).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let apps: Vec<(String, String)> =
+        sqlx::query_as(r#"SELECT _id::text, "appIdentifier" FROM "RumApplication""#)
+            .fetch_all(&h.pool)
+            .await?;
+    let [(app, identifier)] = &apps[..] else {
+        return Err(format!("{apps:?}").into());
+    };
+    assert_eq!(identifier, sent[0]);
+    let stored = filed(&h.wal).await?;
+    assert_eq!(stored.len(), sent.len());
+    assert!(stored.iter().all(|(owner, _)| owner == app), "{stored:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_service_that_cannot_be_created_takes_nothing_else_of_its_request_with_it() -> TestResult
 {
@@ -222,16 +280,73 @@ async fn a_service_that_cannot_be_created_takes_nothing_else_of_its_request_with
     Ok(())
 }
 
-/// It may answer the next time: whoever sent the telemetry keeps it until then.
+/// The resource of the host `name`, with no service named.
+fn host(name: &str) -> Vec<Value> {
+    vec![text("host.name", name), text("os.type", "linux")]
+}
+
+/// It may answer the next time: whoever sent the telemetry keeps it until then. Filed under the
+/// project, it would stay there, where the labels and the owners of what it names do not count.
 #[tokio::test]
 async fn a_database_that_does_not_answer_has_the_request_sent_again() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     h.pool.close().await;
-    let body = logs(&[resource("cart")]);
-    let (status, retry_after, answer) = post_logs(&h.app, SERVER_TOKEN, &[], body).await?;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(retry_after.as_deref(), Some("5"));
-    assert_eq!(answer["error"], "service-unresolved");
+    let page = [("origin", HeaderValue::from_static(PAGE_ORIGIN))];
+    let cases: [LogsRequest<'_>; 4] = [
+        (SERVER_TOKEN, &[], resource("cart")),
+        (SERVER_TOKEN, &[], host("web-1")),
+        (SERVER_TOKEN, &[], vec![text("k8s.cluster.name", "prod")]),
+        (BROWSER_TOKEN, &page, resource("shop")),
+    ];
+    for (token, headers, attributes) in cases {
+        let sent = format!("{attributes:?}");
+        let (status, retry_after, answer) =
+            post_logs(&h.app, token, headers, logs(&[attributes])).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{sent}");
+        assert_eq!(retry_after.as_deref(), Some("5"), "{sent}");
+        assert_eq!(answer["error"], "service-unresolved", "{sent}");
+    }
     assert!(filed(&h.wal).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_be_read_holds_back_its_own_telemetry_and_no_services() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(r#"ALTER TABLE "Host" RENAME TO "HostAway""#)
+        .execute(&h.pool)
+        .await?;
+    let mut on_a_host = resource("cart");
+    on_a_host.extend(host("web-1"));
+    let post = |attributes: Vec<Value>| {
+        let body = logs(&[attributes]);
+        async { post_logs(&h.app, SERVER_TOKEN, &[], body).await }
+    };
+    assert_eq!(post(on_a_host).await?.0, StatusCode::OK);
+    let (status, _, _) = post(host("web-1")).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let stored = filed(&h.wal).await?;
+    let kinds: Vec<&str> = stored.iter().map(|(_, kind)| kind.as_str()).collect();
+    assert_eq!(kinds, [SERVICE_ENTITY_TYPE]);
+
+    // Sent again when it can be read, it is the host's. A host that PostgreSQL refuses is refused
+    // the next time too: what it sends is the project's, and is not asked for again and again.
+    sqlx::query(r#"ALTER TABLE "HostAway" RENAME TO "Host""#)
+        .execute(&h.pool)
+        .await?;
+    sqlx::query(
+        r#"ALTER TABLE "Host" ADD CONSTRAINT "noWeb2" CHECK ("hostIdentifier" <> 'web-2')"#,
+    )
+    .execute(&h.pool)
+    .await?;
+    for name in ["web-1", "web-2"] {
+        assert_eq!(post(host(name)).await?.0, StatusCode::OK, "{name}");
+    }
+    let stored = filed(&h.wal).await?;
+    let kinds: Vec<&str> = stored.iter().map(|(_, kind)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [SERVICE_ENTITY_TYPE, HOST_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE]
+    );
     Ok(())
 }

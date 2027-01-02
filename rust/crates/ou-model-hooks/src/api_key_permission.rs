@@ -6,8 +6,9 @@
 //! - The key and the project are read together: an id from another project names no key
 //!   (`normalizeReferencesForCreate`, `assertApiKeyBelongsToProject`), and the scalar ids a
 //!   create validated are the ones written.
-//! - The grant ceiling ([`may_give_api_key_permission`]): the giver holds the permission
-//!   themselves over every label they give it for, or Project Owner over the whole project;
+//! - The grant ceiling ([`assert_can_grant_api_key_permission`]): the giver holds the permission
+//!   themselves over every label they give it for, or Project Owner over the whole project, and
+//!   no block of theirs takes a part of it;
 //!   lifting a block - changing it or deleting it - is giving what it blocks.
 //! - A copy of a custom role's permission is the role's: never changed or deleted on its own
 //!   (`assertNoRoleCopies`).
@@ -22,12 +23,12 @@ use crate::deps::HookCache;
 use crate::service_references::distinct_projects;
 use async_trait::async_trait;
 use ou_db_pg::grant_ceiling::{
-    api_key_role_copy_change_refused_message, may_give_api_key_permission,
-    tenant_permission_problem, PermissionHolder, API_KEY_GRANT_REFUSED_MESSAGE,
+    api_key_role_copy_change_refused_message, assert_can_grant_api_key_permission,
+    tenant_permission_problem, PermissionHolder,
 };
 use ou_db_pg::{
-    find_table, relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
-    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
+    find_table, relation_id, weighed_permissions, CarryForward, CreateBy, DbError, DeleteBy,
+    HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -240,21 +241,6 @@ fn assert_api_key_may_be_given(
     }
 }
 
-/// Node's `assertCallerCanGrantPermission`, refused with its words.
-fn assert_caller_can_grant(
-    props: &InteractionProps,
-    project_id: &str,
-    permission: &str,
-    labels: &[String],
-) -> Result<(), DbError> {
-    if may_give_api_key_permission(props, project_id, permission, labels) {
-        return Ok(());
-    }
-    Err(DbError::NotAuthorized(
-        API_KEY_GRANT_REFUSED_MESSAGE.to_string(),
-    ))
-}
-
 /// A key's copy of a custom role's permission is the role's (Node's `assertNoRoleCopies`):
 /// changed and removed through the role, or by taking the role from the key, never on its
 /// own. Only OneUptime's own writes touch one.
@@ -440,7 +426,7 @@ impl ModelHooks for ApiKeyPermissionHooks {
             Some(labels) => label_ids_of(labels)?,
             None => Vec::new(),
         };
-        assert_caller_can_grant(&create_by.props, &project_id, &permission, &labels)?;
+        assert_can_grant_api_key_permission(&create_by.props, &project_id, &permission, &labels)?;
 
         let is_block_permission = create_by
             .data
@@ -592,10 +578,15 @@ impl ModelHooks for ApiKeyPermissionHooks {
                     .get("permission")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                assert_caller_can_grant(&props, &project_id, stored_permission, &stored_labels)?;
+                assert_can_grant_api_key_permission(
+                    &props,
+                    &project_id,
+                    stored_permission,
+                    &stored_labels,
+                )?;
             }
             let labels = updated_labels.clone().unwrap_or(stored_labels);
-            assert_caller_can_grant(&props, &project_id, &permission, &labels)?;
+            assert_can_grant_api_key_permission(&props, &project_id, &permission, &labels)?;
 
             if updated_permission.is_some() || updated_is_block.is_some() {
                 let mut query = object(json!({
@@ -659,6 +650,7 @@ impl ModelHooks for ApiKeyPermissionHooks {
             }
         }
 
+        weighed_permissions::hold_update(ctx.table, &existing, &mut update_by);
         let projects = distinct_projects(&existing);
         Ok(OnUpdate::with_carry_forward(
             update_by,
@@ -735,8 +727,14 @@ impl ModelHooks for ApiKeyPermissionHooks {
                         INVALID_API_KEY_FOR_PROJECT_MESSAGE.to_string(),
                     ));
                 }
-                assert_caller_can_grant(&props, &project_id, permission, &stored_label_ids(row))?;
+                assert_can_grant_api_key_permission(
+                    &props,
+                    &project_id,
+                    permission,
+                    &stored_label_ids(row),
+                )?;
             }
+            weighed_permissions::hold_delete(ctx.table, &rows, &mut delete_by);
             distinct_projects(&rows)
         };
         Ok(OnDelete::with_carry_forward(

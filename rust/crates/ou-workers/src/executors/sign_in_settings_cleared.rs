@@ -23,13 +23,11 @@
 //! waits is the job already there; and once it went, its key is kept for
 //! [`EMAIL_SENT_WINDOW`], and a job that finds it there sends nothing.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{managing_sso_provider_names, SsoManagedBy};
-use ou_auth::store::IdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::job_with_record::{JobWithRecord, BEHIND_THE_OTHERS};
 use ou_i18n::dates::{Clock, DateShape};
@@ -557,8 +555,8 @@ pub enum SignInNow {
 /// How the person signs in now, by the rule (`readSignInNow` over
 /// `SsoManagedSignIn.getSignInManagement`): with single sign-on and its providers while it
 /// manages their sign-in - the server's requirement, or every project of theirs requiring
-/// SSO and managing sign-in with it - with a new password otherwise. A rule that cannot be
-/// read is no reason to hold the email: it then names both ways.
+/// SSO and managing sign-in with it, one at least not blocked - with a new password otherwise.
+/// A rule that cannot be read is no reason to hold the email: it then names both ways.
 pub async fn read_sign_in_now(deps: &ExecutorDeps, user_id: Uuid) -> SignInNow {
     match read_management(&deps.pool, user_id).await {
         Ok(None) => SignInNow::ForgotPassword,
@@ -602,7 +600,8 @@ async fn read_management(
     }
     // Every project they belong to, an invitation not accepted yet included.
     let rows = sqlx::query(
-        r#"SELECT p."_id", p."requireSsoForLogin" AND p."manageSignInWithSso" AS "isManaging"
+        r#"SELECT p."_id", p."requireSsoForLogin" AND p."manageSignInWithSso" AS "isManaging",
+             p."isBlocked"
            FROM "Project" p
            WHERE p."deletedAt" IS NULL AND p."_id" IN (
              SELECT m."projectId" FROM "TeamMember" m
@@ -617,10 +616,11 @@ async fn read_management(
     for row in &rows {
         let id: Uuid = row.try_get("_id")?;
         let is_managing: Option<bool> = row.try_get("isManaging")?;
-        if is_managing.unwrap_or(false) {
-            managing.push(id.to_string());
-        } else {
+        if !is_managing.unwrap_or(false) {
             others += 1;
+        } else if !row.try_get::<bool, _>("isBlocked")? {
+            // A blocked project's providers sign nobody in, so it manages nobody's sign-in.
+            managing.push(id.to_string());
         }
     }
     let is_managed = !managing.is_empty() && others == 0;
@@ -630,7 +630,7 @@ async fn read_management(
 /// The names of the providers that sign them in. A courtesy: a list that cannot be read is
 /// logged and left empty.
 async fn read_provider_names(deps: &ExecutorDeps, managed_by: &SsoManagedBy) -> Vec<String> {
-    let names = managing_sso_provider_names(identity_store(deps).as_ref(), managed_by).await;
+    let names = managing_sso_provider_names(&identity_store(deps), managed_by).await;
     names.unwrap_or_else(|error| {
         tracing::error!(
             %error,
@@ -641,7 +641,7 @@ async fn read_provider_names(deps: &ExecutorDeps, managed_by: &SsoManagedBy) -> 
 }
 
 /// The identity store the providers are read from.
-fn identity_store(deps: &ExecutorDeps) -> Arc<dyn IdentityStore> {
+pub(super) fn identity_store(deps: &ExecutorDeps) -> PgIdentityStore {
     let protocol = if deps.env.http_protocol() == "https" {
         HttpProtocol::Https
     } else {
@@ -654,7 +654,7 @@ fn identity_store(deps: &ExecutorDeps) -> Arc<dyn IdentityStore> {
             .get_non_empty("ENCRYPTION_SECRET")
             .unwrap_or_default(),
     );
-    Arc::new(PgIdentityStore::new(deps.pool.clone(), &config))
+    PgIdentityStore::new(deps.pool.clone(), &config)
 }
 
 /// The providers' names as the email's row lists them (`getSsoProviderNamesForEmail`):
@@ -788,6 +788,7 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
     use ou_jobs::PgJobQueue;
+    use std::sync::Arc;
 
     fn email(cleared_by: SignInSettingsClearedBy) -> SignInSettingsClearedEmail {
         SignInSettingsClearedEmail {

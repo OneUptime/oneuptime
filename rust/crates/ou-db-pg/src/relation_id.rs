@@ -4,30 +4,35 @@
 //! column, so a hook that checks or decides on a reference reads both, the id column first,
 //! and refuses a write whose two names disagree.
 
+use crate::id_values::is_typed_id;
 use crate::props::DbError;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 /// The id `value` points a reference at (Node's `RelationIdUtil.read` of one name): an id
 /// string, an id as the wire writes one (`{"_type": "ObjectID", "value": ...}`), or a
-/// relation carrying `_id` or `id`. `None` for a value that names nothing: a clear
-/// (`null`), an empty string, a relation with no id.
+/// relation carrying `_id` or `id`. A typed id is its value, which is what is stored, whatever
+/// else it holds. `None` for a value that names nothing: a clear (`null`), an empty string, a
+/// relation with no id.
 pub fn read(value: &Value) -> Option<String> {
+    let names: &[&str] = if is_typed_id(value) {
+        &["value"]
+    } else {
+        &["_id", "id"]
+    };
     match value {
         Value::String(id) if !id.is_empty() => Some(id.clone()),
-        Value::Object(relation) => ["_id", "id", "value"]
-            .iter()
-            .filter(|key| {
-                **key != "value"
-                    || relation.get("_type").and_then(Value::as_str) == Some("ObjectID")
-            })
-            .filter_map(|key| relation.get(*key))
-            .find_map(|id| match id {
-                Value::String(id) if !id.is_empty() => Some(id.clone()),
-                Value::Number(id) => Some(id.to_string()),
-                Value::Object(_) => read(id),
-                _ => None,
-            }),
+        Value::Object(relation) => {
+            names
+                .iter()
+                .filter_map(|key| relation.get(*key))
+                .find_map(|id| match id {
+                    Value::String(id) if !id.is_empty() => Some(id.clone()),
+                    Value::Number(id) => Some(id.to_string()),
+                    Value::Object(_) => read(id),
+                    _ => None,
+                })
+        }
         _ => None,
     }
 }
@@ -167,6 +172,11 @@ mod tests {
         let wire_relation = json!({"_id": {"_type": "ObjectID", "value": "f"}});
         assert_eq!(read(&wire_relation), Some("f".to_string()));
         assert_eq!(read(&json!({"_type": "Name", "value": "g"})), None);
+        // An ID is its value, whatever else it holds.
+        let two = json!({"_type": "ObjectID", "value": "i", "_id": "j", "id": "k"});
+        assert_eq!(read(&two), Some("i".to_string()));
+        let empty = json!({"_type": "ObjectID", "value": "", "_id": "j"});
+        assert_eq!(read(&empty), None);
         assert_eq!(
             read(&json!({"_id": null, "id": "h"})),
             Some("h".to_string())

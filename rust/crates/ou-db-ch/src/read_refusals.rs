@@ -1,7 +1,7 @@
 //! What a read ClickHouse did not finish is told as (Node's
 //! `ClickhouseReadResult.toReadError`): stopped at its time limit, refused
-//! for its size (#12263), or sent to a ClickHouse that does not answer
-//! (#12798).
+//! for its size (#12263) or for a pattern in it, or sent to a ClickHouse that
+//! does not answer (#12798).
 //!
 //! Each is a sentence for whoever asked for the read, which says what to
 //! change. ClickHouse's own words, which name its tables and its version, go
@@ -21,6 +21,10 @@ pub const CLICKHOUSE_AWAY_MESSAGE: &str =
 pub const CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS: u32 = 10;
 
 const NARROW_THE_READ: &str = "Try a shorter time range or more specific filters.";
+
+const UNREADABLE_PATTERN: &str =
+    "Telemetry storage cannot read a pattern of this query: it is too \
+     large, or has something in it that it does not know. Use a shorter or simpler one.";
 
 /// The limit a read was refused at: by ClickHouse, or by OneUptime for what it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,11 +152,23 @@ impl ReadBounds {
                         message: limit.message(self),
                     }
                 }
+                None if is_unreadable_pattern(&said) => {
+                    tracing::debug!(error = %said, "ClickHouse refused a pattern of a read");
+                    ClickHouseError::BadQuery(UNREADABLE_PATTERN.to_string())
+                }
                 None => ClickHouseError::Http(said),
             },
             other => other,
         }
     }
+}
+
+/// Whether ClickHouse says in `body` that it cannot compile a regular expression.
+fn is_unreadable_pattern(body: &str) -> bool {
+    matches!(
+        clickhouse_error_code_and_type(body),
+        Some(("427", _) | (_, "CANNOT_COMPILE_REGEXP"))
+    )
 }
 
 fn time_limit_message(seconds: Option<u64>) -> String {
@@ -193,7 +209,9 @@ pub(crate) fn error_at_the_end(answer: &str) -> Option<String> {
     if !last.starts_with("{\"exception\":") {
         return None;
     }
-    exception_of(&serde_json::from_str(last).ok()?)
+    // A read may have a column of this name, such as the fingerprints of exceptions. An error
+    // says its code.
+    exception_of(&serde_json::from_str(last).ok()?).filter(|said| said.contains("Code: "))
 }
 
 /// The error ClickHouse wrote in the place of a row, if `row` is one.
@@ -400,6 +418,16 @@ mod tests {
     }
 
     #[test]
+    fn a_read_refused_for_a_pattern_is_told_so() {
+        let body = "HTTP 400 Bad Request: Code: 427. DB::Exception: OptimizedRegularExpression: cannot compile re2: \\pL{600}, error: pattern too large - compile failed. Look at https://github.com/google/re2/wiki/Syntax for reference. (CANNOT_COMPILE_REGEXP) (version 26.8.80.15 (official build))";
+        let refusal = told("SELECT 1", &[], body);
+        assert!(
+            matches!(&refusal, ClickHouseError::BadQuery(said) if said == UNREADABLE_PATTERN),
+            "{refusal:?}"
+        );
+    }
+
+    #[test]
     fn a_read_stopped_at_its_time_limit_names_the_seconds() {
         for (sql, message) in [
             (
@@ -454,9 +482,10 @@ mod tests {
             Some("Code: 396. DB::Exception: Limit for result. (TOO_MANY_ROWS_OR_BYTES)")
         );
 
-        // Logs that quote one are no errors.
+        // Logs that quote one are no errors, nor is what a read calls an exception itself.
         for whole in [
             "",
+            "{\"exception\":\"13cf3f28f89d5a6064d0b697\"}\n",
             "{\"a\":1}\n",
             "{\"body\":\"__exception__\"}\n{\"body\":\"Code: 159. DB::Exception: x (TIMEOUT_EXCEEDED)\"}\n",
             "{\"exception\":\"a\",\"body\":\"b\"}\n",

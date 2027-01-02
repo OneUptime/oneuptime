@@ -1135,24 +1135,24 @@ pub trait NetworkInventoryStore: Send + Sync {
         Ok(empty)
     }
     /// Soft-deletes unused network sites among `site_ids` after checking all 7
-    /// `NetworkSiteUsage` tables, returning how many were deleted (`#14160`).
+    /// `NetworkSiteUsage` tables, returning the IDs of those deleted (`#14160`).
     async fn delete_empty_network_sites(
         &self,
         project_id: &str,
         site_ids: &[String],
-    ) -> Result<usize, DomainError> {
+    ) -> Result<Vec<String>, DomainError> {
         let empty: HashSet<String> = self
             .list_empty_network_sites(project_id)
             .await?
             .into_iter()
             .map(|(id, _)| id.to_ascii_lowercase())
             .collect();
-        let mut deleted = 0usize;
+        let mut deleted = Vec::new();
         for sid in site_ids {
             if empty.contains(&sid.to_ascii_lowercase())
                 && self.delete_network_site(project_id, sid).await?
             {
-                deleted += 1;
+                deleted.push(sid.clone());
             }
         }
         Ok(deleted)

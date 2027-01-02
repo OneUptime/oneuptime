@@ -3,8 +3,6 @@
 //! Every read is the project's own, of the services its caller may read, so a query reaches
 //! exactly the logs the Logs explorer would show the same caller.
 
-use std::borrow::Cow;
-
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, pattern_for_clickhouse, ChParamType, ClickHouseError,
@@ -17,6 +15,8 @@ use tokio::sync::mpsc;
 use super::labels::append_logql_matcher_sql;
 use super::parser::RichLogSelector;
 use super::pipeline::{LineFilterOp, RichLineFilter};
+use super::windows::Windows;
+use crate::promql_loki::label_matchers::CompiledMatcher;
 use crate::promql_loki::promql_eval::{work_out, WorkTime};
 use crate::promql_loki::PromEvalError;
 use crate::scope::TelemetryServiceFilter;
@@ -45,13 +45,17 @@ const ANSWER_TOO_LARGE: &str = "the logs this query reads are more than 64\u{a0}
 pub(super) enum LogRange {
     /// From the first time up to the second, without it: a log query's range, as Loki reads it.
     Lines(i128, i128),
-    /// After the first time, up to and with the second: the windows of a range aggregation.
-    Windows(i128, i128),
+    /// In the windows of a range aggregation: after the start of the first, up to and with the end
+    /// of the last.
+    Windows(Windows),
 }
 
 impl LogRange {
     fn append_to(self, stmt: &mut Statement) {
-        let (Self::Lines(start_ns, end_ns) | Self::Windows(start_ns, end_ns)) = self;
+        let (start_ns, end_ns) = match self {
+            Self::Lines(start_ns, end_ns) => (start_ns, end_ns),
+            Self::Windows(windows) => windows.bounds_ns(),
+        };
         // What the columns can hold: the years 1970 to 2262.
         let held = |ns: i128| ns.clamp(0, i128::from(i64::MAX) - NANOSECONDS_PER_SECOND);
         let (start_ns, end_ns) = (held(start_ns), held(end_ns));
@@ -79,12 +83,15 @@ impl LogRange {
     }
 }
 
-/// Adds which logs are read: the project's, in `range`, that the matchers of `selector` keep, and
-/// its line filters before any stage that rewrites the line.
+/// Adds which logs are read: the project's, in `range`, with one of the attributes `keys` if any
+/// are named, that the matchers of `selector` keep, and its line filters before any stage that
+/// rewrites the line. Those come before the labels, as a log's attributes take the longest to read.
+/// The time comes before all of them: a window of five minutes every hour leaves out most logs.
 fn append_where(
     stmt: &mut Statement,
     project_id: &str,
     service_filter: &TelemetryServiceFilter,
+    keys: &[String],
     selector: &RichLogSelector,
     range: LogRange,
 ) {
@@ -94,10 +101,22 @@ fn append_where(
     // Logs past their retention stay on disk until they are merged away.
     stmt.push_sql(" AND retentionDate >= now()");
     service_filter.append_to_statement(stmt, "primaryEntityId");
-    for matcher in &selector.stream.matchers {
-        append_logql_matcher_sql(stmt, matcher);
+    if let LogRange::Windows(windows) = range {
+        windows.append_filter(stmt);
     }
-    append_rich_line_filters_sql(stmt, &selector.source_line_filters());
+    if !keys.is_empty() {
+        stmt.push_sql(" AND hasAny(attributeKeys, ");
+        stmt.push_text_array_param(keys, ParamOptions::plain());
+        stmt.push_sql(")");
+    }
+    let mut lines = selector.source_line_filters();
+    lines.sort_by_key(|line| matches!(line.op, LineFilterOp::Regex | LineFilterOp::NotRegex));
+    append_rich_line_filters_sql(stmt, &lines);
+    let mut labels: Vec<&CompiledMatcher> = selector.stream.matchers.iter().collect();
+    labels.sort_by_key(|label| label.op.is_regex());
+    for label in labels {
+        append_logql_matcher_sql(stmt, label);
+    }
 }
 
 /// Appends source-evaluable line filters (including Loki 3 `or`-joined patterns) onto `stmt`.
@@ -112,24 +131,21 @@ fn append_rich_line_filters_sql(stmt: &mut Statement, filters: &[&RichLineFilter
         );
         stmt.push_sql(if is_negated { " AND NOT (" } else { " AND (" });
         for (place, value) in filter.values.iter().enumerate() {
-            let (before, value, after) = match filter.op {
-                LineFilterOp::Regex | LineFilterOp::NotRegex => (
-                    "match(coalesce(body, ''), ",
-                    pattern_for_clickhouse(value),
-                    ")",
-                ),
-                LineFilterOp::Contains | LineFilterOp::NotContains => (
-                    "position(coalesce(body, ''), ",
-                    Cow::Borrowed(value.as_str()),
-                    ") > 0",
-                ),
-            };
             if place > 0 {
                 stmt.push_sql(" OR ");
             }
-            stmt.push_sql(before);
-            stmt.push_text_param(&value, ParamOptions::plain());
-            stmt.push_sql(after);
+            match filter.op {
+                LineFilterOp::Regex | LineFilterOp::NotRegex => {
+                    stmt.push_sql("match(coalesce(body, ''), ");
+                    stmt.push_regex_param(&pattern_for_clickhouse(value), ParamOptions::plain());
+                    stmt.push_sql(")");
+                }
+                LineFilterOp::Contains | LineFilterOp::NotContains => {
+                    stmt.push_sql("position(coalesce(body, ''), ");
+                    stmt.push_text_param(value, ParamOptions::plain());
+                    stmt.push_sql(") > 0");
+                }
+            }
         }
         stmt.push_sql(")");
     }
@@ -151,9 +167,25 @@ impl LogSource<'_> {
         selector: &RichLogSelector,
         range: LogRange,
     ) {
+        self.append_logs_with(stmt, &[], selector, range);
+    }
+
+    /// The same for the logs that have one of the attributes `keys`, or for all if none is named.
+    pub(super) fn append_logs_with(
+        &self,
+        stmt: &mut Statement,
+        keys: &[String],
+        selector: &RichLogSelector,
+        range: LogRange,
+    ) {
         stmt.push_identifier(self.state.client.database());
         stmt.push_sql(".LogItemV3");
-        append_where(stmt, self.project_id, self.service_filter, selector, range);
+        let Self {
+            project_id,
+            service_filter,
+            ..
+        } = self;
+        append_where(stmt, project_id, service_filter, keys, selector, range);
     }
 
     /// What `work` makes of the rows a statement answers. Working on them may take seconds, so it
@@ -265,7 +297,7 @@ mod tests {
         let mut stmt = Statement::from_sql("SELECT * FROM oneuptime.LogItemV3");
         let range = LogRange::Lines(NANOSECONDS_PER_SECOND, 2 * NANOSECONDS_PER_SECOND);
         let services = TelemetryServiceFilter::default();
-        append_where(&mut stmt, "project-1", &services, &selector, range);
+        append_where(&mut stmt, "project-1", &services, &[], &selector, range);
         Ok(stmt)
     }
 
@@ -284,6 +316,19 @@ mod tests {
         ] {
             assert!(asked_all.sql.contains(part), "{part}: {}", asked_all.sql);
         }
+        // The line before the labels, and of each the texts before the patterns.
+        let in_order = [
+            "timeout", "retry", "err[", "ignore", "error", "health", "web-", "dev",
+        ];
+        let places = in_order.map(|text| {
+            let mut asked = asked_all.params.iter();
+            let (name, _) = asked.find(|(_, value)| value.contains(text))?;
+            asked_all.sql.find(&format!("{{{name}:"))
+        });
+        assert!(
+            places[0].is_some() && places.is_sorted(),
+            "{places:?}: {asked_all:?}"
+        );
 
         for query in [
             r#"{detected_level!="debug", service="api"}"#,

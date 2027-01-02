@@ -23,6 +23,7 @@
 import { JSONObject } from "../../../../Types/JSON";
 import { CUSTOM_FIELDS_COLUMN } from "../../../../Types/Workflow/CustomFieldsColumn";
 import { isAlwaysEmptyColumnId } from "../../../../Types/Workflow/SystemColumns";
+import { readOwnValue, writeOwnValue } from "../../../../Utils/LookupTable";
 import { columnTypeLabel } from "../ColumnEditor/ColumnControl";
 import { isColumnDescriptionInformative } from "../ColumnEditor/ColumnPickerOptions";
 import { isSystemColumn } from "../ColumnEditor/ColumnUse";
@@ -1145,18 +1146,18 @@ export const writeChosenFields: WriteChosenFieldsFunction = (data: {
     if (data.mode === FieldPickerMode.PassOn && separator > 0) {
       const relation: string = path.slice(0, separator);
       const field: string = path.slice(separator + 1);
-      const existing: unknown = value[relation];
+      const existing: unknown = readOwnValue(value, relation);
       const fields: JSONObject =
         existing && typeof existing === "object" && !Array.isArray(existing)
           ? (existing as JSONObject)
           : {};
 
-      fields[field] = true;
-      value[relation] = fields;
+      writeOwnValue(fields, field, true);
+      writeOwnValue(value, relation, fields);
       continue;
     }
 
-    value[path] = true;
+    writeOwnValue(value, path, true);
   }
 
   return Object.keys(value).length > 0 ? JSON.stringify(value) : "";

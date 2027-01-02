@@ -3536,6 +3536,7 @@ const OPERATE_CONTROLLERS_REFUSED: &str =
 const CHANGE_CLOUD_READS_REFUSED: &str =
     "Project Owners, Project Admins and Cloud Admins can change what a cloud connection reads.";
 const APPLY_NAMING_REFUSED: &str = "You do not have permission to apply the naming rules. Missing permission: Edit Network Device Naming Rule, for all resources in the project.";
+const BLOCKED_DEVICES_REFUSED: &str = "You do not have permission to rename every network device in this project, which applying the naming rules does. Read Network Device is in your team's permission block list for some labels.";
 const RENAME_DEVICES_REFUSED: &str = "You do not have permission to rename every network device in this project, which applying the naming rules does. Missing permission: Edit Network Device, for all resources in the project.";
 
 /// The routes that act as the person who asks refuse any project API key,
@@ -3591,21 +3592,24 @@ async fn every_route_asks_what_its_caller_may_do() -> TestResult {
 async fn running_a_network_rule_takes_changing_the_rules_and_the_devices() -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
-    for (rule, kind, may_change_the_rules) in [
+    for (rule, kind, may_change_the_rules, may_read_the_rules) in [
         (
             "network-site-assignment-rule",
             "site assignment rules",
             "EditNetworkSiteAssignmentRule",
+            "ReadNetworkSiteAssignmentRule",
         ),
         (
             "network-device-label-rule",
             "network device label rules",
             "EditNetworkDeviceLabelRule",
+            "ReadNetworkDeviceLabelRule",
         ),
         (
             "network-device-auto-import-rule",
             "auto-import rules",
             "EditNetworkDeviceAutoImportRule",
+            "ReadNetworkDeviceAutoImportRule",
         ),
     ] {
         let uri = format!("/api/{rule}/{RULE}/run");
@@ -3628,7 +3632,7 @@ async fn running_a_network_rule_takes_changing_the_rules_and_the_devices() -> Te
                 "{refusal}"
             );
         }
-        fx.make_member(&[may_change_the_rules]);
+        fx.make_member(&[may_change_the_rules, may_read_the_rules]);
         let reply = run().await?;
         let refusal = reply.json["message"].as_str().unwrap_or_default();
         assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
@@ -3636,11 +3640,18 @@ async fn running_a_network_rule_takes_changing_the_rules_and_the_devices() -> Te
             refusal.contains(&format!("in this project, which running {kind} does.")),
             "{refusal}"
         );
-        fx.make_member(&[
+        // Changing them all takes reading them all.
+        let permissions = [
             may_change_the_rules,
             "EditNetworkDevice",
             "CreateNetworkDevice",
-        ]);
+            "ReadNetworkDevice",
+            may_read_the_rules,
+        ];
+        fx.make_member(&permissions[..4]);
+        let reply = run().await?;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        fx.make_member(&permissions);
         run().await?.assert_ok();
     }
     Ok(())
@@ -3851,7 +3862,7 @@ async fn the_naming_rules_ask_what_node_asks() -> TestResult {
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, APPLY_NAMING_REFUSED);
     }
-    fx.make_member(&["EditNetworkDeviceNamingRule"]);
+    fx.make_member(&["EditNetworkDeviceNamingRule", "ReadNetworkDeviceNamingRule"]);
     fx.post(&naming("plan"))
         .by_member()
         .send()
@@ -3859,6 +3870,7 @@ async fn the_naming_rules_ask_what_node_asks() -> TestResult {
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, RENAME_DEVICES_REFUSED);
     fx.make_member_rows(vec![
         UserPermission::allow("EditNetworkDeviceNamingRule"),
+        UserPermission::allow("ReadNetworkDeviceNamingRule"),
         UserPermission::allow("EditNetworkDevice").with_labels([SCOPE]),
     ]);
     fx.post(&naming("plan"))
@@ -3866,6 +3878,20 @@ async fn the_naming_rules_ask_what_node_asks() -> TestResult {
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, RENAME_DEVICES_REFUSED);
+    // A plan answers the name of every device, and an apply renames them: neither is for somebody
+    // whom a block keeps some of the devices from.
+    fx.make_member_rows(vec![
+        UserPermission::allow("NetworkMember"),
+        UserPermission::block("ReadNetworkDevice").with_labels([SCOPE]),
+    ]);
+    for route in ["plan", "apply"] {
+        fx.post(&naming(route))
+            .by_member()
+            .json(json!({ "renames": [] }))
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, BLOCKED_DEVICES_REFUSED);
+    }
     fx.make_member(&["ReadProjectIncident"]);
     for (route, refusal) in [
         ("preview-scan", SEE_IMPORTS_REFUSED),

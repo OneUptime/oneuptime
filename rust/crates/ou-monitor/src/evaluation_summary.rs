@@ -15,7 +15,7 @@ use crate::incoming_request_stores::BYTES_PER_MEGABYTE;
 use crate::monitor_keys::PauseReason;
 use chrono::{DateTime, Utc};
 use ou_delivery_ledger::timing as ledger_timing;
-use ou_monitor_text::evaluation_sentence::{EvaluationSentence, EvaluationText};
+use ou_monitor_text::evaluation_sentence::{EvaluationSentence, EvaluationText, SentenceValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -372,6 +372,17 @@ impl MonitorEvaluationSummary {
             evaluated_at,
             EvaluationSentence::new("Not evaluated: OneUptime failed to evaluate this check"),
             EvaluationSentence::new("Something went wrong on the OneUptime server each time it tried to evaluate this check, so it was given up and opened or resolved nothing. The next check is evaluated as usual. The server's own log says what went wrong."),
+        )
+    }
+
+    /// The summary of a check that was due at `due_at` and still waits for the memory that other
+    /// checks have.
+    pub(crate) fn still_waits(now: DateTime<Utc>, due_at: DateTime<Utc>) -> Self {
+        Self::not_evaluated(
+            now,
+            EvaluationSentence::new("Not evaluated yet: this check waits for memory"),
+            EvaluationSentence::new("This check was due at {{dueAt}}. Other checks of this server hold the memory that it needs, so it still waits and is tried again every few seconds. Until it is evaluated, this monitor opens and resolves nothing, and the checks that fall due meanwhile are left out.")
+                .with("dueAt", SentenceValue::time(due_at)),
         )
     }
 

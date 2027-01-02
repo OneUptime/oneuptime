@@ -24,7 +24,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # The container's name, from .env: a second cluster's agent on this
     # machine, in a directory of its own, has names of its own, which
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
@@ -104,7 +104,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       - pve-api-target:/run/oneuptime/pve-api
     environment:
@@ -249,7 +249,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # prometheus-pve-exporter wants the API token split into a user part
     # (PVE_USER) and a token-name part (PVE_TOKEN_NAME). PVE_API_TOKEN_ID
     # is the full id exactly as shown in the Proxmox UI
@@ -295,7 +295,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # Uncomment (and set PVE_CA_FILE=/etc/oneuptime/pve-root-ca.pem) to
     # verify the API's certificate against the cluster's own CA — copy
     # /etc/pve/pve-root-ca.pem from any node next to this file.

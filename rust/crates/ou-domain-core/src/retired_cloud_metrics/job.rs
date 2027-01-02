@@ -30,6 +30,7 @@ use super::moves::{
 use super::project_reads::{self, NAMES_RETIRED_COSMOS_METRIC, NAMES_RETIRED_PUBSUB_METRIC};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::read_whole_json;
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable, GRAY_500, YELLOW_500};
 use ou_model_hooks::js;
 use ou_model_hooks::monitor_owner_feeds::MONITOR_FEED;
@@ -86,21 +87,16 @@ impl MoveCounts {
     }
 }
 
-/// One row of a stored column that may name a deprecated metric.
+/// One row whose stored column may name a deprecated metric.
 #[derive(Debug, Clone)]
 struct StoredRow {
     id: Uuid,
     project_id: Uuid,
-    value: Option<Value>,
 }
 
-impl From<(Uuid, Uuid, Option<Value>)> for StoredRow {
-    fn from((id, project_id, value): (Uuid, Uuid, Option<Value>)) -> Self {
-        Self {
-            id,
-            project_id,
-            value,
-        }
+impl From<(Uuid, Uuid)> for StoredRow {
+    fn from((id, project_id): (Uuid, Uuid)) -> Self {
+        Self { id, project_id }
     }
 }
 
@@ -112,6 +108,25 @@ fn parse(value: Option<Value>) -> Option<Value> {
         Value::String(text) => serde_json::from_str(&text).ok(),
         other => Some(other),
     }
+}
+
+/// What `column` of the row holds now that it is its turn. That of a whole page may be more than
+/// fits into memory.
+async fn read_column(
+    pool: &PgPool,
+    table: &str,
+    column: &str,
+    id: Uuid,
+) -> Result<Option<Value>, sqlx::Error> {
+    // `table` and `column` are this module's own names, never a caller's.
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{column}" FROM "{table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let value = row.map(|row| read_whole_json(&row, column)).transpose()?;
+    Ok(parse(value))
 }
 
 /// One account's evidence serves every query of it in a row (`evidenceKey`).
@@ -191,8 +206,8 @@ async fn tell(deps: &ExecutorDeps, feed: FeedTable, item: FeedItem, failure: Str
 
 /// A page of the Metrics monitors not deleted whose steps name one of the two, after `last_id`.
 async fn monitor_page(pool: &PgPool, last_id: Option<Uuid>) -> Result<Vec<StoredRow>, sqlx::Error> {
-    let rows: Vec<(Uuid, Uuid, Option<Value>)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "monitorSteps" FROM "Monitor" WHERE "monitorSteps" IS NOT NULL AND "deletedAt" IS NULL AND "monitorType" = $2 AND ("monitorSteps"::text LIKE $3 OR "monitorSteps"::text LIKE $4) AND ($5::uuid IS NULL OR "_id" > $5) ORDER BY "_id" ASC LIMIT $1"#,
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT "_id", "projectId" FROM "Monitor" WHERE "monitorSteps" IS NOT NULL AND "deletedAt" IS NULL AND "monitorType" = $2 AND ("monitorSteps"::text LIKE $3 OR "monitorSteps"::text LIKE $4) AND ($5::uuid IS NULL OR "_id" > $5) ORDER BY "_id" ASC LIMIT $1"#,
     )
     .bind(PAGE_SIZE)
     .bind(METRICS)
@@ -208,12 +223,12 @@ async fn monitor_page(pool: &PgPool, last_id: Option<Uuid>) -> Result<Vec<Stored
 /// `last_id` (`readPage`).
 async fn page_of(
     pool: &PgPool,
-    table: &str,
+    table: &'static str,
     column: &str,
     last_id: Option<Uuid>,
 ) -> Result<Vec<StoredRow>, sqlx::Error> {
-    let rows: Vec<(Uuid, Uuid, Option<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id", "projectId", "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL AND "deletedAt" IS NULL AND ("{column}"::text ILIKE $2 OR "{column}"::text ILIKE $3) AND ($4::uuid IS NULL OR "_id" > $4) ORDER BY "_id" ASC LIMIT $1"#
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "projectId" FROM "{table}" WHERE "{column}" IS NOT NULL AND "deletedAt" IS NULL AND ("{column}"::text ILIKE $2 OR "{column}"::text ILIKE $3) AND ($4::uuid IS NULL OR "_id" > $4) ORDER BY "_id" ASC LIMIT $1"#
     )))
     .bind(PAGE_SIZE)
     .bind(NAMES_RETIRED_PUBSUB_METRIC)
@@ -238,7 +253,8 @@ async fn move_monitor_row(
     now: DateTime<Utc>,
     tell_kept: bool,
 ) -> Result<Option<RetiredCloudMetricOutcome>, sqlx::Error> {
-    let Some(stored) = parse(row.value.clone()) else {
+    let stored = read_column(&deps.pool, "Monitor", "monitorSteps", row.id).await?;
+    let Some(stored) = stored else {
         return Ok(None);
     };
     let queries = find_retired_cloud_metric_queries(&stored);
@@ -361,7 +377,8 @@ async fn move_dashboard_row(
     row: &StoredRow,
     now: DateTime<Utc>,
 ) -> Result<Option<RetiredCloudMetricOutcome>, sqlx::Error> {
-    let Some(stored) = parse(row.value.clone()) else {
+    let stored = read_column(&deps.pool, "Dashboard", "dashboardViewConfig", row.id).await?;
+    let Some(stored) = stored else {
         return Ok(None);
     };
     let queries = find_retired_cloud_metric_queries_of_dashboard(&stored);
@@ -437,7 +454,8 @@ async fn move_slo_row(
     now: DateTime<Utc>,
     tell_kept: bool,
 ) -> Result<Option<RetiredCloudMetricOutcome>, sqlx::Error> {
-    let Some(stored) = parse(row.value.clone()) else {
+    let (table, column) = ("ServiceLevelObjective", "metricQueryConfig");
+    let Some(stored) = read_column(&deps.pool, table, column, row.id).await? else {
         return Ok(None);
     };
     let Some(query) = find_retired_cloud_metric_query_of_slo(&stored) else {

@@ -918,11 +918,19 @@ const Detail: FunctionComponent<PageComponentProps> = (
 
       const id: ObjectID | null = StatusPageUtil.getStatusPageId();
 
-      const itemId: string | undefined =
-        Navigation.getLastParamAsObjectID().toString();
+      const itemId: string | undefined = Navigation.parseIdParam(
+        Navigation.getLastParamAsString(),
+      )?.toString();
 
       if (!id) {
         throw new BadDataException("Status Page ID is required");
+      }
+
+      // No id: nothing is asked for, and the empty state says so.
+      if (!itemId) {
+        setIsLoading(false);
+        props.onLoadComplete();
+        return;
       }
 
       // First try to fetch as an incident

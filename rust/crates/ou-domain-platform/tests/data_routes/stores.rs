@@ -3,6 +3,7 @@
 use crate::common::TestResult;
 use crate::support::{refused, Platform};
 use axum::http::StatusCode;
+use ou_domain_platform::state::PlatformConfig;
 use ou_monitor::probe_extras::{pending_work_feature, ProbePendingWork, ProbePendingWorkHints};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -261,6 +262,36 @@ async fn a_database_is_connected_read_changed_and_taken_out_again() -> TestResul
         ("DataStore", &store)
     );
     assert_eq!(held["name"], "Orders, EU");
+    Ok(())
+}
+
+/// A connection string is kept as it was given, one that looks encrypted too: no database is read
+/// with what it is the ciphertext of.
+#[tokio::test]
+async fn a_connection_that_looks_encrypted_is_kept_as_it_was_given() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let telemetry = platform.member("TelemetryAdmin").await?;
+    let key = PlatformConfig::default().encryption_secret;
+    let seen = ou_crypto::encrypt(CONNECTION, &key);
+    let store = json!({ "name": "Mine", "kind": "PostgreSQL", "connectionString": seen });
+    let connected = platform.ask(&telemetry, "/stores/connect", store).await?;
+    let store = connected["dataStoreId"].as_str().unwrap_or_default();
+    let again = json!({ "connection": { "collector": "OneUptime", "connectionString": seen } });
+    for changed in [None, Some(again)] {
+        if let Some(changed) = changed {
+            let route = format!("/stores/{store}/update");
+            platform.ask(&telemetry, &route, changed).await?;
+        }
+        let stored = platform
+            .read(r#"SELECT "connectionString" AS "it" FROM "DataStore" WHERE "projectId" = '{project}'"#)
+            .await?;
+        let kept = stored[0]["it"]
+            .as_str()
+            .and_then(|stored| ou_crypto::read_stored_value(stored, &key, None));
+        assert_eq!(kept.as_ref(), Some(&seen));
+    }
     Ok(())
 }
 

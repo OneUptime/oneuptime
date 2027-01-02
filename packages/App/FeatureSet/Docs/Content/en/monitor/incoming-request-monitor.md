@@ -287,7 +287,7 @@ Change the value to whatever your sender actually emits (`"status":"firing"`, `F
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Incoming Request      | Whether a request was received within a time window    | The only check that can fire when nothing arrives                                            |
 | Request Body          | The request body                                       | Substring match. Object bodies are compared as compact JSON                                  |
-| Request Header        | The names of the request headers                       | Exact match against a whole header name, ignoring case                                       |
+| Request Header        | The names of the request headers except `Cookie`                       | Exact match against a whole header name, ignoring case                                       |
 | Request Header Value  | The values of the request headers                      | Exact match against a whole header value, ignoring case                                      |
 | JavaScript Expression | Any expression over `requestBody` and `requestHeaders` | The most flexible option — see [JavaScript Expressions](/docs/monitor/javascript-expression) |
 

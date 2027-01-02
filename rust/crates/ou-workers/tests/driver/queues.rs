@@ -26,6 +26,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -116,6 +117,52 @@ async fn a_job_is_retried_as_node_retries_it_then_fails() -> TestResult {
     assert_eq!(probe.runs(), 3);
     let report = driving.stop(Duration::from_secs(10)).await?;
     assert_eq!(report.jobs_taken, 3);
+    Ok(())
+}
+
+/// Jobs that nobody can read are failed ones as soon as their worker comes to them, and the job
+/// behind them does not wait: each cost the whole queue the time its worker rests when
+/// PostgreSQL fails.
+#[tokio::test]
+async fn jobs_that_cannot_be_read_hold_up_no_other() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    runtime.also_work_raw_queue("raw-with-unreadable", QueueName::Worker, "Test:Next");
+    let next = Probe::new();
+    runtime
+        .dictionary()
+        .register_handler("Test:Next", Some(30_000), next.handler());
+    for queue in ["Worker", "raw-with-unreadable"] {
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload")
+               SELECT $1, jsonb_build_object('jobName', 'Test:Next', 'number', 1e400)
+               FROM generate_series(1, 200)"#,
+        )
+        .bind(queue)
+        .execute(&pool)
+        .await?;
+        let job = EnqueueJob::new(queue, json!({ "jobName": "Test:Next", "data": {} }));
+        backend_on(&pool).enqueue(&job).await?.ok_or("queued")?;
+    }
+
+    // A worker gives up twenty at a time: the rests after them would take 50 seconds.
+    let driving = drive(&runtime, quick());
+    eventually("run both good jobs", Duration::from_secs(40), || async {
+        Ok(next.runs() == 2)
+    })
+    .await?;
+    // Of the failed ones a queue keeps the newest hundred.
+    let (still_to_do, failed): (i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT COUNT(*) FROM "ou_jobs"
+                   WHERE "payload"->'number' IS NOT NULL AND "status" <> 'dead_letter'),
+                  (SELECT COUNT(*) FROM "ou_job_dead_letters")"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(still_to_do, 0);
+    assert!(failed >= 200, "{failed}");
+    driving.stop(WITHIN).await?;
     Ok(())
 }
 
@@ -904,6 +951,139 @@ async fn a_queue_runs_no_more_jobs_at_once_than_its_concurrency() -> TestResult 
     assert_eq!(report.jobs_taken, 2);
     assert!(report.unfinished.is_empty());
     Ok(())
+}
+
+/// The monitors of all projects are judged on one queue, and those of one project can take as long
+/// as they like. They get three quarters of its slots; the rest judges those of the others, also
+/// when theirs were due later.
+#[tokio::test]
+async fn slow_monitors_of_a_project_leave_slots_to_those_of_others() -> TestResult {
+    ou_testkit::trace_everything();
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = runtime_in_memory(
+        config(
+            "worker-a",
+            &[("TELEMETRY_MONITOR_EVALUATION_CONCURRENCY", "8")],
+        ),
+        Arc::clone(&queue),
+        Arc::new(InMemoryOwnerProbeRunner::new()),
+    );
+    runtime.also_work(QueueName::TelemetryMonitorEvaluation);
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let slow = Probe::held(0);
+    runtime
+        .dictionary()
+        .register_handler("Test:Judge", Some(30_000), slow.handler());
+    let judge = async |project: &str, times: usize| {
+        for _ in 0..times {
+            let payload = json!({ "jobName": "Test:Judge", "data": { "projectId": project } });
+            let job = EnqueueJob::new("TelemetryMonitorEvaluation", payload);
+            queue.enqueue(&job).await?;
+        }
+        Ok::<_, ou_workers::WorkerError>(())
+    };
+    let judged_of = |project: &str| {
+        let payloads = slow.payloads();
+        let of_project = |payload: &&Value| payload["data"]["projectId"] == project;
+        payloads.iter().filter(of_project).count()
+    };
+    judge("slow", 20).await?;
+    let driving = drive(&runtime, quick());
+    eventually("judge the slow ones", WITHIN, || async {
+        Ok(judged_of("slow") >= 6)
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(judged_of("slow"), 6, "two of the eight slots are left");
+
+    for project in ["second", "third"] {
+        judge(project, 1).await?;
+        eventually("judge the one of another project", WITHIN, || async {
+            Ok(judged_of(project) == 1)
+        })
+        .await?;
+    }
+    assert_eq!(judged_of("slow"), 6);
+
+    // Each is judged in the end.
+    slow.let_go();
+    eventually("judge all of them", WITHIN, || async {
+        Ok(judged_of("slow") == 20)
+    })
+    .await?;
+    driving.stop(WITHIN).await?;
+    Ok(())
+}
+
+/// One person may have several projects, and slow monitors in each. None of them has more than its
+/// share, but together they would have all the slots: the project that runs the fewest goes first,
+/// and the last slot is for one that runs none.
+#[tokio::test]
+async fn slow_monitors_of_several_projects_do_not_hold_up_those_of_another() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let slots = [("TELEMETRY_MONITOR_EVALUATION_CONCURRENCY", "8")];
+    let in_memory = Arc::new(InMemoryQueueBackend::new());
+    let runner = Arc::new(InMemoryOwnerProbeRunner::new());
+    let on_memory = runtime_in_memory(config("worker-a", &slots), Arc::clone(&in_memory), runner);
+    let on_postgres = runtime_on(&pool, config("worker-a", &slots));
+    let queues: [(_, Arc<dyn WorkerQueueBackend>); 2] =
+        [(on_memory, in_memory), (on_postgres, backend_on(&pool))];
+    for (runtime, queue) in queues {
+        runtime.also_work(QueueName::TelemetryMonitorEvaluation);
+        booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+        let checks = Probe::held(0);
+        runtime
+            .dictionary()
+            .register_handler("Test:Judge", Some(30_000), checks.handler());
+        let job = |project: &str| {
+            let payload = json!({ "jobName": "Test:Judge", "data": { "projectId": project } });
+            EnqueueJob::new("TelemetryMonitorEvaluation", payload)
+        };
+        let begun = || -> Vec<String> {
+            let payloads = checks.payloads();
+            let projects = payloads.iter().map(|job| &job["data"]["projectId"]);
+            projects.map(|project| project.to_string()).collect()
+        };
+        for number in 0..20 {
+            queue.enqueue(&job(&format!("slow-{}", number / 5))).await?;
+        }
+        let driving = drive(&runtime, quick());
+        eventually("judge the slow ones", WITHIN, || async {
+            Ok(begun().len() >= 7)
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let slow = begun();
+        assert_eq!(slow.len(), 7, "{slow:?}");
+        let first: BTreeSet<&String> = slow.iter().take(4).collect();
+        assert_eq!(first.len(), 4, "one of each project goes first: {slow:?}");
+
+        queue.enqueue(&job("other")).await?;
+        eventually("judge the one of another project", WITHIN, || async {
+            Ok(begun().len() == 8)
+        })
+        .await?;
+        assert_eq!(begun()[7], "\"other\"");
+
+        checks.let_go();
+        eventually("judge all of them", WITHIN, || async {
+            Ok(begun().len() == 21)
+        })
+        .await?;
+        driving.stop(WITHIN).await?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_quarter_of_the_slots_for_telemetry_monitors_is_kept_for_other_projects() {
+    let judging = QueueName::TelemetryMonitorEvaluation;
+    assert_eq!(judging.kept_for_others(25), 6);
+    assert_eq!(judging.max_per_project_for(25), Some(6));
+    // So few are for whoever comes first.
+    assert_eq!(judging.kept_for_others(3), 0);
+    assert_eq!(QueueName::RecordCreatedFollowUp.kept_for_others(20), 20);
+    assert_eq!(QueueName::Worker.kept_for_others(20), 0);
 }
 
 /// `queue.size` as `/metrics` serves it, for `queue` in `state`.

@@ -1,4 +1,6 @@
 use super::*;
+use ou_db_pg::grant_ceiling::RolePermissionRow;
+use ou_db_pg::weighed_permissions;
 
 /// Hook for `CustomRolePermission` (`CustomRolePermissionService`): syncs copies on create,
 /// update, and delete.
@@ -89,6 +91,12 @@ impl ModelHooks for CustomRolePermissionHooks {
             &labels,
             None,
         )?;
+        let given = RolePermissionRow {
+            permission,
+            scope: scope.as_str().map(str::to_string),
+            label_ids: labels,
+        };
+        assert_can_give_keys_with_role(&ctx, &role_id, &project_id, &props, &given).await?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -173,11 +181,11 @@ impl ModelHooks for CustomRolePermissionHooks {
                 requested_labels.len(),
             )?;
             let permission = requested_permission.as_str().unwrap_or_default();
+            let role_id = row
+                .get("customRoleId")
+                .and_then(relation_id::read)
+                .unwrap_or_default();
             if requested_permission != stored_permission {
-                let role_id = row
-                    .get("customRoleId")
-                    .and_then(relation_id::read)
-                    .unwrap_or_default();
                 let role_name = role_name_of(&ctx, &role_id, &project_id).await?;
                 let except = row.get("_id").and_then(relation_id::read);
                 assert_not_in_role_already(
@@ -197,6 +205,12 @@ impl ModelHooks for CustomRolePermissionHooks {
                 &requested_labels,
                 None,
             )?;
+            let given = RolePermissionRow {
+                permission: permission.to_string(),
+                scope: requested_scope.as_str().map(str::to_string),
+                label_ids: requested_labels,
+            };
+            assert_can_give_keys_with_role(&ctx, &role_id, &project_id, &props, &given).await?;
         }
         if data.get("permission").is_some_and(Value::is_string) && rows.len() > 1 {
             let roles: BTreeSet<String> = rows
@@ -211,6 +225,7 @@ impl ModelHooks for CustomRolePermissionHooks {
                 ));
             }
         }
+        weighed_permissions::hold_update(ctx.table, &rows, &mut update_by);
         let pairs: Vec<(Uuid, Uuid)> = rows
             .iter()
             .filter_map(|r| {

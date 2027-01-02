@@ -91,7 +91,7 @@ Finché OneUptime sta ancora salvando metriche inviate prima da un progetto, le 
 - **Gli istogrammi nativi** diventano istogrammi esponenziali, e gli istogrammi nativi con bucket personalizzati diventano istogrammi.
 - **Gli exemplar portano alle trace.** Un exemplar con un'etichetta `trace_id` (o `traceID`) collega il suo punto dati a quella trace e a quello span: nel grafico della metrica, fai clic sul suo punto per vedere la trace o i suoi log. Il suo valore e le altre etichette non vengono mantenuti, né un exemplar il cui punto dati è arrivato in un'altra richiesta.
 - **Non mantenuti:** i marcatori di obsolescenza e gli altri valori NaN o infiniti, e le serie `_created` dei contatori. Vengono comunque contati come scritti, così il mittente non segnala campioni non riusciti.
-- **Rifiutati:** i dati che nessuna versione di remote write consente, come una serie senza nome di metrica o un campione con un timestamp negativo. Il resto della richiesta viene salvato, e il mittente riceve `400` con ciò che è stato rifiutato.
+- **Rifiutati:** i dati che nessuna versione di remote write consente, come una serie senza nome di metrica o un campione con un timestamp negativo, e i campioni di più di 400 giorni fa (`TELEMETRY_MAX_AGE_DAYS` su un'installazione self-hosted). Il resto della richiesta viene salvato, e il mittente riceve `400` con ciò che è stato rifiutato.
 
 ## Loki
 

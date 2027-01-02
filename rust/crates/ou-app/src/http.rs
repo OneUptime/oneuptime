@@ -167,11 +167,9 @@ impl BodyLimits {
     }
 }
 
-/// Where what OneUptime watches reports to it: heartbeats and alerts of other tools, servers,
-/// probes and emails.
-const REPORTS_GO_TO: [&str; 8] = [
-    "incoming-request-ingest",
-    "incoming-request",
+/// Where what OneUptime watches reports to it: servers, probes and emails. Heartbeats and alerts
+/// of other tools do too, and are read by their route, which has memory of its own for them.
+const REPORTS_GO_TO: [&str; 6] = [
     "server-monitor-ingest",
     "server-monitor",
     "probe-ingest",
@@ -1321,11 +1319,12 @@ mod tests {
     };
     use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
     use ou_ingest::compatible;
-    use ou_ingest::monitor_ingest::{self, MonitorIngestState};
+    use ou_ingest::monitor_ingest::{self, IncomingRequestMonitorPolicy, MonitorIngestState};
     use ou_security::http_guards::{
         DEFAULT_REQUEST_BODY_BYTES, DEFAULT_REQUEST_BODY_JSON_VALUES, LARGE_REQUEST_BODY_BYTES,
     };
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1352,6 +1351,12 @@ mod tests {
     #[tokio::test]
     async fn an_incoming_request_is_kept_without_the_request_id_it_was_given() -> TestResult {
         let (state, jobs) = MonitorIngestState::in_memory();
+        state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+            monitor_id: "monitor-1".to_string(),
+            secret_key: "any-key".to_string(),
+            require_secret: false,
+            project_secrets: Vec::new(),
+        });
         let app = wrap(monitor_ingest::router(state), &default_settings());
         for (sent, kept) in [
             (None, json!({})),
@@ -1372,6 +1377,31 @@ mod tests {
             let job = jobs.snapshot().pop().ok_or("nothing was taken")?;
             assert_eq!(job.payload["data"]["requestHeaders"], kept, "{sent:?}");
         }
+        Ok(())
+    }
+
+    /// Whoever finds the address can send to it: a body is read once its key is a monitor's.
+    #[tokio::test]
+    async fn the_body_of_an_incoming_request_for_no_monitor_is_not_unpacked() -> TestResult {
+        let (state, jobs) = MonitorIngestState::in_memory();
+        state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+            monitor_id: "monitor-1".to_string(),
+            secret_key: "a-key".to_string(),
+            require_secret: false,
+            project_secrets: Vec::new(),
+        });
+        let app = wrap(monitor_ingest::router(state), &default_settings());
+        for (key, expected) in [
+            ("a-key", StatusCode::BAD_REQUEST),
+            ("no-key", StatusCode::OK),
+        ] {
+            let request = HttpRequest::post(format!("/incoming-request/{key}"))
+                .header("content-encoding", "gzip")
+                .body(Body::from("this is no gzip"))?;
+            let answer = app.clone().oneshot(request).await?;
+            assert_eq!(answer.status(), expected, "{key}");
+        }
+        assert!(jobs.snapshot().is_empty());
         Ok(())
     }
 
@@ -1930,6 +1960,50 @@ mod tests {
         let isize_val = u32::try_from(data.len() % (1usize << 32)).unwrap_or(0);
         out.extend_from_slice(&isize_val.to_le_bytes());
         out
+    }
+
+    /// serde_json reads the text under this key as JSON of its own: of values that nobody counted,
+    /// and as many levels deep again. The thread has room for far more levels than that.
+    #[test]
+    fn a_body_that_hides_values_from_the_count_never_reaches_its_route() -> TestResult {
+        const KEY: &str = "$serde_json::private::RawValue";
+        let nested = |inside: &str| format!("{}{inside}{}", "[".repeat(100), "]".repeat(100));
+        let deep = nested(&json!({ KEY: nested("") }).to_string());
+        let many = format!("[{}0]", "0,".repeat(DEFAULT_REQUEST_BODY_JSON_VALUES));
+        let bodies = [deep, json!({ KEY: many }).to_string()];
+
+        let ask = |body: String| async move {
+            let reached = Arc::new(AtomicBool::new(false));
+            let is_reached = Arc::clone(&reached);
+            let route = post(move |Json(_): Json<Value>| async move {
+                is_reached.store(true, Ordering::Relaxed);
+            });
+            let app = wrap(
+                Router::new().route("/api/status-page", route),
+                &default_settings(),
+            );
+            let request = HttpRequest::post("/api/status-page")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body))?;
+            let answer = app.oneshot(request).await?;
+            let status = answer.status();
+            let said = String::from_utf8(read_body(answer).await?)?;
+            Ok::<_, Box<dyn std::error::Error>>((status, said, reached.load(Ordering::Relaxed)))
+        };
+        let asked = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+                let answers = bodies.map(|body| runtime.block_on(ask(body)));
+                Ok::<_, std::io::Error>(answers.map(|answer| answer.map_err(|err| err.to_string())))
+            })?;
+        for answer in asked.join().map_err(|_| "a body was not answered")?? {
+            let (status, said, is_reached) = answer?;
+            assert!(!is_reached, "{status} {said}");
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{said}");
+            assert!(said.contains(KEY), "{said}");
+        }
+        Ok(())
     }
 
     #[tokio::test]

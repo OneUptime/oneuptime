@@ -15,6 +15,7 @@ mod time_server;
 
 use super::compared::NumberStyle;
 use super::numbers::listed;
+use super::quoted::why_it_failed;
 use crate::criteria::{check_on, js_number, js_string, monitor_type, truthy};
 use crate::criteria_types::extra_check_on;
 use chrono::{DateTime, Utc};
@@ -64,6 +65,11 @@ impl<'a> Judged<'a> {
     fn text(self, pointer: &str) -> Option<&'a str> {
         let text = self.at(pointer)?.as_str().map(str::trim);
         text.filter(|text| !text.is_empty())
+    }
+
+    /// Why something failed, when the check has it at `pointer`.
+    fn cause(self, pointer: &str) -> Option<String> {
+        self.text(pointer).map(why_it_failed)
     }
 }
 

@@ -345,9 +345,18 @@ const Settings: FunctionComponent<ComponentProps> = (
                   title: "Total Cost",
                   type: FieldType.Text,
                   getElement: (item: TelemetryUsageBilling) => {
+                    const totalCostInUSD: Decimal | undefined = item[
+                      "totalCostInUSD"
+                    ] as Decimal | undefined;
+
+                    // Left out of a row whose cost the reader may not read.
+                    if (!totalCostInUSD) {
+                      return <TableEmptyValue />;
+                    }
+
                     return (
                       <div>{`${Currency.convertToDecimalPlaces(
-                        (item["totalCostInUSD"] as Decimal).value as number,
+                        totalCostInUSD.value as number,
                       )}\u00A0USD`}</div>
                     );
                   },

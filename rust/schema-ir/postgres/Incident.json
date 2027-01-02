@@ -4677,15 +4677,6 @@
     {
       "name": null,
       "columns": [
-        "acknowledgedByUserId"
-      ],
-      "unique": false,
-      "whereClause": null,
-      "synchronize": true
-    },
-    {
-      "name": null,
-      "columns": [
         "aiInvestigationWaitUntil"
       ],
       "unique": false,
@@ -4851,6 +4842,16 @@
       "name": null,
       "columns": [
         "projectId",
+        "acknowledgedByUserId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
         "alertIncidentRuleId",
         "alertIncidentGroupingKey"
       ],
@@ -4863,6 +4864,16 @@
       "columns": [
         "projectId",
         "createdAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "declaredAt"
       ],
       "unique": false,
       "whereClause": null,

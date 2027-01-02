@@ -9,8 +9,10 @@ pub(super) fn observed(judged: Judged<'_>) -> EvaluationText {
     let window = window.map(|window| format!(" {}", window.english()));
     let window = window.unwrap_or_default();
     let cause = judged
-        .text("/ntpResponse/failureCause")
-        .or_else(|| judged.text("/failureCause"))
+        .cause("/ntpResponse/failureCause")
+        .or_else(|| judged.cause("/failureCause"));
+    let cause = cause
+        .as_deref()
         .map(|cause| cause.strip_suffix('.').unwrap_or(cause));
     let server = judged.at("/ntpResponse");
     let server = server.filter(|server| truthy(server.get("isOnline")));
@@ -44,8 +46,10 @@ pub(super) fn observed(judged: Judged<'_>) -> EvaluationText {
             format!("The NTP server is synchronized, at stratum {hops}{window}")
         }
         extra_check_on::NTP_IS_SYNCHRONIZED => {
-            let why = judged.text("/ntpResponse/failureCause").unwrap_or_default();
-            let why = why.strip_suffix('.').unwrap_or(why);
+            let why = judged
+                .cause("/ntpResponse/failureCause")
+                .unwrap_or_default();
+            let why = why.strip_suffix('.').unwrap_or(&why);
             format!("The NTP server is not synchronized: {why}{window}")
         }
         extra_check_on::NTP_STRATUM => format!("NTP Stratum was {}{window}", stratum()),

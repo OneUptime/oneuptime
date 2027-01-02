@@ -33,6 +33,11 @@ pub(crate) mod attribute {
 static ROLLBACK: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)(?-u:\b)(?:rollout\s+undo|rollback)(?-u:\b)").ok());
 
+/// What the change of a fix or a runbook for a private incident or alert says in place of what
+/// was run, of the record and of why it failed: everybody who reads telemetry reads it.
+pub(crate) const FOR_A_PRIVATE_RECORD: &str =
+    "It was for a private incident or alert. Only those who may read it see what was run.";
+
 /// `text`, no longer than `length`: what is cut off is told by an ellipsis.
 pub(crate) fn clamp(text: &str, length: usize) -> String {
     if js::utf16_len(text) > length {
@@ -87,21 +92,38 @@ pub(super) struct EndedRun {
     pub(super) failure: Option<String>,
     pub(super) incident_id: Option<Uuid>,
     pub(super) alert_id: Option<Uuid>,
+    /// Whether the incident or the alert it ran for is private.
+    pub(super) is_private: bool,
 }
 
 impl EndedRun {
-    /// `buildRunbookChangeEntry`: `Runbook "Flush cache" ran`.
+    /// `buildRunbookChangeEntry`: `Runbook "Flush cache" ran`, or `A runbook ran` for a private
+    /// record.
     pub(super) fn entry(&self) -> ParsedChangeEventEntry {
-        let name = match capped(&self.name) {
-            name if name.is_empty() => "Runbook".to_string(),
-            name => name,
-        };
-        let name = json!(name).to_string();
         let (status, verb, outcome) = match self.end {
             RunEnd::Completed => ("succeeded", "ran", "completed"),
             RunEnd::Failed => ("failed", "failed", "failed"),
             RunEnd::Cancelled => ("cancelled", "was cancelled", "was cancelled"),
         };
+        let event_type = "runbook".to_string();
+        let source = (change_event_attr::SOURCE, Some(BY_A_RUNBOOK.to_string()));
+        let status = (change_event_attr::STATUS, Some(status.to_string()));
+        if self.is_private {
+            return ParsedChangeEventEntry {
+                time: Some(self.at),
+                event_type,
+                title: format!("A runbook {verb}"),
+                description: format!(
+                    "OneUptime ran a runbook, and it {outcome}. {FOR_A_PRIVATE_RECORD}"
+                ),
+                attributes: attributes([source, status]),
+            };
+        }
+        let name = match capped(&self.name) {
+            name if name.is_empty() => "Runbook".to_string(),
+            name => name,
+        };
+        let name = json!(name).to_string();
         let reason = self
             .failure
             .as_deref()
@@ -111,14 +133,14 @@ impl EndedRun {
         let subject = subject(self.incident_id, self.alert_id);
         ParsedChangeEventEntry {
             time: Some(self.at),
-            event_type: "runbook".to_string(),
+            event_type,
             title: format!("Runbook {name} {verb}"),
             description: format!(
                 "OneUptime ran the runbook {name}{subject}, and it {outcome}.{reason}"
             ),
             attributes: attributes([
-                (change_event_attr::SOURCE, Some(BY_A_RUNBOOK.to_string())),
-                (change_event_attr::STATUS, Some(status.to_string())),
+                source,
+                status,
                 ("oneuptime.runbook_execution.id", Some(self.id.to_string())),
                 ("oneuptime.runbook.id", Some(self.runbook_id.to_string())),
                 (
@@ -149,11 +171,14 @@ pub(crate) struct AiCommand {
     pub(crate) ai_run_id: Option<Uuid>,
     pub(crate) incident_id: Option<Uuid>,
     pub(crate) alert_id: Option<Uuid>,
+    /// Whether an incident or an alert it was run for is private.
+    pub(crate) is_private: bool,
 }
 
 impl AiCommand {
     /// `buildAiCommandChangeEntry`:
-    /// `OneUptime AI ran kubectl rollout restart deployment/api -n web`.
+    /// `OneUptime AI ran kubectl rollout restart deployment/api -n web`, or `OneUptime AI ran a
+    /// fix` for a private record. Where it ran is told of both.
     pub(super) fn entry(&self) -> ParsedChangeEventEntry {
         let command = match capped(&self.command) {
             command if command.is_empty() => "a command".to_string(),
@@ -162,16 +187,27 @@ impl AiCommand {
         let is_rollback = ROLLBACK
             .as_ref()
             .is_some_and(|pattern| pattern.is_match(&command));
-        let (status, title, outcome) = if self.has_succeeded {
-            ("succeeded", "OneUptime AI ran", "succeeded")
+        let (status, outcome) = if self.has_succeeded {
+            ("succeeded", "succeeded")
         } else {
             (
                 "failed",
-                "OneUptime AI's command failed:",
                 "failed - it may have changed something before it failed",
             )
         };
-        let subject = subject(self.incident_id, self.alert_id);
+        let title = match (self.is_private, self.has_succeeded) {
+            (false, true) => format!("OneUptime AI ran {command}"),
+            (false, false) => format!("OneUptime AI's command failed: {command}"),
+            (true, true) => "OneUptime AI ran a fix".to_string(),
+            (true, false) => "OneUptime AI's fix failed".to_string(),
+        };
+        let description = if self.is_private {
+            format!("OneUptime AI ran a fix, and it {outcome}. {FOR_A_PRIVATE_RECORD}")
+        } else {
+            let subject = subject(self.incident_id, self.alert_id);
+            format!("OneUptime AI ran this command{subject}, and it {outcome}.")
+        };
+        let told = |id: Option<Uuid>| id.filter(|_| !self.is_private).map(|id| id.to_string());
         let target = KubectlTarget::of(&self.kubectl_args);
         let (resource_type, resource_id) = match &self.resource {
             Some((kind, id)) => (Some(kind.clone()), Some(id.to_string())),
@@ -185,26 +221,20 @@ impl AiCommand {
                 "remediation"
             }
             .to_string(),
-            title: format!("{title} {command}"),
-            description: format!("OneUptime AI ran this command{subject}, and it {outcome}."),
+            title,
+            description,
             attributes: attributes([
                 (change_event_attr::SOURCE, Some(BY_ONEUPTIME_AI.to_string())),
                 (change_event_attr::STATUS, Some(status.to_string())),
-                (attribute::COMMAND, Some(command)),
+                (attribute::COMMAND, (!self.is_private).then_some(command)),
                 (super::CLUSTER_ID, self.cluster_id.map(|id| id.to_string())),
                 (super::NAMESPACE, target.namespace),
                 (super::DEPLOYMENT, target.deployment),
                 (attribute::RESOURCE_TYPE, resource_type),
                 (attribute::RESOURCE_ID, resource_id),
-                (
-                    attribute::AI_RUN_ID,
-                    self.ai_run_id.map(|id| id.to_string()),
-                ),
-                (
-                    attribute::INCIDENT_ID,
-                    self.incident_id.map(|id| id.to_string()),
-                ),
-                (attribute::ALERT_ID, self.alert_id.map(|id| id.to_string())),
+                (attribute::AI_RUN_ID, told(self.ai_run_id)),
+                (attribute::INCIDENT_ID, told(self.incident_id)),
+                (attribute::ALERT_ID, told(self.alert_id)),
             ]),
         }
     }
@@ -265,6 +295,7 @@ mod tests {
             failure: Some("Step \"Ping\" failed.".to_string()),
             incident_id: None,
             alert_id: None,
+            is_private: false,
         }
     }
 
@@ -282,6 +313,7 @@ mod tests {
             ai_run_id: None,
             incident_id: None,
             alert_id: None,
+            is_private: false,
         }
     }
 
@@ -411,6 +443,95 @@ mod tests {
             failed.attributes["oneuptime.resource.id"],
             Uuid::from_u128(10).to_string()
         );
+    }
+
+    /// That it ran, when, where and how it ended is all that is told of what was done for a
+    /// private record: not what was run, nor for which one, nor why it failed.
+    #[test]
+    fn what_was_done_for_a_private_record_says_only_that_it_ran_where_and_when() {
+        for (end, title, outcome, status) in [
+            (RunEnd::Completed, "A runbook ran", "completed", "succeeded"),
+            (RunEnd::Failed, "A runbook failed", "failed", "failed"),
+            (
+                RunEnd::Cancelled,
+                "A runbook was cancelled",
+                "was cancelled",
+                "cancelled",
+            ),
+        ] {
+            let run = EndedRun {
+                incident_id: Some(Uuid::from_u128(5)),
+                alert_id: Some(Uuid::from_u128(6)),
+                is_private: true,
+                ..run(end)
+            };
+            assert_eq!(
+                run.entry(),
+                ParsedChangeEventEntry {
+                    time: Some(at()),
+                    event_type: "runbook".to_string(),
+                    title: title.to_string(),
+                    description: format!(
+                        "OneUptime ran a runbook, and it {outcome}. It was for a private incident or alert. Only those who may read it see what was run."
+                    ),
+                    attributes: attributes([
+                        ("oneuptime.change.source", Some("runbook".to_string())),
+                        ("oneuptime.change.status", Some(status.to_string())),
+                    ]),
+                }
+            );
+        }
+
+        for (has_succeeded, title, outcome, status) in [
+            (true, "OneUptime AI ran a fix", "succeeded", "succeeded"),
+            (
+                false,
+                "OneUptime AI's fix failed",
+                "failed - it may have changed something before it failed",
+                "failed",
+            ),
+        ] {
+            let undo = AiCommand {
+                has_succeeded,
+                kubectl_args: ["rollout", "undo", "deployment/api", "-n", "web"]
+                    .map(|word| json!(word))
+                    .to_vec(),
+                cluster_id: Some(Uuid::from_u128(7)),
+                resource: Some(("Host".to_string(), Uuid::from_u128(10))),
+                suggestion_id: Some(Uuid::from_u128(12)),
+                ai_run_id: Some(Uuid::from_u128(8)),
+                incident_id: Some(Uuid::from_u128(9)),
+                alert_id: Some(Uuid::from_u128(11)),
+                is_private: true,
+                ..command("kubectl rollout undo deployment/api -n web")
+            };
+            assert_eq!(
+                undo.entry(),
+                ParsedChangeEventEntry {
+                    time: Some(at()),
+                    event_type: "rollback".to_string(),
+                    title: title.to_string(),
+                    description: format!(
+                        "OneUptime AI ran a fix, and it {outcome}. It was for a private incident or alert. Only those who may read it see what was run."
+                    ),
+                    attributes: attributes([
+                        ("oneuptime.change.source", Some("oneuptime-ai".to_string())),
+                        ("oneuptime.change.status", Some(status.to_string())),
+                        (
+                            "oneuptime.kubernetes.cluster.id",
+                            Some(Uuid::from_u128(7).to_string())
+                        ),
+                        ("k8s.namespace.name", Some("web".to_string())),
+                        ("k8s.deployment.name", Some("api".to_string())),
+                        ("oneuptime.resource.type", Some("Host".to_string())),
+                        (
+                            "oneuptime.resource.id",
+                            Some(Uuid::from_u128(10).to_string())
+                        ),
+                    ]),
+                }
+            );
+        }
     }
 
     #[test]

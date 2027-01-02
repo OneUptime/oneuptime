@@ -458,6 +458,67 @@ async fn a_person_sees_and_changes_what_their_roles_let_them() -> TestResult {
     Ok(())
 }
 
+/// A team's block on hiding devices from the map, or on showing them again, holds on the list as it
+/// does on the map's own settings, whatever else the person's teams allow.
+#[tokio::test]
+async fn a_block_on_hiding_or_showing_devices_holds_on_the_list() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    seen_devices(&pool).await?;
+    let people = nobody_yet();
+    let blocked = |number: u8, permission: &str| {
+        let person = format!("11000000-0000-4000-8000-{number:012}");
+        let holds = vec![
+            UserPermission::allow("NetworkMember"),
+            UserPermission::block(permission),
+        ];
+        sign_in_holding(&people, &person, holds)
+    };
+    let may_not_hide = blocked(2, "CreateNetworkTopologySuppression")?;
+    let may_not_show = blocked(3, "DeleteNetworkTopologySuppression")?;
+    let app = server_for(&pool, people, None);
+
+    let before = hidden_nodes(&pool, PROJECT).await?;
+    assert!(!before.is_empty());
+    let not_hide = "You may not hide devices from this project's topology map.";
+    let not_show = "You may not show hidden devices on this project's topology map again.";
+    let (shown, hidden) = (
+        json!({ "endpointIds": [device(1)] }),
+        json!({ "endpointIds": [device(3)] }),
+    );
+    for (token, action, body, refusal) in [
+        (&may_not_hide, "hide-from-map", &shown, not_hide),
+        (&may_not_show, "show-on-map", &hidden, not_show),
+        (
+            &may_not_show,
+            "show-everything-on-map",
+            &json!({}),
+            not_show,
+        ),
+    ] {
+        let route = format!("/network-discovered-device/{action}");
+        let (status, answer) = ask(&app, token, &route, body).await?;
+        assert_eq!(
+            (status, &answer["message"]),
+            (422, &json!(refusal)),
+            "{action}"
+        );
+    }
+    assert_eq!(hidden_nodes(&pool, PROJECT).await?, before);
+
+    // What no team blocks, they do as before.
+    for (token, action, body) in [
+        (&may_not_show, "hide-from-map", &shown),
+        (&may_not_hide, "show-on-map", &shown),
+    ] {
+        let route = format!("/network-discovered-device/{action}");
+        let (status, answer) = ask(&app, token, &route, body).await?;
+        assert_eq!(status, 200, "{action}: {answer}");
+        assert_eq!(answer["changedIds"], json!([device(1)]), "{action}");
+    }
+    assert_eq!(hidden_nodes(&pool, PROJECT).await?, before);
+    Ok(())
+}
+
 /// The network device that carries the label saw the devices 1, 4, 6, 11, 12 and 15 to 19.
 #[tokio::test]
 async fn a_role_limited_to_a_label_works_with_the_devices_it_reads() -> TestResult {

@@ -4,6 +4,7 @@
 
 use crate::harness::{attributes, harness, nanos, on_each_server, Harness, TestResult};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_codec::TABLE_LOG_V3;
 use ou_telemetry::otlp_http::{InMemoryPipelineConfigProvider, ProjectPipelineConfig};
 use ou_telemetry::pipelines::{DropFilterAction, DropFilterRule};
@@ -114,6 +115,7 @@ fn attribute<'a>(row: &'a Value, key: &str) -> &'a str {
 #[tokio::test]
 async fn a_notification_sent_as_json_is_stored_with_what_it_says_happened_and_without_its_secrets(
 ) -> TestResult {
+    keep_fixed_times();
     let h = ou_testkit::or_skip!(harness().await?);
     let notification = json!({
         "message_id": "6d3e8f6b-9f4a-4d3d-9a6b-1f1b2a3c4d5e",

@@ -85,7 +85,7 @@ Regras para endereços personalizados:
 
 - De 3 a 64 caracteres: letras minúsculas, números, pontos (`.`), hifens (`-`) e sublinhados (`_`), sem dois pontos seguidos. Ele precisa começar e terminar com uma letra ou um número. Letras maiúsculas digitadas são convertidas em minúsculas para você.
 - O domínio é sempre o domínio de e-mail de entrada do servidor.
-- O nome não pode já estar em uso por outro monitor. Todos os projetos do servidor compartilham o domínio de entrada, então o nome precisa ser único entre todos eles.
+- O nome não pode já estar em uso por outro monitor nem ter sido usado antes por outro projeto. Todos os projetos do servidor compartilham o domínio de entrada, então o nome precisa ser único entre todos eles.
 - Nomes no formato `monitor-{id}` e `workflow-{id}` são reservados para endereços gerados. Nomes de caixa de correio que pertencem ao próprio domínio também são reservados: `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` e `webmaster`.
 
 Um endereço personalizado é uma credencial tanto quanto um gerado: qualquer pessoa que o conheça pode enviar e-mails que este monitor avalia. Endereços gerados são praticamente impossíveis de adivinhar, mas um nome curto e óbvio não é. Escolha algo difícil de adivinhar se isso for importante para você.

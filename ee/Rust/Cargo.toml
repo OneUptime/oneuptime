@@ -18,7 +18,7 @@ members = ["ou-ee", "oneuptime-enterprise"]
 [workspace.package]
 # rust/Cargo.toml's, so the Enterprise crates ship as one release with the
 # Community crates they are built from.
-version = "19.1.0"
+version = "19.2.0"
 edition = "2021"
 
 # rust/Cargo.toml's lints.
@@ -53,7 +53,7 @@ regex-automata = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { package = "ou-serde-json", path = "../../rust/crates/ou-serde-json" }
 sha2 = "0.10"
 subtle = "2"
 tempfile = "3"
@@ -156,6 +156,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.ou-wire]
+opt-level = 3
+
+[profile.release.package.ou-serde-json]
 opt-level = 3
 
 [profile.release.package.serde_json]

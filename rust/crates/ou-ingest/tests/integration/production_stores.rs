@@ -345,6 +345,23 @@ async fn a_cluster_kubernetes_costs_name_first_is_added_once_and_told_on_its_fee
                 && line.ends_with(&format!("/kubernetes/{id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
         "{told:?}"
     );
+
+    // Of two that PostgreSQL does not tell apart the costs are of the one that is spelled so, else
+    // of the oldest, as the cluster's other telemetry is.
+    let capitals: String = sqlx::query_scalar(
+        r#"INSERT INTO "KubernetesCluster" ("projectId", name, slug, "clusterIdentifier", version, "createdAt") VALUES ($1::uuid, 'PROD-EU', 'PROD-EU', 'PROD-EU', 1, now() - interval '1 day') RETURNING "_id"::text"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    for (name, cluster) in [
+        ("prod-eu", &id),
+        ("PROD-EU", &capitals),
+        ("Prod-EU", &capitals),
+    ] {
+        let found = find_or_create_cluster(Some(&pool), &project_id, name).await?;
+        assert_eq!(&found.id, cluster, "{name}");
+    }
     Ok(())
 }
 
@@ -593,6 +610,31 @@ async fn take_deliveries_twice(pool: &PgPool, cache: Arc<dyn ServerCache>) -> Te
         let (noted, _) = streams.keys(feed, &id);
         assert!(cache.get(&noted).await?.is_some(), "{noted}");
         cache.delete(&noted).await?;
+    }
+    Ok(())
+}
+
+/// Whoever sends a delivery chooses its id, which the cache keeps for an hour. A text longer than
+/// any id of AWS's or Google's is none.
+#[tokio::test]
+async fn an_overlong_id_of_a_delivery_is_not_kept() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let id = "7".repeat(100_000);
+    for cache in each_server_cache().await? {
+        let buffer = Arc::new(MemoryIngestBuffer::new());
+        let streams = Streams::of(&pool, cache.clone(), buffer.clone()).await?;
+        for (feed, answered) in [
+            (Feed::Aws, StatusCode::OK),
+            (Feed::Google, StatusCode::BAD_REQUEST),
+        ] {
+            let answer = streams.send(feed, &id).await?;
+            let (noted, _) = streams.keys(feed, &id);
+            let is_kept = cache.get(&noted).await?.is_some();
+            cache.delete(&noted).await?;
+            assert!(!is_kept, "{feed:?}");
+            assert_eq!(answer.status(), answered, "{feed:?}");
+        }
+        assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
     }
     Ok(())
 }
@@ -1629,6 +1671,11 @@ async fn dbt_and_openlineage_reach_the_watched_table_of_the_store_they_name() ->
     let (staging_orders, staging_customers) = (staging[0], staging[1]);
 
     let invocation = Uuid::new_v4().to_string();
+    let ago = |seconds| {
+        let at = Utc::now() - ChronoDuration::seconds(seconds);
+        at.to_rfc3339_opts(SecondsFormat::Millis, true)
+    };
+    let (compiled, executed) = (ago(63), ago(62));
     let upload = json!({
         "manifest": {
             "metadata": { "project_name": "analytics_dbt", "adapter_type": "Postgres" },
@@ -1678,8 +1725,8 @@ async fn dbt_and_openlineage_reach_the_watched_table_of_the_store_they_name() ->
                 "execution_time": 3,
                 "message": "INSERT 0 42",
                 "timing": [
-                    { "name": "compile", "completed_at": "2026-12-19T09:59:57.000000Z" },
-                    { "name": "execute", "completed_at": "2026-12-19T09:59:58.123456Z" }
+                    { "name": "compile", "completed_at": compiled },
+                    { "name": "execute", "completed_at": executed }
                 ]
             }]
         }
@@ -1719,7 +1766,7 @@ async fn dbt_and_openlineage_reach_the_watched_table_of_the_store_they_name() ->
             "readAt": read_at,
             "lastRun": {
                 "status": "success",
-                "completedAt": "2026-12-19T09:59:58.123Z",
+                "completedAt": executed,
                 "executionTimeInSeconds": 3,
                 "message": "INSERT 0 42"
             }
@@ -2288,6 +2335,23 @@ async fn pipeline_feeds_learn_schedules_clear_circuit_breaker_and_emit_metrics()
             json!({ "health": "Passing", "healthRank": 2 })
         ]
     );
+
+    // No metric is made of the results of an older history, as it would be one of now.
+    let stored = buffer.rows_for_table("MetricItemV3").len();
+    let mut old_upload = pass_upload;
+    old_upload["run_results"]["metadata"] = json!({
+        "invocation_id": Uuid::new_v4().to_string(),
+        "generated_at": (Utc::now() - ChronoDuration::days(401)).to_rfc3339(),
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/telemetry/dbt/v1/artifacts")
+        .header("x-oneuptime-token", secret)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(old_upload.to_string()))?;
+    let answer = app.clone().oneshot(request).await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), stored);
     Ok(())
 }
 

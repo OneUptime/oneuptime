@@ -6,10 +6,9 @@
 //! once.
 
 use async_trait::async_trait;
-use ou_crypto::{read_stored_value, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::hooks::create_limit::ProjectCountLimit;
 use ou_db_pg::query::validate_uuid;
-use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
+use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, UpdateBy};
 use serde_json::{json, Map, Value};
 
 use super::id_in;
@@ -21,6 +20,7 @@ use crate::external_mcp::settings::{
     read_headers, server_url_problem, sign_in_problem, tool_call_timeout_problem,
     ExternalMcpServerAuthType,
 };
+use crate::external_mcp::store::clear_unread_headers;
 use crate::llm::is_js_white_space;
 
 /// A project with as many MCP servers as it may have: [`MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT`].
@@ -204,23 +204,6 @@ pub fn clear_other_sign_ins(data: &mut Map<String, Value>) {
     }
 }
 
-/// A stored server's headers as Node reads them: each value decrypted under the current or
-/// previous encryption secret, with undecryptable ciphertext cleared rather than kept raw.
-fn decrypted_headers(ctx: &HookContext<'_>, row: &mut PgRow) {
-    let Some(Value::Object(headers)) = row.get_mut("headers") else {
-        return;
-    };
-    let (current, previous) = ctx.service.encryption_secrets();
-    for value in headers.values_mut() {
-        if let Value::String(text) = value {
-            let trimmed = text.trim();
-            if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                *text = read_stored_value(trimmed, current, previous).unwrap_or_default();
-            }
-        }
-    }
-}
-
 /// The hooks of `ExternalMcpServer` (`ExternalMcpServerService`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExternalMcpServerHooks;
@@ -297,7 +280,7 @@ impl ModelHooks for ExternalMcpServerHooks {
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
         for mut server in servers {
-            decrypted_headers(&ctx, &mut server);
+            clear_unread_headers(&mut server);
             let merged: Map<String, Value> = CONNECTION_COLUMNS
                 .iter()
                 .map(|column| {

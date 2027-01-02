@@ -586,15 +586,14 @@ async fn places_an_incoming_request_monitors_key_as_node_does() -> TestResult {
     };
     assert!(format!("{edge:?}").contains("has_cache: true"));
 
-    // Only an id is a key: anything else is never looked up.
-    assert_eq!(edge.find_incoming("not-a-key", true).await?, None);
-    assert_eq!(edge.find_incoming("", true).await?, None);
-    // A key nothing knows is not looked up, unless the request asks.
-    assert_eq!(edge.find_incoming(&key, false).await?, None);
+    // Nothing is kept of a key that no monitor has.
+    for nobodys in ["not-a-key", "", &Uuid::new_v4().to_string()] {
+        assert_eq!(edge.find_incoming(nobodys).await?, None, "{nobodys}");
+    }
     assert!(cache.kept.lock().is_empty());
-    // Asked, it is looked up, and Node's keys are written: the monitor for
+    // A monitor's is looked up, and Node's keys are written: the monitor for
     // a minute, the key known for a day.
-    assert_eq!(edge.find_incoming(&key, true).await?, Some(placed));
+    assert_eq!(edge.find_incoming(&key).await?, Some(placed));
     assert_eq!(
         cache.local.get(&kept_monitor_key(&digest)).await?,
         Some(format!("{monitor}:{project}"))
@@ -616,19 +615,14 @@ async fn places_an_incoming_request_monitors_key_as_node_does() -> TestResult {
             monitor,
         )
         .await?;
-    assert_eq!(
-        edge.find_incoming(&key.to_uppercase(), false).await?,
-        Some(placed)
-    );
-    // Gone from what is kept, the known key is looked up, found to be no
-    // monitor's any more, and forgotten.
+    assert_eq!(edge.find_incoming(&key.to_uppercase()).await?, Some(placed));
+    // Gone from what is kept, it is looked up, and found to be no monitor's
+    // any more.
     cache.local.delete(&kept_monitor_key(&digest)).await?;
-    assert_eq!(edge.find_incoming(&key, false).await?, None);
-    assert_eq!(cache.local.get(&known_key(&digest)).await?, None);
-    assert_eq!(edge.find_incoming(&key, false).await?, None);
+    assert_eq!(edge.find_incoming(&key).await?, None);
 
     // What Node kept is read: `<monitorId>:<projectId>`, more after it
-    // ignored; anything else is not a monitor.
+    // ignored; anything else is not a monitor, and is looked up.
     let (other_monitor, other_key) = seeded.incoming(project).await?;
     let other_digest = key_digest(&other_key).ok_or("a digest")?;
     let (node_monitor, node_project) = (Uuid::new_v4(), Uuid::new_v4());
@@ -641,7 +635,7 @@ async fn places_an_incoming_request_monitors_key_as_node_does() -> TestResult {
         )
         .await?;
     assert_eq!(
-        edge.find_incoming(&other_key, false).await?,
+        edge.find_incoming(&other_key).await?,
         Some(MonitorAtEdge {
             monitor_id: node_monitor,
             project_id: node_project,
@@ -661,27 +655,37 @@ async fn places_an_incoming_request_monitors_key_as_node_does() -> TestResult {
             )
             .await?;
         assert_eq!(
-            edge.find_incoming(&other_key, false).await?,
-            None,
+            edge.find_incoming(&other_key).await?,
+            Some(MonitorAtEdge {
+                monitor_id: other_monitor,
+                project_id: project,
+            }),
             "{not_kept}"
         );
     }
-    // A known key (the save of a monitor remembers each it writes) is
-    // looked up. An empty one is none.
-    cache.local.delete(&kept_monitor_key(&other_digest)).await?;
+    // The save of a monitor marks each key it writes as known. An empty one
+    // is none.
+    cache.local.delete(&known_key(&other_digest)).await?;
     let known_keys = KnownKeys::new(cache.clone());
     known_keys.remember(&[" ", &other_key]).await;
     assert_eq!(
         cache.kept_for(&known_key(&other_digest)),
         Some(KNOWN_KEY_TTL)
     );
-    assert_eq!(
-        edge.find_incoming(&other_key, false).await?,
-        Some(MonitorAtEdge {
-            monitor_id: other_monitor,
-            project_id: project,
-        })
-    );
+    // A key need not be written with the hyphens of an id.
+    let (plain, _) = seeded.incoming(project).await?;
+    let plain_key = Uuid::new_v4().simple().to_string();
+    sqlx::query(
+        r#"UPDATE "Monitor" SET "incomingRequestSecretKey" = $2, "incomingRequestSecretKeyHash" = $3
+           WHERE "_id" = $1"#,
+    )
+    .bind(plain)
+    .bind(encrypt(&plain_key, &seeded.secret))
+    .bind(legacy_hash_bare(&plain_key, &seeded.secret))
+    .execute(&seeded.pool)
+    .await?;
+    let found = edge.find_incoming(&plain_key).await?;
+    assert_eq!(found.map(|m| m.monitor_id), Some(plain));
 
     // A paused monitor is placed, and known, but not kept: it is looked up
     // again once it is not paused.
@@ -700,9 +704,7 @@ async fn places_an_incoming_request_monitors_key_as_node_does() -> TestResult {
             .await?;
         let paused_digest = key_digest(&paused_key).ok_or("a digest")?;
         assert_eq!(
-            edge.find_incoming(&paused_key, true)
-                .await?
-                .map(|m| m.monitor_id),
+            edge.find_incoming(&paused_key).await?.map(|m| m.monitor_id),
             Some(paused),
             "{flag}"
         );
@@ -719,12 +721,12 @@ async fn places_an_incoming_request_monitors_key_as_node_does() -> TestResult {
     let (_, server_key) = seeded
         .monitor(project, SERVER, "incomingRequestSecretKey")
         .await?;
-    assert_eq!(edge.find_incoming(&server_key, true).await?, None);
+    assert_eq!(edge.find_incoming(&server_key).await?, None);
     Ok(())
 }
 
 #[tokio::test]
-async fn without_valkey_nothing_is_kept_or_known_as_in_node() -> TestResult {
+async fn without_valkey_nothing_is_kept_as_in_node() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -733,13 +735,11 @@ async fn without_valkey_nothing_is_kept_or_known_as_in_node() -> TestResult {
     let (monitor, key) = seeded.incoming(project).await?;
     let edge = EdgeKeys::new(seeded.pool.clone(), seeded.secrets.clone(), None, None);
     assert!(format!("{edge:?}").contains("has_cache: false"));
-    // No key is known, so only a request that asks is placed.
-    assert_eq!(edge.find_incoming(&key, false).await?, None);
-    assert_eq!(
-        edge.find_incoming(&key, true).await?.map(|m| m.monitor_id),
-        Some(monitor)
-    );
-    assert_eq!(edge.find_incoming(&key, false).await?, None);
+    // A key is looked up each time.
+    for _ in 0..2 {
+        let found = edge.find_incoming(&key).await?;
+        assert_eq!(found.map(|m| m.monitor_id), Some(monitor));
+    }
     // Every signature is accepted: one with a time still expires.
     let signature = MatchedSignature {
         scheme: SignatureScheme::GitHub,
@@ -767,12 +767,11 @@ async fn a_failing_cache_is_read_past_as_node_reads_past_it() -> TestResult {
         .await?;
     let label = seeded.label(project, monitor).await?;
 
-    // Nothing reads: every key is unknown, and the database answers.
+    // Nothing reads: the database answers.
     let unreadable = Arc::new(Recorded::with_failures(true, false));
     let edge = edge_on(&seeded, &unreadable);
-    assert_eq!(edge.find_incoming(&key, false).await?, None);
     assert_eq!(
-        edge.find_incoming(&key, true).await?.map(|m| m.monitor_id),
+        edge.find_incoming(&key).await?.map(|m| m.monitor_id),
         Some(monitor)
     );
     let policy = edge.policy(project).await?;
@@ -786,7 +785,7 @@ async fn a_failing_cache_is_read_past_as_node_reads_past_it() -> TestResult {
     let unwritable = Arc::new(Recorded::with_failures(false, true));
     let edge = edge_on(&seeded, &unwritable);
     assert_eq!(
-        edge.find_incoming(&key, true).await?.map(|m| m.monitor_id),
+        edge.find_incoming(&key).await?.map(|m| m.monitor_id),
         Some(monitor)
     );
     assert!(edge.policy(project).await?.is_required);
@@ -799,19 +798,6 @@ async fn a_failing_cache_is_read_past_as_node_reads_past_it() -> TestResult {
         let remembered = edge.remember_accepted(&signature).await;
         assert_eq!(remembered, SignatureMemory::NotKept);
     }
-    // A known key that is no monitor's cannot be forgotten: it is looked
-    // up again next time.
-    let gone = Uuid::new_v4().to_string();
-    let gone_digest = key_digest(&gone).ok_or("a digest")?;
-    unwritable
-        .local
-        .set(&known_key(&gone_digest), "1".to_string(), KNOWN_KEY_TTL)
-        .await?;
-    assert_eq!(edge.find_incoming(&gone, false).await?, None);
-    assert_eq!(
-        unwritable.local.get(&known_key(&gone_digest)).await?,
-        Some("1".to_string())
-    );
     Ok(())
 }
 

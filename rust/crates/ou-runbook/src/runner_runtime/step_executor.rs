@@ -146,9 +146,13 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
 pub fn javascript_step_outcome(result: SandboxResult) -> RunnerJobResult {
     let mut lines = result.log_messages;
     if result.has_return_value {
+        // As much of it as the output can keep: the cut below takes off the rest.
+        let most = MAX_BASH_OUTPUT_BYTES;
         lines.push(match &result.return_value {
-            JsValue::String(text) => format!("Return: {text}"),
-            other => format!("Return: {}", js_json::stringify_indented(other)),
+            JsValue::String(text) => {
+                format!("Return: {}", &text[..text.floor_char_boundary(most)])
+            }
+            other => format!("Return: {}", js_json::stringify_indented_head(other, most)),
         });
     }
     let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);
@@ -533,7 +537,10 @@ fn exit_code_text(exit_code: Option<i32>) -> String {
 /// kubectl's error is) is never cut to make room; stdout gets what is left
 /// of `MAX_KUBECTL_OUTPUT_BYTES` and says so when it was cut. Node also
 /// marks stdout the capture cut; the capture keeps more than stdout's room
-/// here, so such stdout is always cut here too.
+/// here, so such stdout is always cut here too. stderr is cut at its front,
+/// where the end of a secret that the cut went through would stay: a kubectl
+/// step that carries secret variables, which none does
+/// (`job_uses_runbook_variables`), would have to hide them before that cut.
 fn format_kubectl_output(stdout: &str, stderr: &str, stderr_truncated: bool) -> String {
     let mut sections = Vec::new();
     let stderr_section = (!stderr.is_empty()).then(|| {
@@ -1177,6 +1184,12 @@ impl RunnerStepExecutor {
         let stdout_text = ou_wire::storable_text(&stdout.text);
         let stderr_text = ou_wire::storable_text(&stderr.text);
         let output = format_kubectl_output(&stdout_text, &stderr_text, stderr.truncated);
+        // Hidden before the cut: nothing knows the beginning of a secret afterwards.
+        let reason = last_stderr_line(&hide_step_secrets(
+            &stderr_text,
+            &job.secret_values,
+            &self.own_credentials(&base_env),
+        ));
         if timed_out {
             let produced_output = !stdout_text.trim().is_empty() || !stderr_text.trim().is_empty();
             let api_server = uses_credential.then(|| describe_api_server(&api_server_url));
@@ -1191,7 +1204,6 @@ impl RunnerStepExecutor {
             };
         }
         if let Some(sig) = signal {
-            let reason = last_stderr_line(&stderr_text);
             let message = describe_signal_termination(sig);
             return RunnerJobResult {
                 output,
@@ -1212,7 +1224,6 @@ impl RunnerStepExecutor {
                 error_message: None,
             };
         }
-        let reason = last_stderr_line(&stderr_text);
         let message = format!("Exit code {}", exit_code_text(exit_code));
         RunnerJobResult {
             output,

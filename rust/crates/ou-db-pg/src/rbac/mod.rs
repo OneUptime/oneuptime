@@ -2,16 +2,20 @@
 //! withholding, billing/edition gates, and sort/query/create/update permission checks.
 
 mod engine_columns_write;
+mod engine_privileged_reads;
 mod engine_query;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use engine_columns_write::is_protected;
+pub use engine_columns_write::{columns_masked_when_read, kept_from_read_only_refusal};
 use engine_columns_write::{is_disable_only_update, is_plan_gated_column_default};
 
 use crate::deleted_resource_limits;
 use crate::kept_columns;
-use crate::labelled_references::{labelled_references, LabelJoin, LabelledReference};
+use crate::labelled_references::{
+    followed_references, labelled_references, FollowedReference, LabelJoin, LabelledReference,
+};
 use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
     is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_replaced_on_create,
@@ -28,10 +32,11 @@ use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission, UserType,
 };
 use crate::query::{
-    extract_uuid, is_selected, sanitize_retired_query, validate_uuid, ScopePredicate,
+    compile_branches_where, extract_uuid, is_selected, validate_uuid, ParamBinder, ScopePredicate,
     ScopedQueryBranch,
 };
 use crate::record_actor::is_decided_by_server;
+use crate::record_memory::check_asked_of_projects;
 use crate::related_columns::{
     check_owner_only_filter, check_owner_only_names, is_held_to_caller, is_held_to_its_own_read,
     is_read_by_every_reader_of_relation, owner_only_refusal, owner_only_relation_refusal,
@@ -400,7 +405,9 @@ pub(crate) fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String
 
 /// The list of labelled parents `table`'s rows are read through (an announcement's status pages),
 /// and where the parents hold their labels.
-fn labelled_parent_list(table: &PgTableDescriptor) -> Option<(ParentListRule, LabelJoin)> {
+pub(crate) fn labelled_parent_list(
+    table: &PgTableDescriptor,
+) -> Option<(ParentListRule, LabelJoin)> {
     let list = parent_list_rule(table)?;
     let labels = LabelJoin::of(find_table(&list.parent_table)?)?;
     Some((list, labels))
@@ -420,15 +427,27 @@ fn carrying(kind: LabelJoin, label_ids: &[Uuid]) -> ScopePredicate {
 /// without labels of its own - the rows that belong to, or name, no record carrying one of
 /// `label_ids`. The parents of a list it is read through (an announcement's status pages) carry
 /// none of them; and each labelled record a row names by key (its parent among them, and the
-/// resource whose telemetry it is) carries none, a row naming none there staying. A resource that
-/// is deleted counts by the labels it carried ([`deleted_resource_limits`]). A row that is to say
-/// what it is about, and says nothing, is left out ([`crate::owned_scope::SaysKind`]).
+/// resource whose telemetry it is) carries none, a row naming none there staying. A resource, or a
+/// parent of a list, that is deleted counts by the labels it carried
+/// ([`deleted_resource_limits`]). A row that is to say what it is about, and says nothing, is left
+/// out ([`crate::owned_scope::SaysKind`]). A record without labels that the row follows
+/// ([`followed_references`]) is one the block leaves itself.
 fn blocked_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
 ) -> Vec<ScopePredicate> {
+    left_by_a_block(table, followed_references(table), label_ids)
+}
+
+/// [`blocked_labels_condition_for_unlabelled`], of a row that follows `followed`.
+fn left_by_a_block(
+    table: &PgTableDescriptor,
+    followed: &[FollowedReference],
+    label_ids: &[Uuid],
+) -> Vec<ScopePredicate> {
     let on_no_parent = labelled_parent_list(table)
-        .map(|(list, labels)| label_condition(&list, vec![carrying(labels, label_ids)], false));
+        .into_iter()
+        .flat_map(|(list, labels)| on_none_carrying(&list, labels, label_ids));
     let naming_none = references_of(table).into_iter().map(|mut reference| {
         if deleted_resource_limits::can_name_deleted(table, reference.column) {
             reference
@@ -444,11 +463,38 @@ fn blocked_labels_condition_for_unlabelled(
     let saying_a_kind = owned_through(table.table_name)
         .filter(|_| !label_ids.is_empty())
         .and_then(|model| Some(model.says_kind?.one_of(model.kinds())));
+    let following_one_left = followed.iter().map(|reference| {
+        let left = left_by_a_block(reference.table, &reference.through, label_ids);
+        following_or_none(table, reference, left)
+    });
     on_no_parent
-        .into_iter()
         .chain(naming_none)
         .chain(saying_a_kind)
+        .chain(following_one_left)
         .collect()
+}
+
+/// The rows whose record, the one without labels that `reference` names, meets `predicates`.
+fn following(reference: &FollowedReference, predicates: Vec<ScopePredicate>) -> ScopePredicate {
+    ScopePredicate::ParentReadable {
+        child_fk_column: reference.column.to_string(),
+        parent_table: reference.table.table_name.to_string(),
+        parent_predicates: predicates,
+    }
+}
+
+/// [`following`], and the rows of `table` that name no such record.
+fn following_or_none(
+    table: &PgTableDescriptor,
+    reference: &FollowedReference,
+    predicates: Vec<ScopePredicate>,
+) -> ScopePredicate {
+    let following = following(reference, predicates);
+    if find_column(table, reference.column).is_some_and(|column| !column.nullable) {
+        return following;
+    }
+    let naming_none = ScopePredicate::AllColumnsNull(vec![reference.column.to_string()]);
+    ScopePredicate::Or(vec![naming_none, following])
 }
 
 /// The labelled records a row of `table` names ([`labelled_references`]), the key of a model read
@@ -612,12 +658,13 @@ fn metric_catalogue_scope(
 /// telemetry of a resource (an exception group) is reached through the resource that sent it
 /// alone (Node's `TelemetryExceptionService.addExceptionScope`). A row that says what it is about
 /// names no labelled record where that is of a kind such a grant reaches every record of
-/// ([`reached_by_every_label`]).
+/// ([`reached_by_every_label`]). A row that follows a record without labels
+/// ([`followed_references`]) names what that one names.
 ///
 /// `None` for a model whose rows name no labelled record (`IncidentState`, `IncidentSeverity`,
 /// `AlertState`, `AlertSeverity`, `MonitorStatus`, the note templates): they are about none of
 /// them, and the grant reaches every one (#14487).
-fn granted_labels_condition_for_unlabelled(
+pub(crate) fn granted_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
 ) -> Option<ScopePredicate> {
@@ -632,41 +679,97 @@ fn granted_labels_condition_for_unlabelled(
             .collect();
         return Some(ScopePredicate::Or(branches));
     }
-    let references = labelled_references(table);
-    let list = labelled_parent_list(table);
-    if references.is_empty() && list.is_none() {
-        return None;
+    reached_by_labels(table, followed_references(table), label_ids)
+}
+
+/// [`granted_labels_condition_for_unlabelled`], of a row that follows `followed`.
+fn reached_by_labels(
+    table: &PgTableDescriptor,
+    followed: &[FollowedReference],
+    label_ids: &[Uuid],
+) -> Option<ScopePredicate> {
+    let names_none_itself =
+        labelled_references(table).is_empty() && labelled_parent_list(table).is_none();
+    match followed {
+        [] if names_none_itself => return None,
+        // All it can be about is what the one record it follows is: reached with that one, which
+        // is asked for once then.
+        [only] if names_none_itself => {
+            let reached = reached_by_labels(only.table, &only.through, label_ids)?;
+            return Some(following_or_none(table, only, vec![reached]));
+        }
+        _ => {}
     }
-    let keys = references
-        .iter()
-        .map(|reference| reference.column.to_string())
-        .collect();
+    let mut ways = vec![naming_no_labelled_record(table, followed, label_ids)];
+    ways.extend(carrying_one_of(table, followed, label_ids));
+    Some(ScopePredicate::Or(ways))
+}
+
+/// The rows of `table` that are about no labelled record: they name none, are on no parent, and the
+/// records they follow are about none either. A row whose parent is deleted is still about that one,
+/// for a grant that did not reach it: unless the parent carried one of `label_ids`, or no label.
+fn naming_no_labelled_record(
+    table: &PgTableDescriptor,
+    followed: &[FollowedReference],
+    label_ids: &[Uuid],
+) -> ScopePredicate {
     let says_kind =
         owned_through(table.table_name).and_then(|model| Some((model, model.says_kind?)));
-    let names_no_record = match says_kind {
+    let naming_none = match says_kind {
         Some((model, says)) => {
             says.one_of(model.kinds().filter(|kind| reached_by_every_label(kind)))
         }
-        None => ScopePredicate::AllColumnsNull(keys),
-    };
-    let mut branches = Vec::with_capacity(references.len() + 2);
-    match list {
-        Some((list, labels)) => {
-            let on_no_parent = label_condition(&list, Vec::new(), false);
-            branches.push(ScopePredicate::And(vec![names_no_record, on_no_parent]));
-            let one_carries = vec![carrying(labels, label_ids)];
-            branches.push(label_condition(&list, one_carries, true));
+        None => {
+            let keys = labelled_references(table).iter();
+            let keys = keys.map(|reference| reference.column.to_string());
+            ScopePredicate::AllColumnsNull(keys.collect())
         }
-        None => branches.push(names_no_record),
-    }
-    for reference in references {
-        branches.push(ScopePredicate::KeyLinkedToAnyLabel {
-            column: reference.column.to_string(),
-            kinds: reference.kinds.clone(),
-            label_ids: label_ids.to_vec(),
+    };
+    let on_no_parent = labelled_parent_list(table)
+        .into_iter()
+        .flat_map(|(list, _)| {
+            [
+                label_condition(&list, Vec::new(), false),
+                was_on_none_or_one_carrying(label_ids),
+            ]
         });
+    let following_such = followed.iter().map(|reference| {
+        let naming_none = naming_no_labelled_record(reference.table, &reference.through, label_ids);
+        following_or_none(table, reference, vec![naming_none])
+    });
+    let others: Vec<ScopePredicate> = on_no_parent.chain(following_such).collect();
+    if others.is_empty() {
+        return naming_none;
     }
-    Some(ScopePredicate::Or(branches))
+    ScopePredicate::And(std::iter::once(naming_none).chain(others).collect())
+}
+
+/// The rows of `table` that carry one of `label_ids`, a way each: a parent of theirs carries it, a
+/// labelled record they name, or a record they follow.
+fn carrying_one_of(
+    table: &PgTableDescriptor,
+    followed: &[FollowedReference],
+    label_ids: &[Uuid],
+) -> Vec<ScopePredicate> {
+    let on_one_parent = labelled_parent_list(table)
+        .map(|(list, labels)| label_condition(&list, vec![carrying(labels, label_ids)], true));
+    let naming_one =
+        labelled_references(table)
+            .iter()
+            .map(|reference| ScopePredicate::KeyLinkedToAnyLabel {
+                column: reference.column.to_string(),
+                kinds: reference.kinds.clone(),
+                label_ids: label_ids.to_vec(),
+            });
+    let following_one = followed.iter().map(|reference| {
+        let ways = carrying_one_of(reference.table, &reference.through, label_ids);
+        following(reference, vec![ScopePredicate::Or(ways)])
+    });
+    on_one_parent
+        .into_iter()
+        .chain(naming_one)
+        .chain(following_one)
+        .collect()
 }
 
 /// Whether a grant limited to labels reaches every record of `kind`, whatever the labels: the
@@ -677,6 +780,7 @@ fn reached_by_every_label(kind: &str) -> bool {
             table.access_control_column.is_none()
                 && labelled_references(table).is_empty()
                 && labelled_parent_list(table).is_none()
+                && followed_references(table).is_empty()
         })
 }
 
@@ -772,13 +876,12 @@ pub(crate) fn list_conditions(
                 target_fk,
                 label_ids,
             } => {
-                let carrying = ScopePredicate::HasAnyLabel {
+                let labels = LabelJoin {
                     join_table,
                     source_fk,
                     target_fk,
-                    label_ids,
                 };
-                conditions.push(label_condition(list, vec![carrying], false));
+                conditions.extend(on_none_carrying(list, labels, &label_ids));
             }
             other => reached.push(other),
         }
@@ -787,6 +890,41 @@ pub(crate) fn list_conditions(
         conditions.push(list_condition(list, reached, (true, true)));
     }
     conditions
+}
+
+/// The rows on none of the parents `list` names that carries one of `label_ids`, and that were on
+/// none that did before it was deleted, and its line in the list with it
+/// ([`deleted_resource_limits`]).
+fn on_none_carrying(
+    list: &ParentListRule,
+    labels: LabelJoin,
+    label_ids: &[Uuid],
+) -> [ScopePredicate; 2] {
+    let LabelJoin {
+        join_table,
+        source_fk,
+        target_fk,
+    } = deleted_resource_limits::labels_of_deleted();
+    [
+        label_condition(list, vec![carrying(labels, label_ids)], false),
+        ScopePredicate::NotHasAnyLabel {
+            join_table,
+            source_fk,
+            target_fk,
+            label_ids: label_ids.to_vec(),
+        },
+    ]
+}
+
+/// The rows that were on no parent with labels that is deleted, and those of which one such parent
+/// carried one of `label_ids`.
+fn was_on_none_or_one_carrying(label_ids: &[Uuid]) -> ScopePredicate {
+    let labels = deleted_resource_limits::labels_of_deleted();
+    let on_none = ScopePredicate::LinkedToNothing {
+        join_table: labels.join_table.clone(),
+        source_fk: labels.source_fk.clone(),
+    };
+    ScopePredicate::Or(vec![on_none, carrying(labels, label_ids)])
 }
 
 /// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless
@@ -989,7 +1127,9 @@ impl HeldPermissions {
 /// but holds narrower label- or owned-scoped grants for specific sensitive columns.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnWithholdingPlan {
-    /// Columns restricted to rows carrying at least one of these label UUIDs.
+    /// Columns restricted to rows carrying at least one of these label UUIDs: the row's own, or, on
+    /// a table without labels, what a grant limited to them reaches
+    /// ([`granted_labels_condition_for_unlabelled`]).
     pub columns_kept_to_labels: HashMap<String, Vec<Uuid>>,
     /// Columns restricted to rows owned by caller (`user_id` or strictly grant-row `team_ids`).
     pub columns_kept_to_owners: HashMap<String, (Option<Uuid>, Vec<Uuid>)>,
@@ -1102,25 +1242,26 @@ impl ColumnWithholdingPlan {
     ) {
         self.apply_to_row_with_owned(
             row,
-            row_label_ids,
+            |labels| row_label_ids.iter().any(|id| labels.contains(id)),
             row_owner_user_ids,
             row_owner_team_ids,
             false,
         );
     }
 
-    /// Strips withheld columns from `row`, treating `row_is_owned` rows (such as unattributed or
-    /// project-scoped `@OwnedThrough` rows) as satisfying any `Owned`-scoped grant.
+    /// Strips withheld columns from `row`, which a grant limited to some labels reaches when
+    /// `is_reached_by` them, treating `row_is_owned` rows (such as unattributed or project-scoped
+    /// `@OwnedThrough` rows) as satisfying any `Owned`-scoped grant.
     pub fn apply_to_row_with_owned(
         &self,
         row: &mut Map<String, Value>,
-        row_label_ids: &[Uuid],
+        is_reached_by: impl Fn(&[Uuid]) -> bool,
         row_owner_user_ids: &[Uuid],
         row_owner_team_ids: &[Uuid],
         row_is_owned: bool,
     ) {
         for (col, allowed_labels) in &self.columns_kept_to_labels {
-            let label_ok = row_label_ids.iter().any(|id| allowed_labels.contains(id));
+            let label_ok = is_reached_by(allowed_labels);
             let owner_ok = self
                 .columns_kept_to_owners
                 .get(col)

@@ -26,6 +26,7 @@ flowchart TB
 - **Solo actúan sobre entradas nuevas.** Una regla que cree o cambie se aplica a las entradas que llegan unos segundos después. Las entradas ya guardadas no cambian.
 - **Una entrada descartada desaparece.** Ninguna búsqueda, gráfico, monitor ni regla de grabación la ve nunca, y no se crea ninguna excepción a partir de ella. En OneUptime Cloud, tampoco se factura.
 - **Cada lista se ejecuta en orden.** Arrastre las filas de una lista para cambiar el orden. Solo se ejecutan los filtros y las reglas habilitados.
+- **Una lista admite 10.000 filtros o reglas habilitados, 8 MB en total.** OneUptime no deja guardar ni activar más hasta que desactive o elimine algunos.
 
 Los filtros de descarte y las reglas de depuración de registros se aplican por igual a los registros de OpenTelemetry, Syslog, Fluent Bit y Fluentd. También se aplican a los registros que OneUptime guarda de los [traps SNMP](/docs/monitor/network-device-monitor). [Canalizaciones de registros](/docs/telemetry/log-pipelines) explica el paso que viene después.
 

@@ -443,6 +443,15 @@ pub fn parse_change_event_entry(entry: &Map<String, Value>) -> Option<ParsedChan
     })
 }
 
+/// Whether a change event is recorded under `time`, and not as of its arrival, which is `now`: one
+/// of the last year is, and one of the next hour. Whole days back (`getWholeDaysOfTimeBetween`),
+/// minutes ahead with their fraction.
+pub fn is_change_event_time_kept(time: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    let ahead_minutes = (time - now).num_milliseconds() as f64 / 60_000.0;
+    (now - time).num_days() <= MAX_CHANGE_EVENT_AGE_IN_DAYS
+        && ahead_minutes <= MAX_CHANGE_EVENT_FUTURE_SKEW_IN_MINUTES as f64
+}
+
 /// Builds a ClickHouse `ChangeEventV1` `JSONEachRow` object matching `baseline/schema.sql`
 /// and Node's `buildChangeEventDbRow`.
 pub fn build_change_event_db_row(
@@ -460,15 +469,10 @@ pub fn build_change_event_db_row(
         }
     }
 
-    // Outside a year back or an hour ahead, the event is recorded as it arrived, with the time it
-    // was sent with as `String(date)` writes it beside it (`buildChangeEventDbRow`): whole days
-    // back (`getWholeDaysOfTimeBetween`), minutes ahead with their fraction.
+    // One that is recorded as it arrived says beside it which time it was sent with, as
+    // `String(date)` writes it (`buildChangeEventDbRow`).
     let mut event_time = parsed.time.unwrap_or(now);
-    let age_days = (now - event_time).num_days();
-    let future_minutes = (event_time - now).num_milliseconds() as f64 / 60_000.0;
-    if age_days > MAX_CHANGE_EVENT_AGE_IN_DAYS
-        || future_minutes > MAX_CHANGE_EVENT_FUTURE_SKEW_IN_MINUTES as f64
-    {
+    if !is_change_event_time_kept(event_time, now) {
         if let Some(orig) = parsed.time {
             attributes.insert(
                 change_event_attr::ORIGINAL_TIME.to_string(),

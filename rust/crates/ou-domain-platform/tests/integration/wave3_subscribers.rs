@@ -35,7 +35,7 @@ use ou_security::{
     RateLimitStoreError,
 };
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -849,6 +849,109 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
 
     pool.close().await;
     drop(db);
+    Ok(())
+}
+
+/// The Update Subscription page sends every choice it shows with each save. Workflows and open
+/// pages hear of the ones that changed, and of none when the subscription is saved as it was.
+#[tokio::test]
+async fn a_saved_subscription_tells_only_of_the_choices_that_changed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, _, page_id) = seed_owned_page(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "allowSubscribersToChooseResources" = true,
+                  "allowSubscribersToChooseEventTypes" = true"#,
+    )
+    .execute(&pool)
+    .await?;
+    let shown = [Uuid::new_v4().to_string(), Uuid::new_v4().to_string()];
+    for (order, id) in shown.iter().enumerate() {
+        let resource = json!({
+            "_id": id, "projectId": project_id, "statusPageId": page_id, "displayName": "API",
+            "order": order + 1, "version": 1,
+        });
+        let resource = resource.as_object().ok_or("not a row")?;
+        store_record(&pool, "StatusPageResource", resource).await?;
+    }
+
+    let workflow = Arc::new(RecordingWorkflowEmitter::default());
+    let realtime = Arc::new(RecordingRealtimeEmitter::default());
+    let config = PlatformConfig::default();
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = PlatformDomainState::with_components(
+        config,
+        Arc::clone(&store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+    )
+    .with_workflow_emitter(Arc::clone(&workflow) as Arc<dyn WorkflowTriggerEmitter>)
+    .with_realtime_emitter(Arc::clone(&realtime) as Arc<dyn RealtimeEventEmitter>);
+    let router = common::router(Arc::new(state));
+
+    let (id, token) = (Uuid::new_v4().to_string(), "a".repeat(64));
+    store
+        .upsert_subscriber_full(StatusPageSubscriberFull {
+            language: Some("da".to_string()),
+            is_subscribed_to_all_event_types: false,
+            status_page_event_types: vec!["Incident".to_string(), "Announcement".to_string()],
+            ..StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+                id: id.clone(),
+                status_page_id: page_id.to_string(),
+                project_id: project_id.to_string(),
+                subscriber_email: Some("reader@client.test".to_string()),
+                unsubscribe_token: token.clone(),
+                is_confirmed: true,
+                is_unsubscribed: false,
+                subscribed_resource_ids: shown.to_vec(),
+            })
+        })
+        .await?;
+    let path = format!("/api/status-page/update-subscription/{page_id}/{id}/{token}");
+    let save = async |choices: &Value| -> TestResult {
+        let saved = send_json(&router, Method::PUT, &path, &[], choices).await?;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.text()?);
+        Ok(())
+    };
+
+    // A list in another order says the same.
+    let mut choices = json!({ "data": {
+        "isUnsubscribed": false,
+        "isSubscribedToAllResources": false,
+        "statusPageResources": [{ "_id": shown[1] }, { "_id": shown[0] }],
+        "isSubscribedToAllEventTypes": false,
+        "statusPageEventTypes": ["Announcement", "Incident"],
+        "isSubscribedToReports": true,
+        "language": "da",
+    } });
+    for _ in 0..2 {
+        save(&choices).await?;
+    }
+    assert!(workflow.events().is_empty(), "{:?}", workflow.events());
+    assert!(realtime.events().is_empty(), "{:?}", realtime.events());
+
+    choices["data"]["isSubscribedToReports"] = json!(false);
+    choices["data"]["statusPageResources"] = json!([{ "_id": shown[0] }]);
+    save(&choices).await?;
+    let told = workflow.events();
+    let [told] = told.as_slice() else {
+        return Err(format!("one change of the subscription: {told:?}").into());
+    };
+    assert_eq!(told.trigger, "on-update");
+    assert_eq!(
+        json!(told.data),
+        json!({
+            "_id": id,
+            "isSubscribedToReports": false,
+            "statusPageResources": [{ "_id": shown[0] }],
+        })
+    );
+    assert_eq!(realtime.events().len(), 1);
+    let saved = store
+        .get_subscriber_full(&id)
+        .await?
+        .ok_or("no subscriber")?;
+    assert!(!saved.is_subscribed_to_reports);
+    assert_eq!(saved.record.subscribed_resource_ids, shown[..1]);
     Ok(())
 }
 

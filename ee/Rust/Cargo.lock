@@ -3558,7 +3558,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneuptime"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "axum",
  "clap",
@@ -3579,10 +3579,10 @@ dependencies = [
  "ou-oracle-reader",
  "ou-probe",
  "ou-runtime",
+ "ou-serde-json",
  "ou-setup",
  "ou-sqlx",
  "ou-telemetry",
- "serde_json",
  "tikv-jemallocator",
  "tokio",
  "tower",
@@ -3591,11 +3591,11 @@ dependencies = [
 
 [[package]]
 name = "oneuptime-enterprise"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "oneuptime",
  "ou-ee",
- "serde_json",
+ "ou-serde-json",
 ]
 
 [[package]]
@@ -3683,7 +3683,7 @@ dependencies = [
 
 [[package]]
 name = "ou-admin"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3711,6 +3711,7 @@ dependencies = [
  "ou-ops",
  "ou-runtime",
  "ou-security",
+ "ou-serde-json",
  "ou-setup",
  "ou-sqlx",
  "ou-tz",
@@ -3720,7 +3721,6 @@ dependencies = [
  "regex-automata",
  "rustls-pki-types",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -3732,7 +3732,7 @@ dependencies = [
 
 [[package]]
 name = "ou-ai"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3768,6 +3768,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-wire",
@@ -3778,7 +3779,6 @@ dependencies = [
  "regex-automata",
  "reqwest 0.12.28",
  "serde",
- "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "thiserror",
@@ -3791,7 +3791,7 @@ dependencies = [
 
 [[package]]
 name = "ou-analytics-api"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3815,6 +3815,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-rules",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",
@@ -3823,7 +3824,6 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -3835,7 +3835,7 @@ dependencies = [
 
 [[package]]
 name = "ou-app"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3874,6 +3874,7 @@ dependencies = [
  "ou-runtime",
  "ou-schema-ir",
  "ou-security",
+ "ou-serde-json",
  "ou-setup",
  "ou-sqlx",
  "ou-telemetry",
@@ -3885,7 +3886,6 @@ dependencies = [
  "percent-encoding",
  "reqwest 0.12.28",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -3896,7 +3896,7 @@ dependencies = [
 
 [[package]]
 name = "ou-auth"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -3918,6 +3918,7 @@ dependencies = [
  "ou-i18n",
  "ou-runtime",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-testkit",
  "ou-wire",
@@ -3927,7 +3928,6 @@ dependencies = [
  "rand 0.8.8",
  "regex-automata",
  "serde",
- "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "subtle",
@@ -3941,7 +3941,7 @@ dependencies = [
 
 [[package]]
 name = "ou-base-api"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3959,12 +3959,12 @@ dependencies = [
  "ou-runtime",
  "ou-schema-ir",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-wire",
  "parking_lot 0.12.5",
  "rand 0.8.8",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "tokio",
@@ -3974,7 +3974,7 @@ dependencies = [
 
 [[package]]
 name = "ou-billing"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3984,7 +3984,7 @@ dependencies = [
 
 [[package]]
 name = "ou-blob"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "bytes",
  "futures",
@@ -3996,7 +3996,7 @@ dependencies = [
 
 [[package]]
 name = "ou-cache"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4007,13 +4007,13 @@ dependencies = [
  "native-tls",
  "ou-config",
  "ou-runtime",
+ "ou-serde-json",
  "ou-testkit",
  "ou-tls",
  "parking_lot 0.12.5",
  "percent-encoding",
  "rand 0.8.8",
  "serde",
- "serde_json",
  "sha1 0.10.7",
  "socket2 0.5.10",
  "thiserror",
@@ -4024,7 +4024,7 @@ dependencies = [
 
 [[package]]
 name = "ou-code-host"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4035,10 +4035,10 @@ dependencies = [
  "ou-log-redaction",
  "ou-markdown",
  "ou-schema-ir",
+ "ou-serde-json",
  "ou-wire",
  "percent-encoding",
  "reqwest 0.12.28",
- "serde_json",
  "tokio",
  "tracing",
  "url",
@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "ou-codegen"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "axum",
  "bytes",
@@ -4061,9 +4061,9 @@ dependencies = [
  "ou-mcp",
  "ou-runtime",
  "ou-schema-ir",
+ "ou-serde-json",
  "ou-wire",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -4071,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "ou-command-redaction"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "fancy-regex",
  "ou-config",
@@ -4080,17 +4080,17 @@ dependencies = [
 
 [[package]]
 name = "ou-config"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "indexmap",
+ "ou-serde-json",
  "serde",
- "serde_json",
  "thiserror",
 ]
 
 [[package]]
 name = "ou-connect"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "futures",
  "http",
@@ -4099,17 +4099,17 @@ dependencies = [
 
 [[package]]
 name = "ou-crypto"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
  "cbc 0.1.2",
  "hex",
  "md-5 0.10.6",
+ "ou-serde-json",
  "rand 0.8.8",
  "scrypt 0.11.0",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "thiserror",
@@ -4117,14 +4117,14 @@ dependencies = [
 
 [[package]]
 name = "ou-data-classifier"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "flate2",
  "hmac 0.12.1",
  "icu_properties",
  "ou-config",
+ "ou-serde-json",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "tracing",
  "unicode-normalization",
@@ -4132,7 +4132,7 @@ dependencies = [
 
 [[package]]
 name = "ou-data-source-reader"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4151,12 +4151,12 @@ dependencies = [
  "ou-postgres-relay",
  "ou-sandbox",
  "ou-security-connectors",
+ "ou-serde-json",
  "ou-sqlx",
  "percent-encoding",
  "reqwest 0.12.28",
  "rustls-pki-types",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "tiberius",
  "tokio",
@@ -4168,7 +4168,7 @@ dependencies = [
 
 [[package]]
 name = "ou-database-agent"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "native-tls",
@@ -4176,11 +4176,11 @@ dependencies = [
  "ou-http-kit",
  "ou-postgres-relay",
  "ou-resource-policy",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-tls",
  "ou-wire",
  "serde",
- "serde_json",
  "thiserror",
  "tokio",
  "url",
@@ -4188,17 +4188,17 @@ dependencies = [
 
 [[package]]
 name = "ou-databases"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-config",
+ "ou-serde-json",
  "regex-automata",
- "serde_json",
 ]
 
 [[package]]
 name = "ou-db-ch"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4212,6 +4212,7 @@ dependencies = [
  "ou-js-values",
  "ou-runtime",
  "ou-schema-ir",
+ "ou-serde-json",
  "ou-testkit",
  "ou-tls",
  "ou-tz",
@@ -4223,7 +4224,6 @@ dependencies = [
  "rustls",
  "ruzstd",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -4233,7 +4233,7 @@ dependencies = [
 
 [[package]]
 name = "ou-db-pg"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4249,6 +4249,7 @@ dependencies = [
  "ou-jobs",
  "ou-runtime",
  "ou-schema-ir",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-testkit",
  "ou-tls",
@@ -4258,7 +4259,6 @@ dependencies = [
  "rand 0.8.8",
  "regex-automata",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "ou-delivery-ledger"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "futures",
@@ -4282,7 +4282,7 @@ dependencies = [
 
 [[package]]
 name = "ou-domain-core"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4320,6 +4320,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",
@@ -4331,7 +4332,6 @@ dependencies = [
  "regex-automata",
  "reqwest 0.12.28",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -4342,7 +4342,7 @@ dependencies = [
 
 [[package]]
 name = "ou-domain-incidents"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4369,6 +4369,7 @@ dependencies = [
  "ou-notifications",
  "ou-runtime",
  "ou-schema-ir",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-tz",
  "ou-wire",
@@ -4379,7 +4380,6 @@ dependencies = [
  "regex-automata",
  "reqwest 0.12.28",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -4391,7 +4391,7 @@ dependencies = [
 
 [[package]]
 name = "ou-domain-platform"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4439,6 +4439,7 @@ dependencies = [
  "ou-security",
  "ou-security-connectors",
  "ou-security-rules",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",
@@ -4451,7 +4452,6 @@ dependencies = [
  "regex-automata",
  "reqwest 0.12.28",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "thiserror",
@@ -4467,7 +4467,7 @@ dependencies = [
 
 [[package]]
 name = "ou-domain-security"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4481,17 +4481,17 @@ dependencies = [
  "ou-notifications",
  "ou-runtime",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-workers",
  "reqwest 0.12.28",
- "serde_json",
  "tracing",
  "uuid",
 ]
 
 [[package]]
 name = "ou-dsym"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "flate2",
  "ou-config",
@@ -4499,7 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "ou-ee"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4539,6 +4539,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-telemetry-jobs",
@@ -4553,7 +4554,6 @@ dependencies = [
  "reqwest 0.12.28",
  "rustls",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "tempfile",
@@ -4569,7 +4569,7 @@ dependencies = [
 
 [[package]]
 name = "ou-frontend-host"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4599,6 +4599,7 @@ dependencies = [
  "ou-runtime",
  "ou-schema-ir",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-wire",
  "parking_lot 0.12.5",
@@ -4610,7 +4611,6 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -4622,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "ou-home"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4638,13 +4638,13 @@ dependencies = [
  "ou-markdown",
  "ou-runtime",
  "ou-security",
+ "ou-serde-json",
  "parking_lot 0.12.5",
  "percent-encoding",
  "pulldown-cmark",
  "regex-automata",
  "reqwest 0.12.28",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -4656,7 +4656,7 @@ dependencies = [
 
 [[package]]
 name = "ou-http-kit"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4674,13 +4674,13 @@ dependencies = [
  "ou-crypto",
  "ou-runtime",
  "ou-rustls",
+ "ou-serde-json",
  "ou-tls",
  "parking_lot 0.12.5",
  "rcgen",
  "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
- "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
@@ -4693,17 +4693,17 @@ dependencies = [
 
 [[package]]
 name = "ou-i18n"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
+ "ou-serde-json",
  "ou-tz",
  "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "ou-ical"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-tz",
@@ -4711,7 +4711,7 @@ dependencies = [
 
 [[package]]
 name = "ou-ingest"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4741,6 +4741,7 @@ dependencies = [
  "ou-runtime",
  "ou-security",
  "ou-security-rules",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",
@@ -4749,7 +4750,6 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "serde",
- "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "socket2 0.6.7",
@@ -4764,7 +4764,7 @@ dependencies = [
 
 [[package]]
 name = "ou-intl"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "brotli",
  "chrono",
@@ -4773,21 +4773,21 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "icu_segmenter",
+ "ou-serde-json",
  "ou-tz",
  "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "ou-jobs"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-runtime",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-wire",
  "serde",
- "serde_json",
  "thiserror",
  "tokio",
  "tracing",
@@ -4796,7 +4796,7 @@ dependencies = [
 
 [[package]]
 name = "ou-js-engine"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "parking_lot 0.12.5",
  "rand 0.8.8",
@@ -4807,7 +4807,7 @@ dependencies = [
 
 [[package]]
 name = "ou-js-regexp"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "icu_properties",
  "ou-js-values",
@@ -4819,7 +4819,7 @@ dependencies = [
 
 [[package]]
 name = "ou-js-step-sandbox"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "libc",
  "nix 0.31.4",
@@ -4829,56 +4829,56 @@ dependencies = [
 
 [[package]]
 name = "ou-js-values"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "ou-config",
 ]
 
 [[package]]
 name = "ou-kubectl-policy"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "ou-config",
- "serde_json",
+ "ou-serde-json",
 ]
 
 [[package]]
 name = "ou-kubernetes"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-config",
+ "ou-serde-json",
  "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "ou-log-redaction"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "data-encoding",
  "memchr",
  "ou-config",
+ "ou-serde-json",
  "regex-automata",
- "serde_json",
 ]
 
 [[package]]
 name = "ou-markdown"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "base64 0.22.1",
  "icu_properties",
  "ou-config",
+ "ou-serde-json",
  "pulldown-cmark",
  "serde",
- "serde_json",
  "uuid",
 ]
 
 [[package]]
 name = "ou-mcp"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4908,6 +4908,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-wire",
@@ -4915,7 +4916,6 @@ dependencies = [
  "percent-encoding",
  "rand 0.8.8",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "thiserror",
@@ -4928,14 +4928,14 @@ dependencies = [
 
 [[package]]
 name = "ou-message-queues"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "ou-config",
 ]
 
 [[package]]
 name = "ou-model-hooks"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4963,12 +4963,12 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-tz",
  "ou-wire",
  "rand 0.8.8",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -4980,7 +4980,7 @@ dependencies = [
 
 [[package]]
 name = "ou-mongodb-relay"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "axum",
  "mongodb",
@@ -4992,7 +4992,7 @@ dependencies = [
 
 [[package]]
 name = "ou-monitor"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5018,6 +5018,7 @@ dependencies = [
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",
@@ -5026,7 +5027,6 @@ dependencies = [
  "ou-workflow",
  "parking_lot 0.12.5",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -5037,33 +5037,33 @@ dependencies = [
 
 [[package]]
 name = "ou-monitor-text"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-config",
  "ou-log-redaction",
  "ou-markdown",
  "ou-network-events",
+ "ou-serde-json",
  "percent-encoding",
  "serde",
- "serde_json",
  "url",
 ]
 
 [[package]]
 name = "ou-network-events"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-config",
+ "ou-serde-json",
  "regex-automata",
  "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "ou-notifications"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -5092,6 +5092,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-runtime",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-tz",
  "ou-wire",
@@ -5104,7 +5105,6 @@ dependencies = [
  "rustix",
  "rustls-pki-types",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "thiserror",
@@ -5119,20 +5119,20 @@ dependencies = [
 
 [[package]]
 name = "ou-openstack"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-config",
  "ou-kubernetes",
  "ou-markdown",
  "ou-monitor-text",
+ "ou-serde-json",
  "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "ou-ops"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "aes 0.8.4",
  "aws-lc-rs",
@@ -5154,13 +5154,13 @@ dependencies = [
  "ou-http-kit",
  "ou-log-redaction",
  "ou-schema-ir",
+ "ou-serde-json",
  "ou-sqlx",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
  "serde",
- "serde_json",
  "tokio",
  "url",
  "x509-parser",
@@ -5168,7 +5168,7 @@ dependencies = [
 
 [[package]]
 name = "ou-oracle-reader"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -5177,18 +5177,18 @@ dependencies = [
  "ou-database-agent",
  "ou-http-kit",
  "ou-runtime",
+ "ou-serde-json",
  "ou-tls",
  "parking_lot 0.12.5",
  "percent-encoding",
  "serde",
- "serde_json",
  "tokio",
  "url",
 ]
 
 [[package]]
 name = "ou-postgres-relay"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "ou-http-kit",
  "ou-rustls",
@@ -5199,7 +5199,7 @@ dependencies = [
 
 [[package]]
 name = "ou-probe"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -5234,6 +5234,7 @@ dependencies = [
  "ou-sandbox",
  "ou-security",
  "ou-security-connectors",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-tls",
  "ou-wire",
@@ -5247,7 +5248,6 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "serde",
- "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "socket2 0.6.7",
@@ -5264,7 +5264,7 @@ dependencies = [
 
 [[package]]
 name = "ou-realtime"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5281,11 +5281,12 @@ dependencies = [
  "ou-markdown",
  "ou-runtime",
  "ou-schema-ir",
+ "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "parking_lot 0.12.5",
  "pulldown-cmark",
  "serde",
- "serde_json",
  "thiserror",
  "tokio",
  "tracing",
@@ -5295,17 +5296,17 @@ dependencies = [
 
 [[package]]
 name = "ou-resource-policy"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "ou-config",
+ "ou-serde-json",
  "regex-automata",
  "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "ou-runbook"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5334,6 +5335,7 @@ dependencies = [
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-wire",
@@ -5345,7 +5347,6 @@ dependencies = [
  "russh",
  "rustix",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
@@ -5356,7 +5357,7 @@ dependencies = [
 
 [[package]]
 name = "ou-runtime"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -5364,12 +5365,12 @@ dependencies = [
  "http-body-util",
  "ou-config",
  "ou-log-redaction",
+ "ou-serde-json",
  "ou-wire",
  "parking_lot 0.12.5",
  "rustix",
  "rustls",
  "serde",
- "serde_json",
  "socket2 0.6.7",
  "tokio",
  "tower",
@@ -5380,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "ou-rustls"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "crypto-bigint",
  "ou-connect",
@@ -5397,7 +5398,7 @@ dependencies = [
 
 [[package]]
 name = "ou-sandbox"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5415,10 +5416,10 @@ dependencies = [
  "ou-js-engine",
  "ou-js-regexp",
  "ou-js-values",
+ "ou-serde-json",
  "parking_lot 0.12.5",
  "rand 0.8.8",
  "serde",
- "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "thiserror",
@@ -5430,19 +5431,19 @@ dependencies = [
 
 [[package]]
 name = "ou-schema-ir"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "flate2",
  "hex",
+ "ou-serde-json",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror",
 ]
 
 [[package]]
 name = "ou-security"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5461,13 +5462,13 @@ dependencies = [
  "ou-http-kit",
  "ou-network-events",
  "ou-runtime",
+ "ou-serde-json",
  "ou-wire",
  "parking_lot 0.12.5",
  "percent-encoding",
  "regex-automata",
  "reqwest 0.12.28",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "thiserror",
@@ -5479,7 +5480,7 @@ dependencies = [
 
 [[package]]
 name = "ou-security-connectors"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -5489,11 +5490,11 @@ dependencies = [
  "ou-http-kit",
  "ou-log-redaction",
  "ou-security",
+ "ou-serde-json",
  "ou-tls",
  "parking_lot 0.12.5",
  "rustls-pki-types",
  "serde",
- "serde_json",
  "thiserror",
  "tokio",
  "tracing",
@@ -5502,22 +5503,31 @@ dependencies = [
 
 [[package]]
 name = "ou-security-rules"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-jobs",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "parking_lot 0.12.5",
  "serde",
- "serde_json",
  "tracing",
  "uuid",
 ]
 
 [[package]]
+name = "ou-serde-json"
+version = "19.2.0"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-setup"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "ou-auth",
@@ -5530,10 +5540,10 @@ dependencies = [
  "ou-markdown",
  "ou-monitor-text",
  "ou-schema-ir",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-tz",
  "serde",
- "serde_json",
  "tokio",
  "tracing",
  "uuid",
@@ -5542,7 +5552,7 @@ dependencies = [
 
 [[package]]
 name = "ou-sqlx"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "futures",
  "log",
@@ -5556,7 +5566,7 @@ dependencies = [
 
 [[package]]
 name = "ou-telemetry"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5589,6 +5599,7 @@ dependencies = [
  "ou-resource-policy",
  "ou-runtime",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-tz",
  "ou-wire",
@@ -5597,7 +5608,6 @@ dependencies = [
  "regex-automata",
  "ruzstd",
  "serde",
- "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "thiserror",
@@ -5609,7 +5619,7 @@ dependencies = [
 
 [[package]]
 name = "ou-telemetry-jobs"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5628,10 +5638,10 @@ dependencies = [
  "ou-model-hooks",
  "ou-runtime",
  "ou-schema-ir",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-workers",
- "serde_json",
  "sha2 0.10.9",
  "tokio",
  "tracing",
@@ -5640,15 +5650,15 @@ dependencies = [
 
 [[package]]
 name = "ou-testkit"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "log",
+ "ou-serde-json",
  "ou-sqlx",
  "reqwest 0.12.28",
  "rustix",
- "serde_json",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -5659,7 +5669,7 @@ dependencies = [
 
 [[package]]
 name = "ou-tls"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "openssl",
  "ou-connect",
@@ -5675,7 +5685,7 @@ dependencies = [
 
 [[package]]
 name = "ou-tz"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "chrono",
  "jiff",
@@ -5684,18 +5694,18 @@ dependencies = [
 
 [[package]]
 name = "ou-wire"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "base64 0.22.1",
  "memchr",
+ "ou-serde-json",
  "serde",
- "serde_json",
  "thiserror",
 ]
 
 [[package]]
 name = "ou-workers"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5730,6 +5740,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",
@@ -5738,7 +5749,6 @@ dependencies = [
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "thiserror",
@@ -5750,7 +5760,7 @@ dependencies = [
 
 [[package]]
 name = "ou-workflow"
-version = "19.1.0"
+version = "19.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5776,6 +5786,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-serde-json",
  "ou-sqlx",
  "ou-wire",
  "ou-workers",
@@ -5783,7 +5794,6 @@ dependencies = [
  "percent-encoding",
  "regex-automata",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "subtle",
  "thiserror",

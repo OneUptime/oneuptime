@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+use ou_telemetry::kept_names::kept_name;
 use ou_workers::monitor_resources::ResourceKind;
 
 /// Shared `oneuptime.monitor.*` metric names.
@@ -373,7 +374,7 @@ fn collect_captured_metrics(
             project_id: ctx.project_id,
             primary_entity_id: ctx.monitor_id,
             primary_entity_type: "Monitor",
-            name: format!("{}{raw_name}", names::CUSTOM_METRIC_PREFIX),
+            name: kept_name(&format!("{}{raw_name}", names::CUSTOM_METRIC_PREFIX)).to_string(),
             point_type: "Gauge",
             time: ctx.now,
             value: val,
@@ -1120,6 +1121,37 @@ mod tests {
             first.attributes.get("isCustomMetric").map(String::as_str),
             Some("true")
         );
+    }
+
+    /// A probe cuts the name that a script gives a metric, but a probe is the customer's own.
+    #[test]
+    fn the_name_of_a_custom_metric_is_kept_up_to_512_characters_long() {
+        let named = |length: usize| {
+            let answer = json!({"customCodeMonitorResponse": {
+                "capturedMetrics": [{"name": "m".repeat(length), "value": 1}],
+            }});
+            extract_monitor_metric_points(
+                monitor_type::CUSTOM_JS_CODE,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                None,
+                None,
+                None,
+                None,
+                &answer,
+                Utc::now(),
+                30,
+                &[],
+            )
+            .into_iter()
+            .map(|point| point.name)
+            .find(|name| name.starts_with(names::CUSTOM_METRIC_PREFIX))
+        };
+        for length in [200, 497, 100_000] {
+            let whole = format!("{}{}", names::CUSTOM_METRIC_PREFIX, "m".repeat(length));
+            let kept: String = whole.chars().take(512).collect();
+            assert_eq!(named(length), Some(kept), "{length}");
+        }
     }
 
     /// The names that the guide of the Custom Code monitor keeps from a script. It gives a whole

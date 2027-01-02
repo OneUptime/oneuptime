@@ -79,7 +79,7 @@ pub struct UploadedCertificateRow {
     pub full_domain: Option<String>,
     /// `customCertificate`.
     pub certificate: Option<String>,
-    /// `customCertificateKey`, decrypted.
+    /// `customCertificateKey`, decrypted; none for one that cannot be.
     pub key: Option<String>,
 }
 
@@ -92,7 +92,7 @@ pub struct AcmeCertificateRow {
     pub domain: Option<String>,
     /// `certificate`.
     pub certificate: Option<String>,
-    /// `certificateKey`, decrypted.
+    /// `certificateKey`, decrypted; none for one of many that cannot be.
     pub key: Option<String>,
 }
 
@@ -281,14 +281,10 @@ const ACME_OF_DOMAIN_SQL: &str = "SELECT \"_id\", \"domain\", \"certificate\", \
 type AcmeTuple = (Uuid, Option<String>, Option<String>, Option<String>);
 
 impl PgCertificateRows {
-    fn acme_row(&self, row: AcmeTuple) -> Result<AcmeCertificateRow, CertificateReadError> {
-        let (id, domain, certificate, key) = row;
-        Ok(AcmeCertificateRow {
-            id,
-            domain,
-            certificate,
-            key: self.secrets.decrypt(key)?,
-        })
+    /// The key of one certificate of many. One that cannot be decrypted is none, which costs its
+    /// own domain the certificate and no other domain theirs.
+    fn key_of_one(&self, stored: Option<String>) -> Option<String> {
+        self.secrets.decrypt(stored).ok().flatten()
     }
 }
 
@@ -306,15 +302,14 @@ impl CertificateRows for PgCertificateRows {
             sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .fetch_all(&self.pool)
                 .await?;
-        rows.into_iter()
-            .map(|(full_domain, certificate, key)| {
-                Ok(UploadedCertificateRow {
-                    full_domain,
-                    certificate,
-                    key: self.secrets.decrypt(key)?,
-                })
+        Ok(rows
+            .into_iter()
+            .map(|(full_domain, certificate, key)| UploadedCertificateRow {
+                full_domain,
+                certificate,
+                key: self.key_of_one(key),
             })
-            .collect()
+            .collect())
     }
 
     async fn uploaded_certificate_domains(
@@ -337,7 +332,15 @@ impl CertificateRows for PgCertificateRows {
             .bind(limit)
             .fetch_all(&self.pool)
             .await?;
-        rows.into_iter().map(|row| self.acme_row(row)).collect()
+        Ok(rows
+            .into_iter()
+            .map(|(id, domain, certificate, key)| AcmeCertificateRow {
+                id,
+                domain,
+                certificate,
+                key: self.key_of_one(key),
+            })
+            .collect())
     }
 
     async fn acme_certificate_of(
@@ -348,7 +351,15 @@ impl CertificateRows for PgCertificateRows {
             .bind(domain)
             .fetch_optional(&self.pool)
             .await?;
-        row.map(|row| self.acme_row(row)).transpose()
+        row.map(|(id, domain, certificate, key)| {
+            Ok(AcmeCertificateRow {
+                id,
+                domain,
+                certificate,
+                key: self.secrets.decrypt(key)?,
+            })
+        })
+        .transpose()
     }
 }
 

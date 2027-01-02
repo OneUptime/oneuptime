@@ -4,6 +4,7 @@
 //! (`ou-db-pg`).
 
 pub mod access_changes;
+mod access_lists;
 pub mod ai_run_privacy;
 pub mod ai_tool_services;
 pub mod archivable_values;
@@ -35,6 +36,7 @@ pub mod instance_change_events;
 pub mod inventory_items;
 pub mod job_with_record;
 mod kept_columns;
+mod kept_statements;
 pub mod kept_values;
 pub mod key_from_name;
 pub mod labelled_references;
@@ -64,12 +66,14 @@ pub mod password_file;
 pub mod pending_invitee_profiles;
 pub mod permission_refresh;
 pub mod pooler;
+pub mod presented_keys;
 pub mod private_user_invitations;
 pub mod product_usage;
 pub mod project_people;
 pub mod project_reference_json;
 mod project_reference_tables;
 pub mod project_references;
+pub mod project_sso_consents;
 pub mod props;
 pub mod query;
 pub mod query_timeout;
@@ -113,6 +117,7 @@ pub mod unique_constraints;
 mod unknown_choices;
 pub mod unused_code_connections;
 mod update_scope;
+pub mod weighed_permissions;
 pub mod whose_record;
 pub mod workspace_messaging;
 pub mod writes_with_record;
@@ -132,6 +137,7 @@ pub use hooks::{
     StepFailure, StepsLeft, UpdateBy, WriteStep,
 };
 pub use id_values::invalid_id_in_query;
+pub use kept_statements::fetch_compiled;
 pub use labelled_references::LabelJoin;
 pub use longest_texts::check_text_length;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
@@ -173,7 +179,10 @@ pub use schema_migrations::{
     StatementLockPolicy,
 };
 pub use sql_script::split_statements;
-pub use storable::{StorableJson, StorableText};
+pub use storable::{
+    one_of_many, read_whole_json, whole_json, StorableJson, StorableText, StoredJson,
+    StoredJsonText,
+};
 
 pub use criteria_switch::{reminder_rule_is_on_sql, REMINDER_RULE_TABLES};
 pub use metadata::{
@@ -205,21 +214,21 @@ pub use query::{
     compile_delete, compile_insert, compile_m2m_batch_read, compile_paged_find_with_sort_keys,
     compile_sort_for, compile_sort_with_order, compile_update, compile_update_with_row_sql,
     decode_bytea_value, decode_pg_bytea_hex, escape_like_literal, extract_uuid,
-    glob_to_like_pattern, holds_for_empty_column, is_virtual_column, quote_ident,
+    glob_to_like_pattern, holds_for_empty_column, is_selected, is_virtual_column, quote_ident,
     quote_table_ident, sanitize_retired_query, sanitize_retired_select, sanitize_retired_sort,
     sanitize_select, select_column_sql, single_pk_lookup_id, unwrap_typed_wire_scalar,
-    validate_uuid, virtual_column_sql, CompiledSql, FindStrategy, OwnerTables, PagedFindPlan,
-    ParamBinder, RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch, SelectPlan,
-    SelectedRelation, SortDirection, SortItem, SortNulls, SqlParam, WhereOptions,
+    validate_uuid, virtual_column_sql, wildcard_batches, CompiledSql, FindStrategy, OwnerTables,
+    PagedFindPlan, ParamBinder, RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch,
+    SelectPlan, SelectedRelation, SortDirection, SortItem, SortNulls, SqlParam, WhereOptions,
     COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID, MAX_JSON_QUERY_KEYS,
-    MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SELECT_DEPTH,
-    MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
+    MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SEARCHED_CHARACTERS,
+    MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
-    effective_column_permissions, effective_relation_permissions, plan_required_message,
-    ColumnWithholdingPlan, EditionWriteGate, HeldPermissions, RbacCreateResult, RbacEngine,
-    RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
-    SUBSCRIPTION_UNPAID_MESSAGE,
+    columns_masked_when_read, effective_column_permissions, effective_relation_permissions,
+    kept_from_read_only_refusal, plan_required_message, ColumnWithholdingPlan, EditionWriteGate,
+    HeldPermissions, RbacCreateResult, RbacEngine, RbacQueryResult, RbacUpdateResult,
+    MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 pub use read_audience::{AudienceCondition, NarrowedThrough, ReadAudience};
 pub use read_audience_reader::{

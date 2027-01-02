@@ -33,6 +33,7 @@ use ou_model_hooks::resource_defaults::{
 use ou_model_hooks::{is_valid_teams_incoming_webhook_url, AddedSubscriber, CountedMessages};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1655,8 +1656,12 @@ pub(crate) async fn update_subscription(
         if allow_resources {
             let held = &sub.record.subscribed_resource_ids;
             check_resources_picked(&state, &sub.record.status_page_id, &ids, held).await?;
-            sub.record.subscribed_resource_ids = ids.clone();
-            updated_fields.insert("subscribedResourceIds".to_string(), json!(ids));
+            // Told as an update of the record tells a list: by its relation's name, each of its
+            // records once.
+            let picked: BTreeSet<&String> = ids.iter().collect();
+            let picked = picked.into_iter().map(|id| json!({ "_id": id }));
+            updated_fields.insert("statusPageResources".to_string(), picked.collect());
+            sub.record.subscribed_resource_ids = ids;
         }
     }
     if let Some(all_res) = body
@@ -1743,6 +1748,7 @@ pub(crate) async fn update_subscription(
         updated_fields.insert("isUnsubscribed".to_string(), json!(unsub));
     }
 
+    keep_changed_fields(&mut updated_fields, &before);
     if !updated_fields.is_empty() {
         let saved = sub.clone();
         state

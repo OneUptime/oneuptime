@@ -446,7 +446,7 @@ pub fn assert_dashboard_write_values(data: &PgRow) -> Result<(), DbError> {
     }
 
     if let Some(ip_whitelist) = data.get("ipWhitelist") {
-        if let Some(problem) = crate::form::validate_form_ip_allowlist(ip_whitelist) {
+        if let Some(problem) = crate::form::validate_page_ip_allowlist(ip_whitelist) {
             return Err(DbError::BadData(problem));
         }
     }
@@ -777,5 +777,35 @@ mod tests {
             crate::resource_defaults::validate_status_page_write(&mut bad_sp),
             Err(DbError::BadData(_))
         ));
+    }
+
+    /// A list of blank lines would let nobody open the page or the dashboard: refused in the
+    /// Dashboard's own words (`IpAllowlistCopy.blank`). Cleared, it lets everybody in, and a
+    /// form's may be blank, which is no list.
+    #[test]
+    fn dashboard_and_status_page_refuse_an_ip_allowlist_of_blank_lines() {
+        let refused = Err(DbError::BadData(
+            "Enter at least one IP address or range, or clear the list to allow every address."
+                .to_string(),
+        ));
+        let asked = |list: Value| Map::from_iter([("ipWhitelist".to_string(), list)]);
+        for blank in ["\n", " ", "\r\n\t\n", "\u{a0}"] {
+            let mut data = asked(json!(blank));
+            assert_eq!(assert_dashboard_write_values(&data), refused, "{blank:?}");
+            assert_eq!(
+                crate::resource_defaults::validate_status_page_write(&mut data),
+                refused,
+                "{blank:?}"
+            );
+            assert_eq!(crate::form::validate_form_ip_allowlist(&json!(blank)), None);
+        }
+        for cleared in [json!(""), Value::Null, json!("\n203.0.113.7\n")] {
+            let mut data = asked(cleared);
+            assert_eq!(assert_dashboard_write_values(&data), Ok(()));
+            assert_eq!(
+                crate::resource_defaults::validate_status_page_write(&mut data),
+                Ok(())
+            );
+        }
     }
 }

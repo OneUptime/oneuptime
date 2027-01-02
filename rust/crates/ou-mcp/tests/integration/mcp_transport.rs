@@ -4,15 +4,20 @@
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::middleware::from_fn;
+use axum::routing::get;
 use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_db_pg::UserPermission;
 use ou_mcp::*;
+use ou_runtime::answer_memory;
+use ou_runtime::requests::work_to_the_end;
 use ou_security::DEFAULT_REQUEST_BODY_BYTES;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use tokio::sync::Barrier;
 use tower::ServiceExt as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -77,6 +82,17 @@ fn app_with(oauth_disabled: bool, policy: WritePolicy) -> (Arc<McpState>, Router
             key_name: "RO Key".to_string(),
             permissions: vec![UserPermission::allow("ProjectMember")],
             can_write: false,
+            is_master_admin: false,
+        },
+    );
+    api_keys.insert(
+        "bare-key",
+        ApiKeyIdentity {
+            project_id: Some("proj-1".to_string()),
+            key_id: None,
+            key_name: "Bare Key".to_string(),
+            permissions: Vec::new(),
+            can_write: true,
             is_master_admin: false,
         },
     );
@@ -733,6 +749,14 @@ async fn json_rpc_messages_are_read_and_refused_as_the_sdk_transport_reads_them(
         )
     );
 
+    // What they call is not looked up either, so nobody is asked to sign in for it.
+    let call_tool = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_incidents"}});
+    let calls = |count: usize| Value::Array(vec![call_tool.clone(); count]).to_string();
+    let reply = post_rpc(&app, calls(MAX_JSONRPC_BATCH_SIZE)).await?;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    let reply = post_rpc(&app, calls(5_000)).await?;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text);
+
     // An initialize request (as InitializeRequestSchema tells one) goes alone.
     let initialize = json!({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}
@@ -754,6 +778,149 @@ async fn json_rpc_messages_are_read_and_refused_as_the_sdk_transport_reads_them(
         reply.json()["error"],
         json!({"code": JSONRPC_METHOD_NOT_FOUND, "message": "Method not found"})
     );
+    Ok(())
+}
+
+const MIB: usize = 1024 * 1024;
+
+fn list_tools(id: usize) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"})
+}
+
+/// The error that a request of a batch is told when it was not run.
+fn not_run(why: &str) -> Value {
+    json!({ "code": -32000, "message": why })
+}
+
+/// A batch may ask for the same long list a hundred times. Its requests are answered until the
+/// answers come to what one batch may hold, and each that is left is told so under its own ID. A
+/// caller whom OneUptime knows gets more, and a lone request is answered whole.
+#[tokio::test]
+async fn the_answers_to_one_batch_are_held_to_a_size() -> TestResult {
+    let (state, app) = app();
+    let uri = "/mcp?toolsets=all";
+    let lone = call(&app, Method::POST, uri, JSON, list_tools(0).to_string()).await?;
+    let all: Vec<Value> = state
+        .catalog
+        .list_tools(Some(&["all"]), WritePolicy::default())
+        .into_iter()
+        .map(McpToolDescriptor::to_mcp_wire_json)
+        .collect();
+    let whole = json!({ "tools": all });
+    assert_eq!(lone.json()["result"], whole);
+
+    let batch = Value::Array((0..100).map(list_tools).collect()).to_string();
+    let told = not_run("The answers to this batch are too large to send together, so this request was not run. Send it again in a smaller batch.");
+    for (credential, most) in [
+        (None, 2 * MIB),
+        (Some(("x-api-key", "nobodys-key")), 2 * MIB),
+        (Some(("x-api-key", "rw-key")), 16 * MIB),
+    ] {
+        let headers: Vec<_> = JSON.iter().copied().chain(credential).collect();
+        let reply = call(&app, Method::POST, uri, &headers, batch.clone()).await?;
+        assert_eq!(reply.status, StatusCode::OK);
+        // The answer with which there are too many is sent as well.
+        let length = reply.text.len();
+        assert!(length < most + 2 * lone.text.len(), "{length} bytes");
+        let Value::Array(answers) = reply.json() else {
+            return Err(reply.text.into());
+        };
+        assert_eq!(answers.len(), 100);
+        let run = most / lone.text.len() + 1;
+        for (id, answer) in answers.iter().enumerate() {
+            assert_eq!(answer["id"], json!(id));
+            match id < run {
+                true => assert_eq!(answer["result"], whole, "{id}"),
+                false => assert_eq!(answer["error"], told, "{id}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The answers to a batch stay in the server's memory until the client has read them, so they
+/// count towards what the answers to all requests share: when others hold that, what is left of
+/// the batch is not run.
+#[tokio::test]
+async fn the_answers_to_a_batch_are_not_held_while_others_hold_the_memory() -> TestResult {
+    let (_, app) = app();
+    // Two requests hold all there is, until the test is done with them.
+    let gates = [Arc::new(Barrier::new(3)), Arc::new(Barrier::new(3))];
+    let hold = {
+        let gates = gates.clone();
+        move || async move {
+            let is_held = answer_memory::hold(1_028 * MIB).is_ok();
+            for gate in &gates {
+                gate.wait().await;
+            }
+            is_held.to_string()
+        }
+    };
+    let app = app
+        .route("/hold", get(hold))
+        .layer(from_fn(work_to_the_end));
+    let batch = Value::Array((0..20).map(list_tools).collect()).to_string();
+    let headers: Vec<_> = JSON
+        .iter()
+        .copied()
+        .chain([("x-api-key", "rw-key")])
+        .collect();
+    let ask = || {
+        call(
+            &app,
+            Method::POST,
+            "/mcp?toolsets=all",
+            &headers,
+            batch.clone(),
+        )
+    };
+
+    let holders: Vec<_> = (0..2)
+        .map(|_| {
+            let app = app.clone();
+            let hold = Request::get("/hold").body(Body::empty());
+            tokio::spawn(async move { Ok::<_, axum::http::Error>(app.oneshot(hold?).await) })
+        })
+        .collect();
+    gates[0].wait().await;
+    let reply = ask().await?;
+    let length = reply.text.len();
+    assert!((4 * MIB..5 * MIB).contains(&length), "{length} bytes");
+    let last = reply.json()[19].clone();
+    assert_eq!(last["id"], json!(19));
+    assert_eq!(last["error"], not_run("OneUptime is answering many large requests right now, so this request was not run. Send it again in a moment."));
+    gates[1].wait().await;
+    for holder in holders {
+        let Ok(held) = holder.await??;
+        let held = held.into_body().collect().await?.to_bytes();
+        assert_eq!(held, "true");
+    }
+
+    let reply = ask().await?;
+    assert!(reply.json()[19]["result"].is_object());
+    Ok(())
+}
+
+/// What a request holds while it is answered is its message, once, and the text of its answers.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_request_is_answered_in_little_memory() -> TestResult {
+    let (_, app) = app();
+    // A call of a tool that anybody may call, with arguments that it does not have.
+    let many: Vec<Value> = (0..30_000).map(|_| json!({ "a": 1 })).collect();
+    let arguments = json!({ "name": "oneuptime_help", "arguments": { "many": many } });
+    let lists = Value::Array((0..100).map(list_tools).collect());
+    for (body, most_kb) in [
+        (rpc("tools/call", arguments), 40_000),
+        (lists.to_string(), 40_000),
+    ] {
+        ou_testkit::forget_most_memory()?;
+        let before = ou_testkit::most_memory_kb()?;
+        let reply = call(&app, Method::POST, "/mcp?toolsets=all", JSON, body).await?;
+        let took = ou_testkit::most_memory_kb()? - before;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(took < most_kb, "{took} kB");
+    }
     Ok(())
 }
 
@@ -834,8 +1001,8 @@ fn zod_type_issue(expected: &str, path: &[&str], received: &str) -> String {
 }
 
 /// Params that do not fit the SDK's schema for their method are refused as the SDK refuses them:
-/// `-32603` with zod's issue list, every issue in the schema's order. What is pinned here is what
-/// the SDK (1.32.1, zod 4) answers to the same requests.
+/// `-32603` with zod's issue list, the first hundred issues in the schema's order. What is pinned
+/// here is what the SDK (1.32.1, zod 4) answers to the same requests.
 #[tokio::test]
 async fn params_are_read_by_the_sdks_schemas_and_refused_in_zods_words() -> TestResult {
     let (_, app) = app();
@@ -1031,6 +1198,19 @@ async fn params_are_read_by_the_sdks_schemas_and_refused_in_zods_words() -> Test
         json!(LATEST_PROTOCOL_VERSION)
     );
 
+    // Of very many issues, the first hundred.
+    let icons = vec![1; 50_000];
+    let message = refused(
+        json!({"protocolVersion": "v", "capabilities": {}, "clientInfo": {"name": "c", "version": "1", "icons": icons}}),
+        "initialize",
+    )
+    .await?;
+    let of_icon = |at: usize| {
+        let path = ["params", "clientInfo", "icons", &at.to_string()];
+        zod_type_issue("object", &path, "number")
+    };
+    assert_eq!(message, list(&(0..100).map(of_icon).collect::<Vec<_>>()));
+
     // A request asking for a task, which the server does not offer, before its params are read.
     for (method, params) in [
         ("tools/call", json!({"task": {}})),
@@ -1160,6 +1340,39 @@ async fn tools_are_gated_listed_and_called_with_the_credential_given() -> TestRe
     Ok(())
 }
 
+/// A few tools need no credential, so anybody may call them, a hundred at a time. A server
+/// remembers the last thousand calls of all, and of each who called which tool: nothing of
+/// what the caller wrote.
+#[tokio::test]
+async fn calls_without_a_credential_are_remembered_only_up_to_the_last_thousand() -> TestResult {
+    let (state, app) = app();
+    let call = |tool: &str, written: &str| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool,
+            "arguments": {"resource": written},
+            "_meta": {"clientInfo": {"name": written, "version": written}}
+        }})
+    };
+    let describe = vec![call("oneuptime_describe_resource", "no-such-thing"); 100];
+    for _ in 0..11 {
+        let reply = post_rpc(&app, Value::Array(describe.clone()).to_string()).await?;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+        assert_eq!(reply.json().as_array().map(Vec::len), Some(100));
+    }
+    assert_eq!(state.audit_entries().len(), 1_000);
+
+    // The last are the ones it keeps, whoever makes them.
+    let long = "written-by-the-caller".repeat(1_000);
+    let reply = post_rpc(&app, call("oneuptime_list_resources", &long).to_string()).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let kept = state.audit_entries();
+    assert_eq!(kept.len(), 1_000);
+    let last = kept.last().ok_or("the last call")?;
+    assert_eq!(last.tool_name, "oneuptime_list_resources");
+    assert!(!format!("{kept:?}").contains("written-by-the-caller"));
+    Ok(())
+}
+
 /// A tool call that fails is answered in-band, as Node's `buildErrorResult` answers it, so the
 /// agent can read why; a call naming a tool the request may not call is a protocol error.
 #[tokio::test]
@@ -1268,11 +1481,18 @@ async fn a_tool_call_is_refused_in_nodes_words_and_shapes() -> TestResult {
             "message": "MCP error -32601: Unknown tool: list_incident. Did you mean: list_incidents, list_incident_alerts, list_incident_states, list_incident_severities, list_incident_public_notes? Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
         })
     );
-    let reply = post_rpc(&open, rpc("tools/call", json!({"name": "zzzz"}))).await?;
-    assert_eq!(
-        reply.json()["error"]["message"],
-        "MCP error -32601: Unknown tool: zzzz. Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
-    );
+    // None is close to a name that is far longer than any, which is not compared with them.
+    let long = format!("list_incidents{}", "_".repeat(20_000));
+    for name in ["zzzz", &long] {
+        let reply = post_rpc(&open, rpc("tools/call", json!({ "name": name }))).await?;
+        assert_eq!(
+            reply.json()["error"],
+            json!({
+                "code": JSONRPC_METHOD_NOT_FOUND,
+                "message": format!("MCP error -32601: Unknown tool: {name}. Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools.")
+            })
+        );
+    }
     for (tool, words) in [
         ("get_alert", "Connect with ?toolsets=alerts (or use ?toolsets=all) to enable it."),
         ("list_status_pages", "Connect with ?toolsets=status-pages (available in: status-pages, setup, core, or use ?toolsets=all) to enable it."),
@@ -1655,6 +1875,87 @@ async fn a_webhook_is_managed_only_by_a_writing_credential_of_its_project() -> T
     )
     .await?;
     assert_eq!(del_refused.status, StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+/// A webhook is kept until somebody deletes it, so a key that may not manage them leaves
+/// nothing behind, and one that may leaves only a few short ones, whatever it sends.
+#[tokio::test]
+async fn what_a_key_sends_to_the_webhooks_is_kept_only_in_small_number_and_size() -> TestResult {
+    let (_, app) = app();
+    let send = async |key: &str, body: &Value| {
+        let headers = [("content-type", "application/json"), ("x-api-key", key)];
+        call(
+            &app,
+            Method::POST,
+            "/mcp/webhooks",
+            &headers,
+            body.to_string(),
+        )
+        .await
+    };
+    let kept = async || {
+        let headers = [("x-api-key", "rw-key")];
+        call(&app, Method::GET, "/mcp/webhooks", &headers, Body::empty()).await
+    };
+    let to = |path: &str| format!("https://hooks.example.com/{path}");
+    let many_ids: Vec<String> = (0..2_000).map(|id| id.to_string()).collect();
+    let (too_large, bad) = (StatusCode::PAYLOAD_TOO_LARGE, StatusCode::BAD_REQUEST);
+    let refused = [
+        // A megabyte in one request, as an address or as the names of events.
+        (json!({"url": to(&"a".repeat(1_000_000))}), too_large),
+        (
+            json!({"url": to("1"), "events": vec!["a"; 262_000]}),
+            too_large,
+        ),
+        // What a small request can hold.
+        (json!({"url": to(&"a".repeat(60_000))}), bad),
+        (json!({"url": to(&"a".repeat(2_048))}), bad),
+        (
+            json!({"url": to("1"), "eventTypes": vec!["a"; 10_000]}),
+            bad,
+        ),
+        (json!({"url": to("1"), "secret": "s".repeat(60_000)}), bad),
+        (
+            json!({"url": to("1"), "serviceIds": [&"s".repeat(60_000)]}),
+            bad,
+        ),
+        (json!({"url": to("1"), "codeRepositoryIds": many_ids}), bad),
+    ];
+    // What it takes: a type named often is one type, and what it does not know it leaves out.
+    let taken = json!({
+        "url": to("1"),
+        "eventTypes": vec!["fix.verified"; 2_000],
+        "events": vec!["a"; 2_000],
+        "note": "n".repeat(10_000),
+    });
+
+    // A key that holds no permission at all.
+    for body in refused.iter().map(|(body, _)| body).chain([&taken]) {
+        let reply = send("bare-key", body).await?;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.text);
+    }
+    for (body, status) in &refused {
+        let reply = send("rw-key", body).await?;
+        assert_eq!(reply.status, *status, "{}", reply.text);
+    }
+    assert_eq!(kept().await?.json()["count"], json!(0));
+
+    for index in 0..30 {
+        let reply = send("rw-key", &taken).await?;
+        let status = if index < DEFAULT_MAX_WEBHOOK_SUBSCRIPTIONS_PER_PROJECT {
+            StatusCode::CREATED
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        assert_eq!(reply.status, status, "{index}: {}", reply.text);
+    }
+    let reply = kept().await?;
+    assert_eq!(reply.json()["count"], json!(20));
+    for subscription in reply.json()["subscriptions"].as_array().ok_or("a list")? {
+        assert_eq!(subscription["eventTypes"], json!(["fix.verified"]));
+    }
+    assert!(reply.text.len() < 20 * 1_000, "{}", reply.text.len());
     Ok(())
 }
 

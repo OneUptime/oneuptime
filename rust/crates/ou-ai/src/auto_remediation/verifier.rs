@@ -199,7 +199,7 @@ async fn read_watched(pool: &PgPool) -> Result<Vec<Suggestion>, sqlx::Error> {
     .bind(SWEEP_BATCH_SIZE)
     .fetch_all(pool)
     .await?;
-    rows.iter().map(Suggestion::of_row).collect()
+    Ok(rows.iter().filter_map(Suggestion::of_one_row).collect())
 }
 
 /// What a look at a fix found.

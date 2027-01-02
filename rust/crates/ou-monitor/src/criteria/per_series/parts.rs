@@ -787,7 +787,9 @@ pub(super) async fn judge_step_part_by_part(
             if on_part.has_recovered {
                 judged.recovered.push(part.fingerprint.clone());
             }
-            judged.explain(input.ctx, input.response, &part.name, &mut on_part);
+            judged
+                .explain(input, input.response, &part.name, &mut on_part)
+                .await;
             let why = |finding: &str| {
                 let finding = named_finding(part.heading, &part.shown, finding);
                 render_root_cause(asked.criteria, &finding, context.as_ref(), failure_cause)

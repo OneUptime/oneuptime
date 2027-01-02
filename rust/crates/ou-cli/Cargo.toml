@@ -40,7 +40,7 @@ winsafe.workspace = true
 [dev-dependencies]
 axum.workspace = true
 # The server the CLI's tests run against: the app the `oneuptime` binary serves, composed whole.
-ou-app = { version = "19.1.0", path = "../ou-app", features = ["testkit"] }
+ou-app = { version = "19.2.0", path = "../ou-app", features = ["testkit"] }
 ou-cli = { path = ".", features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }

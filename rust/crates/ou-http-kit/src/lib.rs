@@ -119,79 +119,24 @@ mod tests {
 
     #[test]
     fn ssrf_ipv4_ipv6_transition_and_allowlist_rules() -> Result<(), Box<dyn std::error::Error>> {
-        // IPv4 Forbidden ranges & cloud IMDS
-        for ip in [
-            Ipv4Addr::new(0, 0, 0, 0),
-            Ipv4Addr::new(127, 0, 0, 1),
-            Ipv4Addr::new(169, 254, 169, 254),
-            Ipv4Addr::new(100, 100, 100, 200),
-            Ipv4Addr::new(168, 63, 129, 16),
-            Ipv4Addr::new(192, 0, 0, 192),
-            Ipv4Addr::new(224, 0, 0, 1),
-            Ipv4Addr::new(255, 255, 255, 255),
-        ] {
-            assert_eq!(classify_ipv4(ip), AddressTier::Forbidden, "{ip}");
+        // The addresses and names that every guard is held to, the browser runner's among them:
+        // a range that this one learns gets its addresses there.
+        let targets: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/egress_targets.json"))?;
+        for target in targets["addresses"].as_array().ok_or("no addresses")? {
+            let address = target["address"].as_str().ok_or("no address")?;
+            let tier = classify_ip_with_k8s_host(address.parse()?, None);
+            assert_eq!(
+                format!("{tier:?}").to_lowercase(),
+                target["tier"],
+                "{address}"
+            );
         }
-
-        // IPv4 Private ranges (including GKE Autopilot Services CIDR 34.118.224.0/20)
-        for ip in [
-            Ipv4Addr::new(10, 0, 0, 1),
-            Ipv4Addr::new(172, 16, 5, 4),
-            Ipv4Addr::new(192, 168, 1, 1),
-            Ipv4Addr::new(100, 64, 0, 1),
-            Ipv4Addr::new(192, 0, 0, 1),
-            Ipv4Addr::new(198, 18, 0, 1),
-            Ipv4Addr::new(192, 0, 2, 1),
-            Ipv4Addr::new(198, 51, 100, 1),
-            Ipv4Addr::new(203, 0, 113, 1),
-            Ipv4Addr::new(34, 118, 224, 0),
-            Ipv4Addr::new(34, 118, 224, 1),
-            Ipv4Addr::new(34, 118, 239, 255),
-        ] {
-            assert_eq!(classify_ipv4(ip), AddressTier::Private, "{ip}");
+        for target in targets["names"].as_array().ok_or("no names")? {
+            let name = target["name"].as_str().ok_or("no name")?;
+            let tier = SsrfPolicy::default().tier_of_name(name);
+            assert_eq!(format!("{tier:?}").to_lowercase(), target["tier"], "{name}");
         }
-        for ip in [
-            Ipv4Addr::new(8, 8, 8, 8),
-            Ipv4Addr::new(34, 118, 223, 255),
-            Ipv4Addr::new(34, 118, 240, 0),
-        ] {
-            assert_eq!(classify_ipv4(ip), AddressTier::Public, "{ip}");
-        }
-
-        // IPv6 Forbidden, Transition Prefixes, Private & Public
-        for s in [
-            "::",
-            "::1",
-            "::ffff:0:10.0.0.1",
-            "64:ff9b:1::1",
-            "fd00:ec2::254",
-            "fd20:ce::254",
-            "fe80::1",
-            "ff02::1",
-            "::ffff:169.254.169.254",
-            "64:ff9b::127.0.0.1",
-            "::127.0.0.1",
-            "2002:7f00:0001::1",
-            // Teredo with server=8.8.8.8, inverted client=127.0.0.1 (~0x7f000001 = 0x80fffffe)
-            "2001:0000:0808:0808:0000:0000:80ff:fffe",
-        ] {
-            let ip: Ipv6Addr = s.parse()?;
-            assert_eq!(classify_ipv6(ip), AddressTier::Forbidden, "{s}");
-        }
-        for s in [
-            "fc00::1",
-            "fec0::1",
-            "2001:db8::1",
-            "::ffff:10.0.0.5",
-            "::ffff:34.118.224.1",
-        ] {
-            let ip: Ipv6Addr = s.parse()?;
-            assert_eq!(classify_ipv6(ip), AddressTier::Private, "{s}");
-        }
-        assert_eq!(
-            classify_ipv6("2606:4700:4700::1111".parse()?),
-            AddressTier::Public
-        );
 
         // Policy validation, hostnames, protocols, allowlists, opaque errors
         let strict = SsrfPolicy::default();

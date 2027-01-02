@@ -77,8 +77,11 @@ const WRITE_LIST_SQL: &str = r#"
         "byte_limit" = $9
     WHERE "secret_key_hash" = $1"#;
 
+/// Without the request itself where it is longer than `$3` bytes.
 const PEEK_SQL: &str = r#"
-    SELECT list.*, request."request_id", request."payload", request."failures"
+    SELECT list.*, request."request_id", request."failures",
+           octet_length(request."payload") AS "length",
+           CASE WHEN octet_length(request."payload") <= $3 THEN request."payload" END AS "payload"
     FROM "ou_incoming_request_lists" AS list
     JOIN "ou_incoming_requests" AS request
       ON request."secret_key_hash" = list."secret_key_hash"
@@ -87,6 +90,14 @@ const PEEK_SQL: &str = r#"
          ELSE (SELECT min("place") FROM "ou_incoming_requests" WHERE "secret_key_hash" = $1)
      END
     WHERE list."secret_key_hash" = $1 AND list."expires_at" > now()"#;
+
+const NEWEST_SQL: &str = r#"
+    SELECT "request_id" FROM "ou_incoming_requests" WHERE "secret_key_hash" = $1
+    ORDER BY "place" DESC LIMIT 1"#;
+
+const PAYLOAD_SQL: &str = r#"
+    SELECT "payload" FROM "ou_incoming_requests"
+    WHERE "secret_key_hash" = $1 AND "request_id" = $2"#;
 
 const REMOVE_SQL: &str = r#"
     DELETE FROM "ou_incoming_requests" WHERE "secret_key_hash" = $1 AND "request_id" = $2
@@ -230,7 +241,10 @@ fn count_of(row: &PgRow, column: &str) -> Result<u64, sqlx::Error> {
 /// A request at one end of a list, as it was kept.
 pub(super) struct WaitingRequest {
     pub(super) request_id: String,
-    pub(super) payload: String,
+    /// How many bytes it has.
+    pub(super) length: usize,
+    /// None where it is longer than was asked for.
+    pub(super) payload: Option<String>,
     pub(super) failures: u64,
     pub(super) waiting: u64,
     pub(super) skipped: SkippedIncomingRequests,
@@ -385,15 +399,17 @@ impl WaitingLists {
         Ok(pushed)
     }
 
-    /// The oldest or the newest request of a list.
+    /// The oldest or the newest request of a list, whole when it has `longest` bytes at most.
     pub(super) async fn peek(
         &self,
         hash: &str,
         newest: bool,
+        longest: i32,
     ) -> Result<Option<WaitingRequest>, sqlx::Error> {
         let Some(row) = sqlx::query(PEEK_SQL)
             .bind(hash)
             .bind(newest)
+            .bind(longest)
             .fetch_optional(&self.pool)
             .await?
         else {
@@ -402,11 +418,33 @@ impl WaitingLists {
         let list = List::read(&row)?;
         Ok(Some(WaitingRequest {
             request_id: row.try_get("request_id")?,
+            length: usize::try_from(row.try_get::<i32, _>("length")?).unwrap_or(0),
             payload: row.try_get("payload")?,
             failures: count_of(&row, "failures")?,
             waiting: list.waiting,
             skipped: list.skipped(),
         }))
+    }
+
+    /// The name of the newest request of a list.
+    pub(super) async fn newest(&self, hash: &str) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(NEWEST_SQL)
+            .bind(hash)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// A request of a list as it was kept, while it is there.
+    pub(super) async fn payload(
+        &self,
+        hash: &str,
+        request_id: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(PAYLOAD_SQL)
+            .bind(hash)
+            .bind(request_id)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     pub(super) async fn has_waiting(&self, hash: &str) -> Result<bool, sqlx::Error> {
@@ -636,11 +674,11 @@ mod tests {
         assert_eq!(lists.waiting().await?, ["monitor"]);
         a_day_later().execute(&pool).await?;
         assert!(!lists.has_waiting("monitor").await?);
-        assert!(lists.peek("monitor", false).await?.is_none());
+        assert!(lists.peek("monitor", false, 10).await?.is_none());
 
         let pushed = lists.push("monitor", "r2", "{}", LIMITS).await?;
         assert_eq!(pushed.waiting, 1);
-        let oldest = lists.peek("monitor", false).await?.ok_or("r2")?;
+        let oldest = lists.peek("monitor", false, 10).await?.ok_or("r2")?;
         assert_eq!(oldest.request_id, "r2");
 
         a_day_later().execute(&pool).await?;

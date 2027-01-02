@@ -573,3 +573,106 @@ async fn a_resource_sharing_its_matched_value_is_saved_unchanged_and_refused_onl
     );
     Ok(())
 }
+
+/// PostgreSQL, which finds the resource that telemetry names, lower-cases an `İ` to an `i`, and
+/// this process to one with a dot above it. The dotted name is free, and from there to the `İ` was
+/// taken for no change: another resource's telemetry went to the one renamed so.
+#[tokio::test]
+async fn a_name_is_not_taken_from_another_resource_in_two_steps() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service(&pool)?;
+    for (number, (table_name, column, code)) in [
+        ("KubernetesCluster", "clusterIdentifier", "value_taken"),
+        ("CephCluster", "name", "name_taken"),
+        ("Service", "name", "name_taken"),
+        ("Service", "telemetryServiceName", "value_taken"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let named = |name: String| json!({ column: name });
+        // The services are added by hand, without a service name: their names are what telemetry
+        // finds them by.
+        let added_as = |name: String| match table_name {
+            "Service" => json!({ "name": name }),
+            _ => named(name),
+        };
+        let billing = format!("billing-{number}");
+        let target = added(&service, table_name, added_as(billing.clone()), &bo()).await?;
+        let staging = added_as(format!("staging-{number}"));
+        let other = added(&service, table_name, staging, &bo()).await?;
+
+        let dotted = named(format!("bi\u{307}lling-{number}"));
+        change(&service, table_name, &other, dotted, &bo())
+            .await?
+            .map_err(|error| format!("{table_name}.{column}, a free name: {error}"))?;
+        let taken = named(format!("bİlling-{number}"));
+        let Err(refusal) = change(&service, table_name, &other, taken, &bo()).await? else {
+            return Err(format!("{table_name}.{column} was taken").into());
+        };
+        assert_eq!(answer(&refusal).1.as_deref(), Some(code), "{refusal}");
+
+        // Its own name in another case is nobody else's.
+        change(
+            &service,
+            table_name,
+            &target,
+            named(billing.to_uppercase()),
+            &bo(),
+        )
+        .await?
+        .map_err(|error| format!("{table_name}.{column}, its own name: {error}"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resource_is_not_added_under_a_name_that_telemetry_finds_another_by() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service(&pool)?;
+    added(
+        &service,
+        "CephCluster",
+        json!({"name": "ceph-india"}),
+        &bo(),
+    )
+    .await?;
+    let Err(taken) = add(
+        &service,
+        "CephCluster",
+        json!({"name": "ceph-İndia"}),
+        &bo(),
+    )
+    .await?
+    else {
+        return Err("another cluster's name was given to a new one".into());
+    };
+    assert_eq!(
+        answer(&taken),
+        (
+            "Another Ceph cluster is already named \"ceph-İndia\".".to_string(),
+            Some("name_taken".to_string()),
+            None
+        )
+    );
+
+    // What comes as `checkout` is filed under the service that is shown as Shop: one added as
+    // "checkout" would never get it.
+    let shop = json!({"name": "Shop", "telemetryServiceName": "checkout"});
+    added(&service, "Service", shop, &bo()).await?;
+    let Err(taken) = add(&service, "Service", json!({"name": "Checkout"}), &bo()).await? else {
+        return Err("a service was added under another's service name".into());
+    };
+    assert_eq!(
+        answer(&taken),
+        (
+            "A service with the service name \"Checkout\" already exists.".to_string(),
+            Some("value_taken".to_string()),
+            Some("telemetryServiceName".to_string())
+        )
+    );
+    // With a service name of its own it can be shown so.
+    let own = json!({"name": "Checkout", "telemetryServiceName": "checkout-v2"});
+    added(&service, "Service", own, &bo()).await?;
+    Ok(())
+}

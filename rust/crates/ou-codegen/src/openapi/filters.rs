@@ -249,10 +249,11 @@ fn order_of_a_record_field() -> Value {
     })
 }
 
-/// Whether nobody may compare or sort by `col`, matching `ou-db-pg`'s `is_protected`: a secret,
-/// or a value stored encrypted, hashed, or shown once.
-pub(super) fn is_protected_column(col: &PgColumnDescriptor) -> bool {
-    col.secret || col.hashed || col.encrypted || col.shown_once
+/// Whether nobody may compare or sort by `col`, matching `ou-db-pg`'s `is_protected`: a secret, a
+/// value stored encrypted, hashed, or shown once, or one that is masked when it is read.
+pub(super) fn is_protected_column(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    let is_secret = col.secret || col.hashed || col.encrypted || col.shown_once;
+    is_secret || ou_db_pg::columns_masked_when_read(table.table_name).contains(&col.name)
 }
 
 /// Whether no non-root caller may filter on `col` in any way (not even `IsNull` / `NotNull`),
@@ -284,10 +285,10 @@ pub(super) fn is_unfilterable_column(table: &PgTableDescriptor, col: &PgColumnDe
 
 /// The name of the filter of a column of a database record.
 ///
-/// Protected columns (secrets, hashes, encrypted values, shown-once values) only accept
-/// presence checks (`IsNull` / `NotNull`) in the API.
-pub(super) fn pg_query_filter(col: &PgColumnDescriptor) -> &'static str {
-    if is_protected_column(col) {
+/// Protected columns (secrets, hashes, encrypted values, shown-once values, values masked when
+/// they are read) only accept presence checks (`IsNull` / `NotNull`) in the API.
+pub(super) fn pg_query_filter(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> &'static str {
+    if is_protected_column(table, col) {
         return "QueryFilterPresence";
     }
     match col.column_type {

@@ -22,6 +22,7 @@ use crate::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use crate::request_origin::SignedInFrom;
 use crate::saml::SsoTeamMembershipOutcome;
 use crate::server_sending::ServerEmailConfig;
+use crate::sso_consent::{AskedConsent, ConsentProvider, ProjectSsoConsent};
 use crate::store::{
     ConfirmedEmailChange, CreatePrivateSessionInput, CreateSessionInput, DiscoveredProtocol,
     DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore,
@@ -117,6 +118,7 @@ enum Seed {
     ServerEmail(Option<Box<ServerEmailConfig>>),
     Project(String, Vec<String>, Option<usize>),
     ManagesSso(String),
+    ProjectBlocked(String, bool),
     Saml(SamlProviderConfig),
     Oidc(OidcProviderConfig),
     KeptToAttachedProjects(String),
@@ -211,6 +213,14 @@ impl TwinStore {
                 .seed_project_managing_sign_in_with_sso(project_id);
         }
         self.seed(Seed::ManagesSso(project_id.to_string()));
+    }
+
+    /// Blocks `project_id` as a master admin does, or unblocks it.
+    pub fn set_project_blocked(&self, project_id: &str, is_blocked: bool) {
+        if self.postgres.is_none() {
+            return self.memory.set_project_blocked(project_id, is_blocked);
+        }
+        self.seed(Seed::ProjectBlocked(project_id.to_string(), is_blocked));
     }
 
     pub fn seed_saml_provider(&self, provider: SamlProviderConfig) {
@@ -434,6 +444,9 @@ impl TwinStore {
                         .seed_project_managing_sign_in_with_sso(&project)
                         .await
                 }
+                Seed::ProjectBlocked(project, is_blocked) => {
+                    postgres.set_project_blocked(&project, is_blocked).await
+                }
                 Seed::Saml(provider) => postgres.seed_saml_provider(&provider).await,
                 Seed::Oidc(provider) => postgres.seed_oidc_provider(&provider).await,
                 Seed::KeptToAttachedProjects(provider) => {
@@ -583,6 +596,19 @@ impl IdentityStore for TwinStore {
         self.ready().await?.update_user(read, changed).await
     }
 
+    async fn update_unproved_user(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+    ) -> Result<(), AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        let store = self.ready().await?;
+        store.update_unproved_user(read, changed).await
+    }
+
     async fn set_password_and_end_sessions(
         &self,
         read: &UserRecord,
@@ -604,6 +630,32 @@ impl IdentityStore for TwinStore {
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
         self.ready().await?.has_been_signed_in_to(user_id).await
+    }
+
+    async fn is_address_unproved(&self, user_id: &str) -> Result<bool, AuthError> {
+        self.ready().await?.is_address_unproved(user_id).await
+    }
+
+    async fn note_address_proved(&self, user_id: &str) -> Result<(), AuthError> {
+        self.ready().await?.note_address_proved(user_id).await
+    }
+
+    async fn give_to_owner_of_address(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        own_app: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        let store = self.ready().await?;
+        store.give_to_owner_of_address(read, changed, own_app).await
+    }
+
+    async fn end_sign_ins_without_sso(&self, user_id: &str) -> Result<(), AuthError> {
+        self.ready().await?.end_sign_ins_without_sso(user_id).await
     }
 
     async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {
@@ -884,6 +936,11 @@ impl IdentityStore for TwinStore {
         store.save_totp_authenticator(authenticator).await
     }
 
+    async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError> {
+        let store = self.ready().await?;
+        store.confirm_totp_authenticator(user_id, id).await
+    }
+
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
         let store = self.ready().await?;
         store.delete_unverified_totp_authenticators(user_id).await
@@ -930,11 +987,8 @@ impl IdentityStore for TwinStore {
         self.ready().await?.find_pending_invitations(email).await
     }
 
-    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
-        self.ready()
-            .await?
-            .manages_sign_in_with_sso(project_id)
-            .await
+    async fn projects_manage_sign_in(&self, projects: &HashSet<String>) -> Result<bool, AuthError> {
+        self.ready().await?.projects_manage_sign_in(projects).await
     }
 
     async fn find_user_sso_projects(
@@ -1082,6 +1136,23 @@ impl IdentityStore for TwinStore {
         Ok(found.map(|p| self.with_endpoint(p)))
     }
 
+    async fn find_saml_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError> {
+        let store = self.ready().await?;
+        store.find_saml_provider_to_sign_out(id).await
+    }
+
+    async fn find_oidc_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError> {
+        let store = self.ready().await?;
+        let found = store.find_oidc_provider_to_sign_out(id).await?;
+        Ok(found.map(|p| self.with_endpoint(p)))
+    }
+
     async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError> {
         self.ready().await?.find_oidc_name_claim(id).await
     }
@@ -1107,22 +1178,42 @@ impl IdentityStore for TwinStore {
             .await
     }
 
-    async fn has_project_sso_consent(
+    async fn find_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<bool, AuthError> {
+        provider: &ConsentProvider,
+    ) -> Result<Option<ProjectSsoConsent>, AuthError> {
         let store = self.ready().await?;
-        store.has_project_sso_consent(project_id, user_id).await
+        store
+            .find_project_sso_consent(project_id, user_id, provider)
+            .await
     }
 
-    async fn grant_project_sso_consent(
+    async fn ask_project_sso_consent(&self, asked: &AskedConsent) -> Result<(), AuthError> {
+        self.ready().await?.ask_project_sso_consent(asked).await
+    }
+
+    async fn find_asked_project_sso_consent(
+        &self,
+        token: &str,
+    ) -> Result<Option<AskedConsent>, AuthError> {
+        let store = self.ready().await?;
+        store.find_asked_project_sso_consent(token).await
+    }
+
+    async fn give_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<(), AuthError> {
+        provider: &ConsentProvider,
+        is_second_step_passed: bool,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
         let store = self.ready().await?;
-        store.grant_project_sso_consent(project_id, user_id).await
+        store
+            .give_project_sso_consent(project_id, user_id, provider, is_second_step_passed, spends)
+            .await
     }
 
     async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError> {

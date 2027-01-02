@@ -14,6 +14,7 @@ use crate::tool_answers::{
     count_answer, create_answer, list_answer, warned, with_plain_dates, Kind,
 };
 use crate::tool_inputs::{filter_problem, is_truthy, normalize_values};
+use ou_db_pg::kept_from_read_only_refusal;
 use ou_schema_ir::{api_singular_name, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -30,11 +31,13 @@ pub(crate) struct RecordRequest {
 }
 
 impl RecordRequest {
-    /// What `tool`, a tool of `table`, sends for these arguments, or why it sends nothing.
+    /// What `tool`, a tool of `table`, sends for these arguments of a caller who `can_write`, or
+    /// may only read, or why it sends nothing.
     pub(crate) fn of(
         tool: &McpToolDescriptor,
         table: &'static PgTableDescriptor,
         arguments: &Map<String, Value>,
+        can_write: bool,
     ) -> Result<Self, McpToolFailure> {
         let operation = tool.operation;
         let route = table
@@ -70,12 +73,12 @@ impl RecordRequest {
             }
             McpOperation::Delete => format!("/api{route}/{id}"),
             McpOperation::Read => {
-                read_only_what_may_be_read(&mut body, table, arguments);
+                read_only_what_may_be_read(&mut body, table, arguments, can_write)?;
                 format!("/api{route}/{id}/get-item")
             }
             McpOperation::List => {
                 body.insert("query".into(), query_of(arguments, type_of)?);
-                read_only_what_may_be_read(&mut body, table, arguments);
+                read_only_what_may_be_read(&mut body, table, arguments, can_write)?;
                 for argument in ["skip", "limit", "sort"] {
                     if let Some(asked) = arguments.get(argument) {
                         body.insert(argument.into(), asked.clone());
@@ -218,15 +221,26 @@ fn query_of(
 }
 
 /// The fields a read answers. Of those the call does not say, or says and its caller may not
-/// read, the API leaves the unreadable ones out instead of refusing the read (#12183).
+/// read, the API leaves the unreadable ones out instead of refusing the read (#12183). One it
+/// keeps from whoever may only read is refused here where the call names it, for the agent to
+/// know why, and what would change it.
 fn read_only_what_may_be_read(
     body: &mut Map<String, Value>,
     table: &PgTableDescriptor,
     arguments: &Map<String, Value>,
-) {
+    can_write: bool,
+) -> Result<(), McpToolFailure> {
     let select = select_of(table, arguments.get("select"));
+    if !can_write {
+        let asked = select.iter().filter(|(_, asked)| is_truthy(asked));
+        let mut columns = asked.filter_map(|(name, _)| table.find_column(name));
+        if let Some(why) = columns.find_map(|column| kept_from_read_only_refusal(table, column)) {
+            return Err(why.into());
+        }
+    }
     body.insert("select".into(), select.into());
     body.insert("readableColumnsOnly".into(), Value::Bool(true));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -252,7 +266,7 @@ mod tests {
     fn sent_by(tool: &McpToolDescriptor, arguments: Value) -> Result<(String, Value), String> {
         let table = tool.table_name.as_deref().and_then(find_pg_table);
         let arguments = arguments.as_object().ok_or("not an object")?;
-        let request = RecordRequest::of(tool, table.ok_or("no table")?, arguments);
+        let request = RecordRequest::of(tool, table.ok_or("no table")?, arguments, true);
         let request = request.map_err(|failure| failure.message)?;
         Ok((request.path, request.body.into()))
     }

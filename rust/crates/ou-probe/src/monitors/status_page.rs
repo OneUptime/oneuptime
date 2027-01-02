@@ -6,7 +6,7 @@
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
 use crate::monitors::website_api::{
-    execute_http_monitor, ApiRequestBody, HttpMonitorOutcome, HttpMonitorRequestConfig,
+    execute_http_monitor, read_json, ApiRequestBody, HttpMonitorOutcome, HttpMonitorRequestConfig,
 };
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
@@ -16,6 +16,7 @@ use crate::wire::{
 };
 use chrono::{DateTime, Utc};
 use http::Method;
+use ou_config::js;
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::js::date as js_date;
 use quick_xml::escape::resolve_xml_entity;
@@ -25,6 +26,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::mem;
 use std::time::{Duration, Instant};
 use url::Url;
 use uuid::Uuid;
@@ -32,6 +34,7 @@ use uuid::Uuid;
 mod scope;
 
 pub use scope::PageScope;
+use scope::{said_of_many, MAX_COMPONENTS, MAX_REPORTED_INCIDENTS, MAX_REPORTED_INCIDENT_LENGTH};
 
 /// Exact OneUptime refusal messages when `OneUptime` provider is explicitly chosen
 /// (`ExternalStatusPageReading.ts`).
@@ -98,7 +101,9 @@ struct PageComponent {
 #[derive(Debug, Clone)]
 struct ParsedIncident {
     name: String,
-    /// The components it affects, by their names and by the page's ids of them.
+    /// The components it affects, by the names that it gives them itself and by the page's ids
+    /// of them. What an id stands for is not looked up here: an incident can list one again and
+    /// again.
     affected_component_names: Vec<String>,
     affected_component_keys: Vec<String>,
 }
@@ -146,8 +151,7 @@ fn parse_status_page_payload_classified(
     }
 
     if trimmed.starts_with('{') {
-        return serde_json::from_str(trimmed)
-            .ok()
+        return read_json(trimmed)
             .and_then(|json| parse_json_status_page(&json, &hint))
             .map(|contents| scope.answer_of_page(contents, response_time_in_ms))
             .ok_or(ParsePayloadError::NotStatusFeed);
@@ -298,28 +302,26 @@ fn text_of<'a>(json: &'a Value, field: &str) -> Option<&'a str> {
     text.filter(|text| !text.is_empty())
 }
 
-fn parse_atlassian_components(json: &Value) -> (Vec<PageComponent>, BTreeMap<String, String>) {
+fn parse_atlassian_components(json: &Value) -> Vec<PageComponent> {
     let mut group_id_to_name = BTreeMap::new();
-    let mut comp_id_to_name = BTreeMap::new();
     let mut components = Vec::new();
     let Some(comps) = json.get("components").and_then(Value::as_array) else {
-        return (components, comp_id_to_name);
+        return components;
     };
     for c in comps {
         if c.get("group").and_then(Value::as_bool) == Some(true) {
             if let (Some(id), Some(name)) = (text_of(c, "id"), text_of(c, "name")) {
-                group_id_to_name.insert(id.to_string(), name.to_string());
+                group_id_to_name.insert(id, said_of_many(name));
             }
         }
     }
     for c in comps {
+        if components.len() == MAX_COMPONENTS {
+            break;
+        }
         let Some(name) = text_of(c, "name") else {
             continue;
         };
-        let id = text_of(c, "id");
-        if let Some(id) = id {
-            comp_id_to_name.insert(id.to_string(), name.to_string());
-        }
         let is_group = c.get("group").and_then(Value::as_bool).unwrap_or(false);
         // Without a status it is not a component as Atlassian describes one.
         let Some(status) = text_of(c, "status").filter(|_| !is_group) else {
@@ -334,17 +336,14 @@ fn parse_atlassian_components(json: &Value) -> (Vec<PageComponent>, BTreeMap<Str
             group_name: text_of(c, "group_id")
                 .and_then(|gid| group_id_to_name.get(gid))
                 .cloned(),
-            key: id.map(ToString::to_string),
+            key: text_of(c, "id").map(ToString::to_string),
             is_monitored: true,
         });
     }
-    (components, comp_id_to_name)
+    components
 }
 
-fn parse_atlassian_incidents(
-    json: &Value,
-    comp_id_to_name: &BTreeMap<String, String>,
-) -> Vec<ParsedIncident> {
+fn parse_atlassian_incidents(json: &Value) -> Vec<ParsedIncident> {
     let mut active_incidents = Vec::new();
     let Some(incidents) = json.get("incidents").and_then(Value::as_array) else {
         return active_incidents;
@@ -371,10 +370,7 @@ fn parse_atlassian_incidents(
             name,
             affected_component_names: affected
                 .iter()
-                .filter_map(|c| {
-                    let known = || comp_id_to_name.get(text_of(c, "id")?).map(String::as_str);
-                    Some(text_of(c, "name").or_else(known)?.to_string())
-                })
+                .filter_map(|c| Some(text_of(c, "name")?.to_string()))
                 .collect(),
             affected_component_keys: affected
                 .iter()
@@ -386,16 +382,13 @@ fn parse_atlassian_incidents(
 }
 
 fn parse_atlassian(json: &Value) -> ParsedPageContents {
-    let (components, comp_id_to_name) = parse_atlassian_components(json);
-    let active_incidents = parse_atlassian_incidents(json, &comp_id_to_name);
-
     let indicator = json.pointer("/status/indicator").and_then(Value::as_str);
 
     ParsedPageContents {
         provider: ExternalStatusPageProviderType::AtlassianStatuspage,
         overall_status: indicator.map(normalize_status),
-        components,
-        active_incidents,
+        components: parse_atlassian_components(json),
+        active_incidents: parse_atlassian_incidents(json),
     }
 }
 
@@ -451,6 +444,7 @@ fn parse_incident_io(json: &Value) -> ParsedPageContents {
         |id: Option<&str>, name: Option<&str>, status: Option<&str>, group: Option<&str>| {
             let trimmed_id = id.map(str::trim).filter(|s| !s.is_empty());
             let trimmed_name = name.map(str::trim).filter(|s| !s.is_empty());
+            let is_full = components.len() == MAX_COMPONENTS;
             if let Some(cid) = trimmed_id {
                 if let Some(&idx) = comp_by_id.get(cid) {
                     if let Some(n) = trimmed_name {
@@ -464,6 +458,9 @@ fn parse_incident_io(json: &Value) -> ParsedPageContents {
                     if let Some(g) = group.map(str::trim).filter(|s| !s.is_empty()) {
                         components[idx].group_name = Some(g.to_string());
                     }
+                    return;
+                }
+                if is_full {
                     return;
                 }
                 let idx = components.len();
@@ -481,7 +478,7 @@ fn parse_incident_io(json: &Value) -> ParsedPageContents {
                     key: Some(cid.to_string()),
                     is_monitored: true,
                 });
-            } else if let Some(n) = trimmed_name {
+            } else if let Some(n) = trimmed_name.filter(|_| !is_full) {
                 components.push(PageComponent {
                     name: n.to_string(),
                     status: status
@@ -521,6 +518,7 @@ fn parse_incident_io(json: &Value) -> ParsedPageContents {
         for item in items {
             if let Some(group) = item.get("group").and_then(Value::as_object) {
                 let gname = group.get("name").and_then(Value::as_str);
+                let gname = gname.map(|name| said_of_many(name.trim()));
                 if let Some(gcomps) = group.get("components").and_then(Value::as_array) {
                     for comp_ref in gcomps {
                         ensure_comp(
@@ -530,7 +528,7 @@ fn parse_incident_io(json: &Value) -> ParsedPageContents {
                                 .and_then(Value::as_str),
                             comp_ref.get("name").and_then(Value::as_str),
                             None,
-                            gname,
+                            gname.as_deref(),
                         );
                     }
                 }
@@ -593,10 +591,7 @@ fn parse_incident_io(json: &Value) -> ParsedPageContents {
                 name,
                 affected_component_names: affected
                     .iter()
-                    .filter_map(|c| {
-                        let known = || Some(components[*comp_by_id.get(&id_of(c)?)?].name.clone());
-                        text_of(c, "name").map(ToString::to_string).or_else(known)
-                    })
+                    .filter_map(|c| Some(text_of(c, "name")?.to_string()))
                     .collect(),
                 affected_component_keys: affected.iter().filter_map(id_of).collect(),
             });
@@ -682,7 +677,8 @@ fn parse_oneuptime_summary_checked(json: &Value) -> Option<ParsedPageContents> {
     Some(parse_oneuptime(json))
 }
 
-/// The titles of the maintenance in progress, by the id of each resource it affects.
+/// The titles of the maintenance in progress, by the id of each resource it affects: as many
+/// for a resource, and as much of each, as a check reports of the incidents on a page.
 fn maintenance_by_resource(json: &Value) -> BTreeMap<&str, Vec<&str>> {
     let mut titles: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let events = json.get("ongoingScheduledMaintenance");
@@ -690,10 +686,11 @@ fn maintenance_by_resource(json: &Value) -> BTreeMap<&str, Vec<&str>> {
         let Some(title) = text_of(event, "title") else {
             continue;
         };
+        let title = js::utf16_prefix(title, MAX_REPORTED_INCIDENT_LENGTH);
         let affected = event.get("affectedResourceIds").and_then(Value::as_array);
         for id in affected.into_iter().flatten().filter_map(Value::as_str) {
             let titles = titles.entry(id.trim()).or_default();
-            if !titles.contains(&title) {
+            if titles.len() < MAX_REPORTED_INCIDENTS && !titles.contains(&title) {
                 titles.push(title);
             }
         }
@@ -704,21 +701,17 @@ fn maintenance_by_resource(json: &Value) -> BTreeMap<&str, Vec<&str>> {
 fn parse_oneuptime(json: &Value) -> ParsedPageContents {
     let maintenance = maintenance_by_resource(json);
     let mut components = Vec::new();
-    let mut names_by_id: BTreeMap<String, String> = BTreeMap::new();
     if let Some(resources) = json
         .get("resources")
         .or_else(|| json.get("componentStatuses"))
         .and_then(Value::as_array)
     {
-        for r in resources {
+        for r in resources.iter().take(MAX_COMPONENTS) {
             let name = r
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or("Unknown")
                 .to_string();
-            if let Some(id) = r.get("id").and_then(Value::as_str) {
-                names_by_id.insert(id.to_string(), name.clone());
-            }
             let is_under_maintenance = r
                 .get("isUnderMaintenance")
                 .and_then(Value::as_bool)
@@ -748,7 +741,8 @@ fn parse_oneuptime(json: &Value) -> ParsedPageContents {
             let description = if is_under_maintenance {
                 match key.and_then(|id| maintenance.get(id)) {
                     Some(titles) => {
-                        format!("{ONEUPTIME_UNDER_MAINTENANCE}: {}", titles.join(", "))
+                        let titles = titles.join(", ");
+                        said_of_many(&format!("{ONEUPTIME_UNDER_MAINTENANCE}: {titles}"))
                     }
                     None => ONEUPTIME_UNDER_MAINTENANCE.to_string(),
                 }
@@ -786,23 +780,18 @@ fn parse_oneuptime(json: &Value) -> ParsedPageContents {
                 .flatten()
                 .filter_map(|id| id.as_str().map(ToString::to_string))
                 .collect();
-            let affected_component_names = if ids.is_some() {
-                affected_component_keys
-                    .iter()
-                    .filter_map(|id| names_by_id.get(id).cloned())
-                    .collect()
-            } else {
-                inc.get("affectedResources")
-                    .or_else(|| inc.get("components"))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|resource| {
-                        let name = resource.as_str().or_else(|| text_of(resource, "name"));
-                        name.map(ToString::to_string)
-                    })
-                    .collect()
-            };
+            let affected_component_names = inc
+                .get("affectedResources")
+                .or_else(|| inc.get("components"))
+                .filter(|_| ids.is_none())
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|resource| {
+                    let name = resource.as_str().or_else(|| text_of(resource, "name"));
+                    name.map(ToString::to_string)
+                })
+                .collect();
             active_incidents.push(ParsedIncident {
                 name,
                 affected_component_names,
@@ -1047,10 +1036,12 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
             Ok(Event::End(e)) => {
                 let tag = e.local_name().into_inner().to_ascii_lowercase();
                 if tag == "item" || tag == "entry" {
-                    let title = item_title.trim().to_string();
-                    let date = item_date.trim().to_string();
+                    // Nothing is left of it for an item around it, which ends later.
+                    let title = mem::take(&mut item_title).trim().to_string();
+                    let date = mem::take(&mut item_date);
                     let description = {
-                        let d = item_description.trim();
+                        let d = mem::take(&mut item_description);
+                        let d = d.trim();
                         (!d.is_empty()).then(|| d.to_string())
                     };
                     if is_recent_feed_item(&date, now) && !is_over(&title) {
@@ -1443,20 +1434,19 @@ async fn try_atlassian_statuspage(
     if matches!(status_code, 401 | 403 | 404) || status_code >= 500 {
         return ProviderAttempt::NotThisProvider;
     }
-    let Some(status_json) = status_res.json() else {
-        return ProviderAttempt::NotThisProvider;
-    };
-    let Some(page_overall_status) = parse_atlassian_page_status(&status_json) else {
+    let page_overall_status = status_res
+        .json()
+        .and_then(|json| parse_atlassian_page_status(&json));
+    let Some(page_overall_status) = page_overall_status else {
         return ProviderAttempt::NotThisProvider;
     };
 
-    let (components, comp_id_to_name) =
-        match read_atlassian_list(config, components_url, deadline).await {
-            Ok(json) => parse_atlassian_components(&json.unwrap_or_default()),
-            Err(failed) => return failed,
-        };
+    let components = match read_atlassian_list(config, components_url, deadline).await {
+        Ok(json) => parse_atlassian_components(&json.unwrap_or_default()),
+        Err(failed) => return failed,
+    };
     let active_incidents = match read_atlassian_list(config, incidents_url, deadline).await {
-        Ok(json) => parse_atlassian_incidents(&json.unwrap_or_default(), &comp_id_to_name),
+        Ok(json) => parse_atlassian_incidents(&json.unwrap_or_default()),
         Err(failed) => return failed,
     };
 

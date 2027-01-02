@@ -305,7 +305,7 @@ Status Page Domain with the same fullDomain already exists.
 
 除訊息外，這類拒絕還包含一個 `refusalCode`，說明是什麼占用了該值，以及一個 `field`，指出值被占用的欄位，例如 `"field": "fullDomain"`。由多個欄位共同組成的值不帶 `field`。請憑這個代碼辨識拒絕，而不是憑措辭可能改變的句子：
 
-- `"refusalCode": "value_taken"`：一筆正在使用的記錄占用了該值。由於沒有寫入任何內容，一旦這筆記錄讓出該值，就可以再次傳送同一請求：Terraform 提供者會在最多 30 秒內再次請求。
+- `"refusalCode": "value_taken"`：一筆正在使用的記錄占用了該值。由於沒有寫入任何內容，一旦這筆記錄讓出該值，就可以再次傳送同一請求：Terraform 提供者會在最多 30 秒內再次請求。如果一個密鑰以前屬於另一個專案（例如監測器的密鑰），也會傳回此代碼：這時請另選一個密鑰。
 - `"refusalCode": "value_taken_by_archived"`：只有一筆已封存的記錄占用了該值。請取消封存這筆記錄，或另選一個值：再次傳送請求無濟於事，Terraform 提供者也不會再次傳送。
 
 以任意大小寫再次傳送記錄自身值的更新不算變更，因此先前共用一個值的記錄仍然可以修改，也可以改成各不相同的值。

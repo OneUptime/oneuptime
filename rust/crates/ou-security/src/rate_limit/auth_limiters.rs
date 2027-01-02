@@ -296,6 +296,8 @@ impl IdentityRateLimit {
 
     /// Extracts and normalizes an account email key from JSON request bodies (supporting
     /// both `data.email` and top-level `email`, as bare strings or `{ _type: "Email", value }`).
+    /// The blanks around the address go as the sign-in cuts them off, so that an account has one
+    /// key however its address is typed.
     pub fn resolve_account_key(body: &serde_json::Value) -> String {
         // `data?.["email"] ?? body?.["email"]`: a null address falls through too.
         let field = body
@@ -311,7 +313,7 @@ impl IdentityRateLimit {
             _ => None,
         };
 
-        match raw.map(js_trim).filter(|s| !s.is_empty()) {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
             Some(email) => sanitize_key_segment(&email.to_lowercase(), true),
             None => "none".to_string(),
         }
@@ -703,7 +705,8 @@ impl McpOAuthRateLimitBucket {
     }
 }
 
-/// The limits of the MCP server that are settings: those of `POST /mcp`.
+/// The limits of the MCP server that are settings: those of `McpRequest`, which counts
+/// `POST /mcp`, `GET /mcp/tools`, `GET /mcp/events` and `/mcp/webhooks` together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpOAuthRateLimitConfig {
     /// Window for `McpRequest` (default `900s`).

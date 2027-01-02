@@ -592,6 +592,7 @@ fn describe_seconds(ms: u64) -> String {
 pub(crate) struct ProxyClient<'a> {
     pub(crate) store: &'a dyn ExternalMcpServerStore,
     pub(crate) project_id: Uuid,
+    pub(crate) ai_run_id: Option<Uuid>,
     pub(crate) server_id: String,
     pub(crate) server_is_enabled: Option<bool>,
     pub(crate) url: String,
@@ -889,15 +890,15 @@ impl ProxyClient<'_> {
                     }),
                 );
             }
-            ProxyTransportMode::Stdio => {
-                let Some(stdio) = &self.config.stdio else {
-                    return Err(McpError::new(
-                        FailureKind::Other,
-                        "Stdio MCP proxy configuration is missing stdio settings.",
-                    ));
-                };
-                request.insert("stdio".into(), stdio.clone());
+            // The program and its environment, which holds its secrets, are not kept in the job:
+            // the Runner is handed them from the server's settings as it picks the job up.
+            ProxyTransportMode::Stdio if self.config.stdio.is_none() => {
+                return Err(McpError::new(
+                    FailureKind::Other,
+                    "Stdio MCP proxy configuration is missing stdio settings.",
+                ));
             }
+            ProxyTransportMode::Stdio => {}
         }
         request.insert("params".into(), js_json::to_value(params));
         Ok((request_id, request))
@@ -983,6 +984,7 @@ impl ProxyClient<'_> {
             id,
             project_id: self.project_id,
             runner_id,
+            ai_run_id: self.ai_run_id,
             step_id: format!(
                 "mcp-proxy-{}-{}",
                 operation.as_str().to_lowercase(),

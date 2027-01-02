@@ -4,8 +4,12 @@ import {
   verifySecurityKeyEnrolment,
   type LoginResponse,
 } from "../api/auth";
-import { getServerUrl } from "../storage/serverUrl";
-import { openAppAuthSession, type AppAuthSessionOptions } from "./authSession";
+import { setServerUrl } from "../storage/serverUrl";
+import {
+  openAppAuthSession,
+  type AppAuthSessionOptions,
+  type PasskeyAuthSessionOutcome,
+} from "./authSession";
 import {
   enrolPasskey,
   PasskeyEnrolmentOutcome,
@@ -29,9 +33,6 @@ jest.mock("../api/auth", () => {
     requestPasskeyEnrolment: jest.fn(),
     verifySecurityKeyEnrolment: jest.fn(),
   };
-});
-jest.mock("../storage/serverUrl", () => {
-  return { getServerUrl: jest.fn() };
 });
 jest.mock("./authSession", () => {
   return { openAppAuthSession: jest.fn() };
@@ -98,9 +99,9 @@ function sessionOptions(): AppAuthSessionOptions {
     .calls[0]![0] as AppAuthSessionOptions;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   progress = [];
-  jest.mocked(getServerUrl).mockResolvedValue(SERVER);
+  await setServerUrl(SERVER);
   jest
     .mocked(Crypto.getRandomBytesAsync)
     .mockResolvedValue(new Uint8Array(32).fill(0xcd) as never);
@@ -225,7 +226,7 @@ describe("a passkey not set up", () => {
   });
 
   test("a server reached over plain HTTP opens no browser", async () => {
-    jest.mocked(getServerUrl).mockResolvedValue("http://oneuptime.internal");
+    await setServerUrl("http://oneuptime.internal");
 
     await expect(run()).rejects.toThrow("HTTPS");
     expect(openAppAuthSession).not.toHaveBeenCalled();
@@ -237,6 +238,20 @@ describe("a passkey not set up", () => {
       .mockRejectedValue(new Error("Registration verification failed."));
 
     await expect(run()).rejects.toThrow("Registration verification failed.");
+  });
+
+  test("the app connected to another server meanwhile: the password is not sent to that one", async () => {
+    jest
+      .mocked(openAppAuthSession)
+      .mockImplementation(async (): Promise<PasskeyAuthSessionOutcome> => {
+        await setServerUrl("https://oneuptime.other.example");
+        return { status: "callback", url: SUCCESS };
+      });
+
+    await expect(run()).rejects.toThrow(
+      "Your server changed during sign-in. Please try again on the selected server.",
+    );
+    expect(verifySecurityKeyEnrolment).not.toHaveBeenCalled();
   });
 
   test("a browser that could not be opened is an error", async () => {

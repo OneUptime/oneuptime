@@ -5,7 +5,9 @@
 use crate::otlp_bridge::kv_str;
 use crate::otlp_fields;
 use crate::wire::{ProtoReader, WireCodecError};
+use chrono::{DateTime, Utc};
 use ou_runtime::turns::out_of_the_way;
+use ou_telemetry::kept_times::{is_metric_left_out, max_age_days};
 use ou_telemetry::otlp_codec::{
     ExponentialBuckets, ExponentialHistogramDataPoint, HistogramDataPoint, InstrumentationScope,
     KeyValue, NumberDataPoint, NumberValue, OtlpExemplar, OtlpMetric, OtlpMetricData,
@@ -15,6 +17,7 @@ use ou_telemetry::unpacked::{attributes_bytes, Unpacked, UnpackedTooLarge};
 use prometheus_types::KnownTypes;
 pub use prometheus_types::PrometheusTypes;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -30,20 +33,23 @@ pub(crate) enum PrometheusRefusal {
     InvalidLabels,
     /// Sample or histogram carries a negative timestamp.
     InvalidTimestamp,
+    /// Sample or histogram is older than what is stored under its own time.
+    TooOld,
     /// Native histogram spans/buckets are malformed.
     UnreadableHistogram,
 }
 
 impl PrometheusRefusal {
-    fn words(self) -> &'static str {
-        match self {
+    fn words(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::MissingName => "of series with no metric name (__name__)",
             Self::InvalidLabels => {
                 "of series with a label that has no name, or a label reference outside the symbols"
             }
             Self::InvalidTimestamp => "with a negative timestamp",
+            Self::TooOld => return format!("of more than {} days ago", max_age_days()).into(),
             Self::UnreadableHistogram => "whose buckets cannot be read",
-        }
+        })
     }
 }
 
@@ -929,6 +935,11 @@ fn translate_prometheus_series(
     if entries.iter().any(|entry| !entry.exemplars.is_empty()) {
         join_entries(&mut entries);
     }
+    let now = Utc::now();
+    let is_too_old = |ms: i64| {
+        let time = DateTime::from_timestamp_millis(ms);
+        time.is_some_and(|time| is_metric_left_out(time, now))
+    };
     // Group translated metrics by (job, instance) resource so OTel Prometheus compatibility applies.
     let mut grouped: BTreeMap<(String, String), Vec<OtlpMetric>> = BTreeMap::new();
 
@@ -968,10 +979,14 @@ fn translate_prometheus_series(
         )?;
 
         let mut points = PromPoints::default();
-        let mut refused = 0;
+        let (mut refused, mut too_old) = (0, 0);
         for (value, ms, start_ms) in series.samples {
             if ms < 0 {
                 refused += 1;
+                continue;
+            }
+            if is_too_old(ms) {
+                too_old += 1;
                 continue;
             }
             out.samples_written += 1;
@@ -991,10 +1006,13 @@ fn translate_prometheus_series(
             });
         }
         out.refuse(PrometheusRefusal::InvalidTimestamp, false, refused);
+        out.refuse(PrometheusRefusal::TooOld, false, too_old);
 
         for hist in series.histograms {
             if hist.timestamp_ms < 0 {
                 out.refuse(PrometheusRefusal::InvalidTimestamp, true, 1);
+            } else if is_too_old(hist.timestamp_ms) {
+                out.refuse(PrometheusRefusal::TooOld, true, 1);
             } else if !hist.sum.is_finite() || !hist.count.is_finite() {
                 // Its staleness marker is a sum that is none.
                 out.histograms_written += 1;
@@ -1065,9 +1083,11 @@ fn translate_prometheus_series(
 mod tests {
     use super::*;
     use crate::wire::ProtoWriter;
+    use ou_telemetry::kept_times::keep_fixed_times;
 
     /// A request as metrics, of whose types nothing is known.
     fn decoded(proto_bytes: &[u8], is_v2: bool) -> Result<DecodedPrometheusWrite, WireCodecError> {
+        keep_fixed_times();
         let request = PrometheusRequest::read(proto_bytes, is_v2)?;
         Ok(translate_prometheus_series(
             request,

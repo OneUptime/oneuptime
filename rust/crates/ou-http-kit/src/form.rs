@@ -76,7 +76,7 @@ pub fn multipart_form(body: &JsValue) -> Result<MultipartForm, FormTooLarge> {
 /// [`multipart_form`] of the object that a JSON text writes, each number in it as it is written
 /// there. `None` when it writes none, and when the form takes more than [`MAX_FORM_MB`].
 pub fn multipart_form_of_text(json: &str) -> Option<MultipartForm> {
-    let written: HashMap<String, &RawValue> = serde_json::from_str(json).ok()?;
+    let written: HashMap<String, &RawValue> = serde_json::borrowed_from_str(json).ok()?;
     let JsValue::Object(mut body) = parse_with_numbers_as_texts(json)? else {
         return None;
     };

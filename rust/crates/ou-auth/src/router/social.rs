@@ -610,12 +610,8 @@ pub(super) async fn finish_social_provider_sign_in(
             is_mobile,
         ));
     }
-    let user = match existing {
-        Some(mut existing) => {
-            // The provider vouches for the address, as it does for a new account's.
-            confirm_proved_address(state, &mut existing).await?;
-            existing
-        }
+    let mut user = match existing {
+        Some(user) => user,
         None => create_sso_or_provider_user(state, email, name, attribution).await?,
     };
 
@@ -633,29 +629,35 @@ pub(super) async fn finish_social_provider_sign_in(
         sign_in_again,
     };
     let device = extract_device_info(headers, None);
+    let app = if is_mobile {
+        match take_app_request(state, mobile_flow_id).await {
+            Ok(asked) => Some(asked),
+            Err(link) => return found(&link),
+        }
+    } else {
+        None
+    };
+    // The provider vouches for the address, as it does for a new account's.
+    let gone = confirm_proved_address(state, &mut user).await?;
     let (session, access_token, cookies) =
         issue_user_session(state, &user, true, headers, meta, device, Some(sign_in)).await?;
 
-    if is_mobile {
-        return respond_to_mobile_sso_success(
-            state,
-            mobile_flow_id,
-            MobileSsoSignIn {
-                access_token,
-                refresh_token: session.refresh_token,
-                refresh_token_expires_at: session
-                    .refresh_token_expires_at
-                    .to_rfc3339_opts(SecondsFormat::Millis, true),
-                user_id: user.id,
-                email: user.email,
-                name: user.name,
-                is_master_admin: user.is_master_admin,
-                global_sso_token: None,
-                sso_token: None,
-                project_id: None,
-            },
-        )
-        .await;
+    if let Some(asked) = app {
+        let sign_in = MobileSsoSignIn {
+            access_token,
+            refresh_token: session.refresh_token,
+            refresh_token_expires_at: session
+                .refresh_token_expires_at
+                .to_rfc3339_opts(SecondsFormat::Millis, true),
+            user_id: user.id.clone(),
+            email: user.email.clone(),
+            name: user.name.clone(),
+            is_master_admin: user.is_master_admin,
+            global_sso_token: None,
+            sso_token: None,
+            project_id: None,
+        };
+        return respond_to_mobile_sso_success(state, &asked, gone, &user, &sign_in).await;
     }
 
     // A sign-up, which the Dashboard reports (`SignedUpWithQueryParam`).
@@ -664,7 +666,7 @@ pub(super) async fn finish_social_provider_sign_in(
     } else {
         "/dashboard".to_string()
     };
-    redirect_with_cookies(&to, &cookies)
+    arrive(state, gone, &user, &to, &cookies).await
 }
 
 // ============================================================================
@@ -708,11 +710,9 @@ impl IdentityAppState {
     }
 
     /// The account at `email`, an address the marketplace verified (`findOrCreateUser`): one
-    /// that is blocked is refused; one whose own address waits to be confirmed has it confirmed
-    /// ([`confirm_proved_address`]), but for one that signs in with its password all the same;
-    /// with none, a new account (its address verified, a random password) where sign-up is open.
-    /// Where the address's domain is refused for an account, none is made, nor is one opened that
-    /// was made there for somebody ([`opening_refusal`]).
+    /// that is blocked is refused; with none, a new account (its address verified, a random
+    /// password) where sign-up is open. Where the address's domain is refused for an account, none
+    /// is made, nor is one opened that was made there for somebody ([`opening_refusal`]).
     pub async fn marketplace_account(
         &self,
         email: &str,
@@ -739,10 +739,7 @@ impl IdentityAppState {
                 refusal,
             ));
         }
-        if let Some(mut existing) = existing {
-            if !self.signs_in_with_password(&existing).await? {
-                confirm_proved_address(self, &mut existing).await?;
-            }
+        if let Some(existing) = existing {
             return Ok(MarketplaceAccount::Found(Box::new(existing)));
         }
         Ok(MarketplaceAccount::Found(Box::new(
@@ -760,7 +757,8 @@ impl IdentityAppState {
 
     /// A session for `user`, signed in by `method`, from the request whose `headers`, `uri`
     /// and `peer` are given (`UserSessionService.createSession`, `CookieUtil.setUserCookie`):
-    /// the redirect to `to` that sets its cookies.
+    /// the redirect to `to` that sets its cookies. The marketplace vouches for its address, which
+    /// is confirmed where it waits for that ([`confirm_proved_address`]).
     pub async fn sign_in_and_redirect(
         &self,
         user: &UserRecord,
@@ -780,65 +778,72 @@ impl IdentityAppState {
         };
         let device = extract_device_info(headers, None);
         let sign_in = SessionSignIn::simple(method);
+        let mut user = user.clone();
+        let gone = confirm_proved_address(self, &mut user).await?;
         let (_, _, cookies) =
-            issue_user_session(self, user, true, headers, &meta, device, Some(sign_in)).await?;
-        redirect_with_cookies(to, &cookies)
+            issue_user_session(self, &user, true, headers, &meta, device, Some(sign_in)).await?;
+        arrive(self, gone, &user, to, &cookies).await
     }
 }
 
-/// Finishes a mobile sign-in by redirecting to the app's custom-scheme deep link
-/// (`respondToMobileSsoSuccess` in `MobileSso.ts`):
-/// - Requires a valid PKCE `flow_id`; consumes the flow and issues a one-time PKCE code redirect
-///   (or an error deep link if the flow is missing, expired, or the challenge store failed).
-/// - Legacy non-PKCE redirects carrying plaintext session tokens in the URL query string are
-///   rejected so refresh/access tokens are never exposed in deep-link URLs or browser history.
-pub(super) async fn respond_to_mobile_sso_success(
+/// What the mobile app asked with when it started the sign-in `flow_id`, or the link that tells
+/// it why this one cannot go on: it is not one of its own, has run out, or cannot be read. Taken
+/// before the address is confirmed, so that who cannot be handed to the app loses nothing.
+///
+/// Legacy non-PKCE redirects carrying plaintext session tokens in the URL query string are
+/// rejected so refresh/access tokens are never exposed in deep-link URLs or browser history.
+pub(super) async fn take_app_request(
     state: &IdentityAppState,
     flow_id: Option<&str>,
-    sign_in: MobileSsoSignIn,
+) -> Result<MobileSsoHandOffRequest, String> {
+    let expired =
+        |said| MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, Some(said));
+    let Some(flow_id) = flow_id.filter(|id| !id.is_empty()) else {
+        return Err(expired(crate::oidc::MOBILE_SSO_APP_TOO_OLD_MESSAGE));
+    };
+    let taken = MobileSsoHandOff::take_flow(state.challenges.as_ref(), flow_id).await;
+    taken
+        .map_err(|error| failed_hand_off(&error))?
+        .ok_or_else(|| expired(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE))
+}
+
+/// The app's link that says that a sign-in could not be handed to it, for `error`.
+fn failed_hand_off(error: &AuthError) -> String {
+    let said = error.to_string();
+    let said = match said.as_str() {
+        "" => MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
+        said => said,
+    };
+    MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(said))
+}
+
+/// Finishes the mobile sign-in that the app `asked` for by sending its browser to the app's
+/// custom-scheme deep link (`respondToMobileSsoSuccess` in `MobileSso.ts`), with a one-time PKCE
+/// code for `sign_in`. Who has to read first what has `gone` from the account goes on from there
+/// ([`arrive`]), so the code waits as long as the app does.
+pub(super) async fn respond_to_mobile_sso_success(
+    state: &IdentityAppState,
+    asked: &MobileSsoHandOffRequest,
+    gone: Gone,
+    user: &UserRecord,
+    sign_in: &MobileSsoSignIn,
 ) -> Result<Response, AuthError> {
-    let Some(fid) = flow_id.filter(|id| !id.is_empty()) else {
-        return found(&MobileSsoHandOff::build_error_url(
-            MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
-            Some(crate::oidc::MOBILE_SSO_APP_TOO_OLD_MESSAGE),
-        ));
+    let ttl = match gone {
+        Gone::Nothing => MOBILE_SSO_CODE_TTL,
+        _ => MOBILE_SSO_FLOW_TTL,
     };
-    let callback_url = match MobileSsoHandOff::take_flow(state.challenges.as_ref(), fid).await {
-        Ok(Some(req)) => {
-            match MobileSsoHandOff::create_authorization_code(
-                state.challenges.as_ref(),
-                &req,
-                &sign_in,
-            )
-            .await
-            {
-                Ok((_code, url)) => url,
-                Err(error) => {
-                    let desc = error.to_string();
-                    let desc = if desc.is_empty() {
-                        MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE
-                    } else {
-                        desc.as_str()
-                    };
-                    MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(desc))
-                }
-            }
-        }
-        Ok(None) => MobileSsoHandOff::build_error_url(
-            MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
-            Some(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE),
-        ),
-        Err(error) => {
-            let desc = error.to_string();
-            let desc = if desc.is_empty() {
-                MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE
-            } else {
-                desc.as_str()
-            };
-            MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(desc))
-        }
+    let code = MobileSsoHandOff::create_authorization_code(
+        state.challenges.as_ref(),
+        asked,
+        sign_in,
+        &state.rp.origin,
+        ttl,
+    );
+    let link = match code.await {
+        Ok((_, link)) => link,
+        Err(error) => failed_hand_off(&error),
     };
-    found(&callback_url)
+    arrive(state, gone, user, &link, &[]).await
 }
 
 #[cfg(test)]
@@ -981,15 +986,24 @@ mod tests {
             MarketplaceAccount::Refused { ref title, .. } if title == "Account blocked."
         ));
 
-        // The marketplace vouches for the address an account waits to have confirmed.
-        let unverified = test_user("u-unv", "unv@example.com", "Unv");
+        // The marketplace vouches for the address an account waits to have confirmed, which it is
+        // as its person is signed in: until then they may be refused. They go straight on, as on
+        // the cloud an email tells them that the password went.
+        let mut unverified = test_user("u-unv", "unv@example.com", "Unv");
+        unverified.password_hash = "chosen".to_string();
         store.upsert_user(unverified).await?;
-        assert!(matches!(
-            state.marketplace_account("unv@example.com", None).await?,
-            MarketplaceAccount::Found(ref u) if u.id == "u-unv" && u.is_email_verified
-        ));
+        let found = state.marketplace_account("unv@example.com", None).await?;
+        let MarketplaceAccount::Found(waiting) = found else {
+            return Err("expected the account".into());
+        };
+        assert!(!waiting.is_email_verified && waiting.password_hash == "chosen");
+        let uri: Uri = "https://oneuptime.example/vercel/callback".parse()?;
+        let (vercel, headers) = (SignInMethod::Vercel, HeaderMap::new());
+        let signed_in =
+            state.sign_in_and_redirect(&waiting, vercel, &headers, &uri, None, "/dashboard");
+        assert_eq!(signed_in.await?.status(), StatusCode::FOUND);
         let kept = store.find_user_by_id("u-unv").await?.ok_or("account")?;
-        assert!(kept.is_email_verified && kept.password_hash.is_empty());
+        assert!(kept.is_email_verified && kept.is_password_generated);
         // One that signs in with its password keeps it, and confirms its address by the link.
         let mut admin = test_user("u-adm", "adm@example.com", "Adm");
         admin.is_master_admin = true;
@@ -1041,7 +1055,6 @@ mod tests {
         let MarketplaceAccount::Found(new_user) = created else {
             return Err("expected created user".into());
         };
-        let uri: Uri = "https://oneuptime.example/vercel/callback".parse()?;
         let resp = state
             .sign_in_and_redirect(
                 &new_user,
@@ -1067,14 +1080,8 @@ mod tests {
             sso_token: None,
             project_id: None,
         };
-        let expired_resp =
-            respond_to_mobile_sso_success(&state, Some("missing-flow-id"), sign_in.clone()).await?;
-        assert_eq!(expired_resp.status(), StatusCode::FOUND);
-        assert!(expired_resp
-            .headers()
-            .get(http::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|loc| loc.contains(MOBILE_SSO_HAND_OFF_EXPIRED_ERROR)));
+        let expired = take_app_request(&state, Some("missing-flow-id")).await;
+        assert!(expired.is_err_and(|link| link.contains(MOBILE_SSO_HAND_OFF_EXPIRED_ERROR)));
 
         let failing_state = IdentityAppState::new(
             cfg.clone(),
@@ -1083,31 +1090,26 @@ mod tests {
             fetcher.clone(),
         )?;
         let valid_flow_id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        let fail_take =
-            respond_to_mobile_sso_success(&failing_state, Some(valid_flow_id), sign_in.clone())
-                .await?;
-        assert!(fail_take
-            .headers()
-            .get(http::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|loc| loc.contains(MOBILE_SSO_HAND_OFF_FAILED_ERROR)));
+        let fail_take = take_app_request(&failing_state, Some(valid_flow_id)).await;
+        assert!(fail_take.is_err_and(|link| link.contains(MOBILE_SSO_HAND_OFF_FAILED_ERROR)));
 
-        let inner_store = InMemoryChallengeStore::new();
-        let req = MobileSsoHandOffRequest {
+        let asked = MobileSsoHandOffRequest {
             code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
             code_challenge_method: "S256".into(),
             state: "a-sufficiently-long-pkce-state-value-for-mobile-sso-12345".into(),
         };
-        let flow = MobileSsoHandOff::start_flow(&inner_store, &req).await?;
-        let fail_code_state = IdentityAppState::new(
-            cfg,
-            store,
-            Arc::new(FailCreateCodeStore { inner: inner_store }),
-            fetcher,
-        )?;
-        let fail_code =
-            respond_to_mobile_sso_success(&fail_code_state, Some(&flow), sign_in).await?;
+        let inner = InMemoryChallengeStore::new();
+        let full = Arc::new(FailCreateCodeStore { inner });
+        let fail_code_state = IdentityAppState::new(cfg, store, full, fetcher)?;
+        let fail_code = respond_to_mobile_sso_success(
+            &fail_code_state,
+            &asked,
+            Gone::Nothing,
+            &new_user,
+            &sign_in,
+        );
         assert!(fail_code
+            .await?
             .headers()
             .get(http::header::LOCATION)
             .and_then(|v| v.to_str().ok())

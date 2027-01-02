@@ -51,6 +51,7 @@ const MODELS: Array<{ name: string; model: BaseModel }> = [
  */
 const SAME_AS_ENGLISH: Record<string, Array<string>> = {
   "Object ID": LANGUAGES,
+  Fingerprint: ["it"],
   Project: ["nl"],
   Status: ["de", "pt", "nl", "da", "no", "sv"],
 };

@@ -354,6 +354,48 @@ async fn an_address_or_a_port_that_is_none_is_refused_and_any_other_is_kept() ->
     Ok(())
 }
 
+/// A list stays as it was sent, also when it names a browser twice: Terraform ends with an error
+/// when it reads back a shorter one. A secret that somebody wrote into the step is not kept: a
+/// probe takes it for the server's.
+#[tokio::test]
+async fn a_synthetic_step_is_saved_as_it_was_sent_but_without_what_only_a_probe_is_handed(
+) -> TestResult {
+    let Some((server, member)) = start().await? else {
+        return Ok(());
+    };
+    let written = steps_of(
+        &json!({
+            "browserTypes": ["Firefox", "Chromium", "Firefox"],
+            "screenSizeTypes": ["Mobile", "Mobile"],
+            "totpSecrets": { "Mfa": { "secret": "x" } },
+            "secretValuesToHide": ["x"],
+        }),
+        &json!({}),
+    );
+    let kind = "Synthetic Monitor";
+    let (status, monitor) = create(&server, &member, kind, written.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{monitor}");
+    let monitor = monitor["_id"].as_str().ok_or("no monitor")?;
+    let created = stored(&server, monitor).await?;
+    set(&server, monitor, "Monitor", r#""monitorSteps" = NULL"#).await?;
+    let written = json!({ "monitorSteps": written });
+    let (status, answer) = change(&server, &member, monitor, written).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    for steps in [created, stored(&server, monitor).await?] {
+        let steps: Value = serde_json::from_str(&steps)?;
+        let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
+        assert_eq!(
+            step["browserTypes"],
+            json!(["Firefox", "Chromium", "Firefox"])
+        );
+        assert_eq!(step["screenSizeTypes"], json!(["Mobile", "Mobile"]));
+        for handed in ["totpSecrets", "secretValuesToHide"] {
+            assert_eq!(step.get(handed), None, "{step}");
+        }
+    }
+    Ok(())
+}
+
 /// The keys a criteria names records under, each with what a refusal calls the record and its
 /// place, and the table it is kept in.
 const NAMED: [(&str, &str, &str, &str); 10] = [
@@ -591,12 +633,22 @@ async fn probes_and_watchlists_the_project_does_not_have_are_named() -> TestResu
     let Some((server, member)) = start().await? else {
         return Ok(());
     };
+    let other = Uuid::new_v4().to_string();
+    server
+        .run(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, $1, $1)"#,
+            &[&other],
+        )
+        .await?;
     let probe = |id: &str| json!({ "probeStatusMonitor": { "probeIds": [id] } });
     let mut probes = Vec::new();
+    // One that has a project is that project's, whatever it is marked as.
     for (is_global, project) in [
         ("true", None),
         ("false", Some(&server.project)),
+        ("true", Some(&server.project)),
         ("false", None),
+        ("true", Some(&other)),
     ] {
         let id = Uuid::new_v4().to_string();
         sqlx::query(
@@ -610,7 +662,8 @@ async fn probes_and_watchlists_the_project_does_not_have_are_named() -> TestResu
         .await?;
         probes.push(id);
     }
-    for watchable in &probes[..2] {
+    let (watchable, not_theirs) = probes.split_at(3);
+    for watchable in watchable {
         let watched = steps_of(&probe(watchable), &json!({}));
         let (status, answer) = create(&server, &member, "Probe Status", watched).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -619,7 +672,8 @@ async fn probes_and_watchlists_the_project_does_not_have_are_named() -> TestResu
     for (named, told) in [
         (probe("eu-west"), "\"eu-west\" is not a probe ID. A Probe Status monitor watches probes by their ID.".to_string()),
         (probe(&nobodys), format!("A Probe Status monitor can watch this project's own probes and the global probes. This project has no probe with the ID {nobodys}.")),
-        (probe(&probes[2]), format!("A Probe Status monitor can watch this project's own probes and the global probes. This project has no probe with the ID {}.", probes[2])),
+        (probe(&not_theirs[0]), format!("A Probe Status monitor can watch this project's own probes and the global probes. This project has no probe with the ID {}.", not_theirs[0])),
+        (probe(&not_theirs[1]), format!("A Probe Status monitor can watch this project's own probes and the global probes. This project has no probe with the ID {}.", not_theirs[1])),
         (
             json!({ "securityEventsMonitor": { "watchlistFilters": [{ "watchlist": "vip_users" }] } }),
             "There is no watchlist named vip_users in this project.".to_string(),

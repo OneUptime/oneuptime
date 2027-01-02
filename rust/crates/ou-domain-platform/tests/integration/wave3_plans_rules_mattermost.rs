@@ -371,7 +371,11 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     assert_eq!(r1.json()?["error"], RULE_EDIT_REFUSED);
 
     //    - rule edit ONLY (lacks Monitor edit) -> refused on resource edit
-    let rule_only = member_headers("rr-mon-rule-only", project_id, "EditMonitorLabelRule");
+    let rule_only = member_headers(
+        "rr-mon-rule-only",
+        project_id,
+        "EditMonitorLabelRule,ReadMonitorLabelRule",
+    );
     let r2 = send(
         &router,
         Method::POST,
@@ -394,6 +398,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
         UserTenantAccessPermission {
             permissions: vec![
                 UserPermission::allow("EditMonitorLabelRule"),
+                UserPermission::allow("ReadMonitorLabelRule"),
                 UserPermission {
                     label_ids: vec![label_id.clone()],
                     ..UserPermission::allow("EditProjectMonitor")
@@ -424,7 +429,9 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
         UserTenantAccessPermission {
             permissions: vec![
                 UserPermission::allow("EditMonitorLabelRule"),
+                UserPermission::allow("ReadMonitorLabelRule"),
                 UserPermission::allow("EditProjectMonitor"),
+                UserPermission::allow("ReadProjectMonitor"),
                 UserPermission {
                     is_block_permission: true,
                     label_ids: vec![label_id],
@@ -457,12 +464,12 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
         r4.json()?
     );
 
-    //    - project-wide EditMonitorLabelRule + EditMonitor -> passes RuleRunPermission (reaches the run:
-    //      this router has no engines to run rules with, so a 400)
+    //    - project-wide edit and read of the rules and the monitors -> passes RuleRunPermission
+    //      (reaches the run: this router has no engines to run rules with, so a 400)
     let both = member_headers(
         "rr-mon-both",
         project_id,
-        "EditMonitorLabelRule,EditProjectMonitor",
+        "EditMonitorLabelRule,ReadMonitorLabelRule,EditProjectMonitor,ReadProjectMonitor",
     );
     let r5 = send(
         &router,
@@ -479,7 +486,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     let inc_no_owner_create = member_headers(
         "rr-inc-no-owner",
         project_id,
-        "EditIncidentOwnerRule,EditProjectIncident",
+        "EditIncidentOwnerRule,ReadIncidentOwnerRule,EditProjectIncident,ReadProjectIncident",
     );
     let r6 = send(
         &router,
@@ -498,7 +505,7 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     let inc_full = member_headers(
         "rr-inc-full",
         project_id,
-        "EditIncidentOwnerRule,EditProjectIncident,CreateIncidentOwnerUser,CreateIncidentOwnerTeam",
+        "EditIncidentOwnerRule,ReadIncidentOwnerRule,EditProjectIncident,ReadProjectIncident,CreateIncidentOwnerUser,CreateIncidentOwnerTeam",
     );
     let r7 = send(
         &router,
@@ -511,8 +518,12 @@ async fn rule_run_validates_rule_type_and_enforces_rule_run_permission_matrix() 
     assert_eq!(r7.status, StatusCode::BAD_REQUEST);
     assert_eq!(r7.json()?["error"], "This rule cannot be run.");
 
-    // 4. Sync rule (`StatusPageMonitorRule`): needs ONLY rule edit permission.
-    let sp_sync = member_headers("rr-sp-sync", project_id, "EditStatusPageMonitorRule");
+    // 4. Sync rule (`StatusPageMonitorRule`): needs ONLY edit and read of the rules.
+    let sp_sync = member_headers(
+        "rr-sp-sync",
+        project_id,
+        "EditStatusPageMonitorRule,ReadStatusPageMonitorRule",
+    );
     let r8 = send(
         &router,
         Method::POST,

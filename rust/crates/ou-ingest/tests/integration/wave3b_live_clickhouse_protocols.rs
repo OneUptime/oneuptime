@@ -34,6 +34,7 @@ use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
 use ou_ingest::secondary::{self, MqttBroker, MqttPacket, MqttTcpConfig};
 use ou_ingest::wire::{snappy_compress_block, ProtoWriter};
 use ou_telemetry::auth::{BudgetLimits, InMemoryBudgetGate};
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use sha1::Sha1;
 use std::collections::BTreeSet;
@@ -394,6 +395,7 @@ async fn stored_with_keys(
 #[tokio::test]
 async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_clickhouse(
 ) -> TestResult {
+    keep_fixed_times();
     let ch_url = match std::env::var("OU_TEST_CLICKHOUSE_URL") {
         Ok(u) if !u.trim().is_empty() => u,
         _ => {

@@ -411,10 +411,11 @@ pub(super) fn links(table: &str, owner: &str, link: &str, alias: &str) -> String
     )
 }
 
-/// The ids an owner table (`IncidentOwnerUser`...) names for a record, as a JSON list.
+/// The ids an owner table (`IncidentOwnerUser`...) names for a record, as a JSON list. An owner row
+/// counts in the record's own project, as in every list (`ScopePredicate::OwnedByGrant`).
 pub(super) fn owners(table: &str, owner: &str, link: &str, alias: &str) -> String {
     format!(
-        r#"COALESCE((SELECT jsonb_agg(o."{link}" ORDER BY o."createdAt", o."_id") FROM "{table}" o WHERE o."{owner}" = {alias}."_id" AND o."deletedAt" IS NULL), '[]'::jsonb)"#
+        r#"COALESCE((SELECT jsonb_agg(o."{link}" ORDER BY o."createdAt", o."_id") FROM "{table}" o WHERE o."{owner}" = {alias}."_id" AND o."projectId" = {alias}."projectId" AND o."deletedAt" IS NULL), '[]'::jsonb)"#
     )
 }
 

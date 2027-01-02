@@ -2571,15 +2571,6 @@
     {
       "name": null,
       "columns": [
-        "acknowledgedByUserId"
-      ],
-      "unique": false,
-      "whereClause": null,
-      "synchronize": true
-    },
-    {
-      "name": null,
-      "columns": [
         "allIncidentsResolvedAt"
       ],
       "unique": false,
@@ -2726,6 +2717,16 @@
       "name": null,
       "columns": [
         "projectId",
+        "acknowledgedByUserId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
         "createdAt"
       ],
       "unique": false,
@@ -2737,6 +2738,16 @@
       "columns": [
         "projectId",
         "currentIncidentStateId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "declaredAt"
       ],
       "unique": false,
       "whereClause": null,

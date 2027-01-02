@@ -9,6 +9,7 @@ use super::present::{production_report, state_of};
 use super::reads::{Runs, CODE_FIX};
 use ou_code_host::declared_code::repository_full_name;
 use ou_code_host::task_type::CodeFixTaskType;
+use ou_db_pg::typed_values::web_address;
 use ou_db_pg::{InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -127,7 +128,7 @@ async fn read(
         answer["repositoryName"] = json!(name);
     }
     if let (Some(pull_request), Some(_)) = (&pull_request, &readable_name) {
-        if let Some(url) = pull_request.url.as_ref().filter(|url| !url.is_empty()) {
+        if let Some(url) = page_of(pull_request.url.as_deref()) {
             answer["pullRequestUrl"] = json!(url);
             if let Some(number) = pull_request.number.filter(|number| *number != 0) {
                 answer["pullRequestNumber"] = json!(number);
@@ -135,6 +136,12 @@ async fn read(
         }
     }
     Ok(Some(answer))
+}
+
+/// The page of a pull request the Dashboard links to, when it is one of the web: a row may hold
+/// an address of another scheme from before a worker's report of one was refused.
+fn page_of(stored: Option<&str>) -> Option<String> {
+    web_address(Some(&json!(stored)))
 }
 
 /// Counts distinct issue IDs carried by a `telemetryLeakFix` task context
@@ -361,7 +368,7 @@ async fn read_issue_task(
             shown.insert("number".to_string(), json!(number));
         }
         if readable_name.is_some() {
-            if let Some(url) = pr.url.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(url) = page_of(pr.url.as_deref()) {
                 shown.insert("url".to_string(), json!(url));
             }
         }

@@ -12,6 +12,7 @@ use crate::migrations_18x::postgres_working_hours::{
 };
 use crate::migrations_18x::ClickHouseMigrationContext;
 use chrono::{DateTime, Datelike, NaiveDateTime, Timelike, Utc};
+use ou_db_pg::whole_json;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -318,6 +319,9 @@ pub(super) async fn end_on_call_time_logs_of_deleted_policies(
 // 2. RepairScheduleLayerRestrictionTypes (#11269)
 // ============================================================================
 
+/// The table of the layers that the next two migrations change.
+const LAYERS: &str = "OnCallDutyPolicyScheduleLayer";
+
 const READ_REPAIR_LAYERS_SQL: &str = r#"SELECT "_id" AS "id", "projectId" AS "projectId", "onCallDutyPolicyScheduleId" AS "scheduleId", "restrictionTimes" AS "restrictionTimes", "rotation" AS "rotation" FROM "OnCallDutyPolicyScheduleLayer" WHERE "_id" > $1::uuid AND "deletedAt" IS NULL ORDER BY "_id" ASC LIMIT $2"#;
 
 const RESPELL_LAYER_SQL: &str = r#"UPDATE "OnCallDutyPolicyScheduleLayer" SET "restrictionTimes" = $2::jsonb, "rotation" = $3::jsonb WHERE "_id" = $1::uuid AND "deletedAt" IS NULL AND "restrictionTimes" = $4::jsonb AND "rotation" = $5::jsonb RETURNING "_id" AS "id""#;
@@ -560,17 +564,15 @@ pub(super) async fn repair_schedule_layer_restriction_types(pool: &PgPool) -> Re
 
         for row in rows {
             let id: Uuid = row.try_get("id").map_err(error_text)?;
+            after = id;
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
             let schedule_id: Option<Uuid> = row.try_get("scheduleId").map_err(error_text)?;
-            let raw_restriction: Value = row
-                .try_get::<Option<Value>, _>("restrictionTimes")
-                .map_err(error_text)?
-                .unwrap_or(Value::Null);
-            let raw_rotation: Value = row
-                .try_get::<Option<Value>, _>("rotation")
-                .map_err(error_text)?
-                .unwrap_or(Value::Null);
-            after = id;
+            let (Some(raw_restriction), Some(raw_rotation)) = (
+                whole_json(&row, "restrictionTimes", LAYERS, id),
+                whole_json(&row, "rotation", LAYERS, id),
+            ) else {
+                continue;
+            };
 
             let restriction = read_stored_restriction(&raw_restriction);
             let rotation = read_stored_rotation(&raw_rotation);
@@ -700,14 +702,13 @@ pub(super) async fn move_weekly_windows_onto_their_days(pool: &PgPool) -> Result
 
         for row in rows {
             let id: Uuid = row.try_get("id").map_err(error_text)?;
+            after = id;
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
             let schedule_id: Option<Uuid> = row.try_get("scheduleId").map_err(error_text)?;
-            let raw_restriction: Value = row
-                .try_get::<Option<Value>, _>("restrictionTimes")
-                .map_err(error_text)?
-                .unwrap_or(Value::Null);
+            let Some(raw_restriction) = whole_json(&row, "restrictionTimes", LAYERS, id) else {
+                continue;
+            };
             let timezone: Option<String> = row.try_get("timezone").map_err(error_text)?;
-            after = id;
 
             let Some(read) =
                 read_stored_layer_weekly_windows(&raw_restriction, timezone.as_deref())

@@ -693,7 +693,7 @@ fn is_wal_storage_refusal(err: &WalWriterError) -> bool {
     match err {
         WalWriterError::Backpressure { .. } => true,
         WalWriterError::Storage(ch_err) => is_storage_refusal(ch_err),
-        WalWriterError::Serialize(_) => false,
+        WalWriterError::TooManyPastDays(_) | WalWriterError::Serialize(_) => false,
     }
 }
 

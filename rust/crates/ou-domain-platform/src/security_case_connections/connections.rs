@@ -1692,17 +1692,16 @@ async fn find_log_resources_naming(
         .push_param(
             ChParamType::DateTime64,
             format_clickhouse_datetime64(window.end),
-        )
-        .push_sql(" AND hasAny(observables, ")
+        );
+    push_event_filter(&mut stmt, filter);
+    stmt.push_sql(" AND hasAny(observables, ")
         .push_text_array_param(values, ParamOptions::read_by_index())
         .push_sql(") AND has(attributeKeys, ")
         .push_param(ChParamType::String, SECURITY_LOG_RESOURCE_ID_ATTRIBUTE)
-        .push_sql(")");
-    push_event_filter(&mut stmt, filter);
-    stmt.push_sql(
-        " GROUP BY resourceType, resourceId ORDER BY eventCount DESC, resourceId ASC LIMIT ",
-    )
-    .push_param(ChParamType::Int64, limit.clamp(1, 100).to_string());
+        .push_sql(
+            ") GROUP BY resourceType, resourceId ORDER BY eventCount DESC, resourceId ASC LIMIT ",
+        )
+        .push_param(ChParamType::Int64, limit.clamp(1, 100).to_string());
 
     let settings = QuerySettings {
         max_execution_time_secs: Some(SECURITY_TELEMETRY_READ_TIMEOUT_SECS),
@@ -1765,19 +1764,18 @@ async fn find_log_owners_naming(
         .push_param(
             ChParamType::DateTime64,
             format_clickhouse_datetime64(window.end),
-        )
-        .push_sql(" AND hasAny(observables, ")
+        );
+    push_event_filter(&mut stmt, filter);
+    stmt.push_sql(" AND hasAny(observables, ")
         .push_text_array_param(values, ParamOptions::read_by_index())
         .push_sql(") AND (has(attributeKeys, ")
         .push_param(ChParamType::String, SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE)
         .push_sql(") OR has(attributeKeys, ")
         .push_param(ChParamType::String, SECURITY_LOG_FUNCTION_ATTRIBUTE)
-        .push_sql("))");
-    push_event_filter(&mut stmt, filter);
-    stmt.push_sql(
-        " GROUP BY cloudResourceId, functionName ORDER BY eventCount DESC, cloudResourceId ASC, functionName ASC LIMIT ",
-    )
-    .push_param(ChParamType::Int64, limit.clamp(1, 100).to_string());
+        .push_sql(
+            ")) GROUP BY cloudResourceId, functionName ORDER BY eventCount DESC, cloudResourceId ASC, functionName ASC LIMIT ",
+        )
+        .push_param(ChParamType::Int64, limit.clamp(1, 100).to_string());
 
     let settings = QuerySettings {
         max_execution_time_secs: Some(SECURITY_TELEMETRY_READ_TIMEOUT_SECS),

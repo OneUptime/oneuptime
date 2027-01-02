@@ -385,7 +385,7 @@ pub fn pretty_json(compact: &str) -> String {
 
 /// The JSON text of `key` of the object `json` is, as it was written.
 pub fn raw_field<'a>(json: &'a str, key: &str) -> TestResult<&'a str> {
-    let fields: HashMap<String, &RawValue> = serde_json::from_str(json)?;
+    let fields: HashMap<String, &RawValue> = serde_json::borrowed_from_str(json)?;
     let field = fields
         .get(key)
         .copied()
@@ -395,7 +395,7 @@ pub fn raw_field<'a>(json: &'a str, key: &str) -> TestResult<&'a str> {
 
 /// The JSON texts of the items of the list `json` is, as they were written.
 pub fn raw_items(json: &str) -> TestResult<Vec<&str>> {
-    let items: Vec<&RawValue> = serde_json::from_str(json)?;
+    let items: Vec<&RawValue> = serde_json::borrowed_from_str(json)?;
     Ok(items.into_iter().map(RawValue::get).collect())
 }
 

@@ -203,17 +203,17 @@ fn hold_to(
         ];
     }
     if !data_types.is_empty() {
-        ways = ways
+        // The list holds each id in its quotes, and so no other id that contains it.
+        let held: Vec<String> = data_types
             .iter()
-            .flat_map(|way| {
-                data_types.iter().map(move |id| {
-                    let mut way = way.clone();
-                    // The list holds the id in its quotes, and so no other id that contains it.
-                    way.insert("dataTypeIds".to_string(), holding(&json!(id).to_string()));
-                    way
-                })
-            })
+            .map(|id| format!("*{}*", json!(id)))
             .collect();
+        for way in &mut ways {
+            way.insert(
+                "dataTypeIds".to_string(),
+                json!({ "_type": "Wildcard", "value": held }),
+            );
+        }
     }
     match ways.as_mut_slice() {
         [only] => query.append(only),

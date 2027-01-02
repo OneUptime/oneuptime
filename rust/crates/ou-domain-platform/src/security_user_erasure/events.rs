@@ -105,8 +105,8 @@ pub fn erasable_tokens(tokens: &[String]) -> Vec<String> {
 /// Appends ` ON CLUSTER '<cluster>'` when `cluster` is non-empty.
 pub fn push_on_cluster(stmt: &mut Statement, cluster: &str) {
     if !cluster.is_empty() {
-        let escaped = cluster.replace('\'', "");
-        stmt.push_sql(&format!(" ON CLUSTER '{escaped}'"));
+        let cluster = ou_db_ch::quote_clickhouse_string(cluster);
+        stmt.push_sql(&format!(" ON CLUSTER {cluster}"));
     }
 }
 
@@ -639,5 +639,16 @@ mod tests {
         assert!(sql.contains("mapUpdate("));
         assert!(sql.contains("attributeKeys = mapKeys("));
         assert!(!sql.contains("alice@example.com"));
+    }
+
+    #[test]
+    fn a_clusters_name_stays_one_literal() {
+        let mut stmt = Statement::new();
+        push_on_cluster(&mut stmt, r"one\'up\");
+        assert_eq!(stmt.sql, r" ON CLUSTER 'one\\\'up\\'");
+
+        let mut stmt = Statement::new();
+        push_on_cluster(&mut stmt, "");
+        assert_eq!(stmt.sql, "");
     }
 }

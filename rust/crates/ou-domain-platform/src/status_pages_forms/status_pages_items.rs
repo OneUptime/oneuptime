@@ -325,10 +325,7 @@ pub(super) fn is_status_page_open_to_everyone(page: &StatusPageMasterPageRecord)
     !page.is_archived
         && !page.is_project_blocked
         && page.is_public_status_page
-        && page
-            .ip_whitelist
-            .as_deref()
-            .is_none_or(|list| list.trim().is_empty())
+        && page.ip_whitelist.as_deref().is_none_or(str::is_empty)
         && !page.require_sso_for_login
         && !(page.enable_master_password && page.has_master_password)
 }
@@ -394,7 +391,6 @@ pub(super) fn build_master_page_payload(
 
     let mut sp = Map::new();
     sp.insert("_id".to_string(), Value::String(page.id.clone()));
-    sp.insert("slug".to_string(), opt_str_value(&page.slug));
     sp.insert(
         "logoAltText".to_string(),
         opt_str_value(&page.logo_alt_text),

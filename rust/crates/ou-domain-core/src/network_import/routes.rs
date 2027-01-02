@@ -22,7 +22,7 @@ use crate::state::CoreDomainState;
 use crate::DomainError;
 use axum::Json;
 use ou_db_pg::table_permission::{
-    assert_may_change_every_record, check_table_level_permissions, ModelPermissions,
+    assert_may_change_every_record, check_model_permissions, ModelPermissions,
 };
 use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps, PgService};
 use ou_jobs::lock::SharedLock;
@@ -386,7 +386,7 @@ impl NetworkWork {
     /// The preview, without which rules name the devices for a caller who may not read them
     /// (`previewForPerson`).
     fn preview_for_caller(&self, mut preview: Value) -> Answer {
-        let may_read_rules = check_table_level_permissions(
+        let may_read_rules = check_model_permissions(
             &permissions_of("NetworkDeviceNamingRule")?,
             &self.props,
             DatabaseRequestType::Read,
@@ -510,7 +510,15 @@ impl NetworkWork {
             lock.release().await;
         }
         match ran {
-            Ok(result) => Ok(Json(result.to_json())),
+            Ok(mut result) => {
+                // The addresses are of the scans, which not everybody who may import reads.
+                let scans = permissions_of("NetworkDeviceDiscoveryScan")?;
+                let read = DatabaseRequestType::Read;
+                if check_model_permissions(&scans, &self.props, read).is_err() {
+                    result.matched_ip_address_sample.clear();
+                }
+                Ok(Json(result.to_json()))
+            }
             Err(RunRefusal::Refused(message)) => Err(bad(message)),
             Err(RunRefusal::Server(message)) => Err(DomainError::Internal(message)),
         }
@@ -704,7 +712,54 @@ mod tests {
         .bind(pid)
         .execute(&pool)
         .await?;
-        let _ = work.run_auto_import_rule(missing_tpl_rule, true).await?;
+        // The addresses a run matched are told to whoever may read the scans they are from.
+        let probe = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "version")
+               VALUES ($1, $2, 'Branch', $3, $3, '1.0.0', 1)"#,
+        )
+        .bind(probe)
+        .bind(pid)
+        .bind(format!("branch-{}", probe.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan" (
+                   "projectId", "probeId", "cidr", "status", "discoveredDevices", "version"
+               ) VALUES ($1, $2, '10.99.0.0/24', 'Completed', $3, 1)"#,
+        )
+        .bind(pid)
+        .bind(probe)
+        .bind(json!([{ "ipAddress": "10.99.0.5", "sysName": "edge", "snmpReachable": true }]))
+        .execute(&pool)
+        .await?;
+        let of_an_owner = work.run_auto_import_rule(missing_tpl_rule, true).await?;
+        assert_eq!(
+            of_an_owner.0["matchedIpAddressSample"],
+            json!(["10.99.0.5"])
+        );
+        let mut blocked = InteractionProps {
+            user_id: Some(Uuid::new_v4().to_string()),
+            tenant_id: Some(pid.to_string()),
+            ..InteractionProps::default()
+        };
+        blocked.user_tenant_access_permission.insert(
+            pid.to_string(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![
+                    ou_db_pg::UserPermission::allow("ProjectOwner"),
+                    ou_db_pg::UserPermission::block("ReadNetworkDeviceDiscoveryScan"),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let work = NetworkWork {
+            props: blocked,
+            ..work
+        };
+        let of_one_blocked = work.run_auto_import_rule(missing_tpl_rule, true).await?;
+        assert_eq!(of_one_blocked.0["hostsMatched"], json!(1));
+        assert_eq!(of_one_blocked.0["matchedIpAddressSample"], json!([]));
 
         // preview_for_caller strips ruleId/ruleName for caller without rule read permission
         let unauth_work = NetworkWork {
@@ -717,6 +772,32 @@ mod tests {
         }))?;
         assert!(stripped.0["items"][0].get("ruleId").is_none());
         assert!(stripped.0["items"][0].get("ruleName").is_none());
+
+        // ... and for one whose team blocks the rules from them, whatever else they are allowed
+        let member = ou_db_pg::UserPermission::allow("ProjectMember");
+        let block = ou_db_pg::UserPermission::block("ReadNetworkDeviceNamingRule");
+        let mut work = unauth_work;
+        for (permissions, sees_rules) in
+            [(vec![member.clone()], true), (vec![member, block], false)]
+        {
+            let held = ou_db_pg::UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            };
+            work.props = InteractionProps {
+                user_id: Some(Uuid::new_v4().to_string()),
+                tenant_id: Some(pid.to_string()),
+                user_tenant_access_permission: [(pid.to_string(), held)].into(),
+                ..InteractionProps::default()
+            };
+            let preview = work.preview_for_caller(json!({
+                "items": [{"deviceId": "1", "ruleId": "r1", "ruleName": "Rule 1", "name": "sw1"}]
+            }))?;
+            for told in ["ruleId", "ruleName"] {
+                let is_told = preview.0["items"][0].get(told).is_some();
+                assert_eq!(is_told, sees_rules, "{told}");
+            }
+        }
         Ok(())
     }
 }

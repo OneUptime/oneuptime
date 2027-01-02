@@ -170,6 +170,56 @@ describe("the public dashboard app shows what the metadata says this visitor may
     expect(PublicDashboardUtil.requiresMasterPassword()).toBe(false);
   });
 
+  /*
+   * The id goes into the path of every request the app sends, which the
+   * ingress decodes and resolves: anything but an id there could ask another
+   * route, and its answer would be taken for the dashboard's metadata.
+   */
+  test.each([
+    `..%2Felsewhere%2F${DASHBOARD_ID}`,
+    `%2e%2e%2felsewhere%2f${DASHBOARD_ID}`,
+    `${DASHBOARD_ID}%2F..%2F..%2Felsewhere`,
+    "dashboards.example.com",
+  ])(
+    "/public-dashboard/%s shows Dashboard Not Found, and sends no request",
+    async (segment: string) => {
+      const path: string = `/public-dashboard/${segment}`;
+      window.history.replaceState(null, "", path);
+
+      renderApp(path);
+
+      expect(
+        await screen.findByText("Dashboard Not Found", undefined, {
+          timeout: 15000,
+        }),
+      ).toBeTruthy();
+
+      expect(server.sent).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["in capitals", DASHBOARD_ID.toUpperCase()],
+    ["percent-encoded", `%61${DASHBOARD_ID.slice(1)}`],
+  ])(
+    "an id written %s still opens its dashboard",
+    async (_label: string, segment: string) => {
+      const path: string = `/public-dashboard/${segment}`;
+      window.history.replaceState(null, "", path);
+
+      const url: string = `${PUBLIC_DASHBOARD_API_URL.toString()}/metadata/${decodeURIComponent(segment)}`;
+      server.on(HTTPMethod.POST, url, [
+        { status: 404, data: { error: "Dashboard not found" } },
+      ]);
+
+      renderApp(path);
+
+      await waitFor(() => {
+        expect(server.requestsTo(HTTPMethod.POST, url)).toHaveLength(1);
+      });
+    },
+  );
+
   test("an address the IP allowlist refuses (403) shows Access Denied, on the forbidden page", async () => {
     server.on(HTTPMethod.POST, METADATA_URL, [
       {

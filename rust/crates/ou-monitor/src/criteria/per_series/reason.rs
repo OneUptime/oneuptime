@@ -36,6 +36,7 @@ pub(super) fn reason_of_series(
     let of_group: Vec<String> = met
         .map(|(_, told)| format!("For {name}{quiet}: {}", told.message))
         .collect();
+    let of_group: Vec<&str> = of_group.iter().map(String::as_str).collect();
     told_by_filters(text_of(criteria, "filterCondition"), &of_group)
 }
 

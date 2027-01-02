@@ -142,7 +142,7 @@ fn settings_tiers_presets_and_sql_formatting() {
         .with_projections(false)
         .with_bound_scan_memory(true)
         .with_additional("custom_flag", SettingValue::Int(7))
-        .with_additional("custom_str", SettingValue::Str("o'brien".to_string()))
+        .with_additional("custom_str", SettingValue::Str(r"o'brien\".to_string()))
         .with_additional("bad key!", SettingValue::Int(1));
     custom.max_bytes_to_read = Some(0);
     custom.max_rows_to_read = Some(12345);
@@ -161,7 +161,7 @@ fn settings_tiers_presets_and_sql_formatting() {
     assert!(custom_sql.contains("optimize_aggregation_in_order = 0"));
     assert!(custom_sql.contains("optimize_move_to_prewhere = 0"));
     assert!(custom_sql.contains("custom_flag = 7"));
-    assert!(custom_sql.contains("custom_str = 'obrien'"));
+    assert!(custom_sql.contains(r"custom_str = 'o\'brien\\'"));
     assert!(!custom_sql.contains("bad key"));
 
     let def_sql = QuerySettings::default().to_sql_clause();

@@ -29,6 +29,13 @@ use crate::voice_sms::{
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
+/// Whether the server's settings keep `column` encrypted. Any other holds what somebody typed,
+/// whatever it looks like.
+pub(crate) fn is_kept_encrypted(column: &str) -> bool {
+    let column = find_table("GlobalConfig").and_then(|table| table.find_column(column));
+    column.is_some_and(|column| column.encrypted)
+}
+
 /// What a gateway is called whose address names no host.
 const A_GATEWAY: &str = "your SMS and call gateway";
 
@@ -187,6 +194,9 @@ impl ServerTelephonyConfig {
         let saved = row.map(|row| {
             let text = |column: &str| {
                 let stored: Option<String> = row.try_get(column).ok().flatten();
+                if !is_kept_encrypted(column) {
+                    return stored;
+                }
                 read_stored_value(&stored?, &secret, previous.as_deref())
             };
             let json = |column: &str| row.try_get(column).ok().flatten();

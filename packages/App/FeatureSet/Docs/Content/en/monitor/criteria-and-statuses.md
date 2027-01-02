@@ -61,6 +61,8 @@ With two filters or more, **Match Condition** appears below them: **All** means 
 
 Filters that measure every check, such as **Is Online**, **Response Status Code** and **Response Time (in ms)**, offer **Evaluate this criteria over a period of time**. It judges a window of recent checks instead of the latest one, and starts on the last 5 minutes with **All Values**, which matches only once every check in the window did. The window can be up to 24 hours long, and it can count the checks, as [Judging a window of checks](#judging-a-window-of-checks) explains. See [Evaluating over a period of time](/docs/monitor/website-monitor#evaluating-over-a-period-of-time).
 
+A monitor can have up to 500 criteria with up to 1,000 filters between them, and the value of a filter can be up to 10,000 characters long. In a monitor with several steps, each step can have that many. Split a larger one into several monitors.
+
 ### Actions
 
 Each action is a switch under **Actions**:

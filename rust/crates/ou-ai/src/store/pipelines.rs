@@ -1540,13 +1540,15 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     ) -> Result<(PullRequestRecord, bool), DbError>;
 
     /// The pull request a run recorded in a repository, if it recorded one
-    /// (`CodeFixPullRequestOpener.findRecordedPullRequest`): a run opens one per repository.
+    /// (`CodeFixPullRequestOpener.findRecordedPullRequest`): with `pull_request_number` the one
+    /// with that number, without it the first, as a run opens one per repository.
     async fn find_recorded_pull_request(
         &self,
         ai_run_id: &str,
         code_repository_id: &str,
+        pull_request_number: Option<i32>,
     ) -> Result<Option<PullRequestRecord>, DbError> {
-        let _ = (ai_run_id, code_repository_id);
+        let _ = (ai_run_id, code_repository_id, pull_request_number);
         Ok(None)
     }
 

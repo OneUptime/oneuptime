@@ -2,7 +2,9 @@
 //! packages/Common/Utils/AI/StructuredOutput.ts where the port follows it.
 
 use ou_ai::*;
+use ou_runtime::turns::WorkTime;
 use serde_json::json;
+use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -191,7 +193,8 @@ fn a_schema_is_checked_as_validate_schema_node_checks_it() -> TestResult {
 }
 
 fn errors(value: serde_json::Value, schema: serde_json::Value) -> Vec<(String, String)> {
-    validate_against_json_schema(&value, &schema)
+    let mut time = WorkTime::up_to(Duration::from_secs(60));
+    validate_against_json_schema(&value, &schema, &mut time)
         .into_iter()
         .map(|e| (e.path, e.message))
         .collect()
@@ -612,6 +615,22 @@ fn json_is_found_in_an_answer_as_node_finds_it() -> TestResult {
     // Repaired only when nothing parses as it is.
     assert_eq!(found("{\"a\": 1,}")?, (json!({"a": 1}), Repaired));
     Ok(())
+}
+
+#[test]
+fn an_answer_that_is_too_large_is_not_laid_out() {
+    let refusal = |answer: &str| found(answer).err();
+    let too_large = Some("AI response was too large; JSON matching the output schema may be at most 2 MB long, indents included. Ask for fewer values, or for less nesting.".to_string());
+    // Each value is two bytes of the answer, and a line with two hundred spaces as it is laid out.
+    let in_lists = |values: usize| {
+        let (open, close) = ("[".repeat(100), "]".repeat(100));
+        format!("{open}{}0{close}", "0,".repeat(values))
+    };
+    assert_eq!(refusal(&in_lists(5_000)), None);
+    assert_eq!(refusal(&in_lists(15_000)), too_large);
+    let text_of = |length: usize| format!("\"{}\"", "a".repeat(length - 2));
+    assert_eq!(refusal(&text_of(2 * 1024 * 1024)), None);
+    assert_eq!(refusal(&text_of(2 * 1024 * 1024 + 1)), too_large);
 }
 
 #[test]

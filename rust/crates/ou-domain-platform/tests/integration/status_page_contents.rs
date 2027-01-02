@@ -15,7 +15,7 @@ use ou_domain_platform::state::{
 use ou_domain_platform::status_page_uptime::{compute_uptime_history, UptimeHistoryQuery};
 use ou_domain_platform::testing::postgres;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1727,6 +1727,125 @@ async fn an_open_episode_is_listed_however_old_its_incidents_are() -> TestResult
         sqlx::query(scoped).bind(page).execute(pool).await?;
         let answer = send(&router, Method::POST, &uri("episodes"), &[], None).await?;
         assert_eq!(answer.json()?["episodes"], json!([]));
+        Ok(())
+    })
+    .await
+}
+
+/// A maintenance event shows on the pages it names and on no other. That a public page shows a
+/// monitor of the event, itself or in a group, tells its visitors nothing of an event for a
+/// private page, for another page or for no page: not in the overview with its timeline, the
+/// summary, the list or by the event's ID.
+#[tokio::test]
+async fn a_maintenance_event_shows_on_no_page_that_it_does_not_name() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let world = seed_announcements(&store).await?;
+        let staff_page = new_id();
+        store
+            .seed_status_page(StatusPageRecord {
+                is_public: false,
+                ..page(&staff_page, &world.project, "Staff")
+            })
+            .await?;
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showScheduledMaintenanceEventsOnStatusPage" = TRUE,
+                   "showScheduledEventHistoryInDays" = 30"#,
+        )
+        .execute(store.pool().ok_or("a database")?)
+        .await?;
+
+        // Upcoming, ongoing and ended work on both monitors of the public page; that for its
+        // customers on the first of them alone.
+        let mut of_customers = Vec::new();
+        let mut of_others = Vec::new();
+        for (order, name, starts_in_hours) in [(1, "Planned", 24), (2, "Ongoing", -1), (3, "Done", -24)]
+        {
+            let state = new_id();
+            let row = json!({
+                "_id": state, "projectId": world.project, "name": name, "color": "#f39c12",
+                "order": order, "isScheduledState": order == 1, "isOngoingState": order == 2,
+                "isEndedState": order == 3, "isResolvedState": order == 3,
+            });
+            store.seed_row("ScheduledMaintenanceState", row).await?;
+            for (whom, named) in [
+                ("customers", Some(&world.page)),
+                ("staff", Some(&staff_page)),
+                ("somebody else", Some(&world.other_page)),
+                ("nobody", None),
+            ] {
+                let event = new_id();
+                let starts_at = world.now + Duration::hours(starts_in_hours);
+                let row = json!({
+                    "_id": event, "projectId": world.project, "title": format!("{name} for {whom}"),
+                    "description": format!("What {whom} should know"), "isVisibleOnStatusPage": true,
+                    "currentScheduledMaintenanceStateId": state, "startsAt": iso(starts_at),
+                    "endsAt": iso(starts_at + Duration::hours(3)),
+                });
+                store.seed_row("ScheduledMaintenance", row).await?;
+                if let Some(page) = named {
+                    let row = json!({ "scheduledMaintenanceId": event, "statusPageId": page });
+                    store.seed_row("ScheduledMaintenanceStatusPage", row).await?;
+                }
+                let (events, monitors) = if whom == "customers" {
+                    (&mut of_customers, vec![&world.monitor])
+                } else {
+                    (&mut of_others, vec![&world.monitor, &world.grouped_monitor])
+                };
+                for monitor in monitors {
+                    let row = json!({ "scheduledMaintenanceId": event, "monitorId": monitor });
+                    store.seed_row("ScheduledMaintenanceMonitor", row).await?;
+                }
+                events.push(event);
+            }
+        }
+
+        let read = async |route: &str| {
+            let uri = format!("/api/status-page/{route}");
+            send(&router, Method::POST, &uri, &[], None).await
+        };
+        for (route, shown) in [
+            ("overview", &["Planned", "Ongoing", "Done"][..]),
+            ("summary", &["Planned", "Ongoing"]),
+            ("scheduled-maintenance-events", &["Planned", "Ongoing", "Done"]),
+        ] {
+            let answer = read(&format!("{route}/{}", world.page)).await?;
+            let said = answer.text()?;
+            assert_eq!(answer.status, StatusCode::OK, "{route}: {said}");
+            for name in shown {
+                assert!(said.contains(&format!("{name} for customers")), "{route}: {said}");
+            }
+            for whom in ["staff", "somebody else", "nobody"] {
+                assert!(!said.contains(&format!("for {whom}")), "{route}: {said}");
+                assert!(!said.contains(&format!("What {whom}")), "{route}: {said}");
+            }
+            for event in &of_others {
+                assert!(!said.contains(event.as_str()), "{route}: {said}");
+            }
+            let refused = read(&format!("{route}/{staff_page}")).await?;
+            assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{route}");
+        }
+        // Nor does such an event mark the page's other service as under maintenance.
+        let summary = read(&format!("summary/{}", world.page)).await?.json()?;
+        let resources = summary["resources"].as_array().ok_or("resources")?;
+        let marked = resources
+            .iter()
+            .map(|r| (r["name"].as_str(), r["isUnderMaintenance"].as_bool()));
+        assert_eq!(
+            marked.collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([(Some("Public API"), Some(true)), (Some("Backend"), Some(false))])
+        );
+
+        for (events, count) in [(&of_customers, 1), (&of_others, 0)] {
+            for event in events {
+                let item = format!("scheduled-maintenance-events/{}/{event}", world.page);
+                let listed = read(&item).await?.json()?;
+                let listed = listed["scheduledMaintenanceEvents"].as_array().ok_or("events")?;
+                assert_eq!(listed.len(), count, "{listed:?}");
+            }
+        }
         Ok(())
     })
     .await

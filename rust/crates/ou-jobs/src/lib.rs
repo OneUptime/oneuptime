@@ -29,7 +29,7 @@ use ou_runtime::own_telemetry::with_queueing_trace;
 use ou_wire::{read_stored_json, storable_json, storable_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::postgres::PgListener;
+use sqlx::postgres::{PgListener, PgRow};
 use sqlx::{Acquire as _, PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
@@ -86,6 +86,27 @@ const MAX_WORKER_ID_LEN: usize = 128;
 /// How much the payload of a small job takes at most as PostgreSQL stores it, which is packed
 /// (`32 KiB`, [`PgJobQueue::claim_next_small`]).
 const SMALL_JOB_STORED_BYTES: i32 = 32 * 1024;
+
+/// How many jobs that cannot be read one claim gives up at most, each with a statement of its
+/// own: a claim answers in time, and the next goes on from there.
+const MOST_GIVEN_UP_BY_A_CLAIM: usize = 20;
+
+/// Gives up job `$1`, which worker `$2` holds, for error `$3`. Its payload goes to the dead
+/// letters without leaving PostgreSQL.
+const GIVE_UP_SQL: &str = r#"WITH "given_up" AS (
+       UPDATE "ou_jobs"
+       SET "status" = 'dead_letter', "locked_by" = NULL, "lease_expires_at" = NULL,
+           "last_error" = $3, "updated_at" = NOW()
+       WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2
+       RETURNING "id", "queue", "payload", "attempts", "last_error", "created_at", "processed_at",
+                 "stack_trace", "logs"
+   )
+   INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts",
+                                      "last_error", "created_at", "processed_at", "processed_by",
+                                      "stack_trace", "logs")
+   SELECT "id", "queue", "payload", "attempts", "last_error", "created_at", "processed_at", $2,
+          "stack_trace", "logs"
+   FROM "given_up""#;
 
 /// Active worker count grouped by release version (`QueueWorkerRelease`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,8 +176,8 @@ pub enum JobError {
     /// Underlying PostgreSQL failure.
     #[error("job queue database error: {0}")]
     Sqlx(#[from] sqlx::Error),
-    /// A claimed job whose payload is no JSON this server reads. Its lease lapses and its
-    /// attempts run out, as any job's no worker can run.
+    /// A claimed job whose payload is no JSON this server reads. It failed for good, as any job
+    /// that no worker can run.
     #[error("job {job_id}'s payload cannot be read: {source}")]
     Payload {
         /// The job's id in `ou_jobs`.
@@ -373,6 +394,25 @@ pub fn retry_backoff_for_attempt(base: Duration, max_backoff: Duration, attempts
     base.saturating_mul(1u32 << shift).min(max_backoff)
 }
 
+/// The job a claim took.
+fn claimed_job(row: &PgRow) -> Result<ClaimedJob, JobError> {
+    let id = row.try_get("id")?;
+    Ok(ClaimedJob {
+        id,
+        queue: row.try_get("queue")?,
+        payload: read_stored_json(row.try_get("payload")?)
+            .map_err(|source| JobError::Payload { job_id: id, source })?,
+        attempts: row.try_get("attempts")?,
+        max_attempts: row.try_get("max_attempts")?,
+        lease_expires_at: row.try_get("lease_expires_at")?,
+        priority: row.try_get("priority")?,
+        idempotency_key: row.try_get("idempotency_key")?,
+        created_at: row.try_get("created_at")?,
+        available_at: row.try_get("available_at")?,
+        processed_at: row.try_get("processed_at")?,
+    })
+}
+
 /// Claims the next ready job on queue `$1` for worker `$2`, leased for `$3`
 /// seconds: the highest priority first, then the longest due, then the
 /// first queued. It reads `idx_ou_jobs_ready` in that order, and notes when
@@ -455,8 +495,105 @@ const CLAIM_NEXT_CAPPED_PER_PROJECT_SQL: &str = r#"WITH running_at_cap AS (
    RETURNING j."id", j."queue", j."payload"::text AS "payload", j."attempts", j."max_attempts",
              j."lease_expires_at", j."priority", j."idempotency_key", j."created_at", j."available_at", j."processed_at""#;
 
+/// [`CLAIM_NEXT_CAPPED_PER_PROJECT_SQL`] for the checks of [`TELEMETRY_MONITOR_QUEUE_NAME`], which
+/// takes the one of the project that runs the fewest first. That order has no index, and to sort
+/// all that waits for each claim takes longer the more waits.
+///
+/// Where many projects wait most run none, and the first check of such a one is among the next
+/// few. Only when it is not, it goes from project to project in `idx_ou_jobs_telemetry_projects`,
+/// where the first check of each is one step away, however many it has. It begins anywhere and
+/// goes round until it has been at all of them, or at 127: where more wait, some of these run none.
+/// Checks without a project count as those of one. None has a `waiting_dedup_key`.
+const CLAIM_NEXT_OF_FEWEST_RUNNING_SQL: &str = r#"WITH RECURSIVE running AS (
+       SELECT COALESCE(lower("payload" #>> '{data,projectId}'), '') AS "project", COUNT(*) AS "jobs"
+       FROM "ou_jobs"
+       WHERE "queue" = 'TelemetryMonitorEvaluation' AND "status" = 'running'
+       GROUP BY 1
+   ),
+   first_of_idle AS (
+       SELECT DISTINCT ON ("project") "id", "project", "priority", "available_at"
+       FROM (
+           SELECT "id", "priority", "available_at",
+                  COALESCE(lower("payload" #>> '{data,projectId}'), '') AS "project"
+           FROM "ou_jobs"
+           WHERE "queue" = 'TelemetryMonitorEvaluation'
+             AND "status" = 'queued'
+             AND "available_at" <= NOW()
+             AND ($3::int4 IS NULL OR pg_column_size("payload") <= $3)
+           ORDER BY "priority" DESC, "available_at" ASC, "id" ASC
+           LIMIT 512
+       ) next_few
+       WHERE "project" NOT IN (SELECT "project" FROM running)
+       ORDER BY "project", "priority" DESC, "available_at", "id"
+   ),
+   waiting AS (
+       SELECT gen_random_uuid()::text AS "project"
+       WHERE NOT EXISTS (SELECT 1 FROM first_of_idle)
+       -- Without ALL it ends where it has been before.
+       UNION
+       SELECT COALESCE(
+                  (SELECT COALESCE(lower("payload" #>> '{data,projectId}'), '')
+                   FROM "ou_jobs"
+                   WHERE ("queue" || ':' || "status") = 'TelemetryMonitorEvaluation:queued'
+                     AND COALESCE(lower("payload" #>> '{data,projectId}'), '') > waiting."project"
+                   ORDER BY 1
+                   LIMIT 1),
+                  (SELECT COALESCE(lower("payload" #>> '{data,projectId}'), '')
+                   FROM "ou_jobs"
+                   WHERE ("queue" || ':' || "status") = 'TelemetryMonitorEvaluation:queued'
+                   ORDER BY 1
+                   LIMIT 1))
+       FROM waiting
+   ),
+   first_of_each AS (
+       SELECT "id", 0 AS "jobs", "priority", "available_at"
+       FROM first_of_idle
+       WHERE $4 > 0
+       UNION ALL
+       SELECT job."id", COALESCE(running."jobs", 0), job."priority", job."available_at"
+       FROM (SELECT "project" FROM waiting LIMIT 128) waiting
+       LEFT JOIN running USING ("project")
+       CROSS JOIN LATERAL (
+           SELECT "id", "priority", "available_at"
+           FROM "ou_jobs"
+           WHERE ("queue" || ':' || "status") = 'TelemetryMonitorEvaluation:queued'
+             AND COALESCE(lower("payload" #>> '{data,projectId}'), '') = waiting."project"
+             AND "available_at" <= NOW()
+             AND ($3::int4 IS NULL OR pg_column_size("payload") <= $3)
+           ORDER BY "priority" DESC, "available_at" ASC, "id" ASC
+           LIMIT 1
+       ) job
+       WHERE COALESCE(running."jobs", 0) < $4
+       ORDER BY "jobs", "priority" DESC, "available_at", "id"
+       -- More than workers that claim at the same moment.
+       LIMIT 32
+   ),
+   next_job AS (
+       SELECT j."id"
+       FROM "ou_jobs" j
+       JOIN first_of_each ON first_of_each."id" = j."id"
+       -- Another worker may have claimed it since.
+       WHERE (j."queue" || ':' || j."status") = 'TelemetryMonitorEvaluation:queued'
+       ORDER BY first_of_each."jobs", j."priority" DESC, j."available_at", j."id"
+       FOR UPDATE OF j SKIP LOCKED
+       LIMIT 1
+   )
+   UPDATE "ou_jobs" j
+   SET "status" = 'running',
+       "locked_by" = $1,
+       "lease_expires_at" = NOW() + make_interval(secs => $2),
+       "attempts" = j."attempts" + 1,
+       "processed_at" = NOW(),
+       "updated_at" = NOW()
+   FROM next_job
+   WHERE j."id" = next_job."id"
+   RETURNING j."id", j."queue", j."payload"::text AS "payload", j."attempts", j."max_attempts",
+             j."lease_expires_at", j."priority", j."idempotency_key", j."created_at", j."available_at", j."processed_at""#;
+
 /// Queue name whose running jobs are bounded per project, so finishing one wakes waiting peers.
 const RECORD_FOLLOW_UP_QUEUE_NAME: &str = "RecordCreatedFollowUp";
+/// Queue name whose capped claims take the job of the project that runs the fewest.
+const TELEMETRY_MONITOR_QUEUE_NAME: &str = "TelemetryMonitorEvaluation";
 
 /// The columns a job keeps of its failed attempts, beside those [`JOB_TABLES`]
 /// creates `ou_jobs` with: added to a table an
@@ -584,6 +721,15 @@ const JOB_INDEXES: &[(&str, &str)] = &[
         r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_follow_up_turns
         ON "ou_jobs" (lower("payload" #>> '{data,projectId}'), "id" DESC)
         WHERE "queue" = 'RecordCreatedFollowUp' AND "status" IN ('queued', 'running')"#,
+    ),
+    // The checks of telemetry monitors that wait, of one project after the other
+    // ([`CLAIM_NEXT_OF_FEWEST_RUNNING_SQL`]). No other index has its condition: PostgreSQL would
+    // read all that wait from one and sort them, while it does not know yet how many these are.
+    (
+        "idx_ou_jobs_telemetry_projects",
+        r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_telemetry_projects
+        ON "ou_jobs" (COALESCE(lower("payload" #>> '{data,projectId}'), ''), "priority" DESC, "available_at", "id")
+        WHERE ("queue" || ':' || "status") = 'TelemetryMonitorEvaluation:queued'"#,
     ),
     lists::INDEX,
 ];
@@ -961,7 +1107,8 @@ impl PgJobQueue {
 
     /// [`Self::claim_next`], skipping queued jobs whose `payload.data.projectId` already has at
     /// least `max_per_project` running jobs on `queue` across all workers, so one project's slow
-    /// downstream server cannot monopolize the queue.
+    /// downstream server cannot monopolize the queue. Of the checks of telemetry monitors it takes
+    /// one of the project that runs the fewest.
     pub async fn claim_next_capped_per_project(
         &self,
         queue: &str,
@@ -998,6 +1145,9 @@ impl PgJobQueue {
         .await
     }
 
+    /// The next job that can be read. One that cannot is given up on the way: nobody could run
+    /// it, and every other would wait behind it. After [`MOST_GIVEN_UP_BY_A_CLAIM`] of them this
+    /// answers with the last one's error, and the next claim goes on from there.
     async fn claim(
         &self,
         queue: &str,
@@ -1007,46 +1157,66 @@ impl PgJobQueue {
         max_per_project: Option<i64>,
     ) -> Result<Option<ClaimedJob>, JobError> {
         let lease_secs = lease.as_secs_f64().max(0.001);
-        let row = match max_per_project {
-            Some(cap) => {
-                sqlx::query(CLAIM_NEXT_CAPPED_PER_PROJECT_SQL)
-                    .bind(queue)
-                    .bind(worker_id)
-                    .bind(lease_secs)
-                    .bind(most_stored_bytes)
-                    .bind(cap)
-                    .fetch_optional(&self.pool)
-                    .await?
+        let mut given_up = 0;
+        loop {
+            let row = match max_per_project {
+                Some(cap) if queue == TELEMETRY_MONITOR_QUEUE_NAME => {
+                    sqlx::query(CLAIM_NEXT_OF_FEWEST_RUNNING_SQL)
+                        .bind(worker_id)
+                        .bind(lease_secs)
+                        .bind(most_stored_bytes)
+                        .bind(cap)
+                        .fetch_optional(&self.pool)
+                        .await?
+                }
+                Some(cap) => {
+                    sqlx::query(CLAIM_NEXT_CAPPED_PER_PROJECT_SQL)
+                        .bind(queue)
+                        .bind(worker_id)
+                        .bind(lease_secs)
+                        .bind(most_stored_bytes)
+                        .bind(cap)
+                        .fetch_optional(&self.pool)
+                        .await?
+                }
+                None => {
+                    sqlx::query(CLAIM_NEXT_SQL)
+                        .bind(queue)
+                        .bind(worker_id)
+                        .bind(lease_secs)
+                        .bind(most_stored_bytes)
+                        .fetch_optional(&self.pool)
+                        .await?
+                }
+            };
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            match claimed_job(&row) {
+                Err(error @ JobError::Payload { .. }) => {
+                    self.give_up(row.try_get("id")?, worker_id, &error.to_string())
+                        .await?;
+                    tracing::error!("A job of queue {queue} failed for good: {error}");
+                    given_up += 1;
+                    if given_up == MOST_GIVEN_UP_BY_A_CLAIM {
+                        return Err(error);
+                    }
+                }
+                claimed => return claimed.map(Some),
             }
-            None => {
-                sqlx::query(CLAIM_NEXT_SQL)
-                    .bind(queue)
-                    .bind(worker_id)
-                    .bind(lease_secs)
-                    .bind(most_stored_bytes)
-                    .fetch_optional(&self.pool)
-                    .await?
-            }
-        };
+        }
+    }
 
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let id: i64 = row.try_get("id")?;
-        Ok(Some(ClaimedJob {
-            id,
-            queue: row.try_get("queue")?,
-            payload: read_stored_json(row.try_get("payload")?)
-                .map_err(|source| JobError::Payload { job_id: id, source })?,
-            attempts: row.try_get("attempts")?,
-            max_attempts: row.try_get("max_attempts")?,
-            lease_expires_at: row.try_get("lease_expires_at")?,
-            priority: row.try_get("priority")?,
-            idempotency_key: row.try_get("idempotency_key")?,
-            created_at: row.try_get("created_at")?,
-            available_at: row.try_get("available_at")?,
-            processed_at: row.try_get("processed_at")?,
-        }))
+    /// Gives up a job that nobody can run, however many attempts it has left ([`GIVE_UP_SQL`]).
+    /// Nothing, if `worker_id` does not hold it any more.
+    async fn give_up(&self, job_id: i64, worker_id: &str, error: &str) -> Result<(), JobError> {
+        sqlx::query(GIVE_UP_SQL)
+            .bind(job_id)
+            .bind(worker_id)
+            .bind(error)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Marks a claimed job completed and releases its lease. When the completed job carried a
@@ -2071,6 +2241,88 @@ mod tests {
         Ok(())
     }
 
+    /// What a sender wrote is claimed as it was queued, whatever its keys: serde_json keeps one
+    /// for itself, under which it reads a text as a document of its own and refuses all else. That
+    /// one only loses its `$`.
+    #[tokio::test]
+    async fn a_job_is_claimed_as_it_was_queued_whatever_its_keys(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let queue = PgJobQueue::new(db.connect().await?);
+        queue.ensure_schema().await?;
+        let lease = Duration::from_secs(30);
+        for under_it in [json!(1), json!("[1, 2]"), json!("no document"), json!({})] {
+            // PostgreSQL puts the shorter key first.
+            let longer = "a key of more than thirty characters";
+            let sent = json!({ "data": { longer: 1, ou_wire::SERDE_JSON_KEY: under_it } });
+            queue
+                .enqueue(&EnqueueJob::new("Workflow", sent.clone()))
+                .await?;
+            let claimed = queue.claim_next("Workflow", "worker-a", lease).await?;
+            let claimed = claimed.ok_or("the job")?.payload;
+            assert_eq!(claimed, *ou_wire::storable_json(&sent));
+        }
+        Ok(())
+    }
+
+    /// A job that nobody can read is a failed job at once, and the claim goes on to the next. Of
+    /// many such jobs a claim gives up some and says so: the next one goes on from there.
+    #[tokio::test]
+    async fn a_job_that_cannot_be_read_holds_up_no_other() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        let lease = Duration::from_secs(30);
+        // A number beyond what a float holds: PostgreSQL stores it, and no reader takes it.
+        let unreadable = |many: i32| {
+            sqlx::query(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload")
+                   SELECT 'Workflow', jsonb_build_object('at', n, 'number', 1e400)
+                   FROM generate_series(1, $1) n"#,
+            )
+            .bind(many)
+            .execute(&pool)
+        };
+        let good = EnqueueJob::new("Workflow", json!({ "good": true }));
+
+        unreadable(2).await?;
+        queue.enqueue(&good).await?;
+        let claimed = queue.claim_next("Workflow", "worker-a", lease).await?;
+        assert_eq!(claimed.ok_or("the good one")?.payload, good.payload);
+        let dead = queue.latest_dead_letters("Workflow", 10).await?;
+        assert_eq!(dead.len(), 2);
+        for dead in dead {
+            assert_eq!((dead.attempts, dead.payload), (1, Value::Null));
+            assert_eq!(dead.processed_by.as_deref(), Some("worker-a"));
+            let error = dead.last_error.unwrap_or_default();
+            assert!(error.contains("cannot be read"), "{error}");
+        }
+        // Its payload is kept as it was, and nobody holds it any more.
+        let kept: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            r#"SELECT j."status", j."locked_by", j."payload" = d."payload"
+               FROM "ou_jobs" j JOIN "ou_job_dead_letters" d ON d."original_job_id" = j."id""#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(kept, vec![("dead_letter".to_string(), None, true); 2]);
+
+        unreadable(i32::try_from(MOST_GIVEN_UP_BY_A_CLAIM)? + 1).await?;
+        queue.enqueue(&good).await?;
+        let claim = || queue.claim_next_small("Workflow", "worker-a", lease);
+        let given_up = claim().await;
+        assert!(
+            matches!(given_up, Err(JobError::Payload { .. })),
+            "{given_up:?}"
+        );
+        assert!(claim()
+            .await?
+            .is_some_and(|job| job.payload == good.payload));
+        assert!(claim().await?.is_none());
+        Ok(())
+    }
+
     /// Jobs added together are added in one statement, as BullMQ's `addBulk` added them in one
     /// round trip: each queue's workers are woken, a job whose key an active job holds - or one
     /// of the same batch - is left out, and each is counted by how it went.
@@ -2482,6 +2734,134 @@ mod tests {
             .ok_or("a3")?;
         assert_eq!(pid_of(&a3), "proj-a");
 
+        Ok(())
+    }
+
+    /// Several projects of one person leave the others their turn: the project that runs the
+    /// fewest checks goes first, and only among those that run as many the check that was due
+    /// first.
+    #[tokio::test]
+    async fn a_check_of_the_project_that_runs_the_fewest_is_claimed_first(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        for fill in [
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts")
+               SELECT 'TelemetryMonitorEvaluation', '{}', 'completed', 1 FROM generate_series(1, 5000)"#,
+            r#"ANALYZE "ou_jobs""#,
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(fill))
+                .execute(&pool)
+                .await?;
+        }
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN {CLAIM_NEXT_OF_FEWEST_RUNNING_SQL}"
+        )))
+        .bind("worker-1")
+        .bind(30.0_f64)
+        .bind(None::<i32>)
+        .bind(2_i64)
+        .fetch_all(&pool)
+        .await?;
+        let plan = plan.join("\n");
+        // The next few, and not all that wait.
+        assert_eq!(plan.matches("idx_ou_jobs_ready").count(), 1, "{plan}");
+        for index in ["idx_ou_jobs_telemetry_projects", "idx_ou_jobs_running"] {
+            assert!(plan.contains(index), "{plan}");
+        }
+        assert!(!plan.contains("Seq Scan"), "{plan}");
+
+        let job = |project: &str, number: usize, carries: u64| {
+            let carried: Vec<u64> = (0..carries).map(|n| n * 7_919 % 1_000_003).collect();
+            let data = json!({ "projectId": project, "number": number, "carried": carried });
+            EnqueueJob::new(TELEMETRY_MONITOR_QUEUE_NAME, json!({ "data": data }))
+        };
+        for number in 1..=4 {
+            queue.enqueue(&job("one", number, 0)).await?;
+        }
+        queue.enqueue(&job("Other", 1, 0)).await?;
+        queue.enqueue(&job("other", 2, 0)).await?;
+        // Of an earlier release, whose checks named no project.
+        let unnamed = EnqueueJob::new(TELEMETRY_MONITOR_QUEUE_NAME, json!({ "data": {} }));
+        queue.enqueue(&unnamed).await?;
+        let mut later = job("third", 1, 0);
+        later.delay = Duration::from_secs(600);
+        queue.enqueue(&later).await?;
+        queue.enqueue(&job("third", 2, 50_000)).await?;
+
+        let lease = Duration::from_secs(60);
+        let told = |claimed: Option<&ClaimedJob>| {
+            claimed.map(|job| {
+                let data = &job.payload["data"];
+                let project = data["projectId"].as_str().unwrap_or("none");
+                (project.to_lowercase(), data["number"].as_u64())
+            })
+        };
+        let mut order = Vec::new();
+        let mut first = None;
+        for _ in 0..7 {
+            let claimed = queue
+                .claim_next_small_capped_per_project(TELEMETRY_MONITOR_QUEUE_NAME, "w1", lease, 2)
+                .await?;
+            order.push(told(claimed.as_ref()));
+            first = first.or(claimed);
+        }
+        let of = |project: &str, number: u64| Some((project.to_string(), Some(number)));
+        assert_eq!(
+            order,
+            [
+                of("one", 1),
+                of("other", 1),
+                Some(("none".to_string(), None)),
+                of("one", 2),
+                of("other", 2),
+                // Two of `one` wait, which runs as many as it may, and one that is large.
+                None,
+                None,
+            ]
+        );
+        let any_size = queue
+            .claim_next_capped_per_project(TELEMETRY_MONITOR_QUEUE_NAME, "w1", lease, 2)
+            .await?;
+        assert_eq!(told(any_size.as_ref()), of("third", 2));
+        assert!(queue.ack(first.ok_or("one")?.id, "w1").await?);
+        let next = queue
+            .claim_next_capped_per_project(TELEMETRY_MONITOR_QUEUE_NAME, "w1", lease, 2)
+            .await?;
+        assert_eq!(told(next.as_ref()), of("one", 3));
+
+        // However many of a project that runs some are due before it.
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "available_at")
+               SELECT 'TelemetryMonitorEvaluation', '{"data": {"projectId": "one"}}',
+                      NOW() - INTERVAL '1 hour'
+               FROM generate_series(1, 600)"#,
+        )
+        .execute(&pool)
+        .await?;
+        queue.enqueue(&job("fourth", 1, 0)).await?;
+        let next = queue
+            .claim_next_capped_per_project(TELEMETRY_MONITOR_QUEUE_NAME, "w1", lease, 3)
+            .await?;
+        assert_eq!(told(next.as_ref()), of("fourth", 1));
+        // Of more than it looks at it takes any that runs none.
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload")
+               SELECT 'TelemetryMonitorEvaluation',
+                      jsonb_build_object('data', jsonb_build_object('projectId', gen_random_uuid()))
+               FROM generate_series(1, 300)"#,
+        )
+        .execute(&pool)
+        .await?;
+        for _ in 0..3 {
+            let next = queue
+                .claim_next_capped_per_project(TELEMETRY_MONITOR_QUEUE_NAME, "w1", lease, 3)
+                .await?;
+            let (project, _) = told(next.as_ref()).ok_or("none was claimed")?;
+            assert_ne!(project, "one");
+        }
         Ok(())
     }
 

@@ -170,6 +170,11 @@ impl LinkedToFilter {
     }
 }
 
+/// The most groups one filter holds (`MAX_FILTER_GROUPS`).
+const MAX_FILTER_GROUPS: usize = 32;
+/// The most columns one group names (`MAX_FILTER_GROUP_COLUMNS`).
+const MAX_FILTER_GROUP_COLUMNS: usize = 16;
+
 /// The groups of a filter of several (Node's `FilterGroups`), and whether a record matches one of
 /// them or none: at least one group, each an object that names a field.
 pub fn read_filter_groups(filter: &Map<String, Value>) -> Result<(ListMatch, &[Value]), String> {
@@ -181,12 +186,20 @@ pub fn read_filter_groups(filter: &Map<String, Value>) -> Result<(ListMatch, &[V
         .and_then(Value::as_array)
         .filter(|groups| !groups.is_empty())
         .ok_or_else(|| format!("\"{key}\" in the query holds at least one group of filters."))?;
+    if groups.len() > MAX_FILTER_GROUPS {
+        return Err(format!(
+            "\"{key}\" holds at most {MAX_FILTER_GROUPS} groups."
+        ));
+    }
     let check = |(at, group): (usize, &Value)| match group.as_object() {
-        Some(fields) if !fields.is_empty() => Ok(()),
-        Some(_) => Err(format!(
+        Some(fields) if fields.is_empty() => Err(format!(
             "Group {} of \"{key}\" in the query names no column.",
             at + 1
         )),
+        Some(fields) if fields.len() > MAX_FILTER_GROUP_COLUMNS => Err(format!(
+            "A group of \"{key}\" names at most {MAX_FILTER_GROUP_COLUMNS} columns."
+        )),
+        Some(_) => Ok(()),
         None => Err(format!(
             "Group {} of \"{key}\" in the query is a filter: each column with what it must hold.",
             at + 1
@@ -488,6 +501,10 @@ mod tests {
         let both = json!({ "match": "NoneOf", "groups": [{ "title": "a" }, { "title": "b" }] });
         assert_eq!(read(both), Ok((ListMatch::NoneOf, 2)));
         let no_group = "\"filterGroups\" in the query holds at least one group of filters.";
+        let of_columns = |count: usize| -> Value {
+            let columns = (0..count).map(|at| (format!("column{at}"), json!("a")));
+            columns.collect::<Map<String, Value>>().into()
+        };
         for (asked, refusal) in [
             (json!({ "match": "AnyOf" }), no_group),
             (json!({ "match": "NoneOf", "groups": [] }), no_group),
@@ -503,8 +520,18 @@ mod tests {
                 json!({ "match": "AllOf", "groups": [{ "title": "a" }] }),
                 "Invalid match for \"filterGroups\" in the query: \"AllOf\". It is one of AnyOf, NoneOf.",
             ),
+            (
+                json!({ "groups": vec![json!({ "title": "a" }); 33] }),
+                "\"filterGroups\" holds at most 32 groups.",
+            ),
+            (
+                json!({ "groups": [{ "title": "a" }, of_columns(17)] }),
+                "A group of \"filterGroups\" names at most 16 columns.",
+            ),
         ] {
             assert_eq!(read(asked.clone()), Err(refusal.to_string()), "{asked}");
         }
+        let most = json!({ "groups": vec![of_columns(16); 32] });
+        assert_eq!(read(most), Ok((ListMatch::AnyOf, 32)));
     }
 }

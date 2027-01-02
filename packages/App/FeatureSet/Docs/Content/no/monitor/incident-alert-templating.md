@@ -88,7 +88,7 @@ For å skrive én mal som fungerer enten monitoren er gruppert eller ikke, bruke
 
 En beskrivelse og utbedringsnotater er Markdown: de vises på siden til hendelsen eller varselet, i e-post og i Slack- og Microsoft Teams-kanalene. Verdiene en mal setter inn der, er det det overvåkede systemet sendte - en svartekst eller -header, en innkommende forespørsel eller e-post, etikettene til en enhet eller en serie -, så hver verdi settes inn som tekst. Den leses nøyaktig slik den ble sendt, uansett hvor malen setter den, og en lenke, et bilde, en HTML-tagg eller en Slack-omtale som `<!channel>` i den vises som tekst i stedet for å virke. En bar nettadresse i en verdi blir likevel en lenke, en som viser hvor den fører. Markdown du skriver i selve malen, gjengis slik du skrev den.
 
-En verdi kan ha hvilken som helst størrelse - en svartekst eller en logg på mange megabyte - og varslingen går likevel ut med den. Hver kanal bærer det den kan ta imot, og en beskrivelse som er for lang for den, kuttes ved et linjeskift hvis det finnes et, og slutter med "… (truncated — see OneUptime for the full text)":
+En verdi kan være mange megabyte lang - en svartekst eller en logg - og varslingen går likevel ut med den. Når mange hendelser og varsler med slike verdier åpnes i samme øyeblikk, kan en tekst utelate noen av dem, og det står i så fall på slutten av den. Hver kanal bærer det den kan ta imot, og en beskrivelse som er for lang for den, kuttes ved et linjeskift hvis det finnes et, og slutter med "… (truncated — see OneUptime for the full text)":
 
 - **E-post**: hver beskrivelse, merknad eller rotårsak bærer opptil rundt 256 KB av e-postens tekst, og merknaden på slutten av en lengre tekst lenker til hendelsen eller varselet. En hel e-post - teksten og skjermbildene - holder seg under 3 MB, som alle e-postservere og Microsoft Graph tar imot: et skjermbilde som ikke får plass ved siden av teksten, utelates, med en merknad i stedet.
 - **Siden til hendelsen eller varselet** viser alt. En beskrivelse på over 128 KB som ville ta lang tid å sette opp, vises som ren tekst, linje for linje.
@@ -194,7 +194,7 @@ Etikettene og kommandoene er for teamet ditt. Det malen din ikke plasserer, legg
 | Variabel | Hva den inneholder | Type |
 | --- | --- | --- |
 | `requestBody` | Forespørselens body: et objekt når det er JSON. | `JSON` eller `string` |
-| `requestHeaders` | Forespørselens headere, etter navn med små bokstaver. | `Dictionary<string>` |
+| `requestHeaders` | Forespørselens headere unntatt `Cookie`, etter navn med små bokstaver. | `Dictionary<string>` |
 | `requestMethod` | HTTP-metoden, som `POST`. | `string` |
 | `incomingRequestReceivedAt` | Når forespørselen ble mottatt, som et ISO 8601-tidsstempel. | `string` |
 

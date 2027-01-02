@@ -3,6 +3,7 @@
 //! `MonitorCheckedHost.ts`, `DeviceUrlTarget.ts`, and `DeviceWebUiUtil.ts`.
 
 use crate::error_text;
+use ou_db_pg::whole_json;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -528,10 +529,8 @@ async fn tie_monitors_of_project(
         for row in rows {
             let id: Uuid = row.try_get("_id").map_err(error_text)?;
             let monitor_type: String = row.try_get("monitorType").map_err(error_text)?;
-            let monitor_steps: Value = row
-                .try_get::<Option<Value>, _>("monitorSteps")
-                .map_err(error_text)?
-                .unwrap_or(Value::Null);
+            let monitor_steps =
+                whole_json(&row, "monitorSteps", "Monitor", id).unwrap_or(Value::Null);
             last_id = Some(id);
             monitor_ids.push(id);
             monitors.push((id, monitor_type, monitor_steps));

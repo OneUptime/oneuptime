@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "وصول كامل إلى المنصة بأكملها، بما في ذلك لوحة معلومات المسؤول هذه.",
       "masterAdminSwitchOffDescription": "الوصول إلى المشاريع التي يكون هذا المستخدم عضوًا فيها فقط.",
       "masterAdminGrantConfirmTitle": "هل تريد جعل هذا المستخدم مسؤولًا رئيسيًا؟",
-      "masterAdminGrantConfirmDescription": "سيحصل على وصول كامل إلى المنصة بأكملها: كل مشروع وكل مستخدم ولوحة معلومات المسؤول هذه، بما في ذلك جعل الآخرين مسؤولين رئيسيين.",
+      "masterAdminGrantConfirmDescription": "سيحصل على وصول كامل إلى المنصة بأكملها، ويُسجَّل خروجه من كل مكان. ولتسجيل الدخول مجددًا يحتاج إلى كلمة مرور أو إلى تسجيل الدخول الموحد الخاص بالخادم نفسه.",
       "masterAdminGrantConfirmButton": "جعله مسؤولًا رئيسيًا",
       "masterAdminRevokeConfirmTitle": "هل تريد إزالة وصول المسؤول الرئيسي؟",
       "masterAdminRevokeConfirmDescription": "سيفقد الوصول إلى لوحة معلومات المسؤول هذه. تبقى المشاريع التي هو عضو فيها كما هي.",
@@ -7699,5 +7699,6 @@
   "Delivery Report Callback URL": "عنوان URL لاستدعاء تقارير التسليم",
   "Delivery Report Secret": "سر تقارير التسليم",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية.",
+  "Not found.": "غير موجود."
 }

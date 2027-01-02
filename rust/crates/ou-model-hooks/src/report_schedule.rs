@@ -382,21 +382,10 @@ pub fn known_zone(name: &str) -> Tz {
 
 /// A wall clock time of `zone`, as moment-timezone reads it: a time its
 /// clock skips is the same time after the gap (read with the offset before
-/// it), and a time it repeats is the earlier.
+/// it), and a time it repeats is the earlier. One that UTC has no day for is
+/// the first or the last time there is.
 pub fn resolve_local(naive: NaiveDateTime, zone: Tz) -> DateTime<Utc> {
-    let found = zone.from_local_datetime(&naive);
-    if let Some(earliest) = found.earliest() {
-        return earliest.with_timezone(&Utc);
-    }
-    let mut probe = naive;
-    for _ in 0..48 {
-        probe -= Duration::hours(1);
-        if let Some(before) = zone.from_local_datetime(&probe).latest() {
-            let offset = i64::from(before.offset().fix().local_minus_utc());
-            return Utc.from_utc_datetime(&(naive - Duration::seconds(offset)));
-        }
-    }
-    Utc.from_utc_datetime(&naive)
+    zone.moment_of(naive)
 }
 
 /// `at`'s wall clock in `zone`, to the millisecond, as moment formats it.
@@ -616,7 +605,8 @@ pub fn calendar_units_between(
 }
 
 /// `Recurring.getOccurrence`: the `index`th time from `start` (the 0th is
-/// `start`).
+/// `start`), or the last time OneUptime keeps where the calendar ends before
+/// it. Answered as `start`, it would be due again, and sent, every minute.
 pub fn occurrence(
     start: DateTime<Utc>,
     recurring: &Recurring,
@@ -632,7 +622,8 @@ pub fn occurrence(
         return ou_tz::later(start, Duration::try_hours(count));
     }
     add_to_wall_clock(wall_clock(start, zone), recurring.interval_type, count)
-        .map_or(start, |clock| resolve_local(clock, zone))
+        .map_or_else(ou_tz::latest, |clock| resolve_local(clock, zone))
+        .min(ou_tz::latest())
 }
 
 /// The most a search for the next time steps before it gives up: past any
@@ -1371,6 +1362,89 @@ mod tests {
                 "{start} {unit} {count} {after} {tz}"
             );
         }
+    }
+
+    /// The job that sends them goes through every project's: one that is due again at once would
+    /// be sent every minute, and one that takes a million steps would hold up the others.
+    #[test]
+    fn an_interval_longer_than_the_calendar_has_no_send_after_the_first() {
+        let first = at("2026-01-31T09:00:00.000Z");
+        let now = at("2026-02-01T09:00:00.000Z");
+        for unit in ["Hour", "Day", "Week", "Month", "Year"] {
+            for count in [99_999_999_999.0, 1e12] {
+                let recurring = every(unit, count);
+                let index = occurrence_index_after(first, &recurring, now, zone("UTC"));
+                assert_eq!(index, 1, "{unit} {count}");
+                let next = next_send_after_due(
+                    first,
+                    Some(&recurring.to_json()),
+                    Some(&date_value(first)),
+                    None,
+                    now,
+                );
+                assert_eq!(next, Some(ou_tz::latest()), "{unit} {count}");
+            }
+        }
+        // And one that a date holds still, and no column does.
+        let recurring = every("Year", 200_000.0);
+        let next = next_date_after(first, &recurring, now, zone("Europe/Berlin"));
+        assert_eq!(next, ou_tz::latest());
+    }
+
+    /// The last day a date can hold is over in UTC while a clock west of it reads its evening.
+    #[test]
+    fn a_send_on_the_last_evening_a_date_can_hold_is_the_last_time_kept() {
+        for (first, tz, unit, count) in [
+            // 23:00 in New York, and 17:00 in Los Angeles.
+            (
+                "2027-01-01T04:00:00.000Z",
+                "America/New_York",
+                "Year",
+                260_116.0,
+            ),
+            (
+                "2027-01-01T04:00:00.000Z",
+                "America/New_York",
+                "Month",
+                3_121_392.0,
+            ),
+            (
+                "2026-12-08T04:00:00.000Z",
+                "America/New_York",
+                "Week",
+                13_572_206.0,
+            ),
+            (
+                "2027-01-01T04:00:00.000Z",
+                "America/New_York",
+                "Day",
+                95_005_418.0,
+            ),
+            (
+                "2027-01-15T01:00:00.000Z",
+                "America/Los_Angeles",
+                "Day",
+                95_005_404.0,
+            ),
+        ] {
+            let (first, recurring) = (at(first), every(unit, count));
+            let clock = wall_clock(first, zone(tz));
+            let next = add_to_wall_clock(clock, recurring.interval_type, recurring.count());
+            let day = next.map(|clock| clock.date());
+            assert_eq!(day, Some(NaiveDate::MAX), "{unit} in {tz}");
+            let next = next_send_after_due(
+                first,
+                Some(&recurring.to_json()),
+                Some(&date_value(first)),
+                Some(&json!(tz)),
+                first,
+            );
+            assert_eq!(next, Some(ou_tz::latest()), "{unit} in {tz}");
+        }
+        // And the first day's morning is the day before, east of UTC.
+        let first_morning = NaiveDate::MIN.and_time(NaiveTime::MIN);
+        let read = resolve_local(first_morning, zone("Asia/Tokyo"));
+        assert_eq!(read, DateTime::<Utc>::MIN_UTC);
     }
 
     #[test]

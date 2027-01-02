@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Full tilgang til hele plattformen, også dette admin-dashbordet.",
       "masterAdminSwitchOffDescription": "Bare tilgang til prosjektene denne brukeren er medlem av.",
       "masterAdminGrantConfirmTitle": "Gjøre denne brukeren til hovedadministrator?",
-      "masterAdminGrantConfirmDescription": "Personen får full tilgang til hele plattformen: alle prosjekter, alle brukere og dette admin-dashbordet, inkludert å gjøre andre til hovedadministratorer.",
+      "masterAdminGrantConfirmDescription": "Personen får full tilgang til hele plattformen og logges ut overalt. For å logge inn igjen trenger personen et passord eller serverens egen enkle pålogging.",
       "masterAdminGrantConfirmButton": "Gjør til hovedadministrator",
       "masterAdminRevokeConfirmTitle": "Fjerne hovedadministratortilgang?",
       "masterAdminRevokeConfirmDescription": "Personen mister tilgangen til dette admin-dashbordet. Prosjektene personen er medlem av, forblir som de er.",
@@ -7699,5 +7699,6 @@
   "Delivery Report Callback URL": "Tilbakeringings-URL for leveringsrapporter",
   "Delivery Report Secret": "Hemmelighet for leveringsrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Skriv inn dette HTTPS-endepunktet i AWS SNS-emneabonnementet ditt for hendelser om SMS-leveringsstatus.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Skriv inn dette webhook-endepunktet i Azure Event Grid-abonnementet ditt for SMS-leveringsrapporter."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Skriv inn dette webhook-endepunktet i Azure Event Grid-abonnementet ditt for SMS-leveringsrapporter.",
+  "Not found.": "Ikke funnet."
 }

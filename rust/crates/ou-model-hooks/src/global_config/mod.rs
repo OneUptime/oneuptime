@@ -528,7 +528,7 @@ async fn apply_master_admin_two_factor_requirement(ctx: HookContext<'_>, props: 
     let ended = match is_master_admin_two_factor_required(ctx).await {
         Ok(true) => {
             let here = props.session_id.as_deref();
-            end_sessions_of_master_admins_without_two_factor(ctx, None, here).await
+            end_sessions_of_master_admins_without_two_factor(ctx, here).await
         }
         Ok(false) => Ok(()),
         Err(err) => Err(err),

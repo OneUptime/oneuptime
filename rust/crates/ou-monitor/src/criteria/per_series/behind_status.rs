@@ -198,11 +198,13 @@ fn wait_for_series(
     let recovered = criteria.iter().flat_map(|judged| &judged.recovered);
     let recovered: HashSet<String> = recovered.cloned().collect();
     let mut read = criteria.iter().filter_map(|one| judged_on(one.criteria));
+    // Each of these lists has every series of the check, and one is in `recoveries` already.
+    let is_unknown = reads_metrics && bring_back.is_empty();
     let found = Found {
         problems: &problems,
         recovered: &recovered,
         silent: &silent,
-        is_any_read: reads_metrics && read.any(|read| !read.is_empty()),
+        is_any_read: is_unknown && read.any(|read| !read.is_empty()),
     };
     let judgement = judge(before, &recoveries, &found);
 

@@ -592,18 +592,21 @@ pub(super) async fn find_network_holders(
     names
 }
 
+/// How often a network was blocked lately, as `props` may be told of it. `None` when that cannot be
+/// read.
 pub(super) async fn read_network_repeat(
-    pool: &sqlx::PgPool,
+    deps: &CampaignCheckDeps<'_>,
     project_id: Uuid,
     read: &IndicatorValue,
+    props: &InteractionProps,
     now: DateTime<Utc>,
 ) -> Option<OffenderRecord> {
     let result = if read.indicator_type == IndicatorType::Asn {
-        read_asn_record(pool, project_id, &read.value, now).await
+        read_asn_record(deps.pool, project_id, &read.value, now).await
     } else {
-        read_repeat_record(pool, project_id, &read.value, now, &[]).await
+        read_repeat_record(deps.pool, project_id, &read.value, now, &[]).await
     };
-    result.ok()
+    result.ok()?.as_seen_by(deps.service, props).await.ok()
 }
 
 pub(super) async fn read_asn_addresses(
@@ -712,7 +715,7 @@ pub async fn check_network(
 
     let (holders, repeat, covered_res) = tokio::join!(
         find_network_holders(deps.service, project_id, &read),
-        read_network_repeat(deps.pool, project_id, &read, now),
+        read_network_repeat(deps, project_id, &read, props, now),
         find_covering_block_row(deps.service, &project_str, &read, Reach::Edge, now),
     );
     let covered_by = covered_res.map_err(PlatformError::thrown)?;

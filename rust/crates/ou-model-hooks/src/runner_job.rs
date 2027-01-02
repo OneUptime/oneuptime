@@ -2,7 +2,8 @@
 //!
 //! - On read and count: holds non-root, non-master-admin callers to the jobs whose runbook run,
 //!   fix and AI run they may read (`applyPrivacyFilters`), in the query, so every job of the
-//!   project is judged.
+//!   project is judged. A call of an external MCP server that names no AI run is read by
+//!   OneUptime alone.
 //! - On create success: publishes a `runner-job:pending` Valkey hint for the target scope
 //!   (`global`, `runner:<id>`, `k8s-agent:<id>`, `resource-agent:<id>`).
 
@@ -58,6 +59,9 @@ const RUNNER_JOB_READ_THROUGH: [(&str, &str); 2] = [
 /// The AI run a job ran a command for (Node's `RUNNER_JOB_AI_RUN_KEY`).
 const RUNNER_JOB_AI_RUN_KEY: &str = "aiRunId";
 
+/// The step type of a job that sends a call to an external MCP server (`RunbookStepType`).
+const MCP_PROXY_STEP_TYPE: &str = "McpProxy";
+
 /// What a read or count of jobs by `props` is held to (Node's
 /// `RunnerJobService.applyPrivacyFilters`), in the query itself, so every job of the project
 /// is judged however many there are:
@@ -65,15 +69,26 @@ const RUNNER_JOB_AI_RUN_KEY: &str = "aiRunId";
 ///   or one that is still there and about no private incident or alert they do not see
 ///   (`PrivateRecordReadFilter.applyToPartKeys`);
 /// - a job of an AI run only for whoever may read the run (`AIRunOutputReadFilter
-///   .applyToRunKey`): another person's chat's is theirs alone.
+///   .applyToRunKey`): another person's chat's is theirs alone;
+/// - a call of an external MCP server only when it names the AI run it was made for, a server
+///   admin's reads included: it holds what was asked and answered, and one that names no run (a
+///   test of the connection, an answer in a chat app, one stored before jobs named it) does not
+///   say who may read that.
 ///
-/// Nothing for OneUptime itself and a server admin, whose reads - the Runners' claims, the AI
-/// pages' summaries - are not narrowed.
+/// Nothing else for a server admin, and nothing for OneUptime itself, whose reads - the Runners'
+/// claims, the AI pages' summaries - are not narrowed.
 fn runner_job_privacy(props: &InteractionProps) -> Vec<ScopePredicate> {
-    if props.is_root || props.is_master_admin {
+    if props.is_root {
         return Vec::new();
     }
-    let mut narrowed = Vec::new();
+    let mut narrowed = vec![ScopePredicate::AiRun(AiRunCondition::NamesRunOfKind {
+        column: RUNNER_JOB_AI_RUN_KEY.to_string(),
+        kind_column: "stepType".to_string(),
+        kind: MCP_PROXY_STEP_TYPE.to_string(),
+    })];
+    if props.is_master_admin {
+        return narrowed;
+    }
     if !should_bypass_record_privacy(props) {
         for (column, part) in RUNNER_JOB_READ_THROUGH {
             narrowed.push(ScopePredicate::Or(vec![

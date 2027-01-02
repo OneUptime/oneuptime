@@ -18,7 +18,7 @@
 use crate::criteria::stored_id;
 use crate::criteria::types::why_ports_were_not_read;
 use crate::evaluation_summary::OnCallPageTiming;
-use crate::evaluator::{says_nothing, EvaluationError, PgMonitorEvaluator};
+use crate::evaluator::{says_nothing, Evaluation, EvaluationError, PgMonitorEvaluator};
 use crate::metric_site::MetricSite;
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
 use crate::network_device_addresses::{name_looked_up, PolledAddresses};
@@ -44,10 +44,19 @@ use ou_domain_core::network_manufacturer::refresh_manufacturer;
 use ou_domain_core::network_site_rollup::is_monitor_backed;
 use ou_domain_core::network_sites::request_network_site_rollup;
 use ou_network_events::device_vendor::snmp_vendor_name;
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
+use std::time::Duration;
+use tokio::time::{sleep, Instant};
 use uuid::Uuid;
+
+/// How soon a poll is judged again by a monitor that had no memory for it, or no time.
+const JUDGED_AGAIN_AFTER: Duration = Duration::from_secs(2);
+
+/// For how long that is tried, of the five minutes that the poll's job has.
+const JUDGED_AGAIN_FOR: Duration = Duration::from_secs(4 * 60);
 
 const MAX_NEIGHBORS: usize = 256;
 const MAX_INTERFACE_METRICS: usize = 200;
@@ -856,70 +865,113 @@ struct NetworkDeviceFanOutInput<'a> {
     now: DateTime<Utc>,
 }
 
-/// Judges the poll once for each step that watches the device, by that step's criteria.
+/// Judges the poll once for each step that watches the device, by that step's criteria. A monitor
+/// that others leave no memory for its steps, or that is busy, judges it a moment later.
 async fn fan_out_network_device_monitors(
     pool: &PgPool,
     evaluator: &PgMonitorEvaluator,
     input: &NetworkDeviceFanOutInput<'_>,
     result: &mut NetworkDevicePollResult,
 ) -> Result<(), EvaluationError> {
-    let NetworkDeviceFanOutInput {
-        project_id,
-        device_id,
-        probe_id,
-        is_online,
-        snmp_response_time_ms,
-        snmp_is_timeout,
-        report,
-        received_at,
-        now,
-    } = *input;
-    let came_in_at = json!(received_at.to_rfc3339());
-    for (monitor_id, step_id) in find_steps_of_device(pool, project_id, device_id).await? {
-        let mut eval_payload = json!({
-            "monitorId": monitor_id.to_string(),
-            "projectId": project_id.to_string(),
-            "probeId": probe_id.to_string(),
-            "networkDeviceId": device_id.to_string(),
-            "monitoredAt": came_in_at,
-        });
-        OnCallPageTiming::stamp_monitor_data_received_at(&mut eval_payload, Some(&came_in_at), now);
-        if let Some(obj) = eval_payload.as_object_mut() {
-            if let Some(step_id) = step_id {
-                obj.insert("monitorStepId".to_string(), json!(step_id));
-            }
-            if let Some(is_online) = is_online {
-                obj.insert("isOnline".to_string(), json!(is_online));
-            }
-            if let Some(rt) = snmp_response_time_ms {
-                obj.insert("responseTimeInMs".to_string(), json!(rt));
-            }
-            if let Some(to) = snmp_is_timeout {
-                obj.insert("isTimeout".to_string(), Value::Bool(to));
-            }
-            if let Some(p) = report.get("pingResponse") {
-                obj.insert("pingResponse".to_string(), p.clone());
-            }
-            if let Some(s) = report.get("snmpResponse") {
-                obj.insert("snmpResponse".to_string(), s.clone());
-            }
-            if let Some(fallback) = report.get("pingFallback") {
-                obj.insert("pingFallback".to_string(), fallback.clone());
-            }
-            let cause = failure_cause_of_poll(report, is_online == Some(true));
-            obj.insert("failureCause".to_string(), json!(cause));
-        }
-        match evaluator.evaluate_network_device(&eval_payload, now).await {
-            Ok(_) => result.monitors_evaluated += 1,
-            Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
-            Err(err) => {
-                evaluator
-                    .give_up_check(Some(monitor_id), &err.to_string())
-                    .await;
+    let until = Instant::now() + JUDGED_AGAIN_FOR;
+    let mut now = input.now;
+    let steps = find_steps_of_device(pool, input.project_id, input.device_id).await?;
+    // Each with what kept its monitor from judging the poll.
+    let mut steps: Vec<_> = steps.into_iter().map(|step| (step, None)).collect();
+    loop {
+        let mut left = Vec::new();
+        for ((monitor_id, step_id), kept_from) in steps {
+            let judged = match kept_from {
+                // Another try may wait as well, and the job is cut off in the end.
+                Some(error) if Instant::now() >= until => Err(error),
+                _ => judge_by_step(evaluator, input, (monitor_id, step_id.as_deref()), now).await,
+            };
+            match judged {
+                Ok(_) => result.monitors_evaluated += 1,
+                Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+                Err(error @ (EvaluationError::NoRoom(_) | EvaluationError::Locked(_)))
+                    if Instant::now() < until =>
+                {
+                    left.push(((monitor_id, step_id), Some(error)));
+                }
+                Err(err) => {
+                    evaluator
+                        .give_up_check(Some(monitor_id), &err.to_string())
+                        .await;
+                }
             }
         }
+        if left.is_empty() {
+            return Ok(());
+        }
+        sleep(JUDGED_AGAIN_AFTER).outside().await;
+        if is_followed_by_another(pool, input).await? {
+            return Ok(());
+        }
+        (steps, now) = (left, Utc::now());
     }
-    Ok(())
+}
+
+/// Whether a later poll of the device came meanwhile: its own job has the monitors judge that one,
+/// and this one would set them back.
+async fn is_followed_by_another(
+    pool: &PgPool,
+    poll: &NetworkDeviceFanOutInput<'_>,
+) -> Result<bool, sqlx::Error> {
+    let is_followed: Option<bool> = sqlx::query_scalar(
+        r#"SELECT COALESCE("lastPollReceivedAt" > $2, FALSE) FROM "NetworkDevice"
+           WHERE "_id" = $1"#,
+    )
+    .bind(poll.device_id)
+    .bind(poll.received_at)
+    .fetch_optional(pool)
+    .await?;
+    Ok(is_followed.unwrap_or(false))
+}
+
+/// Judges the poll by one step of a monitor.
+async fn judge_by_step(
+    evaluator: &PgMonitorEvaluator,
+    poll: &NetworkDeviceFanOutInput<'_>,
+    (monitor_id, step_id): (Uuid, Option<&str>),
+    now: DateTime<Utc>,
+) -> Result<Evaluation, EvaluationError> {
+    let report = poll.report;
+    let came_in_at = json!(poll.received_at.to_rfc3339());
+    let mut eval_payload = json!({
+        "monitorId": monitor_id.to_string(),
+        "projectId": poll.project_id.to_string(),
+        "probeId": poll.probe_id.to_string(),
+        "networkDeviceId": poll.device_id.to_string(),
+        "monitoredAt": came_in_at,
+    });
+    OnCallPageTiming::stamp_monitor_data_received_at(&mut eval_payload, Some(&came_in_at), now);
+    if let Some(obj) = eval_payload.as_object_mut() {
+        if let Some(step_id) = step_id {
+            obj.insert("monitorStepId".to_string(), json!(step_id));
+        }
+        if let Some(is_online) = poll.is_online {
+            obj.insert("isOnline".to_string(), json!(is_online));
+        }
+        if let Some(rt) = poll.snmp_response_time_ms {
+            obj.insert("responseTimeInMs".to_string(), json!(rt));
+        }
+        if let Some(to) = poll.snmp_is_timeout {
+            obj.insert("isTimeout".to_string(), Value::Bool(to));
+        }
+        if let Some(p) = report.get("pingResponse") {
+            obj.insert("pingResponse".to_string(), p.clone());
+        }
+        if let Some(s) = report.get("snmpResponse") {
+            obj.insert("snmpResponse".to_string(), s.clone());
+        }
+        if let Some(fallback) = report.get("pingFallback") {
+            obj.insert("pingFallback".to_string(), fallback.clone());
+        }
+        let cause = failure_cause_of_poll(report, poll.is_online == Some(true));
+        obj.insert("failureCause".to_string(), json!(cause));
+    }
+    evaluator.evaluate_network_device(&eval_payload, now).await
 }
 
 /// Inputs for [`build_walk_metric_points`].

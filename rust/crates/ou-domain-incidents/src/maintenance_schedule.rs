@@ -11,8 +11,12 @@
 //! - Hours step as elapsed hours (`Duration::hours`).
 //! - An occurrence whose times fall out of order due to a DST jump preserves the first
 //!   event's lead time and duration from its `startsAt`.
+//! - The schedule ends where the calendar does (`ou_tz::is_on_calendar`), however far its
+//!   interval or its first event reaches: one job creates the events of every project, so no
+//!   sum here may end in a panic.
 
-use chrono::{DateTime, Days, Duration, Months, NaiveDateTime, Utc};
+use crate::schedule_math::local_time_in;
+use chrono::{DateTime, Days, Duration, Months, NaiveDate, Utc};
 use ou_tz::Tz;
 use serde_json::Value;
 
@@ -62,52 +66,32 @@ impl RecurringInterval {
     }
 
     /// Steps `start` by `index` occurrences on `tz`'s wall clock (exact parity with
-    /// `Recurring.getOccurrence`).
-    pub fn occurrence(self, start: DateTime<Utc>, index: u32, tz: Tz) -> DateTime<Utc> {
-        if index == 0 {
-            return start;
-        }
+    /// `Recurring.getOccurrence`). None past the end of the calendar.
+    pub fn occurrence(self, start: DateTime<Utc>, index: u32, tz: Tz) -> Option<DateTime<Utc>> {
         let total = u64::from(index).saturating_mul(u64::from(self.count));
-        match self.unit {
-            RecurrenceIntervalUnit::Hour => ou_tz::later(
-                start,
-                i64::try_from(total).ok().and_then(Duration::try_hours),
-            ),
-            RecurrenceIntervalUnit::Day => {
-                let wall = start.with_timezone(&tz).naive_local();
-                let next_date = wall
-                    .date()
-                    .checked_add_days(Days::new(total))
-                    .unwrap_or(wall.date());
-                resolve_wall_clock(next_date.and_time(wall.time()), tz)
+        let moved = if index == 0 {
+            start
+        } else {
+            match self.unit {
+                RecurrenceIntervalUnit::Hour => {
+                    let hours = Duration::try_hours(i64::try_from(total).ok()?)?;
+                    start.checked_add_signed(hours)?
+                }
+                RecurrenceIntervalUnit::Day => {
+                    on_wall_clock(start, tz, |date| add_days(date, total))?
+                }
+                RecurrenceIntervalUnit::Week => {
+                    on_wall_clock(start, tz, |date| add_days(date, total.saturating_mul(7)))?
+                }
+                RecurrenceIntervalUnit::Month => {
+                    on_wall_clock(start, tz, |date| add_months(date, total))?
+                }
+                RecurrenceIntervalUnit::Year => {
+                    on_wall_clock(start, tz, |date| add_months(date, total.saturating_mul(12)))?
+                }
             }
-            RecurrenceIntervalUnit::Week => {
-                let wall = start.with_timezone(&tz).naive_local();
-                let next_date = wall
-                    .date()
-                    .checked_add_days(Days::new(total.saturating_mul(7)))
-                    .unwrap_or(wall.date());
-                resolve_wall_clock(next_date.and_time(wall.time()), tz)
-            }
-            RecurrenceIntervalUnit::Month => {
-                let wall = start.with_timezone(&tz).naive_local();
-                let months = u32::try_from(total).unwrap_or(u32::MAX);
-                let next_date = wall
-                    .date()
-                    .checked_add_months(Months::new(months))
-                    .unwrap_or(wall.date());
-                resolve_wall_clock(next_date.and_time(wall.time()), tz)
-            }
-            RecurrenceIntervalUnit::Year => {
-                let wall = start.with_timezone(&tz).naive_local();
-                let months = u32::try_from(total.saturating_mul(12)).unwrap_or(u32::MAX);
-                let next_date = wall
-                    .date()
-                    .checked_add_months(Months::new(months))
-                    .unwrap_or(wall.date());
-                resolve_wall_clock(next_date.and_time(wall.time()), tz)
-            }
-        }
+        };
+        ou_tz::is_on_calendar(moved).then_some(moved)
     }
 
     /// Computes a past date (`getDateInThePast = true`) used by
@@ -133,9 +117,23 @@ fn extract_positive_int(val: &Value) -> Option<i64> {
     }
 }
 
-/// Resolves a local wall-clock timestamp in `tz` with `moment-timezone` semantics (`Tz::moment_of`).
-fn resolve_wall_clock(naive: NaiveDateTime, tz: Tz) -> DateTime<Utc> {
-    tz.moment_of(naive)
+fn add_days(date: NaiveDate, days: u64) -> Option<NaiveDate> {
+    date.checked_add_days(Days::new(days))
+}
+
+fn add_months(date: NaiveDate, months: u64) -> Option<NaiveDate> {
+    date.checked_add_months(Months::new(u32::try_from(months).ok()?))
+}
+
+/// `at` on the day `move_to` makes of its own in `tz`, at the same time of day there, with
+/// `moment-timezone` semantics (`Tz::moment_of`). None for a day no date holds.
+fn on_wall_clock(
+    at: DateTime<Utc>,
+    tz: Tz,
+    move_to: impl FnOnce(NaiveDate) -> Option<NaiveDate>,
+) -> Option<DateTime<Utc>> {
+    let wall = local_time_in(tz, at)?;
+    tz.try_moment_of(move_to(wall.date())?.and_time(wall.time()))
 }
 
 /// Resolves an IANA timezone string (falling back to UTC when unknown or empty).
@@ -202,33 +200,32 @@ impl MaintenanceTemplateSchedule {
     }
 
     /// Computes occurrence `index` (`0` = first event), preserving lead time and duration
-    /// if a DST spring-forward jump pushes `scheduled_at` or `ends_at` out of order.
-    pub fn event_at(&self, index: u32) -> MaintenanceEventTimes {
-        let starts_at =
+    /// if a DST spring-forward jump pushes `scheduled_at` or `ends_at` out of order. None where it
+    /// starts past the end of the calendar; work that goes on past it ends with the calendar.
+    pub fn event_at(&self, index: u32) -> Option<MaintenanceEventTimes> {
+        let moved = |first| {
             self.recurring_interval
-                .occurrence(self.first_event_starts_at, index, self.timezone);
-        let mut scheduled_at =
-            self.recurring_interval
-                .occurrence(self.first_event_scheduled_at, index, self.timezone);
-        let mut ends_at =
-            self.recurring_interval
-                .occurrence(self.first_event_ends_at, index, self.timezone);
+                .occurrence(first, index, self.timezone)
+        };
+        let starts_at = moved(self.first_event_starts_at)?;
+        let mut scheduled_at = moved(self.first_event_scheduled_at)?;
+        let mut ends_at = moved(self.first_event_ends_at).unwrap_or_else(ou_tz::latest);
 
         let length = self.first_event_ends_at - self.first_event_starts_at;
         let lead = self.first_event_starts_at - self.first_event_scheduled_at;
 
         if length > Duration::zero() && ends_at <= starts_at {
-            ends_at = starts_at + length;
+            ends_at = ou_tz::later(starts_at, Some(length));
         }
         if lead > Duration::zero() && scheduled_at >= starts_at {
-            scheduled_at = starts_at - lead;
+            scheduled_at = ou_tz::earlier(starts_at, Some(lead));
         }
 
-        MaintenanceEventTimes {
+        Some(MaintenanceEventTimes {
             scheduled_at,
             starts_at,
             ends_at,
-        }
+        })
     }
 
     /// The index of the first event from `from` on that `is_it`, where every event after that one
@@ -238,14 +235,17 @@ impl MaintenanceTemplateSchedule {
         from: u32,
         is_it: impl Fn(&MaintenanceEventTimes) -> bool,
     ) -> Option<u32> {
-        if is_it(&self.event_at(from)) {
-            return Some(from);
+        // Past the calendar there is no event, so the one sought is not further on.
+        let is_far_enough = |index| self.event_at(index).is_none_or(|event| is_it(&event));
+        let is_event = |index: &u32| self.event_at(*index).is_some();
+        if is_far_enough(from) {
+            return Some(from).filter(is_event);
         }
         // Twice as far with each step, then halved: few steps, also across years of hours.
         let (mut before, mut step) = (from, 1u32);
         let mut found = loop {
             let ahead = before.checked_add(step)?;
-            if is_it(&self.event_at(ahead)) {
+            if is_far_enough(ahead) {
                 break ahead;
             }
             before = ahead;
@@ -253,19 +253,19 @@ impl MaintenanceTemplateSchedule {
         };
         while found - before > 1 {
             let middle = before + (found - before) / 2;
-            if is_it(&self.event_at(middle)) {
+            if is_far_enough(middle) {
                 found = middle;
             } else {
                 before = middle;
             }
         }
-        Some(found)
+        Some(found).filter(is_event)
     }
 
     /// When the schedule's first event after `now` is created.
     pub fn next_event_at(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let next = self.first_event_index(0, |event| event.scheduled_at > now)?;
-        Some(self.event_at(next).scheduled_at)
+        Some(self.event_at(next)?.scheduled_at)
     }
 
     /// The index of the event created nearest to `at`, the earlier on a tie.
@@ -276,19 +276,21 @@ impl MaintenanceTemplateSchedule {
         let Some(previous) = next.checked_sub(1) else {
             return next;
         };
-        let to_next = self.event_at(next).scheduled_at - at;
-        if at - self.event_at(previous).scheduled_at <= to_next {
-            previous
-        } else {
-            next
+        let created = |index| self.event_at(index).map(|event| event.scheduled_at);
+        match (created(previous), created(next)) {
+            (Some(before), Some(after)) if at - before > after - at => next,
+            _ => previous,
         }
     }
 
     /// The event `index`, and when the one after it is created.
-    fn event_and_next(&self, index: u32) -> (MaintenanceEventTimes, Option<DateTime<Utc>>) {
-        let event = self.event_at(index);
-        let next = self.event_at(index.saturating_add(1)).scheduled_at;
-        (event, Some(next).filter(|next| *next > event.scheduled_at))
+    fn event_and_next(&self, index: u32) -> Option<(MaintenanceEventTimes, Option<DateTime<Utc>>)> {
+        let event = self.event_at(index)?;
+        let next = self.event_at(index.saturating_add(1));
+        let next_event_at = next
+            .map(|next| next.scheduled_at)
+            .filter(|next| *next > event.scheduled_at);
+        Some((event, next_event_at))
     }
 
     /// What the job does at `now` for a template whose next time, `due_at`, has come: it creates
@@ -302,13 +304,20 @@ impl MaintenanceTemplateSchedule {
     /// with the first event's distances from it (`MaintenanceTemplateSchedule.getDueEvent`).
     pub fn due_event(&self, due_at: DateTime<Utc>, now: DateTime<Utc>) -> DueMaintenanceEvent {
         let nearest = self.event_index_nearest(due_at);
-        let (of_schedule, next_event_at) = self.event_and_next(nearest);
+        let Some((of_schedule, next_event_at)) = self.event_and_next(nearest) else {
+            return DueMaintenanceEvent {
+                event: None,
+                next_event_at: None,
+            };
+        };
         let distance_ms = (of_schedule.scheduled_at - due_at).num_milliseconds().abs();
         if distance_ms > SAME_EVENT_TOLERANCE_MS && of_schedule.scheduled_at <= now {
+            let from_due =
+                |first| ou_tz::later(due_at, Some(first - self.first_event_scheduled_at));
             let held = MaintenanceEventTimes {
                 scheduled_at: due_at,
-                starts_at: due_at + (self.first_event_starts_at - self.first_event_scheduled_at),
-                ends_at: due_at + (self.first_event_ends_at - self.first_event_scheduled_at),
+                starts_at: from_due(self.first_event_starts_at),
+                ends_at: from_due(self.first_event_ends_at),
             };
             if !held.is_over(now) {
                 return DueMaintenanceEvent {
@@ -318,7 +327,7 @@ impl MaintenanceTemplateSchedule {
             }
         }
         let first = self.first_event_index(nearest, |event| !event.is_over(now));
-        match first.map(|index| self.event_and_next(index)) {
+        match first.and_then(|index| self.event_and_next(index)) {
             Some((event, next_event_at)) if event.scheduled_at <= now => DueMaintenanceEvent {
                 event: Some(event),
                 next_event_at,
@@ -339,7 +348,7 @@ mod tests {
     use serde_json::json;
 
     fn utc(iso: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
-        Ok(DateTime::parse_from_rfc3339(iso)?.with_timezone(&Utc))
+        iso.parse()
     }
 
     #[test]
@@ -355,12 +364,12 @@ mod tests {
             },
             timezone: Tz::UTC,
         };
-        let feb = schedule.event_at(1);
+        let feb = schedule.event_at(1).ok_or("February")?;
         assert_eq!(feb.starts_at, utc("2026-02-28T02:00:00Z")?);
         assert_eq!(feb.ends_at, utc("2026-02-28T04:00:00Z")?);
-        let mar = schedule.event_at(2);
+        let mar = schedule.event_at(2).ok_or("March")?;
         assert_eq!(mar.starts_at, utc("2026-03-31T02:00:00Z")?);
-        let apr = schedule.event_at(3);
+        let apr = schedule.event_at(3).ok_or("April")?;
         assert_eq!(apr.starts_at, utc("2026-04-30T02:00:00Z")?);
         Ok(())
     }
@@ -379,7 +388,7 @@ mod tests {
             },
             timezone: parse_timezone(Some("America/New_York")),
         };
-        let next_day = schedule.event_at(1);
+        let next_day = schedule.event_at(1).ok_or("the next day")?;
         // 04:00 EDT = 08:00 UTC (kept wall clock 04:00 local!).
         assert_eq!(next_day.starts_at, utc("2026-03-08T08:00:00Z")?);
         assert_eq!(next_day.ends_at, utc("2026-03-08T09:00:00Z")?);
@@ -509,8 +518,96 @@ mod tests {
         Ok(())
     }
 
+    /// One event after the other, of a schedule in UTC or in a zone east or west of it.
+    fn every(
+        (unit, count): (RecurrenceIntervalUnit, u32),
+        [scheduled, starts, ends]: [&str; 3],
+        timezone: &str,
+    ) -> Result<MaintenanceTemplateSchedule, chrono::ParseError> {
+        Ok(MaintenanceTemplateSchedule {
+            first_event_scheduled_at: utc(scheduled)?,
+            first_event_starts_at: utc(starts)?,
+            first_event_ends_at: utc(ends)?,
+            recurring_interval: RecurringInterval { unit, count },
+            timezone: parse_timezone(Some(timezone)),
+        })
+    }
+
     #[test]
-    fn an_interval_of_any_count_makes_a_time() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_schedule_ends_where_an_event_would_start_past_the_calendar(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Three years of work, the next of which would start on a date and end on none.
+        let long = every(
+            (RecurrenceIntervalUnit::Year, 260_113),
+            [
+                "2027-01-15T10:00:00Z",
+                "2027-02-01T10:00:00Z",
+                "2030-02-01T10:00:00Z",
+            ],
+            "UTC",
+        )?;
+        let at = long.first_event_scheduled_at;
+        let created = starts_created(&long, at, at);
+        assert_eq!(created, (vec![long.first_event_starts_at], None));
+        assert_eq!(long.next_event_at(at), None);
+
+        // Saved while any year a date can have was taken.
+        let in_the_last_year = every(
+            (RecurrenceIntervalUnit::Month, 8),
+            [
+                "+262142-04-10T10:00:00Z",
+                "+262142-04-20T10:00:00Z",
+                "+262142-05-05T10:00:00Z",
+            ],
+            "UTC",
+        )?;
+        let at = in_the_last_year.first_event_scheduled_at;
+        assert_eq!(starts_created(&in_the_last_year, at, at), (vec![], None));
+        let now = utc("2027-01-15T10:00:00Z")?;
+        assert_eq!(in_the_last_year.next_event_at(now), None);
+        Ok(())
+    }
+
+    #[test]
+    fn work_that_goes_on_past_the_calendar_ends_with_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let now = utc("2027-01-15T10:00:00Z")?;
+        let february = utc("2027-02-01T10:00:00Z")?;
+        for (ends, timezone, first_ends) in [
+            // 31 December 9999, 23:59 in New York: what the Dashboard sends for "for ever".
+            (
+                "+10000-01-01T04:59:00Z",
+                "America/New_York",
+                utc("+10000-01-01T04:59:00Z")?,
+            ),
+            ("+262142-12-31T23:00:00Z", "Europe/Berlin", ou_tz::latest()),
+        ] {
+            let times = ["2027-01-15T10:00:00Z", "2027-02-01T10:00:00Z", ends];
+            let schedule = every((RecurrenceIntervalUnit::Month, 1), times, timezone)?;
+            let due = schedule.due_event(now, now);
+            let event = due.event.ok_or("no event")?;
+            assert_eq!((event.starts_at, event.ends_at), (february, first_ends));
+            let next = due.next_event_at.ok_or("no event after it")?;
+            assert_eq!(next, utc("2027-02-15T10:00:00Z")?);
+            let event = schedule
+                .due_event(next, next)
+                .event
+                .ok_or("no next event")?;
+            assert_eq!(event.starts_at, utc("2027-03-01T10:00:00Z")?);
+            assert_eq!(event.ends_at, ou_tz::latest());
+
+            // A time that is none of the schedule: the event keeps its distances from it.
+            let held = now + Duration::hours(2);
+            let event = schedule.due_event(held, held).event.ok_or("none held")?;
+            assert_eq!(event.starts_at, february + Duration::hours(2));
+            assert_eq!(event.ends_at, ou_tz::latest());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_interval_longer_than_the_calendar_makes_no_time_to_come(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let at = utc("2026-12-17T10:00:00Z")?;
         for unit in [
             RecurrenceIntervalUnit::Hour,
@@ -525,7 +622,7 @@ mod tests {
             };
             assert!(interval.subtract_from(at) <= at, "{unit:?}");
             for index in [1, u32::MAX] {
-                assert!(interval.occurrence(at, index, Tz::UTC) >= at, "{unit:?}");
+                assert_eq!(interval.occurrence(at, index, Tz::UTC), None, "{unit:?}");
             }
         }
         Ok(())

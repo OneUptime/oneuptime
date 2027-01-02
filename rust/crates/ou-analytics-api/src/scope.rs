@@ -816,7 +816,8 @@ impl TelemetryReadScope {
         }
     }
 
-    /// Narrows a wire query map onto `fk_column`, never widening caller predicates.
+    /// Narrows a wire query map onto `fk_column`, never widening caller predicates. Of a list it
+    /// comes first: what the caller asks is then worked out on the rows they may read alone.
     pub fn apply_to_query(
         &self,
         query: &mut Map<String, Value>,
@@ -874,7 +875,7 @@ impl TelemetryReadScope {
             Some(Value::Object(o)) if o.contains_key("_type") => {
                 query.insert(
                     fk_column.to_string(),
-                    Value::Array(vec![Value::Object(o), scope_op]),
+                    Value::Array(vec![scope_op, Value::Object(o)]),
                 );
             }
             Some(Value::Array(mut ops))
@@ -883,7 +884,7 @@ impl TelemetryReadScope {
                         .iter()
                         .all(|el| el.as_object().is_some_and(|o| o.contains_key("_type"))) =>
             {
-                ops.push(scope_op);
+                ops.insert(0, scope_op);
                 query.insert(fk_column.to_string(), Value::Array(ops));
             }
             _ => {

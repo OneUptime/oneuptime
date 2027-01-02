@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_config::TextRoom;
 use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions};
 use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps, RbacEngine};
 use serde_json::{json, Map, Value};
@@ -55,6 +56,9 @@ const MAX_SERVER_DESCRIPTION_CHARS: usize = 300;
 const MAX_TOOL_SCHEMA_CHARS: usize = 4_000;
 /// The longest arguments a call sends (`MAX_EXTERNAL_MCP_ARGUMENTS_CHARS`).
 const MAX_ARGUMENTS_CHARS: usize = 64_000;
+/// How long JSON that a tool answered with may get with its indents, in MB. An answer itself has
+/// 2 MB at most, but a value may be a thousand levels deep in it.
+const MAX_INDENTED_MB: usize = 2;
 
 /// The heading of what a prompt says of the servers
 /// (`EXTERNAL_MCP_SERVERS_SECTION_HEADING`).
@@ -79,6 +83,16 @@ pub struct ExternalMcpAccess {
     pub store: Arc<dyn ExternalMcpServerStore>,
     /// The deployment's timeouts and where requests may go.
     pub settings: ExternalMcpSettings,
+}
+
+impl ExternalMcpAccess {
+    /// The same for the AI run `run_id`: what a Runner is sent for it, and answers, is read by
+    /// those who read the run.
+    #[must_use]
+    pub(crate) fn for_ai_run(mut self, run_id: Option<Uuid>) -> Self {
+        self.settings.ai_run_id = run_id;
+        self
+    }
 }
 
 /// Whether `props` may use the project's servers in a conversation (`mayUseServers`): whoever
@@ -511,7 +525,12 @@ fn read_result(result: &JsJson) -> (bool, String) {
     }
     if !has_text {
         if let Some(structured @ JsJson::Object(_)) = field(result, "structuredContent") {
-            parts.push(format!("{:#}", to_value(structured)));
+            let structured = to_value(structured);
+            let indented = TextRoom::of_megabytes(MAX_INDENTED_MB).take_json(&structured);
+            parts.push(match indented {
+                Ok(()) => format!("{structured:#}"),
+                Err(_) => structured.to_string(),
+            });
         }
     }
     let text = parts.join("\n").trim().to_string();
@@ -688,6 +707,13 @@ impl McpRunToolkit {
         if let Some(shared) = shared {
             self.run_shared = Arc::clone(shared);
         }
+        self
+    }
+
+    /// The toolkit, whose servers are asked for the AI run `run_id`.
+    #[must_use]
+    pub(crate) fn for_ai_run(mut self, run_id: Uuid) -> Self {
+        self.access = self.access.for_ai_run(Some(run_id));
         self
     }
 
@@ -1485,6 +1511,23 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_answer_deep_inside_lists_is_shown_without_its_indents() {
+        // Each value is two bytes of the answer, and a line with two hundred spaces as indented.
+        let in_lists = |values: usize| {
+            let (open, close) = ("[".repeat(100), "]".repeat(100));
+            format!(r#"{{"a":{open}{}0{close}}}"#, "0,".repeat(values))
+        };
+        let shown = |structured: &str| {
+            let answer = format!(r#"{{"structuredContent":{structured}}}"#);
+            parse(&answer, MAX_ANSWER_DEPTH).map(|answer| read_result(&answer).1)
+        };
+        let some = in_lists(5_000);
+        assert!(shown(&some).is_some_and(|text| text.len() > 50 * some.len()));
+        let many = in_lists(15_000);
+        assert!(shown(&many).is_some_and(|text| text == many));
     }
 
     #[test]

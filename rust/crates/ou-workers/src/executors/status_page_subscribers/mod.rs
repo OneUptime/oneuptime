@@ -74,6 +74,7 @@ mod own_texts;
 mod pages;
 mod public_note_reach;
 mod reminders;
+mod report_period;
 mod reports;
 mod rollup_email;
 mod rollups;
@@ -91,9 +92,11 @@ pub use public_note_reach::{
     why_a_public_note_tells_nobody, PublicNoteNothingSentReason, PublicNoteOn,
 };
 pub use reminders::send_scheduled_maintenance_subscriber_reminders;
+pub use report_period::{
+    resolve_status_page_report_period, StatusPageReportPeriod, StatusPageReportPeriodTexts,
+};
 pub use reports::{
-    build_test_status_page_report, merge_time_intervals_secs, resolve_status_page_report_period,
-    send_status_page_reports, StatusPageReportPeriod, StatusPageReportPeriodTexts,
+    build_test_status_page_report, merge_time_intervals_secs, send_status_page_reports,
     TestReportRefusal, TestStatusPageReport, STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE,
     STATUS_PAGE_GONE_MESSAGE, STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
 };

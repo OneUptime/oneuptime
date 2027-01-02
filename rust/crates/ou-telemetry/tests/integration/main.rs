@@ -53,6 +53,7 @@ mod otlp_codec;
 #[cfg(target_os = "linux")]
 mod otlp_grpc_accept;
 mod otlp_http_grpc;
+mod past_days;
 mod patterns_people_write;
 mod pipeline_config_on_postgres;
 mod pipeline_processors;

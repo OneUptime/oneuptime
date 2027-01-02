@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use ou_telemetry::exception::{
     compute_occurrence_fingerprints, parse_stack_trace, ExceptionContent,
 };
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_codec::{KeyValue, OtlpSpan};
 use ou_telemetry::stack_trace_parser::mobile_app_fault_event_names;
 use serde_json::{json, Value};
@@ -115,6 +116,7 @@ fn assert_same_profiles(name: &Value, node: &Value, telemetry: &SentryTelemetry)
 
 #[test]
 fn what_sentrys_sdks_send_is_stored_as_node_stored_it() -> TestResult {
+    keep_fixed_times();
     for case in cases(include_str!(
         "../../../tests/fixtures/node_sentry_requests.json"
     ))? {

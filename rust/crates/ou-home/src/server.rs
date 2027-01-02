@@ -1968,6 +1968,7 @@ fn xml_response(xml: String, content_type: &'static str, noindex: bool) -> Respo
 mod tests {
     use super::*;
     use crate::reseller::ResellerMailSender;
+    use crate::test_support::git_command;
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -3909,6 +3910,102 @@ mod tests {
 
         let (trav_status, _, _) = get_text(&app, "/%2e%2e/outside.txt").await?;
         assert_eq!(trav_status, StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    /// Everybody who changed a post is shown with it, by the name they gave git themselves. One
+    /// that ends the attribute it is shown in stays a name, on every page that shows people.
+    #[tokio::test]
+    async fn a_name_from_the_blogs_history_stays_a_name() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempdir()?;
+        let (origin, blog_root) = (dir.path().join("origin"), dir.path().join("blog"));
+        let git = |name: &str, email: &str, args: &[&str]| -> std::io::Result<()> {
+            let out = git_command()
+                .current_dir(dir.path())
+                .args(args)
+                .env("GIT_AUTHOR_NAME", name)
+                .env("GIT_AUTHOR_EMAIL", email)
+                .env("GIT_COMMITTER_NAME", "Merger")
+                .env("GIT_COMMITTER_EMAIL", "merger@example.com")
+                .output()?;
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            Ok(())
+        };
+        let commit_as = |name: &str, email: &str| {
+            git(name, email, &["-C", "origin", "add", "-A"])?;
+            let commit = ["commit", "-q", "--no-verify", "-m", "Fix typo"];
+            git(name, email, &[&["-C", "origin"][..], &commit].concat())
+        };
+
+        let posts = ["2026-10-02-newer", "2026-10-01-older"];
+        let blogs: Vec<Value> = posts
+            .iter()
+            .rev()
+            .map(|post| {
+                json!({
+                    "post": post, "title": post, "tags": ["Kubernetes"],
+                    "authorGitHubUsername": "ada",
+                })
+            })
+            .collect();
+        let write_posts = |text: &str| -> std::io::Result<()> {
+            for post in posts {
+                std::fs::create_dir_all(origin.join("posts").join(post))?;
+                std::fs::write(origin.join("posts").join(post).join("README.md"), text)?;
+            }
+            Ok(())
+        };
+        git(
+            "Ada",
+            "ada@example.com",
+            &["init", "-q", "-b", "main", "origin"],
+        )?;
+        std::fs::write(origin.join("Blogs.json"), json!(blogs).to_string())?;
+        write_posts("Teh post.\n")?;
+        commit_as("Ada", "1+ada@users.noreply.github.com")?;
+        git("Ada", "ada@example.com", &["clone", "-q", "origin", "blog"])?;
+
+        // Merged while the server runs, which pulls them: one is known by an address, the other
+        // by a GitHub account.
+        let people = [
+            (r#"Mallory" onload="alert(1)"#, "mallory@example.net"),
+            (
+                r#"Trudy' onerror='alert(2)" autofocus onfocus="alert(3)"#,
+                "7+trudy@users.noreply.github.com",
+            ),
+        ];
+        for (name, email) in people {
+            write_posts(&format!("The post, as {email} has it.\n"))?;
+            commit_as(name, email)?;
+        }
+        let state = HomeState::new(HomeServerConfig {
+            blog_root,
+            ..HomeServerConfig::default()
+        })?;
+        state.blog.sync_from_git("blog.example.com", None).await?;
+        let app = open_app(state);
+
+        for path in [
+            "/blog",
+            "/blog/tag/kubernetes",
+            "/blog/post/2026-10-01-older/view",
+        ] {
+            let (status, _, body) = get_text(&app, path).await?;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            for (name, _) in people {
+                let shown = name.replace('"', "&quot;").replace('\'', "&#39;");
+                assert!(
+                    body.contains(&format!(r#"alt="{shown}""#)),
+                    "{path}: {name}"
+                );
+                assert!(!body.contains(name), "{path}: {name}");
+            }
+            // The quote alone would do.
+            for handler in [r#"" onload=""#, r#"" autofocus"#, r#"" onfocus=""#] {
+                assert!(!body.contains(handler), "{path}: {handler}");
+            }
+        }
         Ok(())
     }
 

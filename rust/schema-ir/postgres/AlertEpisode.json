@@ -2418,15 +2418,6 @@
     {
       "name": null,
       "columns": [
-        "acknowledgedByUserId"
-      ],
-      "unique": false,
-      "whereClause": null,
-      "synchronize": true
-    },
-    {
-      "name": null,
-      "columns": [
         "alertCount"
       ],
       "unique": false,
@@ -2546,6 +2537,16 @@
       "name": null,
       "columns": [
         "lastAlertAddedAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "acknowledgedByUserId"
       ],
       "unique": false,
       "whereClause": null,

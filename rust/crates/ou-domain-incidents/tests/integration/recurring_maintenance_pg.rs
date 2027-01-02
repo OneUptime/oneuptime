@@ -1,13 +1,18 @@
 //! Recurring maintenance templates over a real PostgreSQL (#18591): each event of a schedule is
 //! created once, together with the time its template waits for next, and one that cannot be
 //! created is tried again for as long as its work is not over. A new template begins with its
-//! first event, so that one has to be ahead (#20593).
+//! first event, so that one has to be ahead (#20593). One job creates the events of every
+//! project's templates: what one of them asks for stops none of the others.
 
 use super::monitor_holds_pg::World;
-use chrono::{DateTime, Duration, SubsecRound, Utc};
+use async_trait::async_trait;
+use chrono::{DateTime, Datelike, Duration, SubsecRound, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{CreateBy, DbError, InteractionProps, UpdateBy};
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgService,
+    PgServiceConfig, SqlxPgExecutor, UpdateBy,
+};
 use ou_domain_incidents::domain_jobs::schedule_recurring_maintenance_events;
 use ou_runtime::job_failures::heard;
 use ou_testkit::or_skip;
@@ -53,8 +58,21 @@ impl Planned {
     /// A template with an event every `unit`, which waits for the one that is created `due` from
     /// now.
     async fn template(&self, unit: &str, first: First, due: Duration) -> TestResult<Uuid> {
-        let [created, starts, ends] = first.map(|from_now| self.now + from_now);
         let id = Uuid::new_v4();
+        self.template_of(self.world.project, id, every(unit), first, due)
+            .await?;
+        Ok(id)
+    }
+
+    async fn template_of(
+        &self,
+        project: Uuid,
+        id: Uuid,
+        recurs: Value,
+        first: First,
+        due: Duration,
+    ) -> TestResult {
+        let [created, starts, ends] = first.map(|from_now| self.now + from_now);
         sqlx::query(
             r#"INSERT INTO "ScheduledMaintenanceTemplate"
                    ("_id", "version", "projectId", "templateName", "title", "slug", "timezone",
@@ -63,16 +81,51 @@ impl Planned {
                VALUES ($1, 1, $2, 'Patches', 'Patches', $3, 'UTC', TRUE, $4, $5, $6, $7, $8)"#,
         )
         .bind(id)
-        .bind(self.world.project)
+        .bind(project)
         .bind(format!("t-{}", id.simple()))
-        .bind(every(unit))
+        .bind(recurs)
         .bind(created)
         .bind(starts)
         .bind(ends)
         .bind(self.now + due)
         .execute(&self.world.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Another project of this server, whose maintenance goes through the same states.
+    async fn another_project(&self) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Another', $2)"#,
+        )
+        .bind(id)
+        .bind(format!("another-{}", id.simple()))
+        .execute(&self.world.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState"
+                   ("version", "projectId", "name", "slug", "color", "order", "isScheduledState",
+                    "isOngoingState", "isEndedState", "isResolvedState")
+               SELECT 1, $1, "name", "slug" || '-another', "color", "order", "isScheduledState",
+                      "isOngoingState", "isEndedState", "isResolvedState"
+               FROM "ScheduledMaintenanceState" WHERE "projectId" = $2"#,
+        )
+        .bind(id)
+        .bind(self.world.project)
+        .execute(&self.world.pool)
+        .await?;
         Ok(id)
+    }
+
+    /// How many events a project has.
+    async fn events_of(&self, project: Uuid) -> TestResult<i64> {
+        let events = r#"SELECT count(*) FROM "ScheduledMaintenance" WHERE "projectId" = $1"#;
+        Ok(sqlx::query_scalar(events)
+            .bind(project)
+            .fetch_one(&self.world.pool)
+            .await?)
     }
 
     fn deps(&self) -> ExecutorDeps {
@@ -217,6 +270,90 @@ async fn an_event_that_could_not_be_created_is_created_by_the_next_run() -> Test
         assert_eq!(p.events().await?, [patches(Duration::hours(2))]);
         assert_eq!(p.waits_for(template).await?, next_week);
     }
+    Ok(())
+}
+
+/// The template the job comes to first, in another project than every other.
+const FIRST_BY_ID: Uuid = Uuid::from_u128(1);
+
+/// More than a year of work, again in the last year a date can have: the next start is a date, and
+/// its end is none.
+#[tokio::test]
+async fn a_recurrence_that_leaves_the_calendar_stops_no_other_project() -> TestResult {
+    let p = or_skip!(Planned::start().await?);
+    let another = p.another_project().await?;
+    let due = Duration::hours(-1);
+    let long = [due, Duration::hours(2), Duration::days(400)];
+    let years = DateTime::<Utc>::MAX_UTC.year() - (p.now + long[1]).year();
+    let far_off = json!({
+        "_type": "Recurring",
+        "value": { "intervalType": "Year", "intervalCount": years },
+    });
+    p.template_of(another, FIRST_BY_ID, far_off, long, due)
+        .await?;
+    let template = p.template("Week", today(), due).await?;
+
+    assert_eq!(p.run().await?, 2);
+    assert_eq!(p.events().await?, [patches(Duration::hours(2))]);
+    let next_week = Some(due + Duration::days(7));
+    assert_eq!(p.waits_for(template).await?, next_week);
+    // It had one event, and no other comes before the calendar ends.
+    assert_eq!(p.events_of(another).await?, 1);
+    assert_eq!(p.waits_for(FIRST_BY_ID).await?, None);
+    Ok(())
+}
+
+/// Ends the create of every event of a project on an error in OneUptime's own code.
+struct PanicsIn(Uuid);
+
+#[async_trait]
+impl ModelHooks for PanicsIn {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let project = create_by.data.get("projectId").and_then(Value::as_str);
+        assert_ne!(project, Some(self.0.to_string().as_str()), "no such sum");
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+#[tokio::test]
+async fn a_template_that_ends_on_a_panic_stops_no_other_project() -> TestResult {
+    let p = or_skip!(Planned::start().await?);
+    let another = p.another_project().await?;
+    let due = Duration::hours(-1);
+    p.template_of(another, FIRST_BY_ID, every("Week"), today(), due)
+        .await?;
+    let template = p.template("Week", today(), due).await?;
+
+    let mut hooks = p.world.service.hooks().clone();
+    hooks.register_additional("ScheduledMaintenance", Arc::new(PanicsIn(another)))?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let mut deps = p.deps();
+    deps.service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(p.world.pool.clone(), None)),
+        config,
+    ));
+    let endless = JobDeadline::none();
+    let (created, failed) = heard(schedule_recurring_maintenance_events(&deps, &endless)).await;
+    assert_eq!(created?, 1);
+    assert_eq!(p.events().await?, [patches(Duration::hours(2))]);
+    let next_week = Some(due + Duration::days(7));
+    assert_eq!(p.waits_for(template).await?, next_week);
+
+    // The run says so, and the next one tries the event again.
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].count, 1);
+    assert!(failed[0].first_error.contains("no such sum"), "{failed:?}");
+    assert_eq!(p.events_of(another).await?, 0);
+    assert_eq!(p.waits_for(FIRST_BY_ID).await?, Some(due));
+    assert_eq!(p.run().await?, 1);
+    assert_eq!(p.events_of(another).await?, 1);
     Ok(())
 }
 
@@ -459,5 +596,55 @@ async fn a_new_template_that_recurs_begins_with_a_first_event_that_is_ahead() ->
     p.world.update(TEMPLATE, template, renamed).await?;
     let next = nine_days_ago[0] + Duration::days(14);
     assert_eq!(p.waits_for(template).await?, Some(next));
+    Ok(())
+}
+
+/// A job counts on from the dates a template holds, so those the calendar does not hold are
+/// refused as they are saved, in words that name the field.
+#[tokio::test]
+async fn a_date_past_the_calendar_is_refused_as_it_is_saved() -> TestResult {
+    let p = or_skip!(Planned::start().await?);
+    let templates = find_table(TEMPLATE).ok_or("no templates")?;
+    let tomorrow = [25, 26, 27].map(Duration::hours);
+    let new = |changes: &[(&str, &str)]| {
+        let mut template = new_template(&p, tomorrow, true);
+        template.extend(
+            changes
+                .iter()
+                .map(|(column, date)| ((*column).to_string(), json!(date))),
+        );
+        template
+    };
+    // 31 December 9999, 23:59 in New York: what the Dashboard sends for "for ever".
+    let for_ever = ("firstEventEndsAt", "+010000-01-01T04:59:00.000Z");
+    let create = CreateBy::new(new(&[for_ever]), p.world.owner());
+    let kept = p.world.service.create_with(templates, create).await?;
+    let kept = Uuid::parse_str(kept.record["_id"].as_str().ok_or("no ID")?)?;
+
+    let (start, end) = ("firstEventStartsAt", "firstEventEndsAt");
+    for dates in [
+        vec![(end, "+262142-12-31T00:00:00Z")],
+        vec![(end, "+010000-01-03T00:00:00.000Z")],
+        vec![
+            (start, "+262142-04-20T10:00:00Z"),
+            (end, "+262142-05-05T10:00:00Z"),
+        ],
+    ] {
+        let is_named = |refusal: &Result<(), DbError>| {
+            dates.iter().any(|(column, _)| {
+                let said = format!("{column} must be a date from the year 1 to the year 9999.");
+                matches!(refusal, Err(DbError::BadData(words)) if *words == said)
+            })
+        };
+        for writer in [p.world.owner(), InteractionProps::root()] {
+            let create = CreateBy::new(new(&dates), writer);
+            let refusal = p.world.service.create_with(templates, create).await;
+            let refusal = refusal.map(|_| ());
+            assert!(is_named(&refusal), "{dates:?}: {refusal:?}");
+        }
+        let change = dates.iter().map(|(column, date)| (*column, json!(date)));
+        let refusal = p.world.update(TEMPLATE, kept, change.collect()).await;
+        assert!(is_named(&refusal), "{dates:?}: {refusal:?}");
+    }
     Ok(())
 }

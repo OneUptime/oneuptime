@@ -88,7 +88,7 @@ Checkout API returned 502 in 842 ms
 
 描述和补救备注是 Markdown：它们显示在事件或警报的页面、电子邮件，以及其 Slack 和 Microsoft Teams 频道中。模板放入其中的值是被监控系统发送的内容——响应正文或标头、入站请求或邮件、设备或序列的标签——因此每个值都以文本形式放入。无论模板把它放在哪里，读起来都和发送时完全一样；其中的链接、图片、HTML 标签或像 `<!channel>` 这样的 Slack 提及都会显示为文本，而不会生效。值中的裸网址仍会变成链接，但会显示它指向哪里。你在模板本身中编写的 Markdown 会按你写的样子渲染。
 
-值可以是任意大小——响应正文或数兆字节的日志——通知仍会带着它发出。每个渠道只承载它能接受的部分，对它来说过长的描述会被截断(有换行时在换行处截断)，并以 "… (truncated — see OneUptime for the full text)" 结尾：
+值可以长达数兆字节——例如响应正文或日志——通知仍会带着它发出。当许多带有这类值的事件和警报在同一时刻打开时，文本可能会省略其中一些值，并在末尾说明这一点。每个渠道只承载它能接受的部分，对它来说过长的描述会被截断(有换行时在换行处截断)，并以 "… (truncated — see OneUptime for the full text)" 结尾：
 
 - **电子邮件**：每条描述、备注或根本原因最多承载约 256 KB 的邮件正文，更长时末尾的说明会链接到事件或警报。整封邮件(正文和截图)保持在 3 MB 以下，所有邮件服务器和 Microsoft Graph 都能接受：正文旁放不下的截图会被省略，并在原处留下说明。
 - **事件或警报的页面** 会显示全部内容。超过 128 KB 且排版耗时较长的描述会以纯文本逐行显示。
@@ -194,7 +194,7 @@ Alerts for payments:
 | 变量 | 内容 | 类型 |
 | --- | --- | --- |
 | `requestBody` | 请求正文：为 JSON 时是对象。 | `JSON` 或 `string` |
-| `requestHeaders` | 请求标头，按小写名称。 | `Dictionary<string>` |
+| `requestHeaders` | 除 `Cookie` 外的请求标头，按小写名称。 | `Dictionary<string>` |
 | `requestMethod` | HTTP 方法，例如 `POST`。 | `string` |
 | `incomingRequestReceivedAt` | 收到请求的时间，以 ISO 8601 时间戳表示。 | `string` |
 

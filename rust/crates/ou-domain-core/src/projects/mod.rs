@@ -19,6 +19,7 @@ use team_members::*;
 use used_by::*;
 
 pub(super) use crate::billing_projects;
+use crate::hooks::comes_back_without;
 pub(super) use crate::hooks::{ProjectBillingConfig, ProjectHooks, TeamMemberHooks, SCIM_FEATURE};
 pub(super) use crate::reauthentication;
 pub(super) use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid};
@@ -42,6 +43,7 @@ pub(super) use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 pub(super) use ou_auth::account_links::REGISTRATION_LINK_EXPIRY_DAYS;
 use ou_base_api::projects_awaiting_sso_sign_in;
 pub(super) use ou_billing::BillingSettings;
+use ou_db_pg::grant_ceiling::{assert_can_lift_team_blocks, team_rows};
 pub(super) use ou_db_pg::server_products::{
     parse_server_products_starting_value, product_off_message, server_products_off, OffProduct,
     ProductKey, ServerProductOffReason,
@@ -514,15 +516,18 @@ pub(crate) async fn remove_user_memberships_in_project(
 /// teams (Node's `TeamMemberAPI` leave route).
 pub const LEAVE_MANAGED_BY_SCIM_MESSAGE: &str = "Team membership is managed by SCIM Push Groups for this project. Please contact your administrator to be removed.";
 
-/// What leaving `member`'s team is held to, as Node's leave route held it:
+/// What leaving `member`'s team is held to, as Node's leave route held it, answering the
+/// memberships that go. Of somebody who was only invited, those are all the invitations to the
+/// project that wait: accepting one accepts them all, so turning one down turns them all down, and
+/// nobody joins only the teams that block nothing for them.
 ///
 /// - While SCIM Push Groups manages the project's teams, only the identity provider takes people
 ///   out of them.
 /// - Leaving lifts the team's blocks from the person who leaves, so it is held to what anybody
-///   else's removal of them is (`TeamMemberService.assertRemoverMayLiftBlocks`), with the
-///   leaver's own permissions in the team's project, whatever project the request names. A
-///   pending invitation holds no permissions, a master admin may lift any block, and somebody
-///   who keeps no other accepted membership of the project leaves it, and its blocks with it.
+///   else's removal of them is (`assert_remover_may_lift_blocks`), with the leaver's own
+///   permissions in the team's project, whatever project the request names. A master admin may
+///   lift any block, and somebody who keeps nothing else of the project leaves it, and its blocks
+///   with it, unless they were in it and come back by themselves ([`comes_back_without`]).
 pub(super) async fn assert_may_leave_team(
     state: &CoreDomainState,
     pool: &PgPool,
@@ -530,10 +535,9 @@ pub(super) async fn assert_may_leave_team(
     query: HashMap<String, String>,
     props: &InteractionProps,
     member: &TeamMemberRecord,
-) -> Result<(), DomainError> {
-    let Ok(project) = Uuid::parse_str(member.project_id.trim()) else {
-        return Ok(());
-    };
+) -> Result<HashSet<String>, DomainError> {
+    let invalid = || DomainError::BadData("Invalid team member ID.".to_string());
+    let project = Uuid::parse_str(member.project_id.trim()).map_err(|_| invalid())?;
     let push_groups: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (SELECT 1 FROM "ProjectSCIM" WHERE "projectId" = $1
            AND "enablePushGroups" = true AND "deletedAt" IS NULL)"#,
@@ -547,48 +551,59 @@ pub(super) async fn assert_may_leave_team(
             LEAVE_MANAGED_BY_SCIM_MESSAGE.to_string(),
         ));
     }
-    if !member.has_accepted_invitation || props.is_master_admin || member.team_id.is_empty() {
-        return Ok(());
-    }
-    let Ok(leaver) = Uuid::parse_str(member.user_id.as_deref().unwrap_or_default().trim()) else {
-        return Ok(());
-    };
-    let Ok(membership) = Uuid::parse_str(member.id.trim()) else {
-        return Ok(());
-    };
-    let keeps_another: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS (SELECT 1 FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2
-           AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL AND "_id" <> $3)"#,
+    let leaver = member.user_id.as_deref().unwrap_or_default();
+    let theirs: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        r#"SELECT "_id"::text, "teamId"::text, "hasAcceptedInvitation" FROM "TeamMember"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(project)
-    .bind(leaver)
-    .bind(membership)
-    .fetch_one(pool)
+    .bind(Uuid::parse_str(leaver.trim()).map_err(|_| invalid())?)
+    .fetch_all(pool)
     .await
     .map_err(|err| DomainError::Internal(err.to_string()))?;
-    if !keeps_another {
-        return Ok(());
+    let is_this = |id: &str| id.eq_ignore_ascii_case(member.id.trim());
+    let was_in_it = member.has_accepted_invitation
+        || theirs
+            .iter()
+            .any(|(id, _, is_accepted)| is_this(id) && *is_accepted);
+    let (goes, kept): (Vec<_>, Vec<_>) = theirs
+        .into_iter()
+        .partition(|(id, _, is_accepted)| is_this(id) || !(was_in_it || *is_accepted));
+    let (memberships, teams): (HashSet<_>, Vec<_>) =
+        goes.into_iter().map(|(id, team, _)| (id, team)).unzip();
+    let teams: Vec<String> = teams.into_iter().flatten().collect();
+    if props.is_master_admin {
+        return Ok(memberships);
     }
-    // The leaver's permissions in the team's project.
-    let mut in_project = headers.clone();
-    in_project.remove("tenantid");
-    let project_header = axum::http::HeaderValue::from_str(&member.project_id)
-        .map_err(|_| DomainError::BadData("Invalid team member ID.".to_string()))?;
-    in_project.insert(ou_base_api::HEADER_PROJECT_ID, project_header);
-    let leaver_props = authenticate(state, &in_project, HashMap::new(), query, None).await?;
+    let is_lifted = match teams.first() {
+        _ if !kept.is_empty() => true,
+        Some(team) if was_in_it => {
+            let features = Some(state.enterprise_features.as_ref());
+            let is_billed = state.config.billing_enabled;
+            comes_back_without(Some(pool), &member.project_id, team, features, is_billed).await?
+        }
+        _ => false,
+    };
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::without_key(),
     );
-    ou_db_pg::grant_ceiling::assert_can_lift_team_blocks(
-        &service,
-        std::slice::from_ref(&member.team_id),
-        &member.project_id,
-        &leaver_props,
-        true,
-    )
-    .await?;
-    Ok(())
+    if !is_lifted
+        || team_rows(&service, &teams, &member.project_id, true)
+            .await?
+            .is_empty()
+    {
+        return Ok(memberships);
+    }
+    // The leaver's permissions in the team's project.
+    let mut in_project = headers.clone();
+    in_project.remove("tenantid");
+    let project_header =
+        axum::http::HeaderValue::from_str(&member.project_id).map_err(|_| invalid())?;
+    in_project.insert(ou_base_api::HEADER_PROJECT_ID, project_header);
+    let leaver_props = authenticate(state, &in_project, HashMap::new(), query, None).await?;
+    assert_can_lift_team_blocks(&service, &teams, &member.project_id, &leaver_props, true).await?;
+    Ok(memberships)
 }
 
 /// Builds `user_id`'s permissions in `project_id` again once a route here ended a membership of

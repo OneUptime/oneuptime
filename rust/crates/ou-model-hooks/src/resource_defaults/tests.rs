@@ -506,22 +506,10 @@ fn private_user_email_normalization_and_password_rule() {
     assert!(validate_new_password(Some(&json!("aaaaaaaaaaaaaaaa"))).is_err());
     assert!(validate_new_password(Some(&json!("abcdefghijklmnop"))).is_err());
     assert!(validate_new_password(Some(&json!("correct-horse-battery-staple"))).is_ok());
-    // Non-root callers cannot bypass password strength checks via isHashed, scrypt$, or 64-hex.
+    // Nobody passes the strength checks with isHashed, scrypt$, or 64-hex.
     assert!(validate_new_password(Some(&json!({ "isHashed": true, "value": "abc" }))).is_err());
     assert!(validate_new_password(Some(&json!("scrypt$short"))).is_err());
     assert!(validate_new_password(Some(&json!("0".repeat(64)))).is_err());
-    assert!(
-        validate_new_password_for(Some(&json!({ "isHashed": true, "value": "abc" })), false)
-            .is_err()
-    );
-    assert!(validate_new_password_for(Some(&json!("scrypt$short")), false).is_err());
-    assert!(validate_new_password_for(Some(&json!("0".repeat(64))), false).is_err());
-    // Root writes of already-hashed passwords still pass untouched.
-    assert!(validate_new_password_for(Some(&json!("scrypt$N=16384,r=8,p=1$abcd")), true).is_ok());
-    assert!(
-        validate_new_password_for(Some(&json!({ "isHashed": true, "value": "abc" })), true).is_ok()
-    );
-    assert!(validate_new_password_for(Some(&json!("0".repeat(64))), true).is_ok());
 }
 
 #[test]
@@ -1108,10 +1096,6 @@ fn resource_defaults_unit_helpers_cover_validation_dates_origins_passwords_and_w
         Some(None)
     );
     assert!(normalize_private_user_email(&mut only("email", json!(123))).is_err());
-    assert!(is_already_hashed_password(
-        &json!({ "value": "scrypt$abc" })
-    ));
-    assert!(!is_already_hashed_password(&json!(123)));
     assert!(is_predictable_password("   "));
     assert!(is_predictable_password("!!!"));
     assert!(is_predictable_password("password1234"));

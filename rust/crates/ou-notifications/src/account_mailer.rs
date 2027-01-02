@@ -12,10 +12,11 @@ use async_trait::async_trait;
 use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
     AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
-    ExtendedAccountMailKind, PRODUCT_NAME,
+    ExtendedAccountMailKind, NewPassword, SignInBegunWith, PRODUCT_NAME,
 };
 use ou_auth::account_mail::{PageAddressChangedMail, StatusPageEmailDelivery};
 use ou_auth::request_origin::RequestOriginEmailVars;
+use ou_auth::sso_consent::quoted;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::private_user_invitations::PrivateUserAddressChanger;
 use ou_i18n::ServerTranslator;
@@ -41,6 +42,44 @@ const DEFAULT_PROJECT_SSO_CONFIRMATION_HOURS: &str = "24";
 /// What the email that confirms a new account's address tells whoever did not sign up. The
 /// address's owner gets it too when somebody else signed up with it.
 const NOT_SIGNED_UP_NOTE: &str = "<strong>Didn't sign up?</strong> Ignore this email, and do not click the button. Until this address is confirmed, nobody can sign in to the account.";
+
+/// What the owner of an account on the server at `home` reads once whatever there was to sign in to
+/// it with was removed ([`AccountMailKind::SignInSettingsRemoved`]).
+fn sign_in_settings_removed(home: &str, new_password: NewPassword) -> SafeHtml {
+    let (just, how, removed) = if new_password == NewPassword::JustSet {
+        (
+            "set a password for",
+            " through a link we emailed you",
+            "passkeys, security keys, authenticator apps, backup codes and connected MCP clients it had, and signed out every device that was signed in to it",
+        )
+    } else {
+        (
+            "signed in to",
+            "",
+            "password, passkeys, two-factor authentication and connected MCP clients it had, and signed it out everywhere else",
+        )
+    };
+    let message = SafeHtml::new()
+        .text(&format!(
+            "You just {just} your {PRODUCT_NAME} account{how}, which confirmed that this email address is yours. We have no record that anybody confirmed it before, so somebody else could have set up the account's sign-in settings. We removed any {removed}."
+        ))
+        .lit("<br/><br/>Phone numbers, webhooks and other notification methods are still there. In each of your projects, look through them in User Settings &gt; Notification Methods, and remove any that you did not add.<br/><br/>");
+    let go_on = "You can go on signing in the way you just did.";
+    let advice = match new_password {
+        NewPassword::JustSet => {
+            return message.lit("You can sign in with the password you just set.");
+        }
+        NewPassword::NotTheirs => return message.lit(go_on),
+        NewPassword::IfWanted => " If you want to sign in with a password too, set a new one:",
+        NewPassword::Now => " You are a master admin of this server and need a password to get in when single sign-on does not work, so set a new one now:",
+    };
+    let settings = format!("{home}/accounts/forgot-password");
+    message
+        .lit(go_on)
+        .lit(advice)
+        .lit("<br/><br/>")
+        .link(&settings, "Set a new password")
+}
 
 /// Sends account emails from `ou-auth` and `ou-domain-core` through
 /// [`MailService`], rendering Node's Handlebars templates with Node's template
@@ -152,6 +191,14 @@ impl NotificationAccountMailer {
                     ))
                     .lit("<br/><br/>You can go on signing in the way you just did. If you want to sign in with a password too, set a new one:<br/><br/>")
                     .link(&new_password, "Set a new password");
+                let mut envelope = EmailEnvelope::simple_message(&mail.subject, &message);
+                envelope
+                    .vars
+                    .insert("homeUrl".to_string(), Value::String(home));
+                return envelope;
+            }
+            AccountMailKind::SignInSettingsRemoved { new_password } => {
+                let message = sign_in_settings_removed(&home, new_password);
                 let mut envelope = EmailEnvelope::simple_message(&mail.subject, &message);
                 envelope
                     .vars
@@ -405,11 +452,22 @@ impl NotificationAccountMailer {
         let (subject, template) = match &mail.event {
             AccountSecurityEvent::WrongTwoFactorCodes {
                 in_a_row,
-                is_link_sign_in,
+                begun_with,
             } => {
                 set("enteredAt", at);
                 set("wrongCodeCount", in_a_row.to_string());
+                let is_link_sign_in = *begun_with == SignInBegunWith::EmailedLink;
                 set("isMagicLinkSignIn", is_link_sign_in.to_string());
+                if let SignInBegunWith::ProjectSso {
+                    provider,
+                    project_name,
+                    is_managed,
+                } = begun_with
+                {
+                    let project = quoted(project_name);
+                    set("ssoSignInSummary", format!("Someone signed in as you through {provider}, a single sign-on provider of the {PRODUCT_NAME} project {project}, then entered wrong codes at the second step of signing in."));
+                    set("isManagedBySso", flag(*is_managed));
+                }
                 set("forgotPasswordUrl", new_password_page);
                 (
                     format!("Wrong two factor codes were entered for your {PRODUCT_NAME} account"),
@@ -609,18 +667,19 @@ impl NotificationAccountMailer {
     }
 }
 
-/// What the email that asks to confirm a project's single sign-on says: which project just signed
-/// the address in, `ask`, and until when its link works. The project's admins choose its name, and
-/// the template prints the sentence as text.
+/// What the email that asks to confirm a project's single sign-on says: which provider of which
+/// project just signed the address in, `ask`, and until when its link works. The project's admins
+/// choose both names, and the template prints the sentence as text.
 fn insert_sso_confirmation(
     vars: &mut Map<String, Value>,
     mail: &ExtendedAccountMail,
     ask: String,
     expiry: String,
 ) {
-    let project = mail.resource_name.as_deref().unwrap_or_default();
+    let project = quoted(mail.resource_name.as_deref().unwrap_or_default());
+    let provider = mail.sso_provider.as_deref().unwrap_or_default();
     let summary = format!(
-        "Someone just signed in through the single sign-on of the {PRODUCT_NAME} project \"{project}\" as {}. {ask}",
+        "Someone just signed in through {provider}, a single sign-on provider of the {PRODUCT_NAME} project {project}, as {}. {ask}",
         mail.to
     );
     let link = mail.link.clone().unwrap_or_default();

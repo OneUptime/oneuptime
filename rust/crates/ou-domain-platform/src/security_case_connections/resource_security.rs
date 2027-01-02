@@ -1258,8 +1258,9 @@ async fn count_events_naming(
     .push_param(
         ChParamType::DateTime64,
         format_clickhouse_datetime64(end_time),
-    )
-    .push_sql(" AND (");
+    );
+    push_event_filter(&mut stmt, service_filter);
+    stmt.push_sql(" AND (");
 
     let mut wrote_any = false;
     if !dedup_values.is_empty() {
@@ -1306,7 +1307,6 @@ async fn count_events_naming(
         }
     }
     stmt.push_sql(")");
-    push_event_filter(&mut stmt, service_filter);
 
     let settings = QuerySettings {
         max_execution_time_secs: Some(SECURITY_TELEMETRY_READ_TIMEOUT_SECS),

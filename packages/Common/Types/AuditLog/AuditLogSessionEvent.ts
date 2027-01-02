@@ -158,6 +158,12 @@ export const SESSION_END_CAUSE_DESCRIPTIONS: Readonly<
   [SessionEndCause.ReauthenticationFailed]: translationKey(
     "Signed out after too many wrong attempts to confirm it was them",
   ),
+  [SessionEndCause.MadeMasterAdmin]: translationKey(
+    "Signed out when they were made a server admin",
+  ),
+  [SessionEndCause.AddressProved]: translationKey(
+    "Signed out when the owner of the email address first confirmed it",
+  ),
   [SessionEndCause.Other]: translationKey("Session ended"),
 };
 

@@ -517,8 +517,9 @@ impl AiPipelineStore for PgAiPipelinesStore {
         &self,
         ai_run_id: &str,
         code_repository_id: &str,
+        pull_request_number: Option<i32>,
     ) -> Result<Option<PullRequestRecord>, DbError> {
-        self.pg_find_recorded_pull_request(ai_run_id, code_repository_id)
+        self.pg_find_recorded_pull_request(ai_run_id, code_repository_id, pull_request_number)
             .await
     }
     async fn project_github_installation_id(

@@ -289,7 +289,18 @@
     "continueToSignIn": "Continuar para o login",
     "linkInvalidTitle": "Este link de verificação não é mais válido",
     "requestNewLinkDescription": "Se o seu link expirou ou parou de funcionar, podemos enviar um novo para o seu e-mail.",
-    "tryAgain": "Tentar novamente"
+    "tryAgain": "Tentar novamente",
+    "passwordTitle": "Verifique seu e-mail",
+    "passwordDescription": "Digite a senha que você escolheu ao se cadastrar com {{email}}.",
+    "passwordButton": "Verificar e-mail",
+    "wrongPassword": "Essa não é a senha escolhida no cadastro. Confira e tente novamente, ou verifique seu e-mail sem ela.",
+    "withoutPasswordDescription": "Não sabe a senha? Você pode verificar seu e-mail sem ela. Nesse caso, a senha escolhida no cadastro deixa de funcionar, inclusive para qualquer outra pessoa que a conheça.",
+    "withoutPasswordButton": "Verificar sem senha",
+    "passwordRemovedDescription": "A senha escolhida no cadastro não funciona mais.",
+    "choosePasswordButton": "Escolher uma nova senha",
+    "signInNeededTitle": "Entre para alterar seu endereço de e-mail",
+    "signInNeededDescription": "Este link altera o endereço de e-mail de uma conta do OneUptime para {{email}}. Se a conta é sua, entre neste navegador com o endereço de e-mail atual dela e abra o link novamente.",
+    "signInNeededNotYours": "Se você não pediu isso, pode fechar esta página. Nada foi alterado."
   },
   "resendVerificationEmail": {
     "button": "Reenviar e-mail de verificação",

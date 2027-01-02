@@ -27,16 +27,20 @@ use self::kubernetes::LogLine;
 use self::links::Links;
 use self::platform::Watched;
 use crate::criteria::{NotJudged, PerSeriesMatch};
-use crate::criteria_types::compared::{conditions_on_metrics, ComparedMetric, ReadMetrics};
+use crate::criteria_types::compared::{
+    conditions_on_metrics, ComparedMetric, ReadMetrics, TimesOfCheck,
+};
 use crate::criteria_types::monitor_type;
 use crate::infra_scoping::{metric_config_for_step, resolve_infra_scope, ResolvedInfraScope};
 use crate::json::items;
+use crate::packed_series::{fingerprint_of, unpacked};
 use crate::telemetry_monitor::{rows_of_check, RowsOfCheck};
 use chrono::{DateTime, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -119,6 +123,7 @@ pub(crate) struct Reasons<'a> {
     check: &'a Value,
     /// The series of the check by their fingerprints.
     series: HashMap<&'a str, &'a Value>,
+    times: TimesOfCheck,
     now: DateTime<Utc>,
 }
 
@@ -167,7 +172,7 @@ impl<'a> Reasons<'a> {
         now: DateTime<Utc>,
     ) -> Self {
         let series = items(check.get("seriesBreakdown")).iter();
-        let series = series.filter_map(|one| Some((one.get("fingerprint")?.as_str()?, one)));
+        let series = series.filter_map(|one| Some((fingerprint_of(one)?, one)));
         Self {
             pool,
             clickhouse,
@@ -175,6 +180,7 @@ impl<'a> Reasons<'a> {
             dashboard,
             check,
             series: series.collect(),
+            times: TimesOfCheck::new(),
             now,
         }
     }
@@ -211,8 +217,9 @@ impl<'a> Reasons<'a> {
         })
     }
 
-    fn entry_of(&self, series: &PerSeriesMatch) -> Option<&'a Value> {
-        self.series.get(series.fingerprint.as_str()).copied()
+    fn entry_of(&self, series: &PerSeriesMatch) -> Option<Cow<'a, Value>> {
+        let entry = self.series.get(series.fingerprint.as_str()).copied();
+        entry.map(unpacked)
     }
 
     fn compared(
@@ -220,10 +227,12 @@ impl<'a> Reasons<'a> {
         condition: &Map<String, Value>,
         series: Option<&PerSeriesMatch>,
     ) -> Option<ComparedMetric> {
+        let series = series.and_then(|series| self.entry_of(series));
         let read = ReadMetrics {
             monitor_type: self.monitor.monitor_type,
             check: self.check,
-            series: series.and_then(|series| self.entry_of(series)),
+            series: series.as_deref(),
+            times: &self.times,
         };
         ComparedMetric::of(&read, condition)
     }
@@ -416,6 +425,7 @@ impl<'a> Reasons<'a> {
     /// The metric itself: what it is, its values past the threshold and the pages that show it.
     fn of_metric(&self, met: Met<'_>, compared: &ComparedMetric, found: &Found) -> MarkdownText {
         let [queries, formulas] = self.queries();
+        let series = met.series.first().and_then(|one| self.entry_of(one));
         let links = Links {
             dashboard: &self.dashboard,
             monitor_type: self.monitor.monitor_type,
@@ -423,7 +433,7 @@ impl<'a> Reasons<'a> {
             queries,
             formulas,
             scope: &found.scope,
-            series: met.series.first().and_then(|one| self.entry_of(one)),
+            series: series.as_deref(),
             now: self.now,
         };
         let mut sections = metric::sections_of(compared);

@@ -7,6 +7,7 @@ use ou_security::log_parsers::client_address_trust::{
     is_too_broad_to_trust, read_trusted_proxy_list, MAX_TRUSTED_PROXIES,
     MAX_TRUSTED_PROXIES_TEXT_LENGTH,
 };
+use ou_telemetry::retention_limits::longer_than;
 
 // ============================================================================
 // Project creation defaults & settings validation rules (`ProjectService.ts`)
@@ -649,7 +650,8 @@ pub(super) fn apply_telemetry_ingestion_budget_rules(data: &mut PgRow) -> Result
 }
 
 /// How long a project may keep its telemetry, where 0 is no limit and empty follows the server,
-/// and how long it keeps what has no days of its own (`getTelemetryRetentionLimitProblem`).
+/// how long it keeps what has no days of its own (`getTelemetryRetentionLimitProblem`), and how
+/// long each type of telemetry.
 pub(super) fn apply_telemetry_retention_days_rules(data: &mut PgRow) -> Result<(), DbError> {
     for (column, title, fewest, too_few) in [
         (
@@ -680,12 +682,22 @@ pub(super) fn apply_telemetry_retention_days_rules(data: &mut PgRow) -> Result<(
             return refused(too_few.to_string());
         }
         if days > MAX_TELEMETRY_RETENTION_DAYS {
-            let most = format_commas(MAX_TELEMETRY_RETENTION_DAYS);
-            return refused(format!("can be at most {most}\u{a0}days."));
+            return refused(at_most_days());
         }
         data.insert(column.to_string(), json!(days));
     }
-    Ok(())
+    let too_long = data
+        .get("telemetryRetentionConfig")
+        .and_then(|config| longer_than(config, MAX_TELEMETRY_RETENTION_DAYS));
+    match too_long {
+        Some(what) => Err(DbError::BadData(format!("{what} {}", at_most_days()))),
+        None => Ok(()),
+    }
+}
+
+fn at_most_days() -> String {
+    let most = format_commas(MAX_TELEMETRY_RETENTION_DAYS);
+    format!("can be at most {most}\u{a0}days.")
 }
 
 pub(super) fn apply_ai_context_rules(data: &mut PgRow) -> Result<(), DbError> {

@@ -111,6 +111,7 @@ pub mod executors {
     pub mod server_sending_states;
     pub mod shown_images;
     pub mod sign_in_settings_cleared;
+    pub mod sso_consents;
     pub mod status_page_subscribers;
     pub mod status_pages;
     pub mod stored_checks;
@@ -189,6 +190,10 @@ pub enum WorkerError {
     /// later.
     #[error("worker queue error: {0}")]
     Unanswered(String),
+    /// A job that cannot be read was given up. It is about that job alone: the next one can be
+    /// taken at once.
+    #[error("worker queue error: {0}")]
+    GaveUpJob(String),
     /// Worker attempted to pull jobs before the boot gate opened.
     #[error("worker boot gate is closed; datastores and boot migrations must complete first")]
     BootGateClosed,
@@ -202,10 +207,10 @@ pub enum WorkerError {
 
 impl From<JobError> for WorkerError {
     fn from(error: JobError) -> Self {
-        if error.may_pass() {
-            Self::Unanswered(error.to_string())
-        } else {
-            Self::Queue(error.to_string())
+        match error {
+            JobError::Payload { .. } => Self::GaveUpJob(error.to_string()),
+            _ if error.may_pass() => Self::Unanswered(error.to_string()),
+            _ => Self::Queue(error.to_string()),
         }
     }
 }

@@ -10,7 +10,9 @@ pub type StatusCodeRange = [i64; 2];
 
 const LOWEST_SUCCESS_STATUS_CODE: i64 = 200;
 const LOWEST_ERROR_STATUS_CODE: i64 = 400;
-const HIGHEST_ERROR_STATUS_CODE: i64 = 599;
+/// The success status codes that criteria are judged by, and the error ones after them.
+const SUCCESS_STATUS_CODES: usize = 200;
+const STATUS_CODES: usize = SUCCESS_STATUS_CODES + 200;
 
 /// Criteria `checkOn` values these hints read (`CheckOn`).
 pub mod check_on {
@@ -144,10 +146,11 @@ pub fn has_active_hours(instance: &Map<String, Value>) -> bool {
     truthy(instance.get("activeHours"))
 }
 
-/// The hints of one step (`MonitorStepRetryHints.of`).
-pub fn retry_hints_of(
+/// The hints of one step (`MonitorStepRetryHints.of`), for a monitor whose default status is
+/// `default_status_id` ([`id_of`]).
+pub(crate) fn retry_hints_of(
     step: &Map<String, Value>,
-    default_monitor_status_id: Option<&Value>,
+    default_status_id: Option<&str>,
 ) -> StepRetryHints {
     let criteria = judged_criteria(step);
     let mut hints = StepRetryHints {
@@ -155,7 +158,7 @@ pub fn retry_hints_of(
         ..StepRetryHints::default()
     };
 
-    let Some(default_status_id) = id_of(default_monitor_status_id) else {
+    let Some(default_status_id) = default_status_id else {
         return hints;
     };
     if criteria
@@ -165,13 +168,14 @@ pub fn retry_hints_of(
         return hints;
     }
 
-    hints.success_can_be_healthy = (LOWEST_SUCCESS_STATUS_CODE..LOWEST_ERROR_STATUS_CODE)
-        .any(|code| is_healthy(&criteria, &default_status_id, code));
-
-    let healthy: Vec<i64> = (LOWEST_ERROR_STATUS_CODE..=HIGHEST_ERROR_STATUS_CODE)
-        .filter(|code| is_healthy(&criteria, &default_status_id, *code))
+    let healthy = healthy_status_codes(&criteria, default_status_id);
+    let (successes, errors) = healthy.split_at(SUCCESS_STATUS_CODES);
+    hints.success_can_be_healthy = successes.contains(&true);
+    let errors: Vec<i64> = (LOWEST_ERROR_STATUS_CODE..)
+        .zip(errors)
+        .filter_map(|(code, is_healthy)| is_healthy.then_some(code))
         .collect();
-    hints.healthy_error_status_codes = ranges_from_codes(&healthy);
+    hints.healthy_error_status_codes = ranges_from_codes(&errors);
     hints
 }
 
@@ -189,42 +193,56 @@ fn reads_response_time(criteria: &[&Map<String, Value>]) -> bool {
     })
 }
 
-fn judge_filter(filter: &Value, status_code: i64) -> Judgement {
-    if filter.is_null() || truthy(filter.get("evaluateOverTime")) {
-        return Judgement::NotKnown;
-    }
-    let filter_type = filter.get("filterType").and_then(Value::as_str);
-    match filter.get("checkOn").and_then(Value::as_str) {
-        Some(check_on::IS_ONLINE) => return judge_boolean(filter_type, true),
-        Some(check_on::IS_REQUEST_TIMEOUT) => return judge_boolean(filter_type, false),
-        Some(check_on::RESPONSE_STATUS_CODE) => {}
-        _ => return Judgement::NotKnown,
+/// How a filter judges a status code. What it says is read once for all of them: it may be long.
+#[derive(Debug, Clone, Copy)]
+enum StatusFilter {
+    /// Every one alike.
+    Every(Judgement),
+    /// By comparing it with a number.
+    Compared(fn(&f64, &f64) -> bool, f64),
+}
+
+impl StatusFilter {
+    fn of(filter: &Value) -> Self {
+        if filter.is_null() || truthy(filter.get("evaluateOverTime")) {
+            return Self::Every(Judgement::NotKnown);
+        }
+        let filter_type = filter.get("filterType").and_then(Value::as_str);
+        match filter.get("checkOn").and_then(Value::as_str) {
+            Some(check_on::IS_ONLINE) => return Self::Every(judge_boolean(filter_type, true)),
+            Some(check_on::IS_REQUEST_TIMEOUT) => {
+                return Self::Every(judge_boolean(filter_type, false))
+            }
+            Some(check_on::RESPONSE_STATUS_CODE) => {}
+            _ => return Self::Every(Judgement::NotKnown),
+        }
+
+        let is_met: fn(&f64, &f64) -> bool = match filter_type {
+            Some("Equal To") => f64::eq,
+            Some("Not Equal To") => f64::ne,
+            Some("Greater Than") => f64::gt,
+            Some("Less Than") => f64::lt,
+            Some("Greater Than Or Equal To") => f64::ge,
+            Some("Less Than Or Equal To") => f64::le,
+            _ => return Self::Every(Judgement::NotKnown),
+        };
+        // A number compares as itself; text as `parseInt` reads it.
+        let threshold = match filter.get("value") {
+            Some(Value::String(text)) => parse_int(text).map(|n| n as f64),
+            Some(value @ Value::Number(_)) => value.as_f64(),
+            _ => None,
+        };
+        threshold.map_or(Self::Every(Judgement::NotKnown), |threshold| {
+            Self::Compared(is_met, threshold)
+        })
     }
 
-    // A number compares as itself; text as `parseInt` reads it.
-    let threshold = match filter.get("value") {
-        Some(Value::String(text)) => parse_int(text).map(|n| n as f64),
-        Some(value @ Value::Number(_)) => value.as_f64(),
-        _ => None,
-    };
-    let Some(threshold) = threshold else {
-        return Judgement::NotKnown;
-    };
-    let status_code = status_code as f64;
-
-    let is_met = match filter_type {
-        Some("Equal To") => status_code == threshold,
-        Some("Not Equal To") => status_code != threshold,
-        Some("Greater Than") => status_code > threshold,
-        Some("Less Than") => status_code < threshold,
-        Some("Greater Than Or Equal To") => status_code >= threshold,
-        Some("Less Than Or Equal To") => status_code <= threshold,
-        _ => return Judgement::NotKnown,
-    };
-    if is_met {
-        Judgement::Met
-    } else {
-        Judgement::NotMet
+    fn judge(self, status_code: f64) -> Judgement {
+        match self {
+            Self::Every(judgement) => judgement,
+            Self::Compared(is_met, threshold) if is_met(&status_code, &threshold) => Judgement::Met,
+            Self::Compared(..) => Judgement::NotMet,
+        }
     }
 }
 
@@ -236,57 +254,78 @@ fn judge_boolean(filter_type: Option<&str>, value: bool) -> Judgement {
     }
 }
 
-fn match_of(instance: &Map<String, Value>, status_code: i64) -> CriteriaMatch {
+/// Whether each status code meets a criteria, the lowest first.
+fn matches_of(instance: &Map<String, Value>) -> [CriteriaMatch; STATUS_CODES] {
     let filters = items(instance.get("filters"));
     if filters.is_empty() {
-        return CriteriaMatch::Never;
+        return [CriteriaMatch::Never; STATUS_CODES];
     }
-    let judgements: Vec<Judgement> = filters
-        .iter()
-        .map(|filter| judge_filter(filter, status_code))
-        .collect();
-    let some_are = |judgement: Judgement| judgements.contains(&judgement);
+    let mut not_known = false;
+    let mut met = [false; STATUS_CODES];
+    let mut not_met = [false; STATUS_CODES];
+    for filter in filters.iter().map(StatusFilter::of) {
+        if matches!(filter, StatusFilter::Every(Judgement::NotKnown)) {
+            not_known = true;
+            continue;
+        }
+        let mut status_code = LOWEST_SUCCESS_STATUS_CODE as f64;
+        for (met, not_met) in met.iter_mut().zip(&mut not_met) {
+            match filter.judge(status_code) {
+                Judgement::Met => *met = true,
+                Judgement::NotMet => *not_met = true,
+                Judgement::NotKnown => not_known = true,
+            }
+            status_code += 1.0;
+        }
+    }
 
     let condition = instance
         .get("filterCondition")
         .and_then(Value::as_str)
         .filter(|condition| !condition.is_empty())
         .unwrap_or("All");
-    let matched = match condition {
-        "All" if some_are(Judgement::NotMet) => CriteriaMatch::Never,
-        "All" if some_are(Judgement::NotKnown) => CriteriaMatch::Maybe,
-        "All" => CriteriaMatch::Always,
-        "Any" if some_are(Judgement::Met) => CriteriaMatch::Always,
-        "Any" if some_are(Judgement::NotKnown) => CriteriaMatch::Maybe,
+    let always = if has_active_hours(instance) {
+        CriteriaMatch::Maybe
+    } else {
+        CriteriaMatch::Always
+    };
+    std::array::from_fn(|at| match condition {
+        "All" if not_met[at] => CriteriaMatch::Never,
+        "All" if not_known => CriteriaMatch::Maybe,
+        "All" => always,
+        "Any" if met[at] => always,
+        "Any" if not_known => CriteriaMatch::Maybe,
         "Any" => CriteriaMatch::Never,
         _ => CriteriaMatch::Maybe,
-    };
-
-    if matched == CriteriaMatch::Always && has_active_hours(instance) {
-        return CriteriaMatch::Maybe;
-    }
-    matched
+    })
 }
 
-fn is_healthy(criteria: &[&Map<String, Value>], default_status_id: &str, status_code: i64) -> bool {
+/// Whether each status code leaves the monitor healthy, the lowest first: whether the first
+/// criteria that decides it does (`isHealthy`).
+fn healthy_status_codes(
+    criteria: &[&Map<String, Value>],
+    default_status_id: &str,
+) -> [bool; STATUS_CODES] {
+    let mut healthy: [Option<bool>; STATUS_CODES] = [None; STATUS_CODES];
     for instance in criteria {
-        let matched = match_of(instance, status_code);
-        if matched == CriteriaMatch::Never {
+        let opens_records = opens_records(instance);
+        if !opens_records && !changes_monitor_status(instance) {
             continue;
         }
-        if opens_records(instance) {
-            return false;
-        }
-        if changes_monitor_status(instance) {
-            if id_of(instance.get("monitorStatusId")).as_deref() != Some(default_status_id) {
-                return false;
+        let is_to_default = !opens_records
+            && id_of(instance.get("monitorStatusId")).as_deref() == Some(default_status_id);
+        for (healthy, matched) in healthy.iter_mut().zip(matches_of(instance)) {
+            if healthy.is_some() || matched == CriteriaMatch::Never {
+                continue;
             }
-            if matched == CriteriaMatch::Always {
-                return true;
+            if !is_to_default {
+                *healthy = Some(false);
+            } else if matched == CriteriaMatch::Always {
+                *healthy = Some(true);
             }
         }
     }
-    true
+    healthy.map(|healthy| healthy.unwrap_or(true))
 }
 
 #[cfg(test)]
@@ -308,6 +347,14 @@ mod tests {
 
     fn instance(value: Value) -> Value {
         json!({"_type": "MonitorCriteriaInstance", "value": value})
+    }
+
+    fn judge_filter(filter: &Value, code: i32) -> Judgement {
+        StatusFilter::of(filter).judge(f64::from(code))
+    }
+
+    fn match_of(criteria: &Map<String, Value>, code: usize) -> CriteriaMatch {
+        matches_of(criteria)[code - 200]
     }
 
     #[test]
@@ -344,7 +391,7 @@ mod tests {
                 "recoveryFilters": [{"checkOn": "Response Time (in ms)", "filterType": "Less Than", "value": 10}],
                 "changeMonitorStatus": true, "monitorStatusId": "online"
             }))])),
-            Some(&json!("online")),
+            Some("online"),
         );
         assert!(hints.reads_response_time);
         assert!(hints.healthy_error_status_codes.is_empty());
@@ -371,7 +418,7 @@ mod tests {
                 })),
                 instance(json!({"isEnabled": false, "filters": []})),
             ])),
-            Some(&json!("online")),
+            Some("online"),
         );
         assert_eq!(hints.healthy_error_status_codes, vec![[404, 404]]);
         assert!(!hints.success_can_be_healthy);
@@ -392,7 +439,7 @@ mod tests {
                     "changeMonitorStatus": true, "monitorStatusId": "online"
                 })),
             ])),
-            Some(&json!("online")),
+            Some("online"),
         );
         // Nothing says any error code is unhealthy, so all of them are healthy.
         assert_eq!(hints.healthy_error_status_codes, vec![[400, 599]]);
@@ -404,7 +451,7 @@ mod tests {
                 "filters": [{"checkOn": "Response Status Code", "filterType": "Greater Than Or Equal To", "value": 500}],
                 "changeMonitorStatus": true, "monitorStatusId": "degraded"
             }))])),
-            Some(&json!("online")),
+            Some("online"),
         );
         assert_eq!(hints.healthy_error_status_codes, vec![[400, 499]]);
         assert!(hints.success_can_be_healthy);
@@ -412,7 +459,7 @@ mod tests {
 
     #[test]
     fn judges_each_filter_kind() {
-        let judge = |filter: Value, code: i64| judge_filter(&filter, code);
+        let judge = |filter: Value, code: i32| judge_filter(&filter, code);
         assert_eq!(judge(json!(null), 200), Judgement::NotKnown);
         assert_eq!(
             judge(
@@ -478,7 +525,7 @@ mod tests {
             ),
             Judgement::NotKnown
         );
-        let status = |filter_type: &str, value: i64, code: i64| {
+        let status = |filter_type: &str, value: i64, code: i32| {
             judge(
                 json!({"checkOn": "Response Status Code", "filterType": filter_type, "value": value}),
                 code,
@@ -547,7 +594,7 @@ mod tests {
                 let filter =
                     json!({ "checkOn": check_on, "filterType": filter_type, "value": value });
                 let condition = filter.as_object().cloned().unwrap_or_default();
-                for code in LOWEST_SUCCESS_STATUS_CODE..=HIGHEST_ERROR_STATUS_CODE {
+                for code in 200..600 {
                     let answer = json!({ "isOnline": true, "isTimeout": false,
                         "responseCode": code });
                     let is_met =
@@ -573,7 +620,7 @@ mod tests {
             {"checkOn": "Response Status Code", "filterType": "Equal To", "value": 404},
             {"checkOn": "Response Body", "filterType": "Contains", "value": "x"}
         ]);
-        let of = |condition: Value, code: i64| {
+        let of = |condition: Value, code: usize| {
             let value = json!({"filterCondition": condition, "filters": filters.clone()});
             match_of(value.as_object().unwrap_or(&Map::new()), code)
         };
@@ -611,7 +658,7 @@ mod tests {
                 "createAlerts": true, "alerts": [{"title": "teapot"}]
             })),
         ]));
-        let hints = retry_hints_of(&criteria_step, Some(&json!("online")));
+        let hints = retry_hints_of(&criteria_step, Some("online"));
         let is_healthy = |code| {
             let ranges = &hints.healthy_error_status_codes;
             ranges

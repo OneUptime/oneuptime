@@ -1,9 +1,10 @@
 //! Production executors for AI, AI Chat, AI Insights, AutoRemediation,
 //! InstanceHealth, ServerAlerts, Maintenance (HardDelete), Platform, Workflow,
-//! Runbook, Runner, Certificates, and Integrations (13 domains, 68 core jobs).
+//! Runbook, Runner, Certificates, and Integrations (13 domains, 70 core jobs).
 //!
 //! The `run_on_startup` jobs in these domains (`CredentialsAtRest:EncryptInPlace`,
-//! `PresentedKeys:ProtectAtRest`, `ShownImages:RecordMissedDuringUpgrade`) execute purely
+//! `PresentedKeys:ProtectAtRest`, `ProjectSsoConsents:CarryOver`,
+//! `ShownImages:RecordMissedDuringUpgrade`) execute purely
 //! against local Postgres/env with zero outbound internet calls and finish in milliseconds
 //! on an empty baseline database. (`CoreSSL:EnsurePrimaryHostCertificate`, which orders
 //! `HOST`'s certificate, is `ou_domain_core`'s.) `InstanceUpdate:CheckForNewVersion` also runs
@@ -14,6 +15,7 @@
 
 mod presented_keys;
 mod runbooks;
+mod shared_keys;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +67,11 @@ pub(super) const PROTECTED_AT_REST_MARKER: &str = "ProtectPresentedKeysAtRest";
 /// left its own (`RepairPresentedKeyLookupHashes`): keys made for Vercel resources since then may
 /// be stored under a hash that nothing is looked up by.
 pub(super) const REPAIR_LOOKUP_HASHES_MARKER: &str = "RepairPresentedKeyLookupHashesAgain";
+/// The mark that it is written down which project each key is of that records had at the update.
+pub(super) const KEYS_WRITTEN_DOWN_MARKER: &str = "WriteDownWhoseKeysAre";
+/// The same, done once more a day later: an update may leave a server of the release before running
+/// for a while, and that one gives records keys without writing down whose they are.
+pub(super) const KEYS_WRITTEN_DOWN_AGAIN_MARKER: &str = "WriteDownWhoseKeysAreAgain";
 pub(super) const STORED_HASH_PREFIX: &str = "sha256$";
 pub(super) const STORED_HASH_SQL_PATTERN: &str = "^sha256\\$[0-9a-f]{64}$";
 pub(super) const RUNBOOK_STEP_INTERRUPTED_MESSAGE: &str = "This step stopped being tracked because the server running it restarted or stopped responding. It may have partially run — check the target system before running this runbook again.";
@@ -242,13 +249,16 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "HardDelete:HardDeleteOlderItemsInDatabase" => {
                 retention::hard_delete_older_items(&self.deps, &ctx.deadline, &ctx.report).await?
             }
-            // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
+            // Platform (includes 5 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
                 super::credentials_at_rest::encrypt_credentials_at_rest(&self.deps, &ctx.deadline)
                     .await?
             }
             "PresentedKeys:ProtectAtRest" => {
                 protect_presented_keys_at_rest(&self.deps, &ctx.deadline).await?
+            }
+            "ProjectSsoConsents:CarryOver" => {
+                super::sso_consents::carry_over_sso_consents(&self.deps, &ctx.deadline).await?
             }
             "ShownImages:RecordMissedDuringUpgrade" => {
                 super::shown_images::record_missed_shown_images(&self.deps, &ctx.deadline).await?

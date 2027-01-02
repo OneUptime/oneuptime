@@ -297,7 +297,8 @@ fn join(places: &mut Vec<Range<usize>>) {
 
 /// Whether `text` is a JSON object or list.
 fn is_json(text: &str) -> bool {
-    text.trim_start().starts_with(['{', '[']) && serde_json::from_str::<&RawValue>(text).is_ok()
+    text.trim_start().starts_with(['{', '['])
+        && serde_json::borrowed_from_str::<&RawValue>(text).is_ok()
 }
 
 /// `places` of a JSON text, each with what is written for it. One inside a string is written as in

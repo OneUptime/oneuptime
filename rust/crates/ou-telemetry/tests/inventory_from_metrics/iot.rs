@@ -5,7 +5,7 @@ use crate::harness::{
 };
 use chrono::{DateTime, Duration, Utc};
 use futures::future::join_all;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::time::Instant;
 
 const FLEET: [(&str, &str); 1] = [("iot.fleet.name", "Warehouse Sensors")];
@@ -247,6 +247,29 @@ async fn a_device_whose_clock_is_late_has_its_readings() -> TestResult {
         &h.row(DEVICE).await?,
         &json!({ "isUp": true, "battery": 40 }),
     );
+    Ok(())
+}
+
+/// Beside what is left out for its time, each device has the reading that it sent.
+#[tokio::test]
+async fn a_reading_beside_one_of_an_older_history_is_its_own_device_s() -> TestResult {
+    const POINTS: &str = "/scopeMetrics/0/metrics/0/gauge/dataPoints";
+    let h = ou_testkit::or_skip!(harness().await?);
+    let taken = |device, percent, days| {
+        let labels = [("device.id", device)];
+        let readings = [("iot_battery_percent", percent, &labels[..])];
+        resource_metrics(&FLEET, &readings, Utc::now() - Duration::days(days))
+    };
+    let mut readings = taken("sensor-000", 5.0, 500);
+    let point = taken("sensor-001", 87.0, 0).pointer(POINTS).cloned();
+    let points = readings.pointer_mut(POINTS).and_then(Value::as_array_mut);
+    let (points, point) = points.zip(point).ok_or("no points")?;
+    points.extend(point.as_array().into_iter().flatten().cloned());
+    h.metrics(vec![readings]).await?;
+    let sql = r#"SELECT "externalId" AS "device", "latestBatteryPercent"::float8 AS "battery"
+                 FROM "IoTDevice" WHERE "projectId" = $1"#;
+    let expected = json!({ "device": "sensor-001", "battery": 87 });
+    says(&h.row(sql).await?, &expected);
     Ok(())
 }
 

@@ -40,6 +40,7 @@ En détail, OneUptime lit ces paramètres dans cet ordre, et le premier qui est 
 - **Les exceptions suivent ce dans quoi elles ont été trouvées.** Une exception est conservée aussi longtemps que le span ou le journal d'où elle vient. Les Session Replays ont leur propre rétention : voir [Autres données avec leur propre rétention](#autres-données-avec-leur-propre-rétention).
 - **Les événements de sécurité sont conservés de la même façon.** Les règles de détection, Exécuter sur les événements passés et les chasses ne remontent qu'aussi loin que les événements de sécurité sont conservés, et le disent là où il leur en faudrait plus : voir [Événements de sécurité](/docs/telemetry/security-events).
 - **Rétention maximale pour tout le serveur.** Sur une installation auto-hébergée, l'administrateur d'instance peut définir **Rétention maximale de télémétrie (jours)** et **Rétention par défaut de télémétrie (jours)** dans l'Admin Dashboard (avec des exceptions facultatives par projet). Les nouveaux enregistrements ne dépassent jamais le maximum effectif, tandis que les réglages enregistrés restent intacts.
+- **Dix ans au maximum.** Aucun paramètre ne conserve la télémétrie plus de 3 650 jours : OneUptime refuse un nombre plus grand, et compte pour 3 650 celui qui a été enregistré auparavant.
 
 ## Avant de commencer
 

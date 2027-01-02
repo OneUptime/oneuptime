@@ -21,6 +21,7 @@ use std::error::Error;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod beside_others;
 mod started_again;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -671,6 +672,56 @@ async fn registers_global_probes_as_node_does() -> TestResult {
         .await?;
     assert!(blank.newly_registered);
     assert!(format!("{:?}", fx.store).starts_with("PgProbeStore"));
+    Ok(())
+}
+
+/// A probe of a project is not one of the server's own, whatever it is marked as: the server's
+/// probe of the same name, or with the same key, registers as a new one. Its key would else be
+/// readable by that project.
+#[tokio::test]
+async fn a_global_probe_does_not_register_as_a_projects_probe() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let project_id = project(&fx.pool, Uuid::new_v4()).await?;
+    let same_key = Uuid::new_v4().to_string();
+    let kept = |key: &str| ou_crypto::encrypt(key, &secret());
+    let of_same_name = probe(&fx.pool, &kept(&shipped_key()), "Tokyo", true).await?;
+    let of_same_key = probe(&fx.pool, &kept(&same_key), "Mine", true).await?;
+    sqlx::query(r#"UPDATE "Probe" SET "projectId" = $1, "lastAlive" = now()"#)
+        .bind(project_id)
+        .execute(&fx.pool)
+        .await?;
+
+    for (key, name) in [
+        (Uuid::new_v4().to_string(), "Tokyo"),
+        (same_key, "Frankfurt"),
+    ] {
+        let registered = fx
+            .store
+            .register_global_probe(&GlobalProbeRegistration {
+                probe_key: key,
+                name: Some(name.to_string()),
+                description: Some("The server's own".to_string()),
+            })
+            .await?;
+        assert!(registered.newly_registered, "{name}: {registered:?}");
+        let project: Option<Uuid> =
+            sqlx::query_scalar(r#"SELECT "projectId" FROM "Probe" WHERE "_id" = $1::uuid"#)
+                .bind(&registered.id)
+                .fetch_one(&fx.pool)
+                .await?;
+        assert_eq!(project, None, "{name}");
+    }
+    let untouched: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Probe"
+           WHERE "_id" = ANY($1) AND "projectId" = $2 AND "description" IS NULL"#,
+    )
+    .bind([of_same_name, of_same_key])
+    .bind(project_id)
+    .fetch_one(&fx.pool)
+    .await?;
+    assert_eq!(untouched, 2);
     Ok(())
 }
 
@@ -1625,6 +1676,123 @@ async fn claims_monitor_tests_as_node_does() -> TestResult {
         .claim_monitor_tests("nobody", 100)
         .await?
         .is_empty());
+    Ok(())
+}
+
+/// A step that was stored with a browser twice, as somebody wrote it, and a test of one: a probe
+/// of an earlier release runs the script for each pair of the names.
+#[tokio::test]
+async fn hands_out_each_browser_and_screen_size_of_a_monitor_and_of_a_test_once() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let pool = &fx.pool;
+    let project_id = project(pool, Uuid::new_v4()).await?;
+    let probe_id = probe(pool, "k", "P", true).await?;
+    let monitor_type = "Synthetic Monitor";
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": {
+                "id": "s",
+                "customCode": "return 1;",
+                "browserTypes": ["Firefox", "Firefox", "Chromium", "Firefox"],
+                "screenSizeTypes": ["Mobile", "Mobile"],
+            }
+        }] }
+    });
+    let monitor_id = monitor(
+        pool,
+        MonitorSeed {
+            id: Uuid::new_v4(),
+            project_id,
+            status_id: monitor_status(pool, project_id).await?,
+            monitor_type,
+            interval: Some("* * * * *"),
+            steps: steps.clone(),
+        },
+    )
+    .await?;
+    let due = Some(Utc::now() - Duration::minutes(1));
+    monitor_probe(pool, project_id, probe_id, monitor_id, due).await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorTest" ("_id", "version", "projectId", "monitorType", "probeId",
+             "monitorSteps", "isInQueue")
+           VALUES ($1, 1, $2, $3, $4, $5, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(monitor_type)
+    .bind(probe_id)
+    .bind(steps)
+    .execute(pool)
+    .await?;
+
+    let (probe_id, asked) = (probe_id.to_string(), json!({}));
+    let claim = fx
+        .store
+        .claim_monitors_for_request(&probe_id, 10, None, &asked)
+        .await?;
+    let (tests, _, _) = fx
+        .store
+        .claim_monitor_tests_for_request(&probe_id, 10, &asked)
+        .await?;
+    for handed_out in [claim.monitors, tests] {
+        assert_eq!(handed_out.len(), 1);
+        let step = &handed_out[0]["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"];
+        assert_eq!(step["browserTypes"], json!(["Firefox", "Chromium"]));
+        assert_eq!(step["screenSizeTypes"], json!(["Mobile"]));
+    }
+    Ok(())
+}
+
+/// A project's own probe, whatever it is marked as, runs the tests of that project, also where a
+/// test of another one was stored with its ID. A probe that OneUptime gives every project runs
+/// them all.
+#[tokio::test]
+async fn a_projects_probe_runs_no_monitor_test_of_another_project() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let pool = &fx.pool;
+    let ours = project(pool, Uuid::new_v4()).await?;
+    let theirs = project(pool, Uuid::new_v4()).await?;
+    let own = probe(pool, "k", "P", false).await?;
+    let marked_global = probe(pool, "k1", "P1", true).await?;
+    sqlx::query(r#"UPDATE "Probe" SET "projectId" = $1"#)
+        .bind(ours)
+        .execute(pool)
+        .await?;
+    let of_everybody = probe(pool, "k2", "P2", true).await?;
+    for (probe_id, runs_for) in [
+        (own, vec![ours]),
+        (marked_global, vec![ours]),
+        (of_everybody, vec![ours, theirs]),
+    ] {
+        for (age_minutes, project_id) in [(2, ours), (1, theirs)] {
+            sqlx::query(
+                r#"INSERT INTO "MonitorTest" ("_id", "version", "projectId", "monitorType", "probeId",
+                     "monitorSteps", "isInQueue", "createdAt")
+                   VALUES (gen_random_uuid(), 1, $1, 'Port', $2, $3, true, now() - make_interval(mins => $4::int))"#,
+            )
+            .bind(project_id)
+            .bind(probe_id)
+            .bind(port_steps()?)
+            .bind(age_minutes)
+            .execute(pool)
+            .await?;
+        }
+        let claimed = fx
+            .store
+            .claim_monitor_tests(&probe_id.to_string(), 100)
+            .await?;
+        let projects: Vec<Value> = claimed
+            .iter()
+            .map(|test| test["projectId"]["value"].clone())
+            .collect();
+        assert_eq!(json!(projects), json!(runs_for));
+    }
     Ok(())
 }
 

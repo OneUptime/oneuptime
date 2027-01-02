@@ -33,14 +33,15 @@ impl StatementGenerator<'_> {
 
         // The other conditions hold inside, too: only their samples, and the stacks of those, are
         // read, on each shard.
-        let mut others = Statement::from_sql(" WHERE TRUE");
+        let mut of_others = Map::new();
         for (column, value) in query {
             let one = Map::from_iter([(column.clone(), value.clone())]);
-            let condition = self.to_where_statement(&one, None)?;
-            if !condition.names(FRAMES) {
-                others.append(&condition);
+            if !self.to_where_statement(&one, None)?.names(FRAMES) {
+                of_others.extend(one);
             }
         }
+        let mut others = Statement::from_sql(" WHERE TRUE");
+        others.append(&self.to_where_statement(&of_others, None)?);
         let mut rows = Statement::from_sql(
             "(SELECT * EXCEPT (frames) \
              REPLACE (if(empty(stacktrace), frames, stacktrace) AS stacktrace) FROM ",

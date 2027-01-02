@@ -4,28 +4,38 @@
 //!
 //! The link goes only to the address the provider asserted, never into the
 //! sign-in's answer. An account's link carries a UUID token, stored with the
-//! account and the address for 24 hours and one use, and a signature over it
-//! under the token signing key. An address with no account gets a signed claim
-//! (`account`) instead, which works for 24 hours.
+//! account and the provider for 24 hours and one use ([`crate::sso_consent`]),
+//! and a signature over it and the address under the token signing key. An
+//! address with no account gets a signed claim (`account`) instead, which
+//! works for 24 hours, until there is an account at the address.
+//!
+//! Somebody who confirmed a provider without their account's second step, as
+//! everybody did before it was asked for, gets no email: their sign-in is
+//! answered with the page itself, which asks for that step and for nothing
+//! else ([`LinkKind::SecondStep`]).
+//!
+//! Confirming says who may sign the account in, and nothing of the project:
+//! the sign-in that follows adds its person to it. A link may be older than
+//! the day they were removed, and only the provider knows who is in now.
 //!
 //! Node renders `SsoSignInConfirmation.ejs` with each page's variables; this
 //! port answers the same variables as JSON, as its other routes answer.
 
-use crate::account_links::{has_expired, is_hyphenated_uuid, js_trim};
+use crate::account_links::{is_hyphenated_uuid, js_trim};
 use crate::account_mail::{ExtendedAccountMail, ExtendedAccountMailKind, PRODUCT_NAME};
 use crate::crypto_tokens::{DecodeOptions, JsonWebToken, PasswordHash, TokenSigningKey};
 use crate::oidc::is_valid_email;
 use crate::request_origin::{EmailReader, RequestOrigin, RequestOriginEmailVars};
-use crate::router::{
-    confirm_proved_address, opening_refusal, refresh_all_permissions, IdentityAppState,
-};
+use crate::router::{confirm_proved_address, opening_refusal, IdentityAppState};
 use crate::saml::{
-    cut_to_account_name, filter_project_teams, SsoTeamMembershipOutcome,
-    PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
+    cut_to_account_name, filter_project_teams, PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
 };
-use crate::store::{EmailVerificationTokenRecord, IdentityStore, UserRecord};
+use crate::sso_consent::{
+    asked_since, quoted, AskedConsent, ConsentProvider, ProviderToConfirm, OIDC, SAML,
+};
+use crate::store::{IdentityStore, UserRecord};
 use crate::AuthError;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_IN_TITLE;
 use serde_json::{json, Map, Value};
 use subtle::ConstantTimeEq;
@@ -34,6 +44,12 @@ use uuid::Uuid;
 /// What an account link's signature is made for (`SIGNATURE_PURPOSE`).
 pub const PROJECT_SSO_CONFIRMATION_SIGNATURE_PURPOSE: &str = "project-sso-sign-in-confirmation";
 
+/// The same of a link that a sign-in is answered with ([`LinkKind::SecondStep`]).
+const SECOND_STEP_SIGNATURE_PURPOSE: &str = "project-sso-second-step";
+
+/// How long such a link works.
+const SECOND_STEP_EXPIRY_MINUTES: i64 = 10;
+
 /// The `purpose` of the claim a new account's link carries
 /// (`PROJECT_SSO_NEW_ACCOUNT_PURPOSE`).
 pub const PROJECT_SSO_NEW_ACCOUNT_PURPOSE: &str = "project-sso-new-account-confirmation";
@@ -41,9 +57,56 @@ pub const PROJECT_SSO_NEW_ACCOUNT_PURPOSE: &str = "project-sso-new-account-confi
 /// The parameter that carries it (`PROJECT_SSO_NEW_ACCOUNT_PARAMETER`).
 pub const PROJECT_SSO_NEW_ACCOUNT_PARAMETER: &str = "account";
 
-/// At most one confirmation email per account (or address) and project in this
+/// At most one confirmation email per account (or address) and provider in this
 /// time (`PROJECT_SSO_CONFIRMATION_EMAIL_THROTTLE_MS`).
 pub const PROJECT_SSO_CONFIRMATION_EMAIL_THROTTLE_SECONDS: u64 = 5 * 60;
+
+/// At most this many in the same time for all the providers of a project, which its admins can
+/// add and change as they like.
+pub const PROJECT_SSO_CONFIRMATION_EMAILS_PER_PROJECT: u32 = 3;
+
+/// A provider as a confirmation link's address names it: its kind, its project and its id.
+pub type LinkAddress<'a> = (&'a str, &'a str, &'a str);
+
+/// How an account is handed a link that asks for its consent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// By email. Following it proves that the mailbox is theirs.
+    Mailbox,
+    /// As the answer to a sign-in through a provider that the account let sign it in, but without
+    /// its second step. It asks for that step, and proves nothing else.
+    SecondStep,
+}
+
+impl LinkKind {
+    /// The parameter that carries its token.
+    pub fn token_parameter(self) -> &'static str {
+        match self {
+            Self::Mailbox => "token",
+            Self::SecondStep => "secondStep",
+        }
+    }
+
+    /// What its signature is made for, so that neither kind passes for the other.
+    fn signature_purpose(self) -> &'static str {
+        match self {
+            Self::Mailbox => PROJECT_SSO_CONFIRMATION_SIGNATURE_PURPOSE,
+            Self::SecondStep => SECOND_STEP_SIGNATURE_PURPOSE,
+        }
+    }
+
+    /// The links that still work at `now` were made after this.
+    fn made_since(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        match self {
+            Self::Mailbox => asked_since(now),
+            Self::SecondStep => now - Duration::minutes(SECOND_STEP_EXPIRY_MINUTES),
+        }
+    }
+}
+
+/// An account's link as its page is opened with it: its kind, its token, and the signature over
+/// that.
+pub type SignedLink<'a> = (LinkKind, &'a str, &'a str);
 
 /// The confirmation email's subject.
 pub fn confirmation_subject() -> String {
@@ -69,41 +132,43 @@ pub enum ProjectSsoConfirmationOutcome {
     Confirmed,
     /// Not a link this server sent, or one already used.
     InvalidLink,
-    /// A link past its 24 hours.
+    /// A link that is too old: an emailed one past its 24 hours.
     ExpiredLink,
     /// The account is blocked.
     AccountBlocked,
     /// The provider was turned off or removed since the email went.
     ProviderUnavailable,
+    /// The provider was set up anew since the email went: it is not the one that asked.
+    ProviderChanged,
     /// The provider has no teams of its project to add someone new to.
     NoDefaultTeams,
-    /// The project's plan has no room for another person.
-    NoRoom,
     /// Nobody opens an account at the address, for the reason given.
     AddressRefused(&'static str),
 }
 
 /// `kind` as Node's `isProjectSsoKind` reads it.
 pub fn is_project_sso_kind(kind: &str) -> bool {
-    kind == "saml" || kind == "oidc"
+    kind == SAML || kind == OIDC
 }
 
 /// The signature an account's link carries for its token (`getSignature`):
 /// hex HMAC-SHA256, under the token signing key, of
-/// `purpose:token:kind:projectId:providerId`.
+/// `purpose:token:kind:projectId:providerId:email`, the account's address
+/// last.
 pub fn confirmation_signature(
+    link: LinkKind,
     key: &TokenSigningKey,
     token: &str,
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
+    (kind, project_id, provider_id): LinkAddress<'_>,
+    email: &str,
 ) -> String {
     let signed = [
-        PROJECT_SSO_CONFIRMATION_SIGNATURE_PURPOSE,
+        link.signature_purpose(),
         token,
         kind,
         project_id,
         provider_id,
+        email,
     ]
     .join(":");
     hex::encode(ou_crypto::derive_purpose_key(key.active_key(), &signed))
@@ -113,44 +178,68 @@ pub fn confirmation_signature(
 /// (`isSignatureValid`).
 pub fn is_confirmation_signature_valid(
     key: &TokenSigningKey,
-    token: &str,
-    signature: &str,
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
+    (link, token, signature): SignedLink<'_>,
+    address: LinkAddress<'_>,
+    email: &str,
 ) -> bool {
-    let expected = confirmation_signature(key, token, kind, project_id, provider_id);
+    let expected = confirmation_signature(link, key, token, address, email);
     bool::from(expected.as_bytes().ct_eq(signature.as_bytes()))
 }
 
 /// The confirmation page's address (`getConfirmationRoute`).
-pub fn confirmation_route(kind: &str, project_id: &str, provider_id: &str) -> String {
+pub fn confirmation_route((kind, project_id, provider_id): LinkAddress<'_>) -> String {
     format!("/identity/sso-sign-in-confirmation/{kind}/{project_id}/{provider_id}")
 }
 
 /// Where signing in through the provider starts (`getSignInStartRoute`).
-fn sign_in_start_route(kind: &str, project_id: &str, provider_id: &str) -> String {
-    let start = if kind == "saml" { "sso" } else { "oidc" };
+pub(crate) fn sign_in_start_route((kind, project_id, provider_id): LinkAddress<'_>) -> String {
+    let start = if kind == SAML { "sso" } else { "oidc" };
     format!("/identity/{start}/{project_id}/{provider_id}")
 }
 
-/// Takes the one confirmation email `throttle_key` may have now
-/// (`takeEmailSlot`).
-async fn take_email_slot(state: &IdentityAppState, throttle_key: &str) -> Result<bool, AuthError> {
-    let key = format!("project-sso-confirmation-email:{throttle_key}");
-    let lifetime = std::time::Duration::from_secs(PROJECT_SSO_CONFIRMATION_EMAIL_THROTTLE_SECONDS);
-    state.challenges.set_nx(&key, String::new(), lifetime).await
+/// Where the last confirmation email to `who` about `provider` is kept in mind.
+fn email_slot(who: &str, project_id: &str, provider: &ConsentProvider) -> String {
+    let (id, fingerprint) = (&provider.id, &provider.fingerprint);
+    format!("project-sso-confirmation-email:{who}:{project_id}:{id}:{fingerprint}")
 }
 
-/// Sends `to` the `link` that lets a project's single sign-on sign it in. The email says which
-/// project asks, and when and from where `origin` signed in: whoever administers a project can
-/// name any address there, so its reader may never have tried to sign in at all.
+/// Takes the one confirmation email `who` may have now about `provider`, and one of those they
+/// may have about all of `project_id`'s (`takeEmailSlot`).
+async fn take_email_slot(
+    state: &IdentityAppState,
+    who: &str,
+    project_id: &str,
+    provider: &ConsentProvider,
+) -> Result<bool, AuthError> {
+    let lifetime = std::time::Duration::from_secs(PROJECT_SSO_CONFIRMATION_EMAIL_THROTTLE_SECONDS);
+    let take = |slot: String| async move {
+        state
+            .challenges
+            .set_nx(&slot, String::new(), lifetime)
+            .await
+    };
+    if !take(email_slot(who, project_id, provider)).await? {
+        return Ok(false);
+    }
+    for turn in 1..=PROJECT_SSO_CONFIRMATION_EMAILS_PER_PROJECT {
+        let slot = format!("project-sso-confirmation-email:{who}:{project_id}:{turn}");
+        if take(slot).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Sends `to` the `link` that lets `provider` of a project sign it in. The email says which
+/// provider of which project asks, and when and from where `origin` signed in: whoever
+/// administers a project can name any address there, so its reader may never have tried to sign
+/// in at all.
 async fn send_link(
     state: &IdentityAppState,
     mail_kind: ExtendedAccountMailKind,
-    to: &str,
-    link: String,
+    (to, link): (&str, String),
     project_id: &str,
+    provider: &ProviderToConfirm,
     origin: RequestOriginEmailVars,
 ) -> Result<(), AuthError> {
     let mail = ExtendedAccountMail {
@@ -165,6 +254,7 @@ async fn send_link(
         status_page_delivery: None,
         sso_projects: Vec::new(),
         has_more_sso_projects: false,
+        sso_provider: Some(provider.in_words()),
         language: None,
     };
     state.mailer.send_extended(mail).await;
@@ -176,12 +266,11 @@ async fn send_link(
 pub async fn request_confirmation(
     state: &IdentityAppState,
     user: &UserRecord,
-    kind: &str,
     project_id: &str,
-    provider_id: &str,
+    provider: &ProviderToConfirm,
     origin: &RequestOrigin,
 ) {
-    let sent = send_confirmation(state, user, kind, project_id, provider_id, origin).await;
+    let sent = send_confirmation(state, user, project_id, provider, origin).await;
     if let Err(err) = sent {
         tracing::error!(error = %err, user_id = %user.id, project_id, "A project SSO confirmation email was not sent.");
     }
@@ -190,32 +279,74 @@ pub async fn request_confirmation(
 async fn send_confirmation(
     state: &IdentityAppState,
     user: &UserRecord,
-    kind: &str,
     project_id: &str,
-    provider_id: &str,
+    provider: &ProviderToConfirm,
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
-    if !take_email_slot(state, &format!("{}:{project_id}", user.id)).await? {
+    let consent = &provider.consent;
+    if !take_email_slot(state, &user.id, project_id, consent).await? {
         return Ok(());
     }
-    let token = Uuid::new_v4().to_string();
-    let lifetime = Duration::seconds(PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS);
-    let record = EmailVerificationTokenRecord {
-        token: token.clone(),
-        user_id: user.id.clone(),
-        email: user.email.clone(),
-        expires_at: Utc::now() + lifetime,
-        created_at: Utc::now(),
-    };
-    state.store.save_email_verification_token(record).await?;
-    let key = &state.config.token_signing_key;
-    let signature = confirmation_signature(key, &token, kind, project_id, provider_id);
-    let route = confirmation_route(kind, project_id, provider_id);
-    let server = state.config.server_address();
-    let link = format!("{server}{route}?token={token}&signature={signature}");
+    let asked = ask(state, user, project_id, consent).await?;
+    let link = account_link(state, LinkKind::Mailbox, &asked, &user.email);
     let mail_kind = ExtendedAccountMailKind::ConfirmProjectSsoSignIn;
     let origin = RequestOriginEmailVars::written_for(user.email_reader(), Some(origin), Utc::now());
-    send_link(state, mail_kind, &user.email, link, project_id, origin).await
+    let mail = (user.email.as_str(), link);
+    send_link(state, mail_kind, mail, project_id, provider, origin).await
+}
+
+/// Keeps a new link that asks for `user`'s consent to the project's `provider`.
+async fn ask(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    project_id: &str,
+    provider: &ConsentProvider,
+) -> Result<AskedConsent, AuthError> {
+    let asked = AskedConsent {
+        token: Uuid::new_v4().to_string(),
+        user_id: user.id.clone(),
+        project_id: project_id.to_string(),
+        provider: provider.clone(),
+        asked_at: Utc::now(),
+    };
+    state.store.ask_project_sso_consent(&asked).await?;
+    Ok(asked)
+}
+
+/// The address of the page that asks for the second step of `user`, who let the project's
+/// `provider` sign them in without it.
+pub(crate) async fn second_step_page(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    project_id: &str,
+    provider: &ConsentProvider,
+) -> Result<String, AuthError> {
+    let asked = ask(state, user, project_id, provider).await?;
+    Ok(account_link(
+        state,
+        LinkKind::SecondStep,
+        &asked,
+        &user.email,
+    ))
+}
+
+/// The link of `kind` that asks for `asked`, whose account has the address `email`.
+pub fn account_link(
+    state: &IdentityAppState,
+    kind: LinkKind,
+    asked: &AskedConsent,
+    email: &str,
+) -> String {
+    let address = (
+        asked.provider.kind,
+        asked.project_id.as_str(),
+        asked.provider.id.as_str(),
+    );
+    let (token, key) = (&asked.token, &state.config.token_signing_key);
+    let signature = confirmation_signature(kind, key, token, address, email);
+    let (server, route) = (state.config.server_address(), confirmation_route(address));
+    let parameter = kind.token_parameter();
+    format!("{server}{route}?{parameter}={token}&signature={signature}")
 }
 
 /// Emails an address with no account a link to confirm that the project's
@@ -225,13 +356,11 @@ pub async fn request_confirmation_for_new_account(
     state: &IdentityAppState,
     email: &str,
     name: Option<&str>,
-    kind: &str,
     project_id: &str,
-    provider_id: &str,
+    provider: &ProviderToConfirm,
     origin: &RequestOrigin,
 ) {
-    let send = send_new_account_confirmation;
-    let sent = send(state, email, name, kind, project_id, provider_id, origin);
+    let sent = send_new_account_confirmation(state, email, name, project_id, provider, origin);
     if let Err(err) = sent.await {
         tracing::error!(error = %err, project_id, "A project SSO confirmation email was not sent.");
     }
@@ -241,33 +370,45 @@ async fn send_new_account_confirmation(
     state: &IdentityAppState,
     email: &str,
     name: Option<&str>,
-    kind: &str,
     project_id: &str,
-    provider_id: &str,
+    provider: &ProviderToConfirm,
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
-    let throttle_key = format!("new:{}:{project_id}", email.to_lowercase());
-    if !take_email_slot(state, &throttle_key).await? {
+    let consent = &provider.consent;
+    let who = format!("new:{}", email.to_lowercase());
+    if !take_email_slot(state, &who, project_id, consent).await? {
         return Ok(());
     }
     let mut claims = Map::new();
     claims.insert("purpose".into(), PROJECT_SSO_NEW_ACCOUNT_PURPOSE.into());
     claims.insert("email".into(), email.into());
     claims.insert("name".into(), name.unwrap_or_default().into());
-    claims.insert("kind".into(), kind.into());
+    claims.insert("kind".into(), consent.kind.into());
     claims.insert("projectId".into(), project_id.into());
-    claims.insert("providerId".into(), provider_id.into());
+    claims.insert("providerId".into(), consent.id.as_str().into());
+    claims.insert(
+        "providerFingerprint".into(),
+        consent.fingerprint.as_str().into(),
+    );
     let key = &state.config.token_signing_key;
     let lifetime = PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS;
     let account = JsonWebToken::sign_json_payload(key, claims, lifetime, None)?;
-    let route = confirmation_route(kind, project_id, provider_id);
+    let route = confirmation_route((consent.kind, project_id, &consent.id));
     let server = state.config.server_address();
     let link = format!("{server}{route}?{PROJECT_SSO_NEW_ACCOUNT_PARAMETER}={account}");
     let mail_kind = ExtendedAccountMailKind::ConfirmProjectSsoNewAccount;
     // Nobody has an account here: the time is written in UTC.
     let origin =
         RequestOriginEmailVars::written_for(EmailReader::default(), Some(origin), Utc::now());
-    send_link(state, mail_kind, email, link, project_id, origin).await
+    send_link(
+        state,
+        mail_kind,
+        (email, link),
+        project_id,
+        provider,
+        origin,
+    )
+    .await
 }
 
 /// What a new account's link claims (`readNewAccountToken`).
@@ -277,6 +418,8 @@ pub struct ProjectSsoNewAccount {
     pub email: String,
     /// The name it asserted, if any.
     pub name: Option<String>,
+    /// What the provider was when it did ([`ConsentProvider::fingerprint`]).
+    pub provider_fingerprint: String,
     /// Whether the link is past its 24 hours.
     pub is_expired: bool,
 }
@@ -286,15 +429,10 @@ pub struct ProjectSsoNewAccount {
 pub fn read_new_account_token(
     key: &TokenSigningKey,
     account: &str,
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
+    address: LinkAddress<'_>,
 ) -> Option<ProjectSsoNewAccount> {
-    if account.is_empty()
-        || !is_project_sso_kind(kind)
-        || !is_hyphenated_uuid(project_id)
-        || !is_hyphenated_uuid(provider_id)
-    {
+    let (kind, project_id, provider_id) = address;
+    if account.is_empty() || !is_link_address(address) {
         return None;
     }
     let (claims, is_expired) =
@@ -324,115 +462,106 @@ pub fn read_new_account_token(
     is_for_this_link.then(|| ProjectSsoNewAccount {
         email: email.to_string(),
         name: name.map(str::to_string),
+        provider_fingerprint: text("providerFingerprint").unwrap_or_default().to_string(),
         is_expired,
     })
 }
 
-/// The teams of an enabled provider of this kind and project, or `None` when
-/// there is no such provider any more (`findProvider`).
-async fn find_provider_teams(
+/// Whether `address` is one a link of this server has.
+fn is_link_address((kind, project_id, provider_id): LinkAddress<'_>) -> bool {
+    is_project_sso_kind(kind) && is_hyphenated_uuid(project_id) && is_hyphenated_uuid(provider_id)
+}
+
+/// The enabled provider of this kind and project, with the project's teams it adds somebody new
+/// to, or `None` when there is no such provider any more (`findProvider`).
+pub(crate) async fn find_provider(
     store: &dyn IdentityStore,
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
-) -> Result<Option<Vec<String>>, AuthError> {
-    let configured = if kind == "saml" {
+    (kind, project_id, provider_id): LinkAddress<'_>,
+) -> Result<Option<(ProviderToConfirm, Vec<String>)>, AuthError> {
+    let found = if kind == SAML {
         let provider = store.find_saml_provider(provider_id).await?;
         provider
             .filter(|p| p.is_enabled && p.owner_id.as_deref() == Some(project_id))
-            .map(|p| p.default_team_ids)
+            .map(|p| (ProviderToConfirm::from(&p), p.default_team_ids))
     } else {
         let provider = store.find_oidc_provider(provider_id).await?;
         provider
             .filter(|p| p.is_enabled && p.owner_id.as_deref() == Some(project_id))
-            .map(|p| p.default_team_ids)
+            .map(|p| (ProviderToConfirm::from(&p), p.default_team_ids))
     };
-    let Some(configured) = configured else {
+    let Some((provider, configured)) = found else {
         return Ok(None);
     };
     let valid = store.valid_project_teams(project_id).await?;
-    Ok(Some(filter_project_teams(&configured, &valid)))
+    Ok(Some((provider, filter_project_teams(&configured, &valid))))
 }
 
-/// An account's link that passed every check of `confirm` and is not spent
-/// yet: what a confirmation holds between checking the link and spending it.
+/// An account's link that passed every check and is not spent yet: what its page shows, and what
+/// a confirmation holds between checking the link and spending it.
 pub struct CheckedLink {
+    /// How its account was handed it.
+    pub kind: LinkKind,
     token: String,
-    user: UserRecord,
+    /// The account it asks.
+    pub user: UserRecord,
     project_id: String,
-    teams: Vec<String>,
-    is_already_member: bool,
+    /// The provider it asks for.
+    pub provider: ProviderToConfirm,
 }
 
 impl std::fmt::Debug for CheckedLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CheckedLink")
+            .field("kind", &self.kind)
             .field("user_id", &self.user.id)
             .field("project_id", &self.project_id)
+            .field("provider", &self.provider)
             .finish_non_exhaustive()
     }
 }
 
-/// Confirms an account's link (`confirm`): checks it in Node's order, then
-/// spends it before the account joins.
-pub async fn confirm(
-    state: &IdentityAppState,
-    token: &str,
-    signature: &str,
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
-) -> Result<ProjectSsoConfirmationOutcome, AuthError> {
-    match check_link(state, token, signature, kind, project_id, provider_id).await? {
-        Ok(link) => spend_and_join(state, link).await,
-        Err(refused) => Ok(refused),
-    }
-}
-
-/// Checks an account's link as `confirm` does, without spending it: the
-/// page it ends on when it goes no further.
+/// Checks an account's link, without spending it (`confirm`): the page it ends on when it goes no
+/// further.
 pub async fn check_link(
     state: &IdentityAppState,
-    token: &str,
-    signature: &str,
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
+    link: SignedLink<'_>,
+    address: LinkAddress<'_>,
 ) -> Result<Result<CheckedLink, ProjectSsoConfirmationOutcome>, AuthError> {
     use ProjectSsoConfirmationOutcome as Outcome;
-    let key = &state.config.token_signing_key;
-    if !is_project_sso_kind(kind)
-        || !is_hyphenated_uuid(token)
-        || !is_hyphenated_uuid(project_id)
-        || !is_hyphenated_uuid(provider_id)
-        || !is_confirmation_signature_valid(key, token, signature, kind, project_id, provider_id)
-    {
+    let (kind, token, _) = link;
+    if !is_link_address(address) || !is_hyphenated_uuid(token) {
         return Ok(Err(Outcome::InvalidLink));
     }
     let store = state.store.as_ref();
-    let Some(saved) = store.find_email_verification_token(token).await? else {
+    let Some(asked) = store.find_asked_project_sso_consent(token).await? else {
         return Ok(Err(Outcome::InvalidLink));
     };
-    if has_expired(saved.expires_at, Utc::now()) {
+    let user = store.find_user_by_id(&asked.user_id).await?;
+    // The account must still have the address the link was made for, and a OneUptime administrator
+    // never signs in through a project's provider.
+    let key = &state.config.token_signing_key;
+    let is_signed = |u: &UserRecord| is_confirmation_signature_valid(key, link, address, &u.email);
+    let Some(user) = user.filter(|u| is_signed(u) && !u.is_master_admin) else {
+        return Ok(Err(Outcome::InvalidLink));
+    };
+    if asked.asked_at <= kind.made_since(Utc::now()) {
         return Ok(Err(Outcome::ExpiredLink));
     }
-    let user = store.find_user_by_id(&saved.user_id).await?;
-    // The account must still have the address the link went to, and a
-    // OneUptime administrator never signs in through a project's provider.
-    let Some(user) = user.filter(|u| u.email == saved.email && !u.is_master_admin) else {
-        return Ok(Err(Outcome::InvalidLink));
-    };
     if user.is_blocked {
         return Ok(Err(Outcome::AccountBlocked));
     }
-    let Some(teams) = find_provider_teams(store, kind, project_id, provider_id).await? else {
+    let Some((provider, teams)) = find_provider(store, address).await? else {
         return Ok(Err(Outcome::ProviderUnavailable));
     };
-    let is_already_member = store
-        .has_any_project_membership(project_id, &user.id)
-        .await?;
-    if !is_already_member && teams.is_empty() {
-        return Ok(Err(Outcome::NoDefaultTeams));
+    if provider.consent != asked.provider {
+        return Ok(Err(Outcome::ProviderChanged));
+    }
+    let (_, project_id, _) = address;
+    if teams.is_empty() {
+        let member = store.has_any_project_membership(project_id, &user.id);
+        if !member.await? {
+            return Ok(Err(Outcome::NoDefaultTeams));
+        }
     }
     let settings = store.get_global_settings().await?;
     let refusal = opening_refusal(state, &settings, &user.email, Some(&user));
@@ -440,80 +569,119 @@ pub async fn check_link(
         return Ok(Err(Outcome::AddressRefused(refusal)));
     }
     Ok(Ok(CheckedLink {
+        kind,
         token: token.to_string(),
         user,
         project_id: project_id.to_string(),
-        teams,
-        is_already_member,
+        provider,
     }))
 }
 
-/// Spends a checked link, then lets its account join. A link another request
-/// spent first, since it was checked, is one already used (`deleteOneBy`
-/// answering other than 1).
-pub async fn spend_and_join(
+/// Spends a checked link, and lets its provider sign its account in from now on. A link that was
+/// spent or ended since it was checked is one already used. `is_second_step_passed` says whether
+/// the account's second step was asked for and passed: without it, the consent holds only for an
+/// account that has none.
+pub async fn spend_link(
     state: &IdentityAppState,
     link: CheckedLink,
+    is_second_step_passed: bool,
 ) -> Result<ProjectSsoConfirmationOutcome, AuthError> {
-    let store = state.store.as_ref();
-    if !store.delete_email_verification_token(&link.token).await? {
+    let CheckedLink {
+        kind,
+        token,
+        mut user,
+        project_id,
+        provider,
+    } = link;
+    let (consent, spends) = (&provider.consent, Some(token.as_str()));
+    let store = &state.store;
+    let given = store.give_project_sso_consent(
+        &project_id,
+        &user.id,
+        consent,
+        is_second_step_passed,
+        spends,
+    );
+    if !given.await? {
         return Ok(ProjectSsoConfirmationOutcome::InvalidLink);
     }
-    let CheckedLink {
-        user,
-        project_id,
-        teams,
-        is_already_member,
-        ..
-    } = link;
-    join_and_record_consent(state, &user, &project_id, &teams, is_already_member).await
+    if kind == LinkKind::SecondStep {
+        tracing::info!(user_id = %user.id, project_id, provider_id = %consent.id, "Project SSO sign-in confirmed with the account's second step.");
+        return Ok(ProjectSsoConfirmationOutcome::Confirmed);
+    }
+    confirm_proved_address(state, &mut user).await?;
+    // It is used up: when the consent ends as well, the next sign-in sends another.
+    let slot = email_slot(&user.id, &project_id, consent);
+    if let Err(err) = state.challenges.take(&slot).await {
+        tracing::warn!(error = %err, user_id = %user.id, project_id, "The next project SSO confirmation email may have to wait.");
+    }
+    log_confirmation(&user, &project_id, consent);
+    Ok(ProjectSsoConfirmationOutcome::Confirmed)
 }
 
-/// Confirms a new account's link (`confirmNewAccount`): it is not stored, so
-/// it is not spent, and works until it expires, as Node's does.
+fn log_confirmation(user: &UserRecord, project_id: &str, provider: &ConsentProvider) {
+    tracing::info!(user_id = %user.id, project_id, provider_id = %provider.id, "Project SSO sign-in confirmed from the mailbox.");
+}
+
+/// Checks a new account's link, without confirming it (`confirmNewAccount`): what it claims and
+/// the provider it is about, or the page it ends on. It is not stored: it is used once there is an
+/// account at its address, whoever made it.
+pub async fn check_new_account_link(
+    state: &IdentityAppState,
+    account: &str,
+    address: LinkAddress<'_>,
+) -> Result<
+    Result<(ProjectSsoNewAccount, ProviderToConfirm), ProjectSsoConfirmationOutcome>,
+    AuthError,
+> {
+    use ProjectSsoConfirmationOutcome as Outcome;
+    let key = &state.config.token_signing_key;
+    let Some(claims) = read_new_account_token(key, account, address) else {
+        return Ok(Err(Outcome::InvalidLink));
+    };
+    if claims.is_expired {
+        return Ok(Err(Outcome::ExpiredLink));
+    }
+    let store = state.store.as_ref();
+    if store.find_user_by_email(&claims.email).await?.is_some() {
+        return Ok(Err(Outcome::InvalidLink));
+    }
+    let Some((provider, teams)) = find_provider(store, address).await? else {
+        return Ok(Err(Outcome::ProviderUnavailable));
+    };
+    if provider.consent.fingerprint != claims.provider_fingerprint {
+        return Ok(Err(Outcome::ProviderChanged));
+    }
+    if teams.is_empty() {
+        return Ok(Err(Outcome::NoDefaultTeams));
+    }
+    let settings = store.get_global_settings().await?;
+    let refusal = opening_refusal(state, &settings, &claims.email, None);
+    if let Some(refusal) = refusal.await? {
+        return Ok(Err(Outcome::AddressRefused(refusal)));
+    }
+    Ok(Ok((claims, provider)))
+}
+
+/// Confirms a new account's link (`confirmNewAccount`): makes the account, which the provider may
+/// sign in from then on.
 pub async fn confirm_new_account(
     state: &IdentityAppState,
     account: &str,
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
+    address: LinkAddress<'_>,
 ) -> Result<ProjectSsoConfirmationOutcome, AuthError> {
-    use ProjectSsoConfirmationOutcome as Outcome;
-    let key = &state.config.token_signing_key;
-    let Some(claims) = read_new_account_token(key, account, kind, project_id, provider_id) else {
-        return Ok(Outcome::InvalidLink);
+    let (claims, provider) = match check_new_account_link(state, account, address).await? {
+        Ok(checked) => checked,
+        Err(refused) => return Ok(refused),
     };
-    if claims.is_expired {
-        return Ok(Outcome::ExpiredLink);
-    }
-    let store = state.store.as_ref();
-    let Some(teams) = find_provider_teams(store, kind, project_id, provider_id).await? else {
-        return Ok(Outcome::ProviderUnavailable);
-    };
-    let existing = store.find_user_by_email(&claims.email).await?;
-    if existing.as_ref().is_some_and(|u| u.is_master_admin) {
-        return Ok(Outcome::InvalidLink);
-    }
-    if existing.as_ref().is_some_and(|u| u.is_blocked) {
-        return Ok(Outcome::AccountBlocked);
-    }
-    let is_already_member = match existing.as_ref() {
-        Some(u) => store.has_any_project_membership(project_id, &u.id).await?,
-        None => false,
-    };
-    if !is_already_member && teams.is_empty() {
-        return Ok(Outcome::NoDefaultTeams);
-    }
-    let settings = store.get_global_settings().await?;
-    let refusal = opening_refusal(state, &settings, &claims.email, existing.as_ref());
-    if let Some(refusal) = refusal.await? {
-        return Ok(Outcome::AddressRefused(refusal));
-    }
-    let user = match existing {
-        Some(u) => u,
-        None => create_account(state, &claims).await?,
-    };
-    join_and_record_consent(state, &user, project_id, &teams, is_already_member).await
+    let mut user = create_account(state, &claims).await?;
+    let (_, project_id, _) = address;
+    let (store, consent) = (&state.store, &provider.consent);
+    let given = store.give_project_sso_consent(project_id, &user.id, consent, false, None);
+    given.await?;
+    confirm_proved_address(state, &mut user).await?;
+    log_confirmation(&user, project_id, consent);
+    Ok(ProjectSsoConfirmationOutcome::Confirmed)
 }
 
 /// An account for the address, not yet verified, with a password nobody
@@ -575,133 +743,138 @@ async fn create_account(
     Ok(saved)
 }
 
-/// What adding someone to a provider's teams comes to, when it does not add
-/// them (`SsoTeamMembershipOutcome`, as `joinAndRecordConsent` reads it).
-fn refusal_of(added: SsoTeamMembershipOutcome) -> Option<ProjectSsoConfirmationOutcome> {
-    match added {
-        SsoTeamMembershipOutcome::Added => None,
-        SsoTeamMembershipOutcome::NoRoom => Some(ProjectSsoConfirmationOutcome::NoRoom),
-        SsoTeamMembershipOutcome::NoTeams => Some(ProjectSsoConfirmationOutcome::NoDefaultTeams),
-    }
+/// The way out for somebody who can no longer pass the second step that a confirmation asks for.
+/// Only OneUptime Cloud asks for one, so it is OneUptime's own support that they write to.
+const NO_CODE_HINT: &str = "No longer have a code? Ask a Project Owner to clear your sign-in settings, or write to support@oneuptime.com.";
+
+/// Whether a confirmation's page asks for the account's second step too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondStepAsk<'a> {
+    /// The account has none, or the browser passed it when it signed in.
+    Not,
+    /// It asks for a code.
+    Code {
+        /// What was wrong with the last one, if there was one.
+        refusal: Option<&'a str>,
+    },
 }
 
-/// Lets the account into the project, verifies its address - the link proved
-/// it - records that the project's provider may sign it in, and builds its
-/// permissions again for every server (`joinAndRecordConsent`).
-async fn join_and_record_consent(
-    state: &IdentityAppState,
-    user: &UserRecord,
-    project_id: &str,
-    teams: &[String],
-    is_already_member: bool,
-) -> Result<ProjectSsoConfirmationOutcome, AuthError> {
-    let store = state.store.as_ref();
-    let mut proved = user.clone();
-    let _under_way = confirm_proved_address(state, &mut proved).await?;
-    let accepted_invitations = store
-        .accept_pending_project_invitations(project_id, &user.id)
-        .await?;
-    if !is_already_member && accepted_invitations == 0 {
-        let added = store
-            .add_user_to_project_teams(project_id, &user.id, teams)
-            .await?;
-        if let Some(refusal) = refusal_of(added) {
-            return Ok(refusal);
-        }
-    }
-    store
-        .grant_project_sso_consent(project_id, &user.id)
-        .await?;
-    refresh_all_permissions(state, user).await?;
-    tracing::info!(user_id = %user.id, project_id, "Project SSO sign-in confirmed from the mailbox.");
-    Ok(ProjectSsoConfirmationOutcome::Confirmed)
-}
-
-/// The page a link that is not valid shows (`INVALID_LINK_PAGE`).
-pub fn invalid_link_page() -> Value {
-    json!({
-        "title": "This link is not valid.",
-        "message": "It may already have been used, or the email address on the account may have changed. Sign in with single sign-on again and we will email you a new link.",
-    })
-}
-
-/// The page an expired link shows (`EXPIRED_LINK_PAGE`).
-pub fn expired_link_page() -> Value {
-    json!({
-        "title": "This link has expired.",
-        "message": "Sign in with single sign-on again and we will email you a new link.",
-    })
-}
-
-/// The page asking an account to confirm (the GET route's), naming the
-/// project `project_name`.
+/// The page a checked `link` opens (the GET route's), which asks its account to confirm: it names
+/// the project `project_name` and its provider, and posts `fields` back.
 pub fn confirm_account_page(
-    (kind, project_id, provider_id): (&str, &str, &str),
+    address: LinkAddress<'_>,
     project_name: &str,
-    token: &str,
-    signature: &str,
+    link: &CheckedLink,
+    fields: Value,
+    second_step: SecondStepAsk<'_>,
 ) -> Value {
-    json!({
+    let (provider, project) = (link.provider.in_words(), quoted(project_name));
+    let (message, again) = match link.kind {
+        LinkKind::Mailbox => (
+            format!("Allow {provider}, a single sign-on provider of the OneUptime project {project}, to sign you in? It can then sign you in to your whole OneUptime account, not only to this project. You only need to do this once for this provider. If you did not just try to sign in through it, close this page."),
+            "open this link again",
+        ),
+        LinkKind::SecondStep => (
+            format!("You use two-factor authentication, so from now on we ask for your second step once for each single sign-on provider. Allow {provider}, a single sign-on provider of the OneUptime project {project}, to go on signing you in to your whole OneUptime account? If you did not just try to sign in through it, close this page."),
+            "reload this page",
+        ),
+    };
+    let mut page = json!({
         "title": "Confirm single sign-on.",
-        "message": format!("Allow the single sign-on of the OneUptime project \"{project_name}\" to sign you in to your OneUptime account? You only need to do this once for this project. If you did not just try to sign in through it, close this page."),
-        "formAction": confirmation_route(kind, project_id, provider_id),
-        "token": token,
-        "signature": signature,
+        "message": message,
+        "formAction": confirmation_route(address),
+        "fields": fields,
         "buttonText": "Confirm Sign-In",
-    })
+    });
+    if let SecondStepAsk::Code { refusal } = second_step {
+        page["codeLabel"] = "Two-Factor Code".into();
+        page["codeHint"] = format!("From your authenticator app, or a backup code. To use a security key, sign in to OneUptime in this browser, then {again}.").into();
+        page["noCodeHint"] = NO_CODE_HINT.into();
+        page["codeRefusal"] = refusal.unwrap_or_default().into();
+    }
+    page
 }
 
 /// The page asking an address with no account to confirm, naming the
-/// project `project_name`.
+/// project `project_name` and its provider.
 pub fn confirm_new_account_page(
-    (kind, project_id, provider_id): (&str, &str, &str),
+    address: LinkAddress<'_>,
     project_name: &str,
+    provider: &ProviderToConfirm,
     account: &str,
 ) -> Value {
+    let (provider, project) = (provider.in_words(), quoted(project_name));
     json!({
         "title": "Confirm single sign-on.",
-        "message": format!("Allow the single sign-on of the OneUptime project \"{project_name}\" to set up your OneUptime account and sign you in? If you did not just try to sign in through it, close this page."),
-        "formAction": confirmation_route(kind, project_id, provider_id),
-        PROJECT_SSO_NEW_ACCOUNT_PARAMETER: account,
+        "message": format!("Allow {provider}, a single sign-on provider of the OneUptime project {project}, to set up your OneUptime account and sign you in? If you did not just try to sign in through it, close this page."),
+        "formAction": confirmation_route(address),
+        "fields": { PROJECT_SSO_NEW_ACCOUNT_PARAMETER: account },
         "buttonText": "Confirm Sign-In",
     })
 }
 
-/// The page a confirmation ends on (the POST route's).
-pub fn outcome_page(
-    outcome: ProjectSsoConfirmationOutcome,
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
-) -> Value {
-    match outcome {
-        ProjectSsoConfirmationOutcome::Confirmed => json!({
-            "title": "Single sign-on confirmed.",
-            "message": "This project's single sign-on can now sign you in to OneUptime. Continue to finish signing in.",
-            "linkUrl": sign_in_start_route(kind, project_id, provider_id),
-            "linkText": "Continue to sign in",
-        }),
-        ProjectSsoConfirmationOutcome::InvalidLink => invalid_link_page(),
-        ProjectSsoConfirmationOutcome::ExpiredLink => expired_link_page(),
-        ProjectSsoConfirmationOutcome::AccountBlocked => json!({
-            "title": "Account blocked.",
-            "message": "Your account has been blocked. Please contact your administrator.",
-        }),
-        ProjectSsoConfirmationOutcome::ProviderUnavailable => json!({
-            "title": "Single sign-on is not available.",
-            "message": "This project's single sign-on has been turned off or removed since this email was sent. Please contact your administrator.",
-        }),
-        ProjectSsoConfirmationOutcome::NoDefaultTeams => json!({
-            "title": "No teams added.",
-            "message": "No teams have been added to this SSO config. Please contact your admin and have default teams added.",
-        }),
-        ProjectSsoConfirmationOutcome::NoRoom => json!({
-            "title": "No room in this project.",
-            "message": "This project's plan has no room for another person, so you were not added to it. Ask a Project Owner to free a seat or change its plan, then sign in again.",
-        }),
-        ProjectSsoConfirmationOutcome::AddressRefused(refusal) => json!({
-            "title": DISPOSABLE_EMAIL_SIGN_IN_TITLE,
-            "message": refusal,
-        }),
+/// The page that a link of `kind` ends on (the POST route's), for a sign-in that starts at `start`.
+pub fn outcome_page(outcome: ProjectSsoConfirmationOutcome, kind: LinkKind, start: &str) -> Value {
+    use ProjectSsoConfirmationOutcome as Outcome;
+    let is_emailed = kind == LinkKind::Mailbox;
+    let (title, message) = match outcome {
+        Outcome::Confirmed => (
+            "Single sign-on confirmed.",
+            "This provider can now sign you in to OneUptime. Continue to finish signing in.",
+        ),
+        Outcome::InvalidLink if is_emailed => (
+            "This link is not valid.",
+            "It may already have been used, or the email address on the account may have changed. Sign in with single sign-on again and we will email you a new link.",
+        ),
+        Outcome::InvalidLink => (
+            "This page is no longer valid.",
+            "This page may already have been used, or something about your account may have changed since. Sign in with single sign-on again.",
+        ),
+        Outcome::ExpiredLink if is_emailed => (
+            "This link has expired.",
+            "Sign in with single sign-on again and we will email you a new link.",
+        ),
+        Outcome::ExpiredLink => (
+            "This page has expired.",
+            "You did not confirm within 10 minutes. Sign in with single sign-on again.",
+        ),
+        Outcome::AccountBlocked => (
+            "Account blocked.",
+            "Your account has been blocked. Please contact your administrator.",
+        ),
+        Outcome::ProviderUnavailable if is_emailed => (
+            "Single sign-on is not available.",
+            "This project's single sign-on has been turned off or removed since this email was sent. Please contact your administrator.",
+        ),
+        Outcome::ProviderUnavailable => (
+            "Single sign-on is not available.",
+            "This project's single sign-on has been turned off or removed. Please contact your administrator.",
+        ),
+        Outcome::ProviderChanged if is_emailed => (
+            "This provider has changed.",
+            "The project's admins have changed the settings of this single sign-on provider since this email was sent. Sign in with single sign-on again and we will email you a new link.",
+        ),
+        Outcome::ProviderChanged => (
+            "This provider has changed.",
+            "The project's admins have just changed the settings of this single sign-on provider. Sign in with single sign-on again and we will email you a link to confirm it.",
+        ),
+        Outcome::NoDefaultTeams => (
+            "No teams added.",
+            "No teams have been added to this SSO config. Please contact your admin and have default teams added.",
+        ),
+        Outcome::AddressRefused(refusal) => (DISPOSABLE_EMAIL_SIGN_IN_TITLE, refusal),
+    };
+    let goes_on = match outcome {
+        Outcome::Confirmed => Some("Continue to sign in"),
+        Outcome::InvalidLink | Outcome::ExpiredLink | Outcome::ProviderChanged if !is_emailed => {
+            Some("Sign in again")
+        }
+        _ => None,
+    };
+    let mut page = json!({ "title": title, "message": message });
+    if let Some(text) = goes_on {
+        page["linkUrl"] = start.into();
+        page["linkText"] = text.into();
     }
+    page
 }

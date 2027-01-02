@@ -387,10 +387,12 @@ OneUptime svarar på en export så fort data står i kö, och data visas några 
 | `413` | — | Begäran är större än storleksgränsen. | Skicka mindre batcher. |
 | `415` | — | `Content-Encoding` stöds inte. | Använd `gzip`, `deflate` eller `zstd`, eller ingen komprimering. |
 | `422` | `PERMISSION_DENIED` | Nyckeln är inaktiverad, eller så är det en webbläsarnyckel som används utanför sina tillåtna origins. | Aktivera nyckeln igen, eller skicka med en servernyckel. |
-| `429` | `RESOURCE_EXHAUSTED` | Nyckelns **Gräns för förfrågningar per minut** är nådd. | Först ingenting: Exportörer försöker igen efter tiden i `Retry-After`. Höj gränsen om det fortsätter. |
+| `429` | `RESOURCE_EXHAUSTED` | Nyckelns **Gräns för förfrågningar per minut** är nådd, eller så har projektet skickat telemetri från väldigt många olika tidigare dagar på en gång. Svaret säger vilket. | Först ingenting: Exportörer försöker igen efter tiden i `Retry-After`. Om det fortsätter, höj gränsen eller skicka gammal telemetri i tidsordning. En collector som skickar den i en annan ordning behöver `max_elapsed_time: 0` under `retry_on_failure`; annars kastar den det som avvisas i några minuter. |
 | `503` | `UNAVAILABLE` | OneUptime startar, eller så är intagskön otillgänglig. | Ingenting: OTLP-exportörer försöker själva igen vid `503`, efter `Retry-After`-tiden (5 sekunder). |
 
 `401`, `402`, `413`, `415` och `422` är permanenta fel för OTLP-exportörer: Exportören kastar batchen och loggar felet i stället för att försöka igen.
+
+En post som är större än 64 MB när den har packats upp avvisas med `413`. Mätvärden som är mer än 400 dagar gamla (`TELEMETRY_MAX_AGE_DAYS` på en installation i egen drift) utelämnas. Loggar, spans och profiler som är lika gamla lagras med tiden då de kom fram, liksom allt som är daterat mer än en dag framåt eller mer än tio år bakåt: Diagram och monitorer räknar det till i dag. En logg, ett span eller en profil behåller då tiden den skickades med i attributet `oneuptime.original_time`. Skicka därför en äldre historik bara till en installation i egen drift, och höj inställningen där först.
 
 ### Omstarter och uppgraderingar
 

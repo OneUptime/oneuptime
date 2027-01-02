@@ -90,6 +90,8 @@ const SHARED_RUST_CRATES = {
     "what is printed: a password that gets into the log does so here",
   "rust/crates/ou-security":
     "the reading of a request: its body, its query and who sent it",
+  "rust/crates/ou-serde-json":
+    "what becomes of a text that is read as JSON: the code calls serde_json through this crate",
   "rust/crates/ou-sqlx":
     "any query at all: the code calls its PostgreSQL driver through this crate",
   "rust/crates/ou-wire": "the values of a request after its JSON is read",

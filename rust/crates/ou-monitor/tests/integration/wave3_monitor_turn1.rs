@@ -1380,6 +1380,9 @@ async fn issue_14050_telemetry_exceptions_formulas_promql_queued_sweep_and_monit
             .and_then(Value::as_str),
         Some(promql_monitor_id.to_string().as_str())
     );
+    // By its project the queue keeps slots for the monitors of others.
+    let project = claimed.payload.pointer("/data/projectId");
+    assert_eq!(project, Some(&json!(seeded.project_id.to_string())));
     let next_at: Option<DateTime<Utc>> = sqlx::query_scalar(
         r#"SELECT "telemetryMonitorNextMonitorAt" FROM "Monitor" WHERE "_id" = $1"#,
     )

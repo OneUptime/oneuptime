@@ -304,6 +304,20 @@ async fn send_req(
     Ok((status, val))
 }
 
+/// The master admin confirms it's them, which a change of how somebody signs in waits for.
+async fn confirm_admin(fx: &TestFixture) -> TestResult {
+    let (st_confirm, _) = send_req(
+        &fx.app,
+        Method::POST,
+        "/api/user/reauthentication",
+        Some(fx.admin_jwt.as_str()),
+        Some(json!({ "password": ADMIN_PASSWORD })),
+    )
+    .await?;
+    assert_eq!(st_confirm, StatusCode::OK);
+    Ok(())
+}
+
 #[tokio::test]
 async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
     let fx = setup_wave1()?;
@@ -460,7 +474,9 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
         );
     }
 
-    // TeamMember routes + last-owner guard
+    // TeamMember routes + last-owner guard. The member has no password yet, so their invitation
+    // link signs in whoever holds it.
+    confirm_admin(&fx).await?;
     for (path, body) in [
         (
             "/api/team-member/search-members",
@@ -535,16 +551,7 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
 async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResult {
     let fx = setup_wave1()?;
     let admin = Some(fx.admin_jwt.as_str());
-    // A master admin's changes to somebody's sign-in wait for them to confirm it's them.
-    let (st_confirm, _) = send_req(
-        &fx.app,
-        Method::POST,
-        "/api/user/reauthentication",
-        admin,
-        Some(json!({ "password": ADMIN_PASSWORD })),
-    )
-    .await?;
-    assert_eq!(st_confirm, StatusCode::OK);
+    confirm_admin(&fx).await?;
 
     let user_routes: Vec<(Method, String, Option<Value>)> = vec![
         (

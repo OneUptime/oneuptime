@@ -351,7 +351,15 @@ pub fn generate_password_salt() -> String {
     hex::encode(bytes)
 }
 
-/// Parses `scrypt$N=...,r=...,p=...$<hex>` with exact sanity bounds from `PasswordHash.parse`.
+/// The most work that checking a password against a stored hash may take, as `N * r * p`: eight
+/// times what a hash written today asks for, which is 128 MiB of memory. OneUptime has never
+/// written one that asks for more than today's, and a planted one could hold gigabytes of memory
+/// for each sign-in that is tried.
+const MAX_SCRYPT_WORK: u64 =
+    8 * SCRYPT_DEFAULT_N as u64 * SCRYPT_DEFAULT_R as u64 * SCRYPT_DEFAULT_P as u64;
+
+/// Parses `scrypt$N=...,r=...,p=...$<hex>` with the sanity bounds from `PasswordHash.parse`, and
+/// with no more work than [`MAX_SCRYPT_WORK`].
 pub fn parse_scrypt_hash(stored: &str) -> Option<ParsedScryptHash> {
     let mut parts = stored.split('$');
     let scheme = parts.next()?;
@@ -371,6 +379,9 @@ pub fn parse_scrypt_hash(stored: &str) -> Option<ParsedScryptHash> {
     let r: u32 = r_str.parse().ok()?;
     let p: u32 = p_str.parse().ok()?;
     if n <= 1 || n > 1_048_576 || (n & (n - 1)) != 0 || r == 0 || r > 32 || p == 0 || p > 16 {
+        return None;
+    }
+    if u64::from(n) * u64::from(r) * u64::from(p) > MAX_SCRYPT_WORK {
         return None;
     }
     Some(ParsedScryptHash {
@@ -846,6 +857,20 @@ mod tests {
         assert!(parse_scrypt_hash("scrypt$N=16384,r=8,p=1,x=1$aa").is_none());
         assert!(parse_scrypt_hash("scrypt$N=3,r=8,p=1$aa").is_none()); // non power-of-2
         assert!(parse_scrypt_hash("scrypt$N=16384,r=0,p=1$aa").is_none());
+        // Each number within its bounds, and all three together more work than a sign-in may take.
+        for costs in [
+            "N=1048576,r=32,p=16",
+            "N=262144,r=8,p=1",
+            "N=16384,r=8,p=16",
+        ] {
+            let stored = format!("scrypt${costs}$aa");
+            assert!(parse_scrypt_hash(&stored).is_none(), "{costs}");
+        }
+        // Eight times the work of today's hashes is read: the cost may be raised that far.
+        for costs in ["N=131072,r=8,p=1", "N=16384,r=8,p=8", "N=16384,r=8,p=1"] {
+            let stored = format!("scrypt${costs}$aa");
+            assert!(parse_scrypt_hash(&stored).is_some(), "{costs}");
+        }
 
         // Shipped secret detection
         assert!(is_encryption_secret_insecure(None));

@@ -2,6 +2,7 @@
 //! that names the log that resolves a group, which of them have recovered.
 
 use super::groups::{left_out, of_all, GroupedMonitor, MAX_GROUPS};
+use super::step_memory::StepMemory;
 use super::{json_u64, TelemetryMonitorEvaluator};
 use crate::evaluator::EvaluationError;
 use crate::grouping::compute_series_fingerprint;
@@ -71,9 +72,10 @@ impl TelemetryMonitorEvaluator {
     pub(super) async fn count_log_groups(
         &self,
         asked: &GroupedLogs<'_>,
+        memory: &mut StepMemory,
     ) -> Result<Value, EvaluationError> {
         let statement = |first: &str| asked.statement(first);
-        let found = self.read_groups(&asked.of, statement).await?;
+        let found = self.read_groups(&asked.of, statement, memory).await?;
         let (mut groups, mut resolved) = (Vec::new(), Vec::new());
         let (mut failing, mut without_resource) = (HashSet::new(), BTreeSet::new());
         for row in &found.rows {

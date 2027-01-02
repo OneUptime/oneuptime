@@ -426,6 +426,22 @@ pub fn ip_allowlist_matches(entries: &[String], client_ip: &str) -> bool {
     })
 }
 
+/// The entries of a status page's or a dashboard's stored IP allowlist, one a line, trimmed, blanks
+/// dropped. Only an empty text is no list there: one of blank lines lets nobody in, and keeps an
+/// entry that is no address, where [`ip_allowlist_allows`] lets everyone past an empty list.
+pub fn page_ip_allowlist_entries(stored: &str) -> Vec<String> {
+    let entries: Vec<String> = stored
+        .lines()
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    if entries.is_empty() && !stored.is_empty() {
+        return vec!["no address".to_string()];
+    }
+    entries
+}
+
 /// Whether `client_ip` passes an IP allowlist (`FormService.isClientIpAllowed`
 /// over `IP.isInWhitelist`, `#21743`): an empty list lets everyone in, and an address
 /// that cannot be told no one. Entries and the address are compared in

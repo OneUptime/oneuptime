@@ -8,14 +8,18 @@
 //! range around it, or of a network its Cloudflare events say it sent from, by its ASN; for a
 //! network, of the network, a range around it or inside it, or an address inside it. A block
 //! lifted counts for nothing: somebody ended it on purpose. Read from the blocklist, which keeps
-//! every block it ever made, as OneUptime: a policy and a campaign ask it for any reader.
+//! every block it ever made, as OneUptime: a policy and a campaign ask it for any reader. A person
+//! is told how many there were, and the latest of those that they read
+//! ([`OffenderRecord::as_seen_by`]).
 
 use super::policy::{BlockDuration, ACTION_CHALLENGE};
+use crate::security_data_hooks::common::table;
 use crate::security_data_hooks::network_address_block::{
     contains_block, is_single_address, AddressFamily, NetworkAddressBlock,
 };
 use crate::security_data_hooks::security_block_rules::{read_asn, read_value, STATE_LIFTED};
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
@@ -76,6 +80,41 @@ pub struct OffenderRecord {
     pub offence_count: usize,
     /// The latest that counts.
     pub last: Option<OffenderBlock>,
+}
+
+impl OffenderRecord {
+    /// The record as `props` may be told of it: the latest that counts is the latest of those that
+    /// they read, as a label on the incident of a case keeps the blocks made for the case from some.
+    /// How many count is the ladder's, and the same for everyone.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read which of them they read.
+    pub async fn as_seen_by(
+        mut self,
+        service: &PgService,
+        props: &InteractionProps,
+    ) -> Result<Self, DbError> {
+        let offences = || self.blocks.iter().filter(|held| is_offence(held));
+        let ids: Vec<Uuid> = offences()
+            .filter_map(|held| Uuid::parse_str(&held.security_block_id).ok())
+            .collect();
+        let read = match service
+            .ids_read_among(table("SecurityBlock")?, &ids, props)
+            .await
+        {
+            Ok(read) => read,
+            // Who may make blocks without reading the blocklist.
+            Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let latest = read.first().map(Uuid::to_string);
+        let last = offences()
+            .find(|held| Some(&held.security_block_id) == latest.as_ref())
+            .cloned();
+        self.last = last;
+        Ok(self)
+    }
 }
 
 /// Whether a block counts as an offence: one nobody lifted (`isSecurityRepeatOffence`).

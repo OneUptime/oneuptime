@@ -1,5 +1,7 @@
 use super::*;
+use crate::server_api::mcp_program_secrets;
 use ou_model_hooks::resource_ai_access::agent_keys::AccountAgentKeys;
+use ou_model_hooks::saved_credentials::RUNNER_PROXY_KEY;
 use sqlx::PgConnection;
 
 impl PgRunbookStore {
@@ -613,18 +615,18 @@ impl PgRunbookStore {
     }
 
     /// The saved headers of an `ExternalMcpServer` (`readExternalMcpServerHeaders`), each value
-    /// decrypted: Node encrypts every value and keeps the names readable; a value written before
-    /// that, or by this server's CRUD, is read as it is. The proxy's own metadata
+    /// decrypted once: Node encrypts every value and keeps the names readable; a value written
+    /// before that, or by this server's CRUD, is read as it is. The proxy's own metadata
     /// (`_oneuptimeRunnerProxy`, an object) and empty values are left out.
     pub(super) fn decrypted_mcp_headers(&self, stored: Option<Value>) -> Vec<(String, String)> {
-        let map = match stored {
-            Some(Value::Object(map)) => map,
-            // A column encrypted whole holds the JSON of the headers.
+        let (map, is_decrypted) = match stored {
+            Some(Value::Object(map)) => (map, false),
+            // A column encrypted whole holds the JSON of the headers, each value as it was typed.
             Some(Value::String(text)) => match self
                 .decrypt_secret_column(Some(text))
                 .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
             {
-                Some(Value::Object(map)) => map,
+                Some(Value::Object(map)) => (map, true),
                 _ => return Vec::new(),
             },
             _ => return Vec::new(),
@@ -635,22 +637,39 @@ impl PgRunbookStore {
                 continue;
             };
             let name = name.trim().to_string();
-            let Some(value) = self.decrypted_secret(Some(value)) else {
-                continue;
+            let value = if is_decrypted {
+                value.trim().to_string()
+            } else {
+                self.decrypted_secret(Some(value)).unwrap_or_default()
             };
-            if !name.is_empty() {
+            if !name.is_empty() && !value.is_empty() {
                 headers.push((name, value));
             }
         }
         headers
     }
 
+    /// The program an `ExternalMcpServer` is when its Runner starts it, with its arguments, its
+    /// working directory and its environment: what its settings keep beside its `headers`.
+    fn stored_mcp_program(&self, headers: Option<&Value>) -> Option<Value> {
+        // A column encrypted whole holds the JSON of the headers.
+        let whole = headers
+            .and_then(Value::as_str)
+            .and_then(|text| self.decrypt_secret_column(Some(text.to_string())))
+            .and_then(|plain| serde_json::from_str::<Value>(&plain).ok());
+        let proxy = whole.as_ref().or(headers)?.get(RUNNER_PROXY_KEY)?;
+        proxy
+            .get("stdio")
+            .filter(|stdio| stdio.is_object())
+            .cloned()
+    }
+
     /// Loads an `ExternalMcpServer` of `project_id` for an `McpProxy` job, its sign-in secrets
     /// decrypted (Node's `prepareMcpProxyClaim`): the headers to send - `Authorization: Bearer`
     /// for `BearerToken`, the saved headers for `Headers` - or the OAuth client for
-    /// `OAuthClientCredentials`, and the values to keep out of the job's output. `None` when
-    /// there is no such server in the project; a disabled server is returned with
-    /// `is_enabled: false`.
+    /// `OAuthClientCredentials`, and the values to keep out of the job's output; and the program
+    /// to start, for a server that is one. `None` when there is no such server in the project; a
+    /// disabled server is returned with `is_enabled: false`.
     pub async fn get_external_mcp_server(
         &self,
         id: Uuid,
@@ -726,6 +745,7 @@ impl PgRunbookStore {
             _ => {}
         }
         let transport = text("transport")?.unwrap_or_else(|| "http".to_string());
+        let stored_headers: Option<Value> = row.try_get("headers")?;
 
         Ok(Some(ExternalMcpServerConfig {
             id: row.try_get("_id")?,
@@ -735,6 +755,7 @@ impl PgRunbookStore {
             headers,
             oauth,
             secret_values,
+            stdio: self.stored_mcp_program(stored_headers.as_ref()),
             is_enabled: row.try_get::<Option<bool>, _>("isEnabled")?.unwrap_or(true),
         }))
     }
@@ -1077,16 +1098,17 @@ impl PgRunbookStore {
                     Ok(stored.filter(|stored| !stored.is_empty()))
                 };
                 // An OAuth 2.0 variable's value is the access token last fetched for it, a
-                // secret whatever the variable says of itself; its content is empty.
+                // secret whatever the variable says of itself; its content is empty. Only the
+                // token is kept encrypted: a content is what somebody typed, whatever it looks like.
                 let is_oauth2 =
                     stored("variableType")?.as_deref() == Some(OAUTH2_WORKFLOW_VARIABLE_TYPE);
                 let is_secret = is_oauth2 || row.try_get::<bool, _>("isSecret")?;
                 let content = match is_oauth2 {
-                    true => stored("oauthAccessToken")?,
+                    true => self.decrypt_secret_column(stored("oauthAccessToken")?),
                     false => stored("content")?,
                 };
                 let (value, secret_value) = match is_secret {
-                    true => (None, self.decrypt_secret_column(content)),
+                    true => (None, content),
                     false => (content, None),
                 };
                 records.push(RunbookVariableRecord {
@@ -1121,22 +1143,8 @@ impl PgRunbookStore {
         }
 
         if job.step_type == RunbookStepType::McpProxy {
-            let mut secrets: Vec<String> = Vec::new();
-            if let Some(env_map) = job
-                .payload
-                .get("stdio")
-                .and_then(Value::as_object)
-                .and_then(|s| s.get("env"))
-                .and_then(Value::as_object)
-            {
-                for env_val in env_map.values() {
-                    if let Some(s) = env_val.as_str() {
-                        if s.len() >= 4 {
-                            secrets.push(s.to_owned());
-                        }
-                    }
-                }
-            }
+            // A job stored before the program was left to the server's settings holds it itself.
+            let mut secrets = mcp_program_secrets(job.payload.get("stdio"));
 
             let server_id = job
                 .payload
@@ -1172,7 +1180,10 @@ impl PgRunbookStore {
             if let Some(oauth_secret) = self.decrypted_secret(row.try_get("oauthClientSecret")?) {
                 secrets.push(oauth_secret);
             }
-            for (_name, value) in self.decrypted_mcp_headers(row.try_get("headers")?) {
+            let headers: Option<Value> = row.try_get("headers")?;
+            let program = self.stored_mcp_program(headers.as_ref());
+            secrets.extend(mcp_program_secrets(program.as_ref()));
+            for (_name, value) in self.decrypted_mcp_headers(headers) {
                 secrets.push(value.clone());
                 let trimmed = value.trim();
                 let lower = trimmed.to_ascii_lowercase();

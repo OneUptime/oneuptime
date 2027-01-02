@@ -913,8 +913,8 @@ async fn a_steps_result_is_cut_and_anything_else_stops_it() -> TestResult {
     assert!(greedy.output.len() < MAX_BASH_OUTPUT_BYTES + 100);
     assert!(greedy.output.ends_with("... [output truncated]"));
     assert_eq!(
-        greedy.error_message.map(|message| message.len()),
-        Some(MAX_ERROR_MESSAGE_CHARS)
+        greedy.error_message,
+        Some("e".repeat(MAX_ERROR_MESSAGE_CHARS) + TRUNCATED_OUTPUT_MARKER)
     );
 
     let step = PlayedStep::start(&network).await?;

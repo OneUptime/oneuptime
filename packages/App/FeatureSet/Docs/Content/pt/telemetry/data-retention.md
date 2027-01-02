@@ -40,6 +40,7 @@ Em detalhe, o OneUptime lê estas configurações nesta ordem, e a primeira defi
 - **As exceções seguem aquilo em que foram encontradas.** Uma exceção é mantida pelo mesmo tempo que o span ou o registro de onde veio. As Session Replays têm uma retenção própria: veja [Outros dados com retenção própria](#outros-dados-com-retenção-própria).
 - **Os eventos de segurança são mantidos da mesma forma.** As regras de detecção, Executar em eventos passados e as caçadas só leem até onde os eventos de segurança são mantidos, e dizem isso onde precisariam de mais: veja [Eventos de segurança](/docs/telemetry/security-events).
 - **Retenção máxima em todo o servidor.** Em uma instalação auto-hospedada, o administrador da instância pode definir **Retenção máxima de telemetria (dias)** e **Retenção padrão de telemetria (dias)** no Admin Dashboard (com exceções opcionais por projeto). Novos registros nunca excedem o máximo efetivo, enquanto as configurações salvas permanecem intactas.
+- **No máximo dez anos.** Nenhuma configuração mantém a telemetria por mais de 3.650 dias: o OneUptime recusa um número maior e conta como 3.650 um que foi salvo antes.
 
 ## Antes de começar
 

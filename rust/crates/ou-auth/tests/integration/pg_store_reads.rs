@@ -832,6 +832,39 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
     Ok(())
 }
 
+/// Whoever may not open a page for its allow list does not sign in to it either. One of blank
+/// lines is in force on a status page and a dashboard, where it lets nobody in, and is no list
+/// on a form.
+#[tokio::test]
+async fn an_allow_list_of_blank_lines_keeps_everybody_from_signing_in() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    for (kind, table, lets_in) in [
+        (PrivateResourceKind::StatusPage, "StatusPage", false),
+        (PrivateResourceKind::Dashboard, "Dashboard", false),
+        (PrivateResourceKind::Form, "Form", true),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        store.seed_private_resource(&page(kind, &id)).await?;
+        for (stored, is_open) in [("\n", lets_in), (" \r\n\t", lets_in), ("", true)] {
+            let sql = format!(r#"UPDATE "{table}" SET "ipWhitelist" = $2 WHERE "_id" = $1::uuid"#);
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(&id)
+                .bind(stored)
+                .execute(&pool)
+                .await?;
+            let found = store.find_private_resource_details(kind, &id).await?;
+            let listed = found.ok_or("no such page")?.ip_allowlist;
+            assert_eq!(
+                ou_security::ip_allowlist_allows(&listed, Some("203.0.113.7")),
+                is_open,
+                "{kind:?} {stored:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The installation's SAML signing key (Node's `InstanceSamlSigningKeyService`): made and kept
 /// by whichever server asks first, its private key encrypted, and the same key read by every
 /// server after; a row whose certificate is not of its key is refused, not signed with.

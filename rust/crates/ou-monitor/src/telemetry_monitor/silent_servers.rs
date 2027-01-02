@@ -20,20 +20,21 @@ use crate::incoming_jobs::MonitorIngestQueueSink;
 use crate::incoming_request::{iso_time, object_id_json};
 use crate::lock_renewal::LockLeaseRenewer;
 use crate::monitor_sweep::{
-    hold_sweep_lock, sweep_lock_renewer, DueMonitor, JudgedPage, SweepClock, SweepJudges,
-    MONITOR_SWEEP_CONCURRENCY, SWEEP_BATCH_SIZE,
+    cut_where_steps_are_large, hold_sweep_lock, next_page_size, sweep_lock_renewer, DueMonitor,
+    JudgedPage, SweepClock, SweepJudges, MONITOR_SWEEP_CONCURRENCY, SWEEP_BATCH_SIZE,
 };
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::records::{criteria_of_steps, steps_of_row};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
+use ou_db_pg::one_of_many;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::rotation::{read_cursor, RotationRun};
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
@@ -65,11 +66,13 @@ macro_rules! silent_servers {
     };
 }
 
+/// An agent may send any text as the name of its host and as its version: what is far longer than
+/// these ever are is cut.
 const PAGE_SQL: &str = concat!(
     r#"SELECT m."_id", m."projectId", m."monitorSteps", m."serverMonitorRequestReceivedAt",
            m."createdAt", m."serverMonitorResponse"->'requestReceivedAt' AS "reportedAt",
-           m."serverMonitorResponse"->>'hostname' AS "hostname",
-           m."serverMonitorResponse"->>'agentVersion' AS "agentVersion""#,
+           LEFT(m."serverMonitorResponse"->>'hostname', 1000) AS "hostname",
+           LEFT(m."serverMonitorResponse"->>'agentVersion', 1000) AS "agentVersion""#,
     silent_servers!(),
     r#" ORDER BY m."_id" ASC LIMIT $6"#
 );
@@ -247,18 +250,17 @@ impl CheckServerOnlineStatusExecutor {
         }
 
         let mut all = JudgedPage::default();
+        let mut page_size = self.page_size;
         while clock.is_acquired() {
             let Some(range) = left.front_mut() else {
                 break;
             };
-            let servers = self.page(silent_since, *range).await?;
-            match servers.last() {
-                Some(last) if servers.len() as i64 >= self.page_size => {
-                    range.after = Some(last.monitor_id);
-                }
-                _ => {
-                    left.pop_front();
-                }
+            let (servers, next) = self.page(silent_since, *range, page_size).await?;
+            if let Some((last, next_size)) = next {
+                range.after = Some(last);
+                page_size = next_size;
+            } else {
+                left.pop_front();
             }
             let page = self
                 .judge_page(ctx, clock, &mut place, silent_since, servers)
@@ -286,21 +288,31 @@ impl CheckServerOnlineStatusExecutor {
         }
     }
 
+    /// A page of `page_size` silent servers at the most, and the id that the next one starts after
+    /// with its size; `None` when this is the last. It is that of a server which cannot be read,
+    /// too.
     async fn page(
         &self,
         silent_since: DateTime<Utc>,
         range: IdRange,
-    ) -> Result<Vec<SilentServer>, sqlx::Error> {
-        let rows = sqlx::query(PAGE_SQL)
+        page_size: i64,
+    ) -> Result<(Vec<SilentServer>, Option<(Uuid, i64)>), sqlx::Error> {
+        let rows = sqlx::query(AssertSqlSafe(cut_where_steps_are_large(PAGE_SQL)))
             .bind(monitor_type::SERVER)
             .bind(active_statuses())
             .bind(silent_since)
             .bind(range.after)
             .bind(range.up_to)
-            .bind(self.page_size)
+            .bind(page_size)
             .fetch_all(&self.pool)
             .await?;
-        rows.iter().map(SilentServer::of_row).collect()
+        let servers = rows.iter().filter_map(|row| {
+            let id = row.try_get("_id").ok();
+            one_of_many("monitor", id, SilentServer::of_row(row))
+        });
+        let last = rows.last().map(|row| row.try_get("_id")).transpose()?;
+        let next_size = next_page_size(&rows, page_size, self.page_size)?;
+        Ok((servers.collect(), last.zip(next_size)))
     }
 
     async fn count(&self, silent_since: DateTime<Utc>, range: IdRange) -> Result<u64, sqlx::Error> {

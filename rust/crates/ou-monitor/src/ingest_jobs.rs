@@ -14,7 +14,9 @@
 
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{id_in, Evaluation, EvaluationError, PgMonitorEvaluator};
+use crate::incoming_request_stores::PeekError;
 use crate::json::is_uuid;
+use crate::requests_at_once::ROOM_WITHIN;
 use crate::url_in_text::write_probe_response;
 use crate::waiting_messages::MessagePlace;
 use async_trait::async_trait;
@@ -73,12 +75,18 @@ pub fn incoming_request_pending_dedup_key(secret_key_hash: &str) -> String {
 }
 
 /// Builds a `keepLastIfActive`-deduplicated `incoming-request-pending` job on
-/// [`QUEUE`] (`TelemetryQueueService.addIncomingRequestPendingJob`).
-pub fn incoming_request_pending_job(secret_key_hash: &str, delay: Duration) -> EnqueueJob {
+/// [`QUEUE`] (`TelemetryQueueService.addIncomingRequestPendingJob`). It says the monitor's
+/// `project`, where that is known: a large request waits for the memory that others of it take.
+pub fn incoming_request_pending_job(
+    secret_key_hash: &str,
+    project: Option<Uuid>,
+    delay: Duration,
+) -> EnqueueJob {
     let mut job = ingest_job(
         jobs::INCOMING_REQUEST_PENDING,
         json!({
             "secretKeyHash": secret_key_hash,
+            "projectId": project,
         }),
     );
     job.delay = delay;
@@ -136,6 +144,10 @@ pub enum IngestError {
     /// changing the monitor. The report is retried, and for longer when it comes once.
     #[error("{0}")]
     Passing(String),
+    /// Nothing failed: others take the memory that the report needs. Its job comes again a moment
+    /// later, which is not one of its attempts.
+    #[error("{0}")]
+    NotItsTurn(String),
 }
 
 impl IngestError {
@@ -154,8 +166,19 @@ impl From<EvaluationError> for IngestError {
         let words = error.to_string();
         match error {
             EvaluationError::Refused(_) | EvaluationError::NotJudged(_) => Self::Dropped(words),
+            EvaluationError::NoRoom(_) => Self::NotItsTurn(words),
             error if error.may_pass() => Self::Passing(words),
             _ => Self::Retry(words),
+        }
+    }
+}
+
+impl From<PeekError> for IngestError {
+    fn from(error: PeekError) -> Self {
+        let words = error.to_string();
+        match error {
+            PeekError::Database(_) => Self::Retry(words),
+            PeekError::NoRoom(_) => Self::NotItsTurn(words),
         }
     }
 }
@@ -181,6 +204,11 @@ pub trait IngestJob: Send + Sync + std::fmt::Debug {
     /// Where a report waits that its sender sends once: a message. None for one that comes again
     /// by itself, as a probe's check does.
     fn waits_in(&self, data: &Value) -> Option<MessagePlace> {
+        let _ = data;
+        None
+    }
+    /// The project that a message is for, as far as that is known.
+    async fn project_of(&self, data: &Value) -> Option<Uuid> {
         let _ = data;
         None
     }
@@ -230,6 +258,21 @@ fn not_kept(ctx: &WorkerJobContext, error: &JobError) -> HandlerError {
     }
 }
 
+impl IngestJobHandler {
+    /// Has a message, which could not be judged `failures` times, wait at its `place`.
+    async fn keep(
+        &self,
+        place: &MessagePlace,
+        data: &Value,
+        failures: u64,
+        ctx: &WorkerJobContext,
+    ) -> Result<(), HandlerError> {
+        let project = self.job.project_of(data).await;
+        let kept = place.keep(data, project, failures).await;
+        kept.map_err(|error| not_kept(ctx, &error))
+    }
+}
+
 #[async_trait]
 impl WorkerJobHandler for IngestJobHandler {
     async fn run(&self, mut ctx: WorkerJobContext) -> Result<(), HandlerError> {
@@ -240,8 +283,7 @@ impl WorkerJobHandler for IngestJobHandler {
         if let Some(place) = &place {
             let is_behind = place.is_behind_others().await;
             if is_behind.map_err(|error| not_kept(&ctx, &error))? {
-                let kept = place.keep(&data, 0).await;
-                return kept.map_err(|error| not_kept(&ctx, &error));
+                return self.keep(place, &data, 0, &ctx).await;
             }
         }
         let error = match self.job.apply_with_context(&data, is_final_attempt).await {
@@ -256,12 +298,21 @@ impl WorkerJobHandler for IngestJobHandler {
                         job = ctx.job_name,
                         "{error} The message waits, and is judged again."
                     );
-                    let kept = place.keep(&data, 1).await;
-                    return kept.map_err(|error| not_kept(&ctx, &error));
+                    return self.keep(place, &data, 1, &ctx).await;
                 }
                 error
             }
             Err(IngestError::Retry(error)) => error,
+            Err(IngestError::NotItsTurn(reason)) => {
+                let Some(place) = &place else {
+                    return Err(HandlerError::NotItsTurn {
+                        wait: ROOM_WITHIN,
+                        reason,
+                    });
+                };
+                // It did not fail, and those of its monitor that come after it wait behind it.
+                return self.keep(place, &data, 0, &ctx).await;
+            }
         };
         tracing::warn!(
             job = ctx.job_name,

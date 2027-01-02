@@ -24,12 +24,12 @@ Regler som utför en åtgärd i stället för att beskriva en resurs (**Jourregl
 
 ## Innan du börjar
 
-För att köra en regel behöver du behörighet att redigera regeln **och** att redigera de resurser som den ändrar: en etikettregel för monitorer kräver till exempel både redigeringsbehörigheten för etikettregler för monitorer och den för monitorer. Ägarregler kräver även behörighet att lägga till ägare. Monitorregler på en statussida eller en SLO kräver bara behörighet att redigera regeln.
+För att köra en regel behöver du behörighet att redigera regeln **och** att läsa och redigera de resurser som den ändrar: en etikettregel för monitorer kräver till exempel behörigheten att redigera etikettregler för monitorer och dem att läsa och att redigera monitorer. Ägarregler kräver även behörighet att lägga till ägare. Monitorregler på en statussida eller en SLO kräver bara behörighet att redigera regeln.
 
 > [!IMPORTANT]
 > En behörighet som är begränsad till vissa etiketter, eller till resurser som du äger, räcker inte: en körning kan ändra alla resurser i projektet. Teamens blocklistor gäller som överallt annars, och en blockering som är begränsad till vissa etiketter räknas också: en körning skulle ändra resurserna med de etiketterna, så en blockering med etiketter på redigering av de resurser som en regel ändrar avvisar körningen.
 
-Ett nätverks regler kräver detsamma när du kör dem på de enheter du redan har. **Kör nu** för en regel för platstilldelning eller enhetsetiketter kräver behörighet att redigera regeln och **Edit Network Device**. **Provkörning** och **Kör regel** för en regel för automatisk import kräver behörighet att redigera regeln, **Create Network Device** och, när regeln har en monitormall, **Create Monitor**. Var och en måste nå hela projektet. Se [Automatisk import med regler för automatisk import](/docs/monitor/network-device-monitor#importera-automatiskt-med-regler-för-automatisk-import).
+Ett nätverks regler kräver detsamma när du kör dem på de enheter du redan har. **Kör nu** för en regel för platstilldelning eller enhetsetiketter kräver behörighet att redigera regeln, **Read Network Device** och **Edit Network Device**. **Provkörning** och **Kör regel** för en regel för automatisk import kräver behörighet att redigera regeln, **Create Network Device** och, när regeln har en monitormall, **Create Monitor**. Var och en måste nå hela projektet. Se [Automatisk import med regler för automatisk import](/docs/monitor/network-device-monitor#importera-automatiskt-med-regler-för-automatisk-import).
 
 ## Köra en regel
 

@@ -10,9 +10,10 @@ use ou_auth::router::{managing_sso_provider_names, names_on_a_profile, SsoManage
 struct Standing {
     /// Whether the server requires single sign-on of them. Their projects are not read then.
     is_required_by_server: bool,
-    /// Their projects that require single sign-on and manage sign-in with it, by name.
+    /// Their projects that require single sign-on and manage sign-in with it, by name: none
+    /// that is blocked, as its providers sign nobody in.
     managing: Vec<ProjectRecord>,
-    /// Their other projects, by name.
+    /// Their projects that leave their sign-in to them, by name.
     others: Vec<ProjectRecord>,
 }
 
@@ -34,7 +35,7 @@ impl Standing {
 
 /// Never a master admin's; everybody else's while the server requires single sign-on; otherwise
 /// while every project they are in, an invitation not accepted yet included, requires it and
-/// manages sign-in with it.
+/// manages sign-in with it, and at least one of them is not blocked.
 async fn standing_of(state: &CoreDomainState, user: &UserRecord) -> Result<Standing, DomainError> {
     let mut standing = Standing::default();
     if user.is_master_admin {
@@ -53,7 +54,9 @@ async fn standing_of(state: &CoreDomainState, user: &UserRecord) -> Result<Stand
         let project = state.store.get_project(&project_id).await?;
         match project.filter(|project| !project.is_deleted) {
             Some(p) if p.require_sso_for_login && p.manage_sign_in_with_sso => {
-                standing.managing.push(p);
+                if !p.is_blocked {
+                    standing.managing.push(p);
+                }
             }
             Some(p) => standing.others.push(p),
             None => {}

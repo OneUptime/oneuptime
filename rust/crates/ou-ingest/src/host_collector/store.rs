@@ -66,7 +66,7 @@ const PROJECT_CONFIGS_SQL: &str = r#"SELECT c._id, c."osType", c."order",
  LIMIT $2"#;
 const CONFIG_YAML_SQL: &str = r#"SELECT "configYaml", COALESCE(NULLIF("configHash", ''), encode(sha256(convert_to("configYaml", 'UTF8')), 'hex')) AS config_hash FROM "HostCollectorConfig" WHERE _id = $1 AND "projectId" = $2::uuid AND "deletedAt" IS NULL AND "configYaml" IS NOT NULL AND "configYaml" <> ''"#;
 const VERSIONS_SQL: &str = r#"SELECT _id, "configHash" FROM "HostCollectorConfigVersion" WHERE "projectId" = $1::uuid AND "hostCollectorConfigId" = $2 AND "deletedAt" IS NULL ORDER BY "versionNumber" DESC LIMIT $3"#;
-const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#;
+const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY name = $2 DESC, "createdAt" ASC LIMIT 1"#;
 const CREATE_LABEL_SQL: &str = r#"INSERT INTO "Label" ("projectId", name, slug, color, version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 1, 'System') RETURNING _id::text"#;
 const ATTACH_LABEL_SQL: &str =
     r#"INSERT INTO "HostLabel" ("hostId", "labelId") VALUES ($1, $2::uuid) ON CONFLICT DO NOTHING"#;

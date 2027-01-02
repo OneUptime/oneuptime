@@ -18,16 +18,21 @@ const TEMPLATE: &str = include_str!("confirmation_page.html");
 
 /// The page of `vars`, the view's variables, each escaped as EJS's `<%= %>`
 /// escapes text: its `title` and `message`; with a `formAction`, a button
-/// that posts the link back - a new account's `account`, or an account's
-/// `token` and `signature`; and with a `linkUrl`, a link on.
+/// that posts the link back, in the `fields` it is made of, and with a
+/// `codeLabel` the code it asks for, with its `codeHint`, its `noCodeHint`
+/// and its `codeRefusal`; and with a `linkUrl`, a link on.
 pub fn render(vars: &Value) -> String {
     let read = |key: &str| escape(vars.get(key).and_then(Value::as_str).unwrap_or_default());
-    let (action, account) = (read("formAction"), read("account"));
-    let form = match (action.is_empty(), account.is_empty()) {
-        (true, _) => String::new(),
-        (false, false) => form(&action, &account_field(&account), &read("buttonText")),
-        (false, true) => {
-            let fields = signed_fields(&read("token"), &read("signature"));
+    let action = read("formAction");
+    let form = match action.is_empty() {
+        true => String::new(),
+        false => {
+            let mut fields = hidden_fields(&vars["fields"]);
+            let label = read("codeLabel");
+            if !label.is_empty() {
+                let hints = [read("codeHint"), read("noCodeHint")];
+                fields.push_str(&code_field(&label, &hints, &read("codeRefusal")));
+            }
             form(&action, &fields, &read("buttonText"))
         }
     };
@@ -89,26 +94,44 @@ fn form(action: &str, fields: &str, button: &str) -> String {
     )
 }
 
-/// What a new account's form posts: the signed sign-in its link carries.
-fn account_field(account: &str) -> String {
-    format!(
-        concat!(
-            "                            \n",
-            "                            <input type=\"hidden\" name=\"account\" value=\"{account}\" />\n",
-        ),
-        account = account,
-    )
+/// What the form posts of `fields`, by their names: what its link carries.
+fn hidden_fields(fields: &Value) -> String {
+    let fields = fields.as_object().into_iter().flatten();
+    fields
+        .map(|(name, value)| {
+            let value = escape(value.as_str().unwrap_or_default());
+            format!("                            <input type=\"hidden\" name=\"{name}\" value=\"{value}\" />\n")
+        })
+        .collect()
 }
 
-/// What an account's form posts: the link's token and its signature.
-fn signed_fields(token: &str, signature: &str) -> String {
+/// The field of the code an account's second step asks for, with where to find one, what to do
+/// without one, and what was wrong with the last one.
+fn code_field(label: &str, [hint, no_code_hint]: &[String; 2], refusal: &str) -> String {
+    let (refused, described_by) = match refusal.is_empty() {
+        true => (String::new(), "sso-confirmation-code-hint"),
+        false => (
+            format!(
+                "                            <p id=\"sso-confirmation-code-error\" role=\"alert\" data-testid=\"sso-confirmation-code-error\" class=\"mt-1 text-sm text-red-700 dark:text-red-300\">{refusal}</p>\n"
+            ),
+            "sso-confirmation-code-error sso-confirmation-code-hint",
+        ),
+    };
     format!(
         concat!(
-            "                            <input type=\"hidden\" name=\"token\" value=\"{token}\" />\n",
-            "                            <input type=\"hidden\" name=\"signature\" value=\"{signature}\" />\n",
+            "                            <label for=\"sso-confirmation-code\" class=\"block text-sm font-medium text-gray-700 dark:text-slate-200\">{label}</label>\n",
+            "                            <input id=\"sso-confirmation-code\" name=\"code\" type=\"text\" required autofocus autocomplete=\"one-time-code\" autocapitalize=\"none\" spellcheck=\"false\" aria-describedby=\"{described_by}\" aria-invalid=\"{is_invalid}\" data-testid=\"sso-confirmation-code\"\n",
+            "                                class=\"mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm dark:border-slate-600 dark:bg-slate-900 dark:text-slate-50\" />\n",
+            "{refused}",
+            "                            <p id=\"sso-confirmation-code-hint\" class=\"mt-1 text-sm text-gray-500 dark:text-slate-400\">{hint}</p>\n",
+            "                            <p data-testid=\"sso-confirmation-no-code\" class=\"mt-2 mb-6 text-sm text-gray-500 dark:text-slate-400\">{no_code_hint}</p>\n",
         ),
-        token = token,
-        signature = signature,
+        label = label,
+        described_by = described_by,
+        is_invalid = !refusal.is_empty(),
+        refused = refused,
+        hint = hint,
+        no_code_hint = no_code_hint,
     )
 }
 
@@ -144,8 +167,7 @@ mod tests {
             "title": "Confirm sign-in",
             "message": "Continue signing in to OneUptime.",
             "formAction": "/api/identity/sso-sign-in-confirmation/confirm",
-            "token": "tok",
-            "signature": "sig",
+            "fields": { "token": "tok", "signature": "sig" },
             "buttonText": "Continue",
             "linkUrl": "https://example.com/dashboard",
             "linkText": "Open Dashboard",
@@ -168,5 +190,45 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// The code's field is there when a code is asked for, with what was wrong with the last one,
+    /// and a browser does not send the form without it.
+    #[test]
+    fn a_code_is_asked_for_with_its_refusal() {
+        let page = |label: &str, refusal: &str| {
+            render(&json!({
+                "title": "Confirm single sign-on.",
+                "message": "Allow it?",
+                "formAction": "/confirm",
+                "fields": { "token": "tok", "state": "<\"s\">" },
+                "codeLabel": label,
+                "codeHint": "An app's <code>",
+                "noCodeHint": "No <code>?",
+                "codeRefusal": refusal,
+                "buttonText": "Confirm Sign-In",
+            }))
+        };
+        assert!(!page("", "").contains("sso-confirmation-code"));
+        for field in [
+            r#"name="token" value="tok""#,
+            r#"name="state" value="&lt;&#34;s&#34;&gt;""#,
+        ] {
+            assert!(page("", "").contains(field), "{field}");
+        }
+        let asked = page("Two-Factor Code", "");
+        assert!(asked.contains(r#"name="code" type="text" required"#));
+        assert!(asked.contains(">Two-Factor Code</label>"));
+        for hint in [
+            "An app&#39;s &lt;code&gt;</p>",
+            r#"data-testid="sso-confirmation-no-code""#,
+            "No &lt;code&gt;?</p>",
+        ] {
+            assert!(asked.contains(hint), "{hint}: {asked}");
+        }
+        assert!(!asked.contains("sso-confirmation-code-error"));
+        let refused = page("Two-Factor Code", "That code is not right.");
+        assert!(refused.contains(">That code is not right.</p>"));
+        assert!(refused.contains(r#"aria-invalid="true""#));
     }
 }

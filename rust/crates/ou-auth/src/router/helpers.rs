@@ -22,13 +22,17 @@ impl From<String> for PathId {
 /// What Express's body parsers leave on `req.body`: a posted form's fields
 /// as text (a field sent more than once as a list, as the `qs` parser lists
 /// it), a JSON body as it is, and no fields (`{}`) for anything else.
+///
+/// A body is JSON here whenever the routes that take JSON read it as such, one of
+/// `application/vnd.api+json` included: an attempt is counted for the account its route tries.
 pub(crate) fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, AuthError> {
     let content_type = headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if content_type.starts_with("application/x-www-form-urlencoded") {
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if media_type == "application/x-www-form-urlencoded" {
         let mut fields = serde_json::Map::new();
         for (name, value) in url::form_urlencoded::parse(body) {
             let value = Value::String(value.into_owned());
@@ -44,11 +48,22 @@ pub(crate) fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, A
         }
         return Ok(Value::Object(fields));
     }
-    if content_type.starts_with("application/json") {
+    if is_json(media_type) {
         return serde_json::from_slice(body)
             .map_err(|_| AuthError::BadData(BodyRefusal::NotJson.to_string()));
     }
     Ok(Value::Object(serde_json::Map::new()))
+}
+
+/// Whether axum's `Json` reads a body of `media_type`, in small letters and without parameters: one
+/// that has `json` on either side of its last `+`, or no `+`.
+fn is_json(media_type: &str) -> bool {
+    media_type
+        .strip_prefix("application/")
+        .is_some_and(|subtype| {
+            let (name, suffix) = subtype.rsplit_once('+').unwrap_or((subtype, ""));
+            name == "json" || suffix == "json"
+        })
 }
 
 pub(super) fn payload_data(body: &Value) -> &Value {
@@ -193,6 +208,32 @@ pub(super) async fn authenticate_session(
         .ok_or_else(|| AuthError::NotAuthenticated("User not found or blocked.".to_string()))?;
 
     Ok((user, session))
+}
+
+/// Whether the browser that sent `headers` is signed in to the account `user_id`: by its access
+/// token, or once that has run out by the refresh token that renews it.
+pub(super) async fn is_signed_in_to(
+    state: &IdentityAppState,
+    headers: &HeaderMap,
+    user_id: &str,
+) -> Result<bool, AuthError> {
+    let is_theirs = |id: &str| id.eq_ignore_ascii_case(user_id);
+    match authenticate_session(state, headers).await {
+        Ok((user, _)) => return Ok(is_theirs(&user.id)),
+        Err(AuthError::NotAuthenticated(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let cookies = request_cookies(headers);
+    let Some(token) = cookies.get(cookie_names::USER_REFRESH_TOKEN) else {
+        return Ok(false);
+    };
+    let live = state.store.find_live_session_by_refresh_token(token);
+    let Some(session) = live.await?.filter(|session| is_theirs(&session.user_id)) else {
+        return Ok(false);
+    };
+    let lengths = state.session_lengths().await?;
+    let (ends_at, _) = session_end(&SessionFacts::of(&session), lengths.as_ref());
+    Ok(Utc::now() < ends_at.min(session.refresh_token_expires_at))
 }
 
 /// `AccessTokenService.refreshUserAllPermissions`, which Node's sign-ins
@@ -422,16 +463,31 @@ pub(super) async fn find_sign_in_link_account(
 }
 
 /// Spends the sign-in link a second step carries again, if it carries one,
-/// before the session the step finishes is issued.
+/// before the session the step finishes is issued, and says whether it did. The address it proved
+/// is confirmed once nothing can refuse the step any more ([`confirm_proved_address`],
+/// [`confirm_after_own_second_step`]).
 pub(super) async fn spend_link_carried(
     state: &IdentityAppState,
     user: &mut UserRecord,
     data: &Value,
+) -> Result<bool, AuthError> {
+    let Some(token) = read_magic_link_token(data) else {
+        return Ok(false);
+    };
+    let secret = &state.config.encryption_secret;
+    spend_link_in(state.store.as_ref(), secret, user, &token).await?;
+    Ok(true)
+}
+
+/// Confirms the address of `user`'s account, which a sign-in link has proved, once the account's
+/// own second step has passed: who passed that made the account, so nothing of it goes.
+pub(super) async fn confirm_after_own_second_step(
+    state: &IdentityAppState,
+    user: &mut UserRecord,
 ) -> Result<(), AuthError> {
-    match read_magic_link_token(data) {
-        Some(token) => spend_sign_in_link(state, user, &token).await,
-        None => Ok(()),
-    }
+    state.store.note_address_proved(&user.id).await?;
+    confirm_proved_address(state, user).await?;
+    Ok(())
 }
 
 /// Spends the sign-in link `token` that signs `user` in, so it signs in
@@ -444,7 +500,8 @@ pub(super) async fn spend_sign_in_link(
 ) -> Result<(), AuthError> {
     let secret = &state.config.encryption_secret;
     spend_link_in(state.store.as_ref(), secret, user, token).await?;
-    confirm_proved_address(state, user).await.map(drop)
+    confirm_proved_address(state, user).await?;
+    Ok(())
 }
 
 /// [`spend_sign_in_link`] in `store`, whose links are hashed with `secret`.
@@ -662,9 +719,10 @@ async fn try_send_verification_email_of_kind(
 
 /// Whether `user`, who signs in with a password or an emailed link, takes a second step too:
 /// their own two-factor authentication is on, or the server requires it of every master admin.
-/// An account that single sign-on made is no exception here: single sign-on never asks this, and
-/// no identity provider has a part in the sign-ins that do.
-pub(super) async fn requires_two_factor(
+/// An account that single sign-on made is no exception here: no identity provider has a part in
+/// these sign-ins. A project's single sign-on asks for the step once for each provider on
+/// OneUptime Cloud, of whoever has one set up ([`has_second_step`]), and not on other servers.
+pub(crate) async fn requires_two_factor(
     state: &IdentityAppState,
     user: &UserRecord,
 ) -> Result<bool, AuthError> {
@@ -683,6 +741,17 @@ pub(super) async fn requires_two_factor(
     MasterAdminTwoFactorRequirement::is_required_of(account, || {
         Ok(settings.require_two_factor_for_master_admins)
     })
+}
+
+/// Whether `user` has a second step to be asked for before a project's single sign-on may sign
+/// them in. Where it is on with nothing set up behind it, as after an administrator has reset it,
+/// there is nothing to ask for: only a password or an emailed link sets one up.
+pub(crate) async fn has_second_step(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<bool, AuthError> {
+    Ok(requires_two_factor(state, user).await?
+        && second_step::is_set_up(state.store.as_ref(), &user.id).await?)
 }
 
 /// Refuses setting up a first second step at sign-in to anyone but the holder
@@ -903,7 +972,10 @@ pub(super) async fn tell_owner_of_wrong_codes(
     tracing::warn!(user_id = %user.id, in_a_row, "Wrong two-factor codes in a row: each next code now waits.");
     let event = AccountSecurityEvent::WrongTwoFactorCodes {
         in_a_row,
-        is_link_sign_in: read_magic_link_token(data).is_some(),
+        begun_with: match read_magic_link_token(data) {
+            Some(_) => SignInBegunWith::EmailedLink,
+            None => SignInBegunWith::Password,
+        },
     };
     tell_owner(state, user, event, origin);
 }

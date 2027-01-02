@@ -15,13 +15,19 @@ import { parseBooleanEnvVar } from "./EnvParse";
  *  - ALWAYS blocked, in every deployment: loopback, link-local (cloud
  *    metadata lives at 169.254.169.254), unspecified, multicast, broadcast
  *    and reserved ranges.
- *  - PRIVATE ranges (RFC1918, CGNAT, ULA, benchmark/documentation nets):
- *    blocked unless the check's policy allows them.
+ *  - PRIVATE ranges (RFC1918, CGNAT, ULA, benchmark/documentation nets, the
+ *    Services of a GKE cluster): blocked unless the check's policy allows
+ *    them, and with them the names of a cluster's own hosts.
  *
  * Validation happens on RESOLVED ADDRESSES, not hostnames, so decimal,
  * octal and DNS-based tricks all get caught at the same choke point, and
  * validated addresses are pinned into socket lookups to close DNS-rebind
  * windows.
+ *
+ * The Rust guards (ou-http-kit's ssrf.rs and egress.rs) refuse the same
+ * targets. One list of addresses and names holds all of them to it:
+ * rust/crates/ou-http-kit/tests/fixtures/egress_targets.json. Add a range
+ * there when you add it here.
  */
 
 export interface ResolvedAddress {
@@ -41,6 +47,8 @@ export interface EgressGuardOptions {
   includeResolvedAddressInError?: boolean | undefined;
   resolveTimeoutInMs?: number | undefined;
   resolveAttempts?: number | undefined;
+  // The address of this cluster's Kubernetes API server, never allowed.
+  kubernetesServiceHost?: string | undefined;
 }
 
 export type EgressLookupCallback = (
@@ -97,6 +105,12 @@ interface Ipv4Range {
 
 type RangeSpec = [string, number, string];
 
+// What an address is judged by, besides the ranges never allowed.
+interface AddressRules {
+  blockPrivateAddresses: boolean;
+  kubernetesServiceHost?: string | undefined;
+}
+
 const ALWAYS_BLOCKED_IPV4_RANGE_SPECS: Array<RangeSpec> = [
   ["127.0.0.0", 8, "loopback address"],
   ["169.254.0.0", 16, "link-local address (cloud metadata range)"],
@@ -118,7 +132,12 @@ const PRIVATE_IPV4_RANGE_SPECS: Array<RangeSpec> = [
   ["192.0.2.0", 24, "documentation address"],
   ["198.51.100.0", 24, "documentation address"],
   ["203.0.113.0", 24, "documentation address"],
+  // Google's own addresses, which GKE gives the Services inside a cluster.
+  ["34.118.224.0", 20, "GKE cluster service address"],
 ];
+
+// How the names of a Kubernetes cluster's own Services and Pods end.
+const CLUSTER_NAME_SUFFIXES: ReadonlyArray<string> = [".svc", ".cluster.local"];
 
 export const OUTBOUND_PROXY_ENVIRONMENT_VARIABLES: ReadonlyArray<string> = [
   "http_proxy",
@@ -349,11 +368,12 @@ export default class DataSourceEgressGuard {
     return (ipAsInt & mask) >>> 0 === (range.base & mask) >>> 0;
   }
 
-  private static checkIpv4(
-    ip: string,
-    blockPrivateAddresses: boolean,
-  ): AddressVerdict {
+  private static checkIpv4(ip: string, rules: AddressRules): AddressVerdict {
     const ipAsInt: number = this.ipv4ToInt(ip);
+
+    if (ip === rules.kubernetesServiceHost) {
+      return { blocked: true, reason: "Kubernetes API server address" };
+    }
 
     if (ip === "255.255.255.255") {
       return { blocked: true, reason: "broadcast address" };
@@ -365,7 +385,7 @@ export default class DataSourceEgressGuard {
       }
     }
 
-    if (blockPrivateAddresses) {
+    if (rules.blockPrivateAddresses) {
       for (const range of this.buildRanges(PRIVATE_IPV4_RANGE_SPECS)) {
         if (this.isInRange(ipAsInt, range)) {
           return {
@@ -434,13 +454,17 @@ export default class DataSourceEgressGuard {
       .join(":");
   }
 
-  private static checkIpv6(
-    ip: string,
-    blockPrivateAddresses: boolean,
-  ): AddressVerdict {
+  private static checkIpv6(ip: string, rules: AddressRules): AddressVerdict {
     const expanded: string | null = this.expandIpv6(ip);
     if (!expanded) {
       return { blocked: true, reason: "unparseable IPv6 address" };
+    }
+
+    if (
+      rules.kubernetesServiceHost &&
+      expanded === this.expandIpv6(rules.kubernetesServiceHost)
+    ) {
+      return { blocked: true, reason: "Kubernetes API server address" };
     }
 
     const embeddedV4Prefixes: Array<string> = [
@@ -460,7 +484,7 @@ export default class DataSourceEgressGuard {
           (low >> 8) & 0xff,
           low & 0xff,
         ].join(".");
-        return this.checkIpv4(embedded, blockPrivateAddresses);
+        return this.checkIpv4(embedded, rules);
       }
     }
 
@@ -510,17 +534,17 @@ export default class DataSourceEgressGuard {
         return group === 0;
       })
     ) {
-      return this.checkIpv4(embeddedIpv4(6), blockPrivateAddresses);
+      return this.checkIpv4(embeddedIpv4(6), rules);
     }
 
     if (groups[0] === 0x2002) {
-      return this.checkIpv4(embeddedIpv4(1), blockPrivateAddresses);
+      return this.checkIpv4(embeddedIpv4(1), rules);
     }
 
     if (groups[0] === 0x2001 && groups[1] === 0) {
       return this.getStrictestVerdict(
-        this.checkIpv4(embeddedIpv4(2), blockPrivateAddresses),
-        this.checkIpv4(embeddedIpv4(6, true), blockPrivateAddresses),
+        this.checkIpv4(embeddedIpv4(2), rules),
+        this.checkIpv4(embeddedIpv4(6, true), rules),
       );
     }
 
@@ -532,7 +556,7 @@ export default class DataSourceEgressGuard {
       return { blocked: true, reason: "multicast address" };
     }
 
-    if (blockPrivateAddresses) {
+    if (rules.blockPrivateAddresses) {
       if ((firstGroup & 0xfe00) === 0xfc00) {
         return {
           blocked: true,
@@ -551,6 +575,14 @@ export default class DataSourceEgressGuard {
         return {
           blocked: true,
           reason: "documentation address",
+          isPrivateNetwork: true,
+        };
+      }
+      // 2600:2d00:0:4::/64, as 34.118.224.0/20 above: a GKE cluster's Services.
+      if (expanded.startsWith("2600:2d00:0000:0004:")) {
+        return {
+          blocked: true,
+          reason: "GKE cluster service address",
           isPrivateNetwork: true,
         };
       }
@@ -582,17 +614,36 @@ export default class DataSourceEgressGuard {
     address: string,
     options?: EgressGuardOptions,
   ): AddressVerdict {
-    const blockPrivateAddresses: boolean =
-      options?.blockPrivateAddresses ?? this.shouldBlockPrivateAddresses();
+    const rules: AddressRules = {
+      blockPrivateAddresses:
+        options?.blockPrivateAddresses ?? this.shouldBlockPrivateAddresses(),
+      kubernetesServiceHost: options?.kubernetesServiceHost,
+    };
 
     const family: number = net.isIP(address);
     if (family === 4) {
-      return this.checkIpv4(address, blockPrivateAddresses);
+      return this.checkIpv4(address, rules);
     }
     if (family === 6) {
-      return this.checkIpv6(address, blockPrivateAddresses);
+      return this.checkIpv6(address, rules);
     }
     return { blocked: true, reason: "not a valid IP address" };
+  }
+
+  /*
+   * Whether a name can only be that of a host in the network this process is
+   * in: a Service or Pod of its Kubernetes cluster, or a name without a dot,
+   * which no public site has. Their addresses do not always tell: a cluster
+   * may use ones that are public elsewhere.
+   */
+  private static isPrivateHostname(hostname: string): boolean {
+    const name: string = hostname.toLowerCase().replace(/\.$/, "");
+    return (
+      !name.includes(".") ||
+      CLUSTER_NAME_SUFFIXES.some((suffix: string): boolean => {
+        return name.endsWith(suffix);
+      })
+    );
   }
 
   private static async lookupOnce(
@@ -773,6 +824,19 @@ export default class DataSourceEgressGuard {
         );
       }
       return [{ address: bareHostname, family: net.isIP(bareHostname) }];
+    }
+
+    if (
+      (options?.blockPrivateAddresses ?? this.shouldBlockPrivateAddresses()) &&
+      this.isPrivateHostname(bareHostname)
+    ) {
+      logger.debug(
+        `EgressGuard: ${bareHostname} is the name of a host in a private network.`,
+      );
+      throw new EgressGuardException(
+        `${label} host ${bareHostname} could not be reached.`,
+        EgressFailureReason.Unreachable,
+      );
     }
 
     const resolveFunction: EgressResolveFunction =

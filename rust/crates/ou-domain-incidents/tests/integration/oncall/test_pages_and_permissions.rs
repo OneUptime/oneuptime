@@ -605,6 +605,12 @@ async fn a_ladder_and_a_holiday_calendar_ask_who_may_change_them() -> TestResult
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(message_of(&body), HOLIDAY_CALENDAR_NOT_FOUND);
+    // Every team's schedules can follow it, so a role that reaches some of them changes none.
+    w.member_holds(&[UserPermission::allow("OnCallMember").with_scope(PermissionScope::Owned)]);
+    let (status, body) = w.post(&uri, Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(message_of(&body), "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.");
+    w.member_holds(&[UserPermission::allow("OnCallMember")]);
     let (status, body) = w.post(&uri, Who::Member, json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())

@@ -8,9 +8,11 @@
 use crate::support::{deps, keyless, run_job, TestResult};
 use chrono::Utc;
 use futures::FutureExt;
+use ou_db_pg::testing::UnreadableRows;
 use ou_domain_core::infra_jobs::discovered_inventory::{
     run, INVENTORY_SYNC_PAGE_SIZE, INVENTORY_SYNC_TIME_BUDGET, SYNC_DISCOVERED_DEVICE_INVENTORY,
 };
+use ou_domain_core::network_manufacturer::refresh_manufacturer;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
@@ -192,6 +194,26 @@ async fn the_lists_maker_and_name_are_copied_onto_the_device_it_matches() -> Tes
         None,
         "nothing names the camera's maker any more"
     );
+    Ok(())
+}
+
+/// An update works out who made the devices of many projects at once. One whose details cannot be
+/// read keeps the maker it has, and the others get theirs.
+#[tokio::test]
+async fn the_makers_beside_a_device_that_cannot_be_read_are_worked_out() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut conn = keyless(&db).await?;
+    let camera = insert_device(&mut conn, Uuid::new_v4(), "10.0.0.6", None, Some("Axis")).await?;
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "discoveredDetails" = '{}'"#)
+        .execute(&pool)
+        .await?;
+    let _ = UnreadableRows::that_nobody_reads(&pool).await?;
+    let devices = r#"SELECT "_id" FROM "NetworkDevice" ORDER BY "_id""#;
+    let devices: Vec<Uuid> = sqlx::query_scalar(devices).fetch_all(&pool).await?;
+    assert_eq!(devices.len(), 2);
+
+    assert_eq!(refresh_manufacturer(&pool, &devices).await?, 1);
+    assert_eq!(manufacturer(&pool, camera).await?.as_deref(), Some("Axis"));
     Ok(())
 }
 

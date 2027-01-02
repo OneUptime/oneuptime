@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use chrono::Utc;
+use ou_runtime::testing::OtherWork;
 use ou_telemetry::exception::{
     collapse_long_digit_runs, compute_occurrence_fingerprints, derive_project_fingerprint_key,
     extract_exception_from_log, extract_exceptions_from_span,
@@ -13,8 +14,8 @@ use ou_telemetry::exception::{
     ExceptionGroupingBasis,
 };
 use ou_telemetry::otlp_codec::{
-    decode_traces_json, span_to_row, LogItemV3, RowMaterializeContext, ScalarEntityKeys,
-    SentAttributes, SpanItemV3,
+    decode_traces_json, log_record_to_row, span_to_row, AnyValue, KeyValue, LogItemV3,
+    OtlpLogRecord, RowMaterializeContext, ScalarEntityKeys, SentAttributes, SpanItemV3,
 };
 use serde_json::{json, Value};
 
@@ -758,6 +759,70 @@ fn grouping_v1_text_and_fingerprints_are_the_ones_node_makes() {
     assert_eq!(fps.fingerprint_v1, v1);
 }
 
+/// An exception is grouped by the first 65,536 characters of its message and as many of its stack
+/// trace. What a span brings beyond that, which may be megabytes, is not gone over.
+#[test]
+fn what_is_past_the_first_65_536_characters_of_a_text_does_not_count_for_its_group() {
+    let text = |length: usize| -> String {
+        let words = "the order was not found, or someone else took it: ";
+        words.chars().cycle().take(length).collect()
+    };
+    let fingerprints = |message: String, stack_trace: String| {
+        let content = ExceptionContent {
+            exception_type: "Error".to_string(),
+            message,
+            stack_trace,
+        };
+        compute_occurrence_fingerprints("proj-1", "svc-1", &content, None, "secret").candidates
+    };
+    let most = 64 * 1024;
+    let all_counts = fingerprints(text(most), text(most));
+    assert_ne!(fingerprints(text(most - 1), text(most)), all_counts);
+    assert_ne!(fingerprints(text(most), text(most - 1)), all_counts);
+    for longer in [most + 1, 4 * most] {
+        assert_eq!(fingerprints(text(longer), text(longer)), all_counts);
+    }
+}
+
+/// To read a long exception takes long all the same: it is done apart from what else its thread
+/// has to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn others_go_on_while_a_long_exception_is_read(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let reads = async {
+        let others = OtherWork::begin();
+        for (words, goes_on) in [(10, false), (15_000, true)] {
+            let long = declared(&"no such order ".repeat(words), Value::Null);
+            let span = span_row_with_events(json!([long])).map_err(|error| error.to_string())?;
+            let read = || async {
+                let read = extract_exceptions_from_span(&span, None, "secret", Utc::now(), 15);
+                assert_eq!(read.len(), 1);
+            };
+            assert_eq!(others.goes_on_during(read).await, goes_on, "{words} words");
+
+            let trace = KeyValue {
+                key: "exception.stacktrace".to_string(),
+                value: AnyValue::String("no such order ".repeat(words)),
+            };
+            let record = OtlpLogRecord {
+                attributes: vec![trace],
+                ..OtlpLogRecord::default()
+            };
+            let log = log_record_to_row(&record, None, None, &context());
+            let read = || async {
+                assert!(extract_exception_from_log(&log, &log, "secret", Utc::now(), 15).is_some());
+            };
+            assert_eq!(
+                others.goes_on_during(read).await,
+                goes_on,
+                "a log of {words} words"
+            );
+        }
+        Ok(())
+    };
+    tokio::spawn(reads).await?
+}
+
 /// The span a test sends with `events`, as ingest first makes its row.
 fn span_row_with_events(events: Value) -> Result<SpanItemV3, Box<dyn std::error::Error>> {
     let request = decode_traces_json(
@@ -779,7 +844,16 @@ fn span_row_with_events(events: Value) -> Result<SpanItemV3, Box<dyn std::error:
     let resource_spans = request.resource_spans.first().ok_or("no resource")?;
     let scope_spans = resource_spans.scope_spans.first().ok_or("no scope")?;
     let span = scope_spans.spans.first().ok_or("no span")?;
-    let ctx = RowMaterializeContext {
+    Ok(span_to_row(
+        span,
+        resource_spans.resource.as_ref(),
+        scope_spans.scope.as_ref(),
+        &context(),
+    ))
+}
+
+fn context() -> RowMaterializeContext {
+    RowMaterializeContext {
         project_id: "proj-1".to_string(),
         primary_entity_id: "svc-1".to_string(),
         primary_entity_type: "Service".to_string(),
@@ -788,13 +862,7 @@ fn span_row_with_events(events: Value) -> Result<SpanItemV3, Box<dyn std::error:
         resource_stamps: BTreeMap::new(),
         retention_days: 15,
         now: Utc::now(),
-    };
-    Ok(span_to_row(
-        span,
-        resource_spans.resource.as_ref(),
-        scope_spans.scope.as_ref(),
-        &ctx,
-    ))
+    }
 }
 
 fn declared(message: &str, class: Value) -> Value {
@@ -886,13 +954,14 @@ fn an_event_s_declared_class_is_read_as_it_arrived() -> TestResult {
         event["attributes"]["error.class"] = json!(scrubbed);
     }
 
-    let rows = extract_exceptions_with_fingerprints_from_span(
+    let rows: Vec<_> = extract_exceptions_with_fingerprints_from_span(
         &span,
         Some(&arrived),
         "secret",
         Utc::now(),
         15,
-    );
+    )
+    .collect();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0.message.as_deref(), Some("Upstream timed out"));
     assert_eq!(

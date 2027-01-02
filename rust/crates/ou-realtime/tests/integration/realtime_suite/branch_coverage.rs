@@ -829,7 +829,7 @@ async fn polling_accepts_large_postmortem_update_and_ws_rejects_oversized_frame(
         RealtimeBus::in_memory(),
     )
     .build();
-    let (port, handle) = spawn_server(server).await?;
+    let (port, handle) = spawn_server(server.clone()).await?;
 
     // 1. Long-polling OPEN advertises 6 MiB payload limit aligned with 4 MiB Yjs updates.
     let (status, open_txt) = raw_loopback_http(
@@ -976,6 +976,16 @@ async fn polling_accepts_large_postmortem_update_and_ws_rejects_oversized_frame(
         "expected WebSocket close/error on oversized frame, got {closed_or_err:?}"
     );
     until(|| capped_server.connected_socket_count() == 0).await?;
+
+    // 5. Nor does a frame within max_payload_bytes reach a room with more JSON values than a
+    //    packet holds: nobody need be signed in to send one, and it takes a hundred times its size
+    //    to read.
+    let mut ws = connect_ws(port, "EIO=4&transport=websocket", None, None).await?;
+    let _ws_sid = handshake_socketio_ws(&mut ws).await?;
+    let connected = server.connected_socket_count();
+    let many_values = format!("42[\"noop\"{}]", ",[0]".repeat(MAX_PACKET_JSON_VALUES));
+    ws.send(ClientWsMessage::Text(many_values.into())).await?;
+    until(|| server.connected_socket_count() < connected).await?;
 
     capped_handle.abort();
     handle.abort();

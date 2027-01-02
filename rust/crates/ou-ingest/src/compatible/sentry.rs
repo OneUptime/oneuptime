@@ -13,6 +13,7 @@ mod values;
 
 use super::*;
 use envelope::{read_envelope, read_event, SentryTelemetry};
+use ou_telemetry::kept_times::kept_unix_nano;
 use ou_telemetry::otlp_codec::OtlpProfilesRequest;
 
 #[derive(Debug, Deserialize, Default)]
@@ -164,6 +165,8 @@ async fn store_telemetry(
         return Ok(());
     };
     let now = Utc::now();
+    // To read a long exception takes a while: others have their turn between two records.
+    let mut turns = Turns::start();
 
     if !telemetry.traces.resource_spans.is_empty() {
         let mut span_rows = Vec::new();
@@ -179,18 +182,21 @@ async fn store_telemetry(
             .await;
             for ss in &rs.scope_spans {
                 for sp in &ss.spans {
+                    turns.next().await;
                     let mut row = span_to_row(sp, effective_res.as_ref(), ss.scope.as_ref(), &ctx);
                     if !apply_span_repairs(&mut row) {
                         continue;
                     }
-                    let extracted = extract_exceptions_with_fingerprints_from_span(
+                    for exception in extract_exceptions_with_fingerprints_from_span(
                         &row,
                         None,
                         "",
                         now,
                         ctx.retention_days,
-                    );
-                    exc_pairs.extend(extracted);
+                    ) {
+                        exc_pairs.push(exception);
+                        turns.next().await;
+                    }
                     if let Ok(val) = serde_json::to_value(&row) {
                         span_rows.push(val);
                     }
@@ -258,9 +264,11 @@ async fn store_telemetry(
             .await;
             for sl in &rl.scope_logs {
                 for record in &sl.log_records {
+                    turns.next().await;
                     let mut row =
                         log_record_to_row(record, effective_res.as_ref(), sl.scope.as_ref(), &ctx);
-                    apply_special_log_parsers(&mut row, record.time_unix_nano > 0);
+                    let has_time = kept_unix_nano(record.time_unix_nano, now).is_some();
+                    apply_special_log_parsers(&mut row, has_time);
                     if let Some((exc, fps, stored_only)) = extract_exception_from_log_with_stored(
                         &row,
                         &row,

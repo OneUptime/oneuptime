@@ -393,6 +393,8 @@ pub(super) async fn global_config_clear_saved_sign_in_settings(
             CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
         ));
     }
+    // Clearing one person's asks for this too.
+    reauthentication::assert_session_confirmed(&state, &props).await?;
     let covered = state
         .store
         .list_user_ids_with_saved_sign_in_settings()

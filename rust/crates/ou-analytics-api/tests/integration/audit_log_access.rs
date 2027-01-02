@@ -123,16 +123,24 @@ fn session_bearer(
     rows: Vec<UserPermission>,
     is_master_admin: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let user_id = Uuid::new_v4().to_string();
+    session_bearer_of(resolver, &Uuid::new_v4().to_string(), rows, is_master_admin)
+}
+
+fn session_bearer_of(
+    resolver: &InMemoryAuthResolver,
+    user_id: &str,
+    rows: Vec<UserPermission>,
+    is_master_admin: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
     resolver.set_user_global_permissions(
-        &user_id,
+        user_id,
         UserGlobalAccessPermission {
             project_ids: vec![TEST_TENANT_ID.to_string()],
             global_permissions: Vec::new(),
         },
     );
     resolver.set_user_tenant_permissions(
-        &user_id,
+        user_id,
         TEST_TENANT_ID,
         UserTenantAccessPermission {
             permissions: rows,
@@ -141,7 +149,7 @@ fn session_bearer(
         Vec::new(),
     );
     let token = resolver.sign_user_jwt(&UserSessionClaims {
-        user_id,
+        user_id: user_id.to_string(),
         session_id: None,
         is_master_admin,
         exp: None,
@@ -1246,6 +1254,223 @@ async fn live_audit_log_read_access_holds_entries_columns_privacy_filters_and_re
         "non-admin search must not match blank resourceType audit rows: {matched:?}"
     );
 
+    Ok(())
+}
+
+/// Writes `row` into `table`, whatever it refers to.
+async fn write_row(pool: &PgPool, table: &str, row: Value) -> TestResult {
+    let columns: Vec<String> = row
+        .as_object()
+        .into_iter()
+        .flat_map(Map::keys)
+        .map(|column| format!(r#""{column}""#))
+        .collect();
+    let columns = columns.join(", ");
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}" ({columns})
+           SELECT {columns} FROM jsonb_populate_record(NULL::"{table}", $1)"#
+    )))
+    .bind(row)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// A security case, a data security issue, an incident or an alert whose entry names a private
+/// record tells that record's title only to those who see it. Everybody else who reads the entry
+/// is told that the name is hidden, once the record is deleted too, and an API key is no owner
+/// of any.
+#[tokio::test]
+async fn an_entry_that_names_a_private_record_tells_its_title_only_to_those_who_see_it(
+) -> TestResult {
+    let (_pg_db, pool, _ch_db, ch_client) = ou_testkit::or_skip!(seed_pg_and_ch().await?);
+    let [issue, alert, owner] = [(); 3].map(|()| Uuid::new_v4().to_string());
+    for (table, row) in [
+        (
+            "DataSecurityIssue",
+            json!({
+                "_id": issue, "version": 1, "projectId": TEST_TENANT_ID, "title": "Open bucket",
+                "checkId": "public-bucket", "dataStoreId": DATA_STORE_1, "issueKey": "bucket",
+                "severity": "High",
+            }),
+        ),
+        (
+            "Alert",
+            json!({
+                "_id": alert, "version": 1, "projectId": TEST_TENANT_ID, "title": "Long queue",
+                "alertSeverityId": INCIDENT_SEV_1, "currentAlertStateId": INCIDENT_STATE_1,
+            }),
+        ),
+    ] {
+        write_row(&pool, table, row).await?;
+    }
+
+    // Each kind of record that can be private with the columns it can't be without, the record
+    // whose entry names some of them, and the field it does so in, which is also the key by
+    // which an owner names theirs.
+    let kinds: [(&str, &[&str], &str, &str, &str); 4] = [
+        (
+            "Incident",
+            &["currentIncidentStateId", "incidentSeverityId", "slug"],
+            "Security Case",
+            SECURITY_CASE_1,
+            "incidentId",
+        ),
+        (
+            "Alert",
+            &["currentAlertStateId", "alertSeverityId"],
+            "Data Security Issue",
+            &issue,
+            "alertId",
+        ),
+        (
+            "IncidentEpisode",
+            &["currentIncidentStateId"],
+            "Incident",
+            INCIDENT_PUBLIC,
+            "incidentEpisodeId",
+        ),
+        (
+            "AlertEpisode",
+            &["currentAlertStateId"],
+            "Alert",
+            &alert,
+            "alertEpisodeId",
+        ),
+    ];
+    let mut entries = String::new();
+    let mut named = Vec::new();
+    for (table, needed, kind, record, field) in kinds {
+        let ids = [(); 4].map(|()| Uuid::new_v4().to_string());
+        for (id, (name, is_private, deleted_at)) in ids.iter().zip([
+            ("Open", false, None),
+            ("Private", true, None),
+            ("Deleted", false, Some("2026-05-14T09:00:00Z")),
+            ("Deleted private", true, Some("2026-05-14T09:00:00Z")),
+        ]) {
+            let mut row = json!({
+                "_id": id, "version": 1, "projectId": TEST_TENANT_ID, "isPrivate": is_private,
+                "title": format!("{name} {table}"), "deletedAt": deleted_at,
+            });
+            for column in needed {
+                row[*column] = json!(id);
+            }
+            write_row(&pool, table, row).await?;
+            let mut owned = json!({
+                "_id": Uuid::new_v4(), "version": 1, "projectId": TEST_TENANT_ID, "userId": owner,
+            });
+            owned[field] = json!(id);
+            write_row(&pool, &format!("{table}OwnerUser"), owned).await?;
+        }
+        let entry = Uuid::new_v4();
+        let changes = json!([{ "field": field, "oldValue": ids[..2], "newValue": ids[2..] }]);
+        entries.push_str(&format!(
+            "{}\n",
+            json!({
+                "_id": entry, "projectId": TEST_TENANT_ID, "resourceType": kind,
+                "resourceId": record, "action": "Update", "changes": changes.to_string(),
+                "createdAt": "2026-05-14 11:00:00", "retentionDate": "2099-01-01 00:00:00",
+            })
+        ));
+        named.push((table, entry, field, ids));
+    }
+    ch_client
+        .insert_json_each_row_bytes("AuditLogV2", entries.as_bytes())
+        .await?;
+
+    let resolver = resolver();
+    let reads_all =
+        || Vec::from(["ReadAuditLog", "Viewer", "SecurityViewer"].map(|role| grant(role, &[])));
+    let key = Uuid::new_v4();
+    resolver.add_project_api_key(
+        key,
+        TEST_TENANT_ID,
+        Uuid::new_v4().to_string(),
+        "Reports",
+        UserTenantAccessPermission {
+            permissions: reads_all(),
+            is_sso_sign_in_awaited: false,
+        },
+        false,
+    );
+    let person = |rows| session_bearer(&resolver, rows, false);
+    // Who reads, by which header, how many of the kinds, and whether they see what is private.
+    let readers = [
+        (
+            "a settings admin who reads security cases",
+            "authorization",
+            person(vec![
+                grant("SettingsAdmin", &[]),
+                grant("SecurityViewer", &[]),
+            ])?,
+            2,
+            false,
+        ),
+        (
+            "somebody who reads everything but what is private",
+            "authorization",
+            person(reads_all())?,
+            4,
+            false,
+        ),
+        ("an API key", "apikey", key.to_string(), 4, false),
+        (
+            "their owner",
+            "authorization",
+            session_bearer_of(&resolver, &owner, reads_all(), false)?,
+            4,
+            true,
+        ),
+        (
+            "a project owner",
+            "authorization",
+            person(vec![grant("ProjectOwner", &[])])?,
+            4,
+            true,
+        ),
+    ];
+    let router = router_for(ch_client, Arc::clone(&resolver), pool);
+    let base = audit_log_path()?;
+    for (who, header, credential, kinds, sees_private) in &readers {
+        for (table, entry, field, ids) in &named[..*kinds] {
+            let (status, body) = send_json(
+                &router,
+                Method::GET,
+                &format!("{base}/{entry}/related-record-names"),
+                &[(header, credential.as_str()), ("tenantid", TEST_TENANT_ID)],
+                None,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            let title = |name: &str| json!({ "state": "Named", "name": format!("{name} {table}") });
+            let deleted = json!({ "state": "Deleted" });
+            let hidden = json!({ "state": "Hidden" });
+            let told: Map<String, Value> = ids
+                .iter()
+                .cloned()
+                .zip(if *sees_private {
+                    [
+                        title("Open"),
+                        title("Private"),
+                        deleted.clone(),
+                        deleted.clone(),
+                    ]
+                } else {
+                    [title("Open"), hidden.clone(), deleted.clone(), hidden]
+                })
+                .collect();
+            assert_eq!(
+                serde_json::from_str::<Value>(&body)?["fields"][*field],
+                Value::Object(told),
+                "{who}, {table}"
+            );
+        }
+    }
     Ok(())
 }
 

@@ -841,6 +841,11 @@ impl PrivacyOfNew {
         !matches!(self, Self::Rules(by) if by.is_empty())
     }
 
+    /// Whether one of them makes the record private: for good, not until they can be read.
+    pub(crate) fn is_private_by_a_rule(&self) -> bool {
+        matches!(self, Self::Rules(by) if !by.is_empty())
+    }
+
     /// Hands it to the steps of the record's create that follow its write, in the create's `misc`
     /// data, which its follow-up job keeps too.
     pub(crate) fn hand_on(self, misc: &mut Map<String, Value>) {
@@ -895,9 +900,16 @@ pub async fn apply_privacy_rules(
         return Ok(PrivacyRulesApplied::default());
     }
 
+    // What is private is on no status page, also once somebody makes it public.
+    let off_status_pages = match kind {
+        RuleRecordKind::Incident | RuleRecordKind::IncidentEpisode => {
+            r#""isVisibleOnStatusPage" = FALSE, "#
+        }
+        _ => "",
+    };
     let marked = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{record}"
-           SET "isPrivate" = TRUE, "updatedAt" = NOW()
+           SET "isPrivate" = TRUE, {off_status_pages}"updatedAt" = NOW()
            WHERE "_id" = $1 AND "projectId" = $2 AND "isPrivate" IS NOT TRUE"#,
         record = spec.record_table,
     )))

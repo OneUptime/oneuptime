@@ -85,7 +85,7 @@ Regler for tilpassede adresser:
 
 - 3 til 64 tegn: små bokstaver, tall, punktum (`.`), bindestreker (`-`) og understreker (`_`), uten to punktum etter hverandre. Den må starte og slutte med en bokstav eller et tall. Store bokstaver gjøres om til små for deg.
 - Domenet er alltid serverens domene for innkommende e-post.
-- Navnet kan ikke allerede være i bruk av en annen monitor. Alle prosjektene på serveren deler domenet for innkommende e-post, så navnet må være unikt på tvers av alle.
+- Navnet kan ikke allerede være i bruk av en annen monitor, og heller ikke ha vært brukt av et annet prosjekt. Alle prosjektene på serveren deler domenet for innkommende e-post, så navnet må være unikt på tvers av alle.
 - Navn på formen `monitor-{id}` og `workflow-{id}` er reservert for genererte adresser. Navn på postbokser som hører til selve domenet, er også reservert: `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` og `webmaster`.
 
 En tilpasset adresse er like mye en legitimasjon som en generert: alle som kjenner den, kan sende e-post som denne monitoren evaluerer. Genererte adresser er praktisk talt umulige å gjette, men et kort, opplagt navn er ikke det. Velg noe som er vanskelig å gjette hvis det betyr noe for deg.

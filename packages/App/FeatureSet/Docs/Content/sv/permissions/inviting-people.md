@@ -146,6 +146,8 @@ Under **Användare** öppnar du personens radmeny, **⋯**, och klickar på **Ta
 
 Om din roll bara tar bort personer från vissa team, till exempel de du äger, är **Ta bort från projekt** låst för någon som också finns i ett team du inte kan ta bort personen från, och nämner de team som håller kvar personen i projektet, de du får se. När du tar bort flera personer på en gång hoppas personen över, och det sägs.
 
+Där single sign-on eller SCIM självt lägger till personer i projektet kan någon vars sista team [blockerar en behörighet](/docs/permissions/index#tillåt-och-blockera) inte lämna det på egen hand, eftersom personen skulle komma tillbaka utan blockeringen: någon som själv har behörigheten, till exempel en Projektägare, måste ta bort personen från teamet.
+
 Att ta bort någon tar bort personen från alla projektets team. Personen förlorar åtkomsten direkt, även om den är inloggad, tas bort från jourscheman och eskaleringsregler och får inte längre projektets aviseringar. OneUptime-kontot tas inte bort, och du kan bjuda in personen igen. [Användare, team och behörigheter](/docs/permissions/index#användare) visar allt som det innebär att lämna ett projekt.
 
 ## Andra sätt att gå med

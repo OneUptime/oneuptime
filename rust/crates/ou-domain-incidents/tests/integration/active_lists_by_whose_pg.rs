@@ -7,7 +7,10 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::state::{
@@ -276,6 +279,7 @@ struct World {
     acme: Project,
     beta: Project,
     router: Router,
+    resolver: Arc<InMemoryAuthResolver>,
     /// Signed in, reading every project of theirs at once.
     them: Headers,
     /// The same, signed in as somebody who looks after nothing here.
@@ -362,7 +366,7 @@ impl World {
         let them = signed_in.pop().ok_or("nobody signed in")?;
 
         let state = IncidentsDomainState::new(
-            resolver,
+            resolver.clone(),
             Arc::new(PgIncidentsStore::new(pool.clone())),
             Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None)),
             Arc::new(ReferenceAiDraftProvider),
@@ -376,6 +380,7 @@ impl World {
             acme,
             beta,
             router: build_router(state),
+            resolver,
             them,
             newcomer,
             api_key: vec![(HEADER_API_KEY, key.to_string())],
@@ -632,6 +637,70 @@ async fn whom_a_list_waits_for_is_refused_when_it_cannot_be_told_live() -> TestR
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {answer}");
             let said = answer.to_string();
             assert!(said.contains("signed-in person"), "{uri}: {said}");
+        }
+    }
+    Ok(())
+}
+
+/// A role that reaches some records alone lists and counts those alone, in one project and across
+/// a reader's projects: one limited to a label, one limited to the records its holder owns, and
+/// one a block for a label takes some away from.
+#[tokio::test]
+async fn a_role_that_reaches_some_records_lists_and_counts_those_alone_live() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(&pool).await?;
+    let reader = user(&pool, "cy").await?;
+    let label = insert(
+        &pool,
+        "Label",
+        &[
+            ("projectId", world.acme.id.to_string()),
+            ("name", "Payments".to_string()),
+            ("slug", "payments".to_string()),
+            ("color", "#111111".to_string()),
+        ],
+    )
+    .await?;
+    let mut in_acme = world.newcomer.clone();
+    in_acme.truncate(1);
+    in_acme.push((HEADER_PROJECT_ID, world.acme.id.to_string()));
+    for kind in KINDS {
+        let acme = &world.acme;
+        let labelled = acme
+            .record(kind, "a labelled", "Created", false, By::Nobody)
+            .await?;
+        for (title, by) in [("b theirs", By::User(reader)), ("c nobody's", By::Nobody)] {
+            acme.record(kind, title, "Created", false, by).await?;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{}Label" ("{}", "labelId") VALUES ($1, $2)"#,
+            kind.table, kind.key
+        )))
+        .bind(labelled)
+        .bind(label)
+        .execute(&pool)
+        .await?;
+        let member = || UserPermission::allow("ProjectMember");
+        let block = UserPermission::block(format!("{}Member", kind.base));
+        for (permissions, seen) in [
+            (vec![member()], "abc"),
+            (vec![member().with_labels([label.to_string()])], "a"),
+            (vec![member().with_scope(PermissionScope::Owned)], "b"),
+            (vec![member(), block.with_labels([label.to_string()])], "bc"),
+        ] {
+            world.resolver.set_user_tenant_permissions(
+                reader.to_string(),
+                acme.id.to_string(),
+                UserTenantAccessPermission {
+                    permissions,
+                    is_sso_sign_in_awaited: false,
+                },
+                Vec::new(),
+            );
+            for headers in [&world.newcomer, &in_acme] {
+                let titles = world.titles(kind, headers, json!({})).await?;
+                assert_eq!(letters(&titles), seen, "{}", kind.path);
+            }
         }
     }
     Ok(())

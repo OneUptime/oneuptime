@@ -1571,7 +1571,7 @@ Hver ændring har én stavemåde, i den rækkefølge: en anden flagrækkefølge,
 
 **Rettelser er slået fra, til du vælger dem til to gange.** På agenten `ONEUPTIME_AI_ALLOW_WRITES=true` og en legitimation til ændringer. På clouden **Hvad AI må gøre** andet end Fra, eller `ONEUPTIME_AI_FIXES` på agenten. En første forbindelse lader dem være slået fra, i modsætning til de andre slags ressourcer.
 
-**Før en person godkender en ændring** læser agenten, hvad den rører, og kortet siger, hvor mange instanser og projekter, og hvilke. En evakueringskort siger også, hvilken tilstand værten er i, og hvad den ellers rummer, som planen ikke nævner. En evakuering, agenten ikke kan læse fuldt ud, foreslås ikke. Hver rettelse er en ændringshændelse på feedet for hver del, den rørte, og på cloudens, med hvem der godkendte den.
+**Før en person godkender en ændring** læser agenten, hvad den rører, og kortet siger, hvor mange instanser og projekter, og hvilke. En evakueringskort siger også, hvilken tilstand værten er i, og hvad den ellers rummer, som planen ikke nævner. En evakuering, agenten ikke kan læse fuldt ud, foreslås ikke. Hver rettelse er en ændringshændelse på feedet for hver del, den rørte, og på cloudens, med hvem der godkendte den. For en privat hændelse eller advarsel siger den kun, at en rettelse blev kørt.
 
 **Hvor en ændring må lande.** Begge indstillinger tager `project:ID`, `host:NAME` og `instance:ID`, adskilt af kommaer, hvor hver må rumme en `*`. Et projekt og en instans går efter deres ID'er, fordi et navn kan genbruges: en post, der nævner en på anden måde, holder agenten skrivebeskyttet, til den er rettet.
 

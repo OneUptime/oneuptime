@@ -289,7 +289,18 @@
     "continueToSignIn": "Continuar para iniciar sesión",
     "linkInvalidTitle": "Este enlace de verificación ya no es válido",
     "requestNewLinkDescription": "Si tu enlace ha caducado o ha dejado de funcionar, podemos enviarte uno nuevo por correo electrónico.",
-    "tryAgain": "Volver a intentarlo"
+    "tryAgain": "Volver a intentarlo",
+    "passwordTitle": "Verifica tu correo electrónico",
+    "passwordDescription": "Introduce la contraseña que elegiste al registrarte con {{email}}.",
+    "passwordButton": "Verificar correo electrónico",
+    "wrongPassword": "Esa no es la contraseña que se eligió en el registro. Compruébala e inténtalo de nuevo, o verifica tu correo electrónico sin ella.",
+    "withoutPasswordDescription": "¿No conoces la contraseña? Puedes verificar tu correo electrónico sin ella. La contraseña que se eligió en el registro dejará entonces de funcionar, también para cualquier otra persona que la conozca.",
+    "withoutPasswordButton": "Verificar sin contraseña",
+    "passwordRemovedDescription": "La contraseña que se eligió en el registro ya no funciona.",
+    "choosePasswordButton": "Elegir una contraseña nueva",
+    "signInNeededTitle": "Inicia sesión para cambiar tu dirección de correo electrónico",
+    "signInNeededDescription": "Este enlace cambia la dirección de correo electrónico de una cuenta de OneUptime a {{email}}. Si la cuenta es tuya, inicia sesión en este navegador con su dirección de correo actual y vuelve a abrir el enlace.",
+    "signInNeededNotYours": "Si no has pedido esto, puedes cerrar esta página. No ha cambiado nada."
   },
   "resendVerificationEmail": {
     "button": "Reenviar correo de verificación",

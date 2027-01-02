@@ -13,6 +13,7 @@
 //!   inflates `"compressedContent"` from `"TelemetrySourceMapContent"`.
 //! - On delete: cleans up unreferenced `"TelemetrySourceMapContent"` rows.
 
+use crate::common::{read_too, reads};
 use crate::js;
 use async_trait::async_trait;
 use ou_db_pg::relation_id::read_consistent;
@@ -21,6 +22,10 @@ use ou_db_pg::{
     OnCreate, OnDelete, OnFind, PgRow,
 };
 use ou_runtime::faults::blocking;
+use ou_security::http_guards::{count_json_values, RequestBodyLimit};
+use serde::de::IgnoredAny;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -186,25 +191,53 @@ pub async fn with_source_map<T: Send + 'static>(
     done.map_err(io::Error::other)
 }
 
+/// What a source map is checked for, each field as it is written. The rest is skipped: made into
+/// values, a map can take a hundred times its size.
+#[derive(Debug, Deserialize)]
+pub struct SourceMapFields {
+    pub version: Option<Box<RawValue>>,
+    mappings: Option<Box<RawValue>>,
+    sections: Option<Box<RawValue>>,
+}
+
+impl SourceMapFields {
+    /// Whether the map has a string of `mappings`, or a list of `sections` that have them.
+    pub fn has_mappings(&self) -> bool {
+        let begins = |field: &Option<Box<RawValue>>, with: char| {
+            let written = field.as_ref().map(|field| field.get());
+            written.is_some_and(|written| written.starts_with(with))
+        };
+        begins(&self.mappings, '"') || begins(&self.sections, '[')
+    }
+}
+
+/// Refuses a source map of more JSON values than are read when a stack is resolved with it. The
+/// maps of large bundles hold fewer than 5,000 in each MB, nearly all of them names.
+pub fn hold_source_map_values(content: &str) -> Result<(), String> {
+    match count_json_values(content.as_bytes(), RequestBodyLimit::large()) {
+        Ok(_) => Ok(()),
+        Err(_) => Err("Source map must hold at most 1,000,000 JSON values. Build the code into smaller bundles, and upload the map of each.".to_string()),
+    }
+}
+
 /// Validates Source Map v3 JSON structure: must be a JSON object with `version == 3` and
 /// either a string `mappings` field or an array `sections` field (indexed source map).
 fn validate_source_map_v3(content: &str) -> Result<(), DbError> {
-    let parsed: Value = serde_json::from_str(content)
-        .map_err(|_| DbError::BadData("Source map content must be valid JSON.".to_string()))?;
-    let Some(obj) = parsed.as_object() else {
+    let not_json = |_| DbError::BadData("Source map content must be valid JSON.".to_string());
+    serde_json::from_str::<IgnoredAny>(content).map_err(not_json)?;
+    if !content.trim_start().starts_with('{') {
         return Err(DbError::BadData(
             "Source map content must be a JSON object.".to_string(),
         ));
-    };
-    let version = obj.get("version").and_then(Value::as_i64);
-    if version != Some(3) {
+    }
+    hold_source_map_values(content).map_err(DbError::BadData)?;
+    let map: SourceMapFields = serde_json::from_str(content).map_err(not_json)?;
+    if map.version.as_deref().map(RawValue::get) != Some("3") {
         return Err(DbError::BadData(
             "Only Source Map v3 (\"version\": 3) is supported.".to_string(),
         ));
     }
-    let has_mappings = obj.get("mappings").is_some_and(Value::is_string);
-    let has_sections = obj.get("sections").is_some_and(Value::is_array);
-    if !has_mappings && !has_sections {
+    if !map.has_mappings() {
         return Err(DbError::BadData(
             "Source map v3 must contain a string 'mappings' field or an array 'sections' field."
                 .to_string(),
@@ -451,9 +484,7 @@ impl ModelHooks for TelemetrySourceMapHooks {
     ) -> Result<OnFind, DbError> {
         let wants_content = match find_by.select.as_ref() {
             None => true,
-            Some(select) => select
-                .get("content")
-                .is_some_and(|v| !v.is_null() && *v != Value::Bool(false)),
+            Some(select) => reads(select, "content"),
         };
 
         let mut added_project_id = false;
@@ -462,18 +493,9 @@ impl ModelHooks for TelemetrySourceMapHooks {
 
         if wants_content {
             if let Some(select) = find_by.select.as_mut() {
-                if !select.contains_key("projectId") {
-                    select.insert("projectId".to_string(), Value::Bool(true));
-                    added_project_id = true;
-                }
-                if !select.contains_key("serviceId") {
-                    select.insert("serviceId".to_string(), Value::Bool(true));
-                    added_service_id = true;
-                }
-                if !select.contains_key("contentHash") {
-                    select.insert("contentHash".to_string(), Value::Bool(true));
-                    added_content_hash = true;
-                }
+                added_project_id = read_too(select, "projectId");
+                added_service_id = read_too(select, "serviceId");
+                added_content_hash = read_too(select, "contentHash");
             }
         }
 
@@ -638,6 +660,14 @@ mod tests {
         assert!(validate_source_map_v3(r#"{"version":3}"#).is_err());
         assert!(validate_source_map_v3(r#"{"version":3,"mappings":"AAAA"}"#).is_ok());
         assert!(validate_source_map_v3(r#"{"version":3,"sections":[]}"#).is_ok());
+        for refused in [
+            r#"[3,"AAAA",[]]"#,
+            r#"{"version":"3","mappings":""}"#,
+            r#"{"version":3,"mappings":["AAAA"],"sections":"[]"}"#,
+            r#"{"version":3,"mappings":null}"#,
+        ] {
+            assert!(validate_source_map_v3(refused).is_err(), "{refused}");
+        }
 
         let content = r#"{"version":3,"mappings":"AAAA"}"#;
         let compressed = compress_source_map_brotli(content)?;

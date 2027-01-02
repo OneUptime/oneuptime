@@ -1,7 +1,9 @@
 //! Writes what OneUptime itself changed as change events (Node's `OwnChangeRecorder`): every
 //! runbook it ran, when the run ends, and every command OneUptime AI ran that was no read, when
 //! its agent tells how it went. The next investigation has to know of them as of a deploy: a pod
-//! OneUptime AI restarted ten minutes before an incident is a change too.
+//! OneUptime AI restarted ten minutes before an incident is a change too. Everybody who reads the
+//! project's telemetry reads them, so what was done for a private incident or alert is written
+//! without what was run, as `own_change_entries` words it.
 //!
 //! Best effort: whoever ends a run or takes a job's result tells of it and goes on, and what
 //! could not be written is logged.
@@ -115,6 +117,9 @@ impl OwnChanges {
         if end == RunEnd::Cancelled && began_at.is_none() {
             return Ok(());
         }
+        let incident_id: Option<Uuid> = row.try_get("incidentId")?;
+        let alert_id: Option<Uuid> = row.try_get("alertId")?;
+        let is_private = self.is_one_private(&[incident_id], &[alert_id]).await?;
         // Once, however often it is told of.
         let about = format!("runbook-execution:{run_id}");
         if !self.is_first(&about).await? {
@@ -128,8 +133,9 @@ impl OwnChanges {
             end,
             at: began_at.or(completed_at).unwrap_or_else(Utc::now),
             failure: row.try_get("failureReason")?,
-            incident_id: row.try_get("incidentId")?,
-            alert_id: row.try_get("alertId")?,
+            incident_id,
+            alert_id,
+            is_private,
         };
         self.write(row.try_get("projectId")?, &[run.entry()], &about)
             .await
@@ -145,9 +151,19 @@ impl OwnChanges {
                       CASE WHEN job."resourceType" = 'OpenStackCloud' THEN job."output" END
                           AS "output",
                       COALESCE(job."startedAt", job."claimedAt", job."completedAt", now()) AS "at",
-                      run."triggeredByIncidentId", run."triggeredByAlertId"
+                      CASE WHEN run."deletedAt" IS NULL THEN run."triggeredByIncidentId" END
+                          AS "incidentId",
+                      CASE WHEN run."deletedAt" IS NULL THEN run."triggeredByAlertId" END
+                          AS "alertId",
+                      ARRAY[run."triggeredByIncidentId", fix."incidentId"] AS "incidents",
+                      ARRAY[run."triggeredByAlertId", fix."alertId"] AS "alerts",
+                      job."aiRunId" IS DISTINCT FROM run."_id"
+                          OR job."autoRemediationSuggestionId" IS DISTINCT FROM fix."_id"
+                          AS "isOfWorkThatIsGone"
                FROM "RunnerJob" job
-               LEFT JOIN "AIRun" run ON run."_id" = job."aiRunId" AND run."deletedAt" IS NULL
+               LEFT JOIN "AIRun" run ON run."_id" = job."aiRunId"
+               LEFT JOIN "AutoRemediationSuggestion" fix
+                 ON fix."_id" = job."autoRemediationSuggestionId"
                WHERE job."_id" = $1 AND job."origin" = 'AiRemediation'
                  AND job."status" IN ('Succeeded', 'Failed') AND job."deletedAt" IS NULL"#,
         )
@@ -174,6 +190,12 @@ impl OwnChanges {
         let step_type: String = row.try_get("stepType")?;
         let resource_type: Option<String> = row.try_get("resourceType")?;
         let resource_id: Option<Uuid> = row.try_get("resourceId")?;
+        // The run and the fix name what they are for while they are there, deleted or not. Once
+        // one is gone, nothing says that it was for nothing private.
+        let incidents: Vec<Option<Uuid>> = row.try_get("incidents")?;
+        let alerts: Vec<Option<Uuid>> = row.try_get("alerts")?;
+        let is_private =
+            row.try_get("isOfWorkThatIsGone")? || self.is_one_private(&incidents, &alerts).await?;
         let command = AiCommand {
             job_id,
             project_id: row.try_get("projectId")?,
@@ -193,8 +215,9 @@ impl OwnChanges {
                 .zip(resource_id),
             suggestion_id: row.try_get("autoRemediationSuggestionId")?,
             ai_run_id: row.try_get("aiRunId")?,
-            incident_id: row.try_get("triggeredByIncidentId")?,
-            alert_id: row.try_get("triggeredByAlertId")?,
+            incident_id: row.try_get("incidentId")?,
+            alert_id: row.try_get("alertId")?,
+            is_private,
         };
         let about = format!("job:{job_id}");
         // A change to an OpenStack cloud is one of each part it touched, and says who approved it.
@@ -223,6 +246,29 @@ impl OwnChanges {
         }
         self.write(command.project_id, &[command.entry()], &about)
             .await
+    }
+
+    /// Whether one of `incidents` and `alerts` is private, deleted or not, or is gone, when
+    /// nothing says any more that it was not.
+    async fn is_one_private(
+        &self,
+        incidents: &[Option<Uuid>],
+        alerts: &[Option<Uuid>],
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM unnest($1::uuid[]) AS named("id")
+                              LEFT JOIN "Incident" record ON record."_id" = named."id"
+                              WHERE named."id" IS NOT NULL
+                                AND (record."_id" IS NULL OR record."isPrivate"))
+                   OR EXISTS (SELECT 1 FROM unnest($2::uuid[]) AS named("id")
+                              LEFT JOIN "Alert" record ON record."_id" = named."id"
+                              WHERE named."id" IS NOT NULL
+                                AND (record."_id" IS NULL OR record."isPrivate"))"#,
+        )
+        .bind(incidents)
+        .bind(alerts)
+        .fetch_one(&self.pool)
+        .await
     }
 
     /// The name of the cloud `command` changed, and who said yes to it: nobody, when it was run

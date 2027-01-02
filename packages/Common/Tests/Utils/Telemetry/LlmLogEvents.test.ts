@@ -1,4 +1,4 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, test } from "@jest/globals";
 import {
   GenAiLogEventFixture,
   GenAiLogEventFixtureFile,
@@ -731,6 +731,83 @@ function kv(fields: Record<string, unknown>): Record<string, unknown> {
     },
   };
 }
+
+/*
+ * A key of a record is whatever its sender wrote. One named "__proto__", or
+ * like another name every object answers to, is kept as a name like any
+ * other: on the value it came with, and nowhere else.
+ */
+describe("keys named like what every object inherits", () => {
+  const EVERY_OBJECT: Record<string, unknown> =
+    Object.prototype as unknown as Record<string, unknown>;
+
+  afterEach(() => {
+    delete EVERY_OBJECT["polluted"];
+  });
+
+  test("a key/value list keeps them as its own", () => {
+    const read: Record<string, unknown> = LlmLogEventsUtil.readAnyValue({
+      kvlistValue: {
+        values: [
+          {
+            key: "__proto__",
+            value: {
+              kvlistValue: {
+                values: [{ key: "polluted", value: { stringValue: "yes" } }],
+              },
+            },
+          },
+          { key: "constructor", value: { stringValue: "kept" } },
+        ],
+      },
+    }) as Record<string, unknown>;
+
+    expect(JSON.stringify(read)).toBe(
+      '{"__proto__":{"polluted":"yes"},"constructor":"kept"}',
+    );
+    expect(read["polluted"]).toBeUndefined();
+  });
+
+  test("details keep them as their own", () => {
+    const details: LlmEventLike = LlmLogEventsUtil.toEvents([
+      record(
+        LlmInferenceDetailsEventName,
+        '{"__proto__":{"polluted":"yes"},"constructor":"kept"}',
+      ),
+    ])[0]!;
+
+    const kept: Record<string, unknown> = details.attributes as Record<
+      string,
+      unknown
+    >;
+
+    expect(Object.keys(kept)).toEqual([
+      "gen_ai.system",
+      "__proto__",
+      "constructor",
+    ]);
+    expect(kept["polluted"]).toBeUndefined();
+  });
+
+  test.each([
+    LlmInferenceDetailsEventName,
+    "gen_ai.choice",
+    "gen_ai.user.message",
+  ])("a %s record writes nothing onto other objects", (name: string) => {
+    LlmLogEventsUtil.readContent([
+      record(name, {
+        "gen_ai.input.messages":
+          '[{"gen_ai.input.messages.__proto__.polluted":"yes"}]',
+        "message.message.__proto__.polluted": "yes",
+        message: { "message.__proto__.polluted": "yes" },
+        "gen_ai.event.content":
+          '{"gen_ai.event.content.__proto__.polluted":"yes"}',
+      }),
+    ]);
+
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+  });
+});
 
 describe("which records say what was said", () => {
   test("the GenAI message, choice and details events, by name", () => {

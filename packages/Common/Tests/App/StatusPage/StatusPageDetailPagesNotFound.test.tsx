@@ -307,4 +307,68 @@ describe("Status page detail pages when the item is not available", () => {
     ).toBeInTheDocument();
     expect(screen.queryByTestId("bar-loader")).not.toBeInTheDocument();
   });
+
+  /*
+   * The last part of the address goes into the path of the page's own
+   * request. Anything but an id there could ask another route, and the page
+   * would show its answer as an incident, event or announcement of its own.
+   */
+  describe.each([
+    ["incidents", IncidentDetail, "#item-empty-state"],
+    ["scheduled-events", ScheduledEventDetail, "#scheduled-event-empty-state"],
+    ["announcements", AnnouncementDetail, "#announcement-empty-state"],
+  ])("/%s", (segment: string, Component: PageComponent, emptyState: string) => {
+    let reads: Array<string> = [];
+
+    beforeEach(() => {
+      reads = [];
+      mockRespondToRead = (url: string): ReadResponse => {
+        reads.push(url);
+        return successResponse({});
+      };
+    });
+
+    test.each([
+      `..%2F..%2Felsewhere%2F${ITEM_ID}`,
+      `%2e%2e%2f%2e%2e%2felsewhere%2f${ITEM_ID}`,
+      `..%252F..%252Felsewhere%252F${ITEM_ID}`,
+      `${ITEM_ID}%2F..%2F..%2F..%2Felsewhere%2F${ITEM_ID}`,
+      `${ITEM_ID}%`,
+      "latest",
+    ])(
+      "with %s where the id goes shows the empty state, and sends no request",
+      async (crafted: string) => {
+        window.history.replaceState({}, "", `/${segment}/${crafted}`);
+
+        const { container } = await renderPage(Component);
+
+        await waitFor(() => {
+          expect(container.querySelector(emptyState)).toBeInTheDocument();
+        });
+
+        expect(reads).toEqual([]);
+        expect(screen.queryByTestId("bar-loader")).not.toBeInTheDocument();
+      },
+    );
+
+    test.each([
+      ["percent-encoded", `%34${ITEM_ID.slice(1)}`],
+      ["with a space after it", `${ITEM_ID}%20`],
+    ])(
+      "with an id written %s still reads that item",
+      async (_label: string, written: string) => {
+        window.history.replaceState({}, "", `/${segment}/${written}`);
+
+        await renderPage(Component);
+
+        await waitFor(() => {
+          expect(reads.length).toBeGreaterThan(0);
+        });
+
+        for (const url of reads) {
+          expect(url.endsWith(`/${STATUS_PAGE_ID}/${ITEM_ID}`)).toBe(true);
+        }
+      },
+    );
+  });
 });

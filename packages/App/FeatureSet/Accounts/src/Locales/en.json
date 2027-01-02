@@ -289,7 +289,18 @@
     "continueToSignIn": "Continue to sign in",
     "linkInvalidTitle": "This verification link is no longer valid",
     "requestNewLinkDescription": "If your link has expired or stopped working, we can email you a new one.",
-    "tryAgain": "Try again"
+    "tryAgain": "Try again",
+    "passwordTitle": "Verify your email",
+    "passwordDescription": "Enter the password you chose when you signed up with {{email}}.",
+    "passwordButton": "Verify Email",
+    "wrongPassword": "That is not the password chosen at sign-up. Check it and try again, or verify your email without it.",
+    "withoutPasswordDescription": "Don't know the password? You can verify your email without it. The password chosen at sign-up then stops working, also for anyone else who knows it.",
+    "withoutPasswordButton": "Verify Without Password",
+    "passwordRemovedDescription": "The password chosen at sign-up no longer works.",
+    "choosePasswordButton": "Choose a New Password",
+    "signInNeededTitle": "Sign in to change your email address",
+    "signInNeededDescription": "This link changes the email address of a OneUptime account to {{email}}. If the account is yours, sign in with its current email address in this browser, then open the link again.",
+    "signInNeededNotYours": "If you did not ask for this, you can close this page. Nothing has changed."
   },
   "resendVerificationEmail": {
     "button": "Resend verification email",

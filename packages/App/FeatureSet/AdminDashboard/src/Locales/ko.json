@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "이 관리자 대시보드를 포함한 전체 플랫폼에 대한 전체 액세스.",
       "masterAdminSwitchOffDescription": "이 사용자가 구성원인 프로젝트에만 액세스할 수 있습니다.",
       "masterAdminGrantConfirmTitle": "이 사용자를 마스터 관리자로 지정하시겠습니까?",
-      "masterAdminGrantConfirmDescription": "전체 플랫폼에 대한 전체 액세스 권한을 받습니다. 모든 프로젝트, 모든 사용자, 이 관리자 대시보드에 액세스할 수 있으며, 다른 사람을 마스터 관리자로 지정할 수도 있습니다.",
+      "masterAdminGrantConfirmDescription": "전체 플랫폼에 대한 전체 액세스 권한을 받으며, 모든 곳에서 로그아웃됩니다. 다시 로그인하려면 비밀번호나 서버 자체의 싱글 사인온이 필요합니다.",
       "masterAdminGrantConfirmButton": "마스터 관리자로 지정",
       "masterAdminRevokeConfirmTitle": "마스터 관리자 액세스를 제거하시겠습니까?",
       "masterAdminRevokeConfirmDescription": "이 사용자는 이 관리자 대시보드에 액세스할 수 없게 됩니다. 구성원으로 속한 프로젝트는 그대로 유지됩니다.",
@@ -7699,5 +7699,6 @@
   "Delivery Report Callback URL": "전송 보고서 콜백 URL",
   "Delivery Report Secret": "전송 보고서 비밀 키",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요.",
+  "Not found.": "찾을 수 없습니다."
 }

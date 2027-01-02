@@ -17,7 +17,7 @@ Abra a página **Ao enviar** do formulário e ative o **Acompanhamento**. Ele ve
 
 ## Responder a partir da página do registro
 
-Um registro criado por um envio mostra um cartão **Acompanhamento**: o formulário de onde veio, as pessoas que acompanham e a conversa. Para responder é preciso permissão para editar o registro.
+Um registro criado por um envio mostra um cartão **Acompanhamento**: o formulário de onde veio, as pessoas que acompanham e a conversa. Para ver o cartão é preciso permissão para ler as notas privadas do registro, e para responder também é preciso permissão para editar o registro.
 
 - **Enviar resposta** envia a sua resposta por e-mail a todas as pessoas que acompanham e a guarda como a sua nota privada no registro.
 - **Adicionar pessoa** envia a alguém o seu próprio link; **Remover** faz o dela deixar de funcionar.

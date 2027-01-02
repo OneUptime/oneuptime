@@ -678,6 +678,77 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
     Ok(())
 }
 
+/// Somebody who may not listen is told what they asked for, so that the page knows which of its
+/// requests it was. What else came with it is not sent back: nobody need be signed in to ask, and
+/// a page that takes no answers would keep it all in the server's memory.
+#[tokio::test]
+async fn a_refused_request_is_repeated_without_what_else_came_with_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let provider = MockAuthProvider::new(Arc::new(SystemRealtimeClock));
+    provider
+        .sso_required_projects
+        .lock()
+        .insert(TENANT_1.to_string());
+    let (port, handle) = spawn_server(RealtimeServer::new(provider)).await?;
+    let listen = json!({
+        "modelName": "Incident",
+        "modelType": "Database",
+        "eventType": "Create",
+        "tenantId": TENANT_1,
+        "modelId": INCIDENT_1,
+    });
+    let usage = json!({ "tenantId": TENANT_1 });
+    let long = "x".repeat(1_000_000);
+    let asking = |event: &str, asked: &serde_json::Value| {
+        let event = SocketPacket::Event {
+            namespace: "/".to_string(),
+            ack_id: Some(1),
+            event: event.to_string(),
+            args: vec![asked.clone()],
+        };
+        ClientWsMessage::Text(event.encode_engine_frame().into())
+    };
+    for (cookie, refusal, outcome) in [
+        (
+            None,
+            server_events::AUTHENTICATION_REQUIRED,
+            r#"431[{"outcome":"AuthenticationRequired"}]"#,
+        ),
+        (
+            Some("user-token=tok-user-1"),
+            server_events::SSO_AUTHORIZATION_REQUIRED,
+            r#"431[{"outcome":"SsoRequired"}]"#,
+        ),
+    ] {
+        let mut ws = connect_ws(port, "EIO=4&transport=websocket", cookie, None).await?;
+        handshake_socketio_ws(&mut ws).await?;
+        for (event, asked) in [
+            (client_events::LISTEN_TO_MODEL_EVENT, &listen),
+            (client_events::LISTEN_TO_PROJECT_USAGE, &usage),
+        ] {
+            let mut with_more = asked.clone();
+            with_more["note"] = json!(long);
+            ws.send(asking(event, &with_more)).await?;
+            let told = recv_text(&mut ws).await?;
+            assert!(told.len() < 1_000, "{refusal}: {} bytes", told.len());
+            let told = SocketPacket::decode(told.strip_prefix('4').ok_or("a message")?)?;
+            assert_eq!(told, SocketPacket::event(refusal, asked.clone()));
+            assert_eq!(recv_text(&mut ws).await?, outcome);
+        }
+
+        // No model has a name as long as this: there is nothing to listen for.
+        let mut of_no_model = listen.clone();
+        of_no_model["modelName"] = json!(long);
+        ws.send(asking(client_events::LISTEN_TO_MODEL_EVENT, &of_no_model))
+            .await?;
+        let told = recv_text(&mut ws).await?;
+        assert!(told.len() < 1_000, "{refusal}: {} bytes", told.len());
+        assert_eq!(told, r#"431[{"outcome":"InvalidRequest"}]"#);
+    }
+    handle.abort();
+    Ok(())
+}
+
 #[derive(Debug)]
 struct MinimalDefaultProvider;
 

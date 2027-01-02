@@ -1348,13 +1348,14 @@ async fn answer_mcp_servers(turn: &Turn) -> AnswerMcpServers {
     let Some(access) = &turn.deps.external_mcp else {
         return AnswerMcpServers::default();
     };
+    let access = access.clone().for_ai_run(Some(request.ai_run_id));
     let changes = McpChanges::of(
         &request.props,
         request.project_id,
         request.permission_mode == PermissionMode::ReadOnly,
     );
     servers_for_answer(
-        access,
+        &access,
         request.project_id,
         request.may_use_mcp_servers,
         McpPurpose::Chat(changes),

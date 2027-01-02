@@ -2,6 +2,7 @@
 
 use super::ListPlace;
 use crate::archivable_values::archivable_value_of_table;
+use crate::id_values::is_typed_id;
 use crate::metadata::{list_relation_columns, ListOrderSpec};
 use crate::props::DbError;
 use crate::query::{extract_uuid, EXAMPLE_UUID};
@@ -621,11 +622,13 @@ pub(super) fn sent_whole_and_by_entry_message(col: &str) -> String {
     )
 }
 
+/// The record a list entry names: its ID, or the record as itself. A typed ID is its value, and
+/// names no other record when that is none.
 pub(super) fn extract_list_entry_id(val: &Value) -> Option<Uuid> {
     if let Ok(uuid) = extract_uuid(val) {
         return Some(uuid);
     }
-    let obj = val.as_object()?;
+    let obj = val.as_object().filter(|_| !is_typed_id(val))?;
     if let Some(id_val) = obj.get("_id").or_else(|| obj.get("id")) {
         return extract_uuid(id_val).ok();
     }

@@ -24,12 +24,12 @@ As regras que executam uma ação em vez de descrever um recurso (**Regras de pl
 
 ## Antes de começar
 
-Para executar uma regra você precisa de permissão para editar a regra **e** para editar os recursos que ela altera: por exemplo, uma regra de rótulos de monitores exige tanto a permissão de edição de regras de rótulos de monitores quanto a de edição de monitores. As regras de proprietários exigem também permissão para adicionar proprietários. As regras de monitores de uma página de status ou de um SLO exigem só permissão para editar a regra.
+Para executar uma regra você precisa de permissão para editar a regra **e** para ler e editar os recursos que ela altera: por exemplo, uma regra de rótulos de monitores exige a permissão de edição de regras de rótulos de monitores e as de leitura e de edição de monitores. As regras de proprietários exigem também permissão para adicionar proprietários. As regras de monitores de uma página de status ou de um SLO exigem só permissão para editar a regra.
 
 > [!IMPORTANT]
 > Uma permissão restrita a certos rótulos, ou aos recursos dos quais você é proprietário, não basta: uma execução pode alterar todos os recursos do projeto. As listas de bloqueio das equipes valem como em qualquer outro lugar, e um bloqueio restrito a alguns rótulos também conta: uma execução alteraria os recursos que têm esses rótulos, então um bloqueio com rótulos sobre a edição dos recursos que uma regra altera recusa a execução.
 
-As regras de uma rede pedem o mesmo quando você as executa sobre os dispositivos que já tem. **Executar agora** de uma regra de atribuição de site ou de rótulos de dispositivo exige permissão para editar a regra e **Edit Network Device**. **Simulação** e **Executar regra** de uma regra de importação automática exigem permissão para editar a regra, **Create Network Device** e, quando a regra tem um modelo de monitor, **Create Monitor**. Cada uma precisa abranger o projeto inteiro. Veja [Importar automaticamente com regras de importação automática](/docs/monitor/network-device-monitor#importar-automaticamente-com-regras-de-importação-automática).
+As regras de uma rede pedem o mesmo quando você as executa sobre os dispositivos que já tem. **Executar agora** de uma regra de atribuição de site ou de rótulos de dispositivo exige permissão para editar a regra, **Read Network Device** e **Edit Network Device**. **Simulação** e **Executar regra** de uma regra de importação automática exigem permissão para editar a regra, **Create Network Device** e, quando a regra tem um modelo de monitor, **Create Monitor**. Cada uma precisa abranger o projeto inteiro. Veja [Importar automaticamente com regras de importação automática](/docs/monitor/network-device-monitor#importar-automaticamente-com-regras-de-importação-automática).
 
 ## Executar uma regra
 

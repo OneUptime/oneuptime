@@ -333,6 +333,8 @@ async fn mobile_google_and_microsoft_pkce_hand_off_exchanges_for_session() -> Te
         "mobile callback must not set web session cookies: {cookies:?}"
     );
     let deep_link = parse_deep_link(&headers)?;
+    let server = query_value(deep_link.as_str(), "serverOrigin")?;
+    assert_eq!(server, format!("https://{HOST}"));
     let code = query_value(deep_link.as_str(), "code")?;
     assert_eq!(query_value(deep_link.as_str(), "state")?, app_state);
 
@@ -384,6 +386,8 @@ async fn mobile_google_and_microsoft_pkce_hand_off_exchanges_for_session() -> Te
     let (status, headers, _) = app.send(req).await?;
     assert_eq!(status, StatusCode::FOUND);
     let deep_link = parse_deep_link(&headers)?;
+    let server = query_value(deep_link.as_str(), "serverOrigin")?;
+    assert_eq!(server, format!("https://{HOST}"));
     let code = query_value(deep_link.as_str(), "code")?;
     let (status, _, exchanged) = app
         .post(

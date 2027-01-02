@@ -61,6 +61,8 @@ Vanaf twee filters verschijnt eronder de **Overeenkomstvoorwaarde**: **Alle** be
 
 Filters die elke controle meten, zoals **Is online**, **Reactiestatuscode** en **Reactietijd (in ms)**, bieden **Evalueer deze criteria over een bepaalde periode**. Dat beoordeelt een venster van recente controles in plaats van alleen de laatste, en begint op de laatste 5 minuten met **Alle waarden**, dat pas overeenkomt als elke controle in het venster overeenkwam. Het venster kan tot 24 uur lang zijn en de controles tellen, zoals [Een venster van controles beoordelen](#een-venster-van-controles-beoordelen) uitlegt. Zie [Evalueren over een periode](/docs/monitor/website-monitor#over-een-periode-evalueren).
 
+Een monitor kan tot 500 criteria hebben met samen tot 1.000 filters, en de waarde van een filter kan tot 10.000 tekens lang zijn. Bij een monitor met meerdere stappen geldt dat voor elke stap. Verdeel een grotere over meerdere monitoren.
+
 ### Acties
 
 Elke actie is een schakelaar onder **Acties**:

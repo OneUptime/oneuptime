@@ -146,6 +146,8 @@ Under **Brukere** åpner du radmenyen til personen, **⋯**, og klikker på **Fj
 
 Hvis rollen din bare fjerner personer fra noen team, for eksempel dem du eier, er **Fjern fra prosjekt** låst for en person som også er i et team du ikke kan fjerne personen fra, og nevner teamene som holder personen i prosjektet, de du får se. Når du fjerner flere personer samtidig, hoppes personen over, og det blir sagt.
 
+Der single sign-on eller SCIM selv legger til personer i prosjektet, kan ingen forlate sitt siste team på egen hånd når det [blokkerer en tillatelse](/docs/permissions/index#tillat-og-blokker), fordi personen ville kommet tilbake uten blokkeringen: noen som selv har tillatelsen, for eksempel en Prosjekteier, må ta personen ut av teamet.
+
 Å fjerne noen tar personen ut av alle prosjektets team. Personen mister tilgangen med en gang, selv om den er innlogget, tas av vaktplaner og eskaleringsregler og får ikke lenger prosjektets varslinger. OneUptime-kontoen slettes ikke, og du kan invitere personen igjen. [Brukere, team og tillatelser](/docs/permissions/index#brukere) viser alt det tar med seg å forlate et prosjekt.
 
 ## Andre måter å bli med på

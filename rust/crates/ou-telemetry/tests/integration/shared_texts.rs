@@ -14,8 +14,8 @@ use ou_telemetry::otlp_codec::{
     encode_logs_protobuf, encode_metrics_protobuf, encode_profiles_protobuf,
     encode_traces_protobuf, AnyValue, KeyValue, NumberDataPoint, OtlpLogRecord, OtlpLogsRequest,
     OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfileSample,
-    OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpTracesRequest, ProfileFunction, ProfileLine,
-    ProfileLocation, ProfileStack, ProfilesDictionary, ResourceLogs, ResourceMetrics,
+    OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpTracesRequest, ProfileFunction,
+    ProfileLine, ProfileLocation, ProfileStack, ProfilesDictionary, ResourceLogs, ResourceMetrics,
     ResourceProfiles, ResourceSpans, ScopeLogs, ScopeMetrics, ScopeProfiles, ScopeSpans,
 };
 use ou_telemetry::otlp_grpc::{
@@ -32,9 +32,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub(crate) const TOKEN: (&str, &str) = (HEADER_ONEUPTIME_TOKEN, "srv-token");
 
 /// `records` logs, spans and points of one resource that has `text`, as many samples of a stack
-/// whose function has it for its name, as many fields of a map of that name, and as many points of
-/// a metric it describes: the path each is sent to over HTTP and over gRPC, and the request.
-pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static str, Vec<u8>); 6] {
+/// whose function has it for its name, as many fields of a map of that name, as many exceptions of
+/// a span of that name, and as many points of a metric it describes: the path each is sent to over
+/// HTTP and over gRPC, and the request.
+pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static str, Vec<u8>); 7] {
     let resource = Some(OtlpResource {
         attributes: vec![KeyValue {
             key: "path".into(),
@@ -77,6 +78,26 @@ pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static s
             resource: resource.clone(),
             scope_spans: vec![ScopeSpans {
                 spans: vec![OtlpSpan::default(); records],
+                ..ScopeSpans::default()
+            }],
+            ..ResourceSpans::default()
+        }],
+    };
+    let failed = OtlpSpan {
+        name: text.into(),
+        events: vec![
+            OtlpSpanEvent {
+                name: "exception".into(),
+                ..OtlpSpanEvent::default()
+            };
+            records
+        ],
+        ..OtlpSpan::default()
+    };
+    let failed = OtlpTracesRequest {
+        resource_spans: vec![ResourceSpans {
+            scope_spans: vec![ScopeSpans {
+                spans: vec![failed],
                 ..ScopeSpans::default()
             }],
             ..ResourceSpans::default()
@@ -134,6 +155,7 @@ pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static s
         ("logs", GRPC_PATH_LOGS, encode_logs_protobuf(&logs)),
         ("logs", GRPC_PATH_LOGS, encode_logs_protobuf(&nested)),
         ("traces", GRPC_PATH_TRACES, encode_traces_protobuf(&traces)),
+        ("traces", GRPC_PATH_TRACES, encode_traces_protobuf(&failed)),
         (
             "metrics",
             GRPC_PATH_METRICS,
@@ -152,6 +174,84 @@ pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static s
     ]
 }
 
+/// A record is held whole, with copies of it, until its row is stored. Its texts are no longer
+/// than the body they came in. But a row names each field of a map by the whole path to it.
+#[tokio::test]
+async fn a_record_that_comes_to_more_than_a_body_may_is_refused() -> TestResult {
+    let harness = TestHarness::new()?;
+    let http = build_otlp_http_router(Arc::clone(&harness.service));
+    for (fields, status) in [(3, StatusCode::OK), (70, StatusCode::PAYLOAD_TOO_LARGE)] {
+        let fields = (0..fields).map(|name| KeyValue {
+            key: name.to_string(),
+            value: AnyValue::Int(1),
+        });
+        let attributes = vec![KeyValue {
+            key: "x".repeat(512 * 1024),
+            value: AnyValue::KvList(fields.collect()),
+        }];
+        let logs = OtlpLogsRequest {
+            resource_logs: vec![ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![OtlpLogRecord {
+                        attributes: attributes.clone(),
+                        ..OtlpLogRecord::default()
+                    }],
+                    ..ScopeLogs::default()
+                }],
+                ..ResourceLogs::default()
+            }],
+        };
+        let traces = OtlpTracesRequest {
+            resource_spans: vec![ResourceSpans {
+                scope_spans: vec![ScopeSpans {
+                    spans: vec![OtlpSpan {
+                        attributes: attributes.clone(),
+                        ..OtlpSpan::default()
+                    }],
+                    ..ScopeSpans::default()
+                }],
+                ..ResourceSpans::default()
+            }],
+        };
+        let metrics = OtlpMetricsRequest {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![OtlpMetric {
+                        name: "orders".into(),
+                        data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                            attributes,
+                            ..NumberDataPoint::default()
+                        }]),
+                        ..OtlpMetric::default()
+                    }],
+                    ..ScopeMetrics::default()
+                }],
+                ..ResourceMetrics::default()
+            }],
+        };
+        for (signal, body) in [
+            ("logs", encode_logs_protobuf(&logs)),
+            ("traces", encode_traces_protobuf(&traces)),
+            ("metrics", encode_metrics_protobuf(&metrics)),
+        ] {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/otlp/v1/{signal}"))
+                .header(TOKEN.0, TOKEN.1)
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(body))?;
+            let answer = http.clone().oneshot(request).await?;
+            assert_eq!(answer.status(), status, "{signal}");
+            if status != StatusCode::OK {
+                let answer = answer.into_body().collect().await?.to_bytes();
+                let answer = String::from_utf8_lossy(&answer);
+                assert!(answer.contains("more than 64 MB"), "{signal}: {answer}");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn gzipped(body: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut packed = GzEncoder::new(Vec::new(), Compression::default());
     packed.write_all(body)?;
@@ -165,8 +265,8 @@ async fn a_long_text_that_many_records_share_is_held_to_a_limit() -> TestResult 
     let server =
         spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&harness.service)).await?;
     let text = "x".repeat(1024 * 1024);
-    // How many MB is what the log on the disk holds.
-    let refusal = " MB once its records are unpacked, more than is accepted at once. Send fewer";
+    // Of the whole request, or of its only record.
+    let refusal = " unpacked, more than is accepted at once. Send ";
 
     // Three copies are nothing, 600 are 600 MB.
     for (records, status, grpc_status, said) in [

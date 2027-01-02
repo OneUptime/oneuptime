@@ -18,6 +18,7 @@
 
 mod content;
 
+use ou_runtime::faults::caught;
 use ou_runtime::job_failures::one_failed;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -473,7 +474,8 @@ impl SummarySender {
     /// due, by id, 500 at a time, while there is time left. Each one's next send is moved on
     /// first, so a summary is never sent twice; one that cannot be sent as it is set up stays
     /// moved on, and one that failed for a passing reason is put back, to be sent again next
-    /// minute. How many were sent.
+    /// minute. One that ends on a panic stays moved on as well, and the rest are still sent. How
+    /// many were sent.
     pub async fn send_due_summaries(
         &self,
         has_time_left: impl Fn() -> bool,
@@ -500,7 +502,8 @@ impl SummarySender {
                 }
                 let id: Uuid = row.try_get("_id").map_err(|err| err.to_string())?;
                 after = Some(id);
-                match self.send_due_summary(id, row).await {
+                let ended = caught(self.send_due_summary(id, row)).await;
+                match ended.unwrap_or_else(|panicked| Err(panicked.with_place())) {
                     Ok(()) => sent += 1,
                     Err(err) => {
                         tracing::error!(summary_id = %id, error = %err, "WorkspaceNotificationSummary:SendSummary: Error sending summary");

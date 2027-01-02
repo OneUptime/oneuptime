@@ -295,7 +295,7 @@ impl<'a> NeedsSomeone<'a> {
             "DataAsset" => self.scope.table_props(),
             "DataPipeline" => self.scope.pipeline_props(),
             "DataCheck" => self.scope.check_props(),
-            _ => self.scope.shared_props(),
+            _ => self.scope.reader(),
         }
     }
 

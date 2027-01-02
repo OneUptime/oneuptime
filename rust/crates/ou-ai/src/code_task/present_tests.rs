@@ -4,7 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
-use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    InteractionProps, PermissionScope, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
+};
 use ou_runbook::code_fix_log::{format_line, TaskLogSeverity};
 use ou_runbook::{
     ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
@@ -890,6 +893,60 @@ async fn load_subjects_and_keep_reviews_for_reader_work_against_postgres() -> Te
             .get("production")
             .is_none()));
 
+    Ok(())
+}
+
+/// What production knows of a review's Sensitive data points may come from any finding of Data
+/// Security, so it is shown to who reads them all, and not to who reads those of some stores.
+#[tokio::test]
+async fn what_production_knows_is_for_readers_of_every_data_security_finding() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let db = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool, None)),
+        PgServiceConfig::default(),
+    );
+    let project_id = Uuid::new_v4();
+    let read = "ReadDataStoreFinding";
+    let (every, label) = (UserPermission::allow(read), Uuid::new_v4().to_string());
+    for (permissions, is_shown) in [
+        (vec![every.clone()], true),
+        (vec![UserPermission::allow("SecurityViewer")], true),
+        (vec![every.clone().with_labels([label.clone()])], false),
+        (
+            vec![
+                every.clone(),
+                UserPermission::block(read).with_labels([label]),
+            ],
+            false,
+        ),
+        (vec![every.with_scope(PermissionScope::Owned)], false),
+        (vec![UserPermission::allow("ReadDataStore")], false),
+        (Vec::new(), false),
+    ] {
+        let held = UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        };
+        let props = InteractionProps {
+            tenant_id: Some(project_id.to_string()),
+            user_id: Some(Uuid::new_v4().to_string()),
+            user_tenant_access_permission: HashMap::from([(project_id.to_string(), held.clone())]),
+            ..InteractionProps::default()
+        };
+        let point = json!({ "key": "k1", "production": { "maskedAtIngestBy": "rule-1" } });
+        let review = json!({ "productionReview": { "sensitiveData": { "points": [point] } } });
+        let mut turn = Turn {
+            task_outcome: Some(review),
+            ..Turn::default()
+        };
+        keep_reviews_for_reader(&db, project_id, &mut [&mut turn], None, &props).await;
+        let outcome = turn.task_outcome.unwrap_or_default();
+        let point = &outcome["productionReview"]["sensitiveData"]["points"][0];
+        assert_eq!(point["key"], json!("k1"), "{outcome}");
+        assert_eq!(point.get("production").is_some(), is_shown, "{held:?}");
+    }
     Ok(())
 }
 

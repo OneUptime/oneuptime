@@ -1571,7 +1571,7 @@ Each change has one spelling, in that order: another flag order, an abbreviation
 
 **Fixes are off until you opt in twice.** On the agent, `ONEUPTIME_AI_ALLOW_WRITES=true` and a credential for changes. On the cloud, **What AI may do** other than Off, or `ONEUPTIME_AI_FIXES` on the agent. A first connection leaves them off, unlike the other kinds of resource.
 
-**Before a person approves a change,** the agent reads what it touches, and the card says how many instances and projects, and which. An evacuation's card also says what state the host is in, and what else it holds that the plan does not name. An evacuation the agent cannot read in full is not proposed. Every fix is a change event on the feed of each part it touched, and on the cloud's, with who approved it.
+**Before a person approves a change,** the agent reads what it touches, and the card says how many instances and projects, and which. An evacuation's card also says what state the host is in, and what else it holds that the plan does not name. An evacuation the agent cannot read in full is not proposed. Every fix is a change event on the feed of each part it touched, and on the cloud's, with who approved it. For a private incident or alert, it says only that a fix ran.
 
 **Where a change may land.** Both settings take `project:ID`, `host:NAME` and `instance:ID`, separated by commas, each of which may hold a `*`. A project and an instance go by their IDs, because a name can be reused: an entry that names one any other way keeps the agent read-only until it is fixed.
 

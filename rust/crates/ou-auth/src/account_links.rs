@@ -68,6 +68,10 @@ pub const VERIFICATION_LINK_INVALID_MESSAGE: &str =
 pub const VERIFICATION_LINK_EXPIRED_MESSAGE: &str =
     "Link expired. Please sign in and we will send you a new link to verify your email.";
 
+/// What a verification with another password than the one its account was signed up for with is
+/// told. The page knows it by these words (`SIGN_UP_PASSWORD_WRONG_MESSAGE`).
+pub const SIGN_UP_PASSWORD_WRONG_MESSAGE: &str = "That is not the password chosen at sign-up. Check it and try again, or verify your email without it.";
+
 /// What a sign-in with the password of an account whose address is not
 /// verified yet is told, once a fresh link is on its way.
 pub const UNVERIFIED_SIGN_IN_MESSAGE: &str = "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.";

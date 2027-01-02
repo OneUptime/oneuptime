@@ -4,9 +4,14 @@ import axios, {
   InternalAxiosRequestConfig,
   AxiosError,
 } from "axios";
-import { getServerUrl, subscribeServerUrlChange } from "../storage/serverUrl";
+import {
+  getServerUrl,
+  isConnectedTo,
+  subscribeServerUrlChange,
+} from "../storage/serverUrl";
 import {
   getCachedAccessToken,
+  getCachedAccessTokenFor,
   getSignInRevision,
   getTokenRevision,
   getTokens,
@@ -15,6 +20,7 @@ import {
   type StoredTokens,
 } from "../storage/keychain";
 import {
+  clearAllSsoTokens,
   getCachedGlobalSsoToken,
   getCachedSsoTokens,
 } from "../storage/ssoTokens";
@@ -262,7 +268,9 @@ function isUsableString(value: unknown): value is string {
 }
 
 // The tokens a renewal's answer holds, when it holds all three, each usable; null otherwise.
-export function readRenewedTokens(data: unknown): StoredTokens | null {
+export function readRenewedTokens(
+  data: unknown,
+): Omit<StoredTokens, "serverUrl"> | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     return null;
   }
@@ -364,7 +372,18 @@ async function renewSession(): Promise<string> {
     throw new NoRefreshTokenError();
   }
 
-  const serverUrl: string = await getServerUrl();
+  // Renewed by the server that issued them, whatever the app's address says.
+  const serverUrl: string = tokens.serverUrl;
+
+  if (!(await isConnectedTo(serverUrl))) {
+    /*
+     * The app has moved to another server, where this session is of no use:
+     * it ends, at its own.
+     */
+    void revokeRenewedSession(serverUrl, tokens.refreshToken);
+    throw new NoRefreshTokenError();
+  }
+
   const reportedAtMs: number = Date.now();
   const report: RenewalReport = await getRenewalReport(reportedAtMs);
 
@@ -380,14 +399,16 @@ async function renewSession(): Promise<string> {
     },
   );
 
-  const renewed: StoredTokens | null = readRenewedTokens(response.data);
+  const renewed: Omit<StoredTokens, "serverUrl"> | null = readRenewedTokens(
+    response.data,
+  );
 
   if (!renewed) {
     throw new RenewalAnswerUnreadableError();
   }
 
   const isStored: boolean = await storeRenewedTokens(
-    renewed,
+    { ...renewed, serverUrl },
     startedAtRevision,
   );
 
@@ -577,6 +598,16 @@ let cachedRequestBaseUrl: string | null = null;
 if (typeof subscribeServerUrlChange === "function") {
   subscribeServerUrlChange((url: string): void => {
     cachedRequestBaseUrl = url;
+
+    /*
+     * Single sign-on tokens do not say whose they are. A sign-out forgets
+     * them, but the phone can refuse to delete them, and a screen that was
+     * reading them can put them back: none of them may go along with the
+     * next server's session.
+     */
+    void clearAllSsoTokens().catch((): void => {
+      // Gone from memory all the same, which is where requests take them from.
+    });
   });
 }
 
@@ -605,8 +636,21 @@ apiClient.interceptors.request.use(
       config.baseURL = cachedRequestBaseUrl;
     }
 
-    const token: string | null = getCachedAccessToken();
-    if (token && config.headers) {
+    /*
+     * The session goes to the server that issued it, and to no other: the
+     * app can have been connected to another one since, and a request sent
+     * again can be for the one before.
+     */
+    const token: string | null = getCachedAccessTokenFor(
+      apiClient.getUri(config),
+    );
+
+    if (!token) {
+      scrubHeadersObject(config.headers);
+      return config;
+    }
+
+    if (config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
     }
 

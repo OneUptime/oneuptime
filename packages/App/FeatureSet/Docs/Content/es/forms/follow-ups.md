@@ -17,7 +17,7 @@ Abre la página **Al enviar** del formulario y activa los **Seguimientos**. Est�
 
 ## Responder desde la página del registro
 
-Un registro creado por un envío muestra una tarjeta **Seguimientos**: el formulario del que vino, las personas que lo siguen y la conversación. Para responder hace falta permiso para editar el registro.
+Un registro creado por un envío muestra una tarjeta **Seguimientos**: el formulario del que vino, las personas que lo siguen y la conversación. Para ver la tarjeta hace falta permiso para leer las notas privadas del registro, y para responder también hace falta permiso para editar el registro.
 
 - **Enviar respuesta** envía tu respuesta por correo a todas las personas que lo siguen y la guarda como tu nota privada en el registro.
 - **Añadir persona** envía a alguien su propio enlace; **Eliminar** hace que el suyo deje de funcionar.

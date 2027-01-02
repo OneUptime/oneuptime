@@ -11,7 +11,7 @@
 use crate::catalog::{JobDomain, JobKind, JobSpec};
 use crate::queues::QueueName;
 
-pub(crate) static CORE_JOBS: [JobSpec; 356] = [
+pub(crate) static CORE_JOBS: [JobSpec; 357] = [
     JobSpec {
         name: "AI:EvaluateAdaptiveAutonomy",
         domain: JobDomain::Ai,
@@ -2722,6 +2722,19 @@ pub(crate) static CORE_JOBS: [JobSpec; 356] = [
         },
         queue: QueueName::WorkerCritical,
         timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: false,
+    },
+    JobSpec {
+        name: "ProjectSsoConsents:CarryOver",
+        domain: JobDomain::Platform,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/15 * * * *",
+            dev_schedule: Some("* * * * *"),
+            run_on_startup: true,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 600000,
         allow_overlap: false,
         is_enterprise: false,
     },

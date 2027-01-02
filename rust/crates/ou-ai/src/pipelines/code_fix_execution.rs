@@ -410,7 +410,7 @@ pub(super) async fn code_fix_open_pr(
     // with the one it opened; asked for another branch, it is refused.
     if let Some(recorded) = state
         .pipeline_store
-        .find_recorded_pull_request(&run.id, &repository.id)
+        .find_recorded_pull_request(&run.id, &repository.id, None)
         .await?
     {
         if recorded.head_ref_name.as_deref() != Some(request.head_ref_name.as_str()) {
@@ -542,7 +542,7 @@ pub(super) async fn code_fix_open_pr(
 /// recorded on its run, once ([`pull_request_record::record`]). Idempotent: a worker
 /// retries a record whose answer it did not get, and a pull request the run recorded
 /// already answers with its row. Only for a run the worker may report on, and a repository
-/// of the run's project.
+/// of the run's project: the run's own, or one the worker may work in.
 pub(super) async fn code_fix_record_pr(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -564,6 +564,7 @@ pub(super) async fn code_fix_record_pr(
     let (recorded, created) = pull_request_record::record(
         state.pipeline_store.as_ref(),
         &run,
+        code_worker(agent.as_ref()),
         ai_agent_id,
         &fields,
         state.pull_request_opened(),

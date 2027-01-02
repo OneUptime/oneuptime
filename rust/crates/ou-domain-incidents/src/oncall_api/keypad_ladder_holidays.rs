@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::holiday_calendar_reads::read_claimed;
+use crate::hooks::check_holiday_calendar_access;
 use crate::live_notifications::normalize_external_calendar_link;
 use crate::state::HolidayCalendarRecord;
 use ladder_request::{cards_kept, member_named, members_named, steps_sent};
+use ou_db_pg::find_table;
 
 mod ladder_request;
 
@@ -608,6 +610,11 @@ pub(super) async fn holiday_calendar_read_now(
                 && holds_any_permission(&props, &project_id, HOLIDAY_CALENDAR_UPDATE_PERMS)
         })
         .ok_or_else(not_found)?;
+    // Reading the link changes the holidays, which every team's schedules can follow.
+    let calendars = find_table("HolidayCalendar").ok_or_else(|| {
+        DomainError::Internal("There is no table of holiday calendars.".to_string())
+    })?;
+    check_holiday_calendar_access(calendars, DatabaseRequestType::Update, &props)?;
 
     // `HolidayCalendarRefresher.readNow`: a calendar with a link, not read a moment ago.
     if host_of(&calendar).is_none() {

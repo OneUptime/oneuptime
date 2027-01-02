@@ -407,7 +407,7 @@ async fn a_name_the_project_requires_to_be_unique_is_refused_with_its_kind_and_t
 }
 
 /// Waits until so many statements of this database wait for something that another one holds.
-async fn until_waiting(pool: &PgPool, statements: i64) -> Result<(), sqlx::Error> {
+pub(crate) async fn until_waiting(pool: &PgPool, statements: i64) -> Result<(), sqlx::Error> {
     let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
     while sqlx::query_scalar::<_, i64>(waiting)
         .fetch_one(pool)

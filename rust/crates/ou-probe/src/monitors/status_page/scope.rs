@@ -13,14 +13,17 @@ use std::collections::BTreeSet;
 /// The most names a monitor keeps, and the longest of them.
 const MAX_NAMES: usize = 500;
 const MAX_NAME_LENGTH: usize = 255;
+/// The most stars one of them has. What follows the last is left out: that star stands for it.
+const MAX_STARS: usize = 16;
 /// How much of a name or a title is read to compare it.
 const MAX_COMPARED_LENGTH: usize = 1000;
 /// The most components and incidents that are read from a page.
-const MAX_COMPONENTS: usize = 5000;
+pub(super) const MAX_COMPONENTS: usize = 5000;
 const MAX_INCIDENTS: usize = 1000;
-/// The most incidents a check names, and the longest of their names.
-const MAX_REPORTED_INCIDENTS: usize = 20;
-const MAX_REPORTED_INCIDENT_LENGTH: usize = 200;
+/// The most incidents a check names, and the longest of their names. The maintenance that a
+/// component is in is named by as many titles.
+pub(super) const MAX_REPORTED_INCIDENTS: usize = 20;
+pub(super) const MAX_REPORTED_INCIDENT_LENGTH: usize = 200;
 
 /// What a monitor watches of a status page: by default all of it.
 #[derive(Debug, Clone, Default)]
@@ -233,19 +236,25 @@ impl PageScope {
     }
 }
 
-/// The names a monitor keeps of what was chosen or typed: each once and none too long. One of
-/// stars alone is left out: it stands for the whole page, as no name at all does.
+/// The names a monitor keeps of what was chosen or typed: each once and none too long. Stars
+/// beside each other are one, which stands for as much. A name of stars alone is left out: it
+/// stands for the whole page, as no name at all does.
 fn kept_names(names: &[String]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     names
         .iter()
-        .map(|name| js::trim(js::utf16_prefix(js::trim(name), MAX_NAME_LENGTH)))
+        .map(|name| {
+            let mut name: Vec<char> = js::trim(name).chars().collect();
+            name.dedup_by(|next, kept| *next == '*' && *kept == '*');
+            let name: String = name.into_iter().collect();
+            let name: String = name.split_inclusive('*').take(MAX_STARS).collect();
+            js::trim(js::utf16_prefix(&name, MAX_NAME_LENGTH)).to_string()
+        })
         .filter(|name| {
             let name = comparable(name);
             name.chars().any(|ch| ch != '*') && seen.insert(name)
         })
         .take(MAX_NAMES)
-        .map(ToString::to_string)
         .collect()
 }
 
@@ -336,16 +345,24 @@ fn reported_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<Vec<String
         .take(MAX_REPORTED_INCIDENTS)
         .map(js::trim)
         .filter(|name| !name.is_empty())
-        .map(|name| {
-            if js::utf16_len(name) > MAX_REPORTED_INCIDENT_LENGTH {
-                let start = js::utf16_prefix(name, MAX_REPORTED_INCIDENT_LENGTH - 1);
-                format!("{start}…")
-            } else {
-                name.to_string()
-            }
-        })
+        .map(|name| cut_short(name, MAX_REPORTED_INCIDENT_LENGTH))
         .collect();
     (!names.is_empty()).then_some(names)
+}
+
+/// What a page says once and a check reports of each of many components: the name of their
+/// group, or the maintenance they are in. No more of it is reported than is compared.
+pub(super) fn said_of_many(text: &str) -> String {
+    cut_short(text, MAX_COMPARED_LENGTH)
+}
+
+/// The first `most` characters of `text`.
+fn cut_short(text: &str, most: usize) -> String {
+    if js::utf16_len(text) > most {
+        format!("{}…", js::utf16_prefix(text, most - 1))
+    } else {
+        text.to_string()
+    }
 }
 
 #[cfg(test)]

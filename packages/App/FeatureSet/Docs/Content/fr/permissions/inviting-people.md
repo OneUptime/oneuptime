@@ -146,6 +146,8 @@ Dans **Utilisateurs**, ouvrez le menu de la ligne de la personne, **⋯**, et cl
 
 Si votre rôle ne retire des personnes que de certaines équipes, comme celles qui vous appartiennent, **Retirer du projet** est verrouillé pour une personne qui est aussi dans une équipe dont vous ne pouvez pas la retirer, et nomme les équipes qui la gardent dans le projet, celles que vous pouvez voir. Un retrait de plusieurs personnes à la fois la laisse de côté, et le dit.
 
+Lorsque l'authentification unique ou SCIM ajoute automatiquement des personnes au projet, une personne dont la dernière équipe [bloque une autorisation](/docs/permissions/index#accorder-et-bloquer) ne peut pas la quitter seule, car elle reviendrait sans le blocage : quelqu'un qui détient cette autorisation, comme un Propriétaire du projet, doit l'en retirer.
+
 La retirer l'enlève de chaque équipe du projet. Elle perd l'accès aussitôt, même si elle est connectée, est retirée des plannings d'astreinte et des règles d'escalade, et ne reçoit plus les notifications du projet. Son compte OneUptime n'est pas supprimé, et vous pouvez l'inviter de nouveau. [Utilisateurs, équipes et autorisations](/docs/permissions/index#utilisateurs) liste tout ce que quitter un projet emporte.
 
 ## Autres façons de rejoindre un projet

@@ -8,6 +8,7 @@ use axum::http::{Method, StatusCode};
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_pg::testing::fresh_pool;
 use ou_jobs::PgJobQueue;
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -16,6 +17,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
 async fn a_cost_row_created_through_the_api_weighs_its_cpu_and_memory_cost() -> TestResult {
+    keep_fixed_times();
     let Some((_ch_db, ch)) = ou_db_ch::testing::fresh_clickhouse().await? else {
         return Ok(());
     };

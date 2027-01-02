@@ -8,12 +8,13 @@
 use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc, Weekday};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{DbError, InteractionProps};
 use ou_model_hooks::monitoring_interval::next_probe_check_after;
 use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS_OF_PROBES_JOB};
 use ou_model_hooks::probe_pending_work::{feature, key_for, ProbePendingWork};
 use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::support::{refusal, TestResult, World};
@@ -235,6 +236,49 @@ async fn a_new_monitor_is_given_probes_that_are_switched_off() -> TestResult {
         .await?;
         assert_eq!(probes, given, "{picked}");
         assert_eq!(world.says(monitor).await?, says, "{picked}");
+    }
+    Ok(())
+}
+
+/// A new monitor starts with the global probes and its project's own, and is given none of another
+/// project by name either. A probe that has a project is that project's, whatever it is marked as.
+#[tokio::test]
+async fn a_new_monitor_is_given_no_probe_of_another_project() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    world.add_first_status().await?;
+    let other_project = world.add_project("Globex").await?;
+    let global = world.add_probe("connected", true).await?;
+    let ours = world.add_probe("connected", false).await?;
+    let theirs = world.add_probe("connected", false).await?;
+    for probe in [global, ours, theirs] {
+        world.add_to_new_monitors(probe).await?;
+    }
+    for (probe, project) in [(ours, world.project), (theirs, other_project)] {
+        sqlx::query(
+            r#"UPDATE "Probe" SET "projectId" = $1, "isGlobalProbe" = true WHERE "_id" = $2"#,
+        )
+        .bind(project)
+        .bind(probe)
+        .execute(&world.pool)
+        .await?;
+    }
+
+    for picked in [json!({}), json!({"probes": [theirs, global, ours]})] {
+        let row = json!({"name": "Shop", "monitorType": "Website"});
+        let monitor = world
+            .create_with("Monitor", row, picked.clone(), &owner)
+            .await?;
+        let probes: Vec<Uuid> =
+            sqlx::query_scalar(r#"SELECT "probeId" FROM "MonitorProbe" WHERE "monitorId" = $1"#)
+                .bind(monitor)
+                .fetch_all(&world.pool)
+                .await?;
+        assert_eq!(
+            probes.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([global, ours]),
+            "{picked}"
+        );
     }
     Ok(())
 }
@@ -575,8 +619,18 @@ impl World {
         columns: &[&str],
         props: &InteractionProps,
     ) -> TestResult<Map<String, Value>> {
+        let select = columns.iter().map(|name| (name.to_string(), json!(true)));
+        self.selected(row, select.collect(), props).await
+    }
+
+    /// What `select` asks for of a probe's row, as `props` reads it.
+    async fn selected(
+        &self,
+        row: Uuid,
+        select: Map<String, Value>,
+        props: &InteractionProps,
+    ) -> TestResult<Map<String, Value>> {
         let query = Map::from_iter([("_id".to_string(), json!(row))]);
-        let select = Map::from_iter(columns.iter().map(|name| (name.to_string(), json!(true))));
         let table = find_table(ROW).ok_or("no MonitorProbe table")?;
         let found = self
             .svc
@@ -584,6 +638,63 @@ impl World {
             .await?;
         Ok(found.rows.into_iter().next().ok_or("nothing is read")?)
     }
+
+    /// How many rows a list of `query` in this order answers `props`.
+    async fn listed(
+        &self,
+        query: &Map<String, Value>,
+        sort: Option<&Map<String, Value>>,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let table = find_table(ROW).ok_or(DbError::BadData(ROW.to_string()))?;
+        let select = object(json!({"_id": true}));
+        let found = self
+            .svc
+            .find_by(
+                table,
+                query.clone(),
+                Some(&select),
+                sort,
+                0,
+                10,
+                props,
+                false,
+            )
+            .await?;
+        Ok(found.rows.len() as u64)
+    }
+
+    /// How many rows a count of `query` finds for `props`.
+    async fn counted(
+        &self,
+        query: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let table = find_table(ROW).ok_or(DbError::BadData(ROW.to_string()))?;
+        let counted = self.svc.count_by(table, query.clone(), None, props, false);
+        Ok(counted.await?.count)
+    }
+}
+
+/// Queries by a text in what a probe's last check set as a cookie: of its step, in the whole
+/// check, and in a group of filters.
+fn searches_of_last_checks() -> [Map<String, Value>; 3] {
+    let cookie = json!({"_type": "Search", "value": "sid=abcdef01"});
+    let by_step = json!({"lastMonitoringLog": {STEP: cookie}});
+    let anywhere = json!({
+        "_type": "MultiSearch", "value": "sid=abcdef01", "fields": ["lastMonitoringLog"],
+    });
+    let in_a_group = json!({"_type": "FilterGroups", "groups": [by_step]});
+    [
+        by_step,
+        json!({"_any": anywhere}),
+        json!({"filterGroups": in_a_group}),
+    ]
+    .map(object)
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
 }
 
 /// A probe's last check is stored as the probe sent it, by this server and by the one before it:
@@ -643,6 +754,7 @@ async fn a_probes_last_check_hides_credentials_and_customers_data_from_every_rea
         world.as_owner(),
         world.as_api_key(),
     ];
+    let by_check = object(json!({"lastMonitoringLog": "ASC"}));
     for reader in &readers {
         let read = world
             .last_check(row, &["lastMonitoringLog"], reader)
@@ -650,16 +762,47 @@ async fn a_probes_last_check_hides_credentials_and_customers_data_from_every_rea
         assert_eq!(read["lastMonitoringLog"], seen);
         // The monitor is read to know what to hide, and told only to those who ask for it.
         assert_eq!(read.get("monitorId"), None);
+        // To say that it is left out is not to ask for it.
+        for left_out in [json!(false), Value::Null] {
+            let select = Map::from_iter([
+                ("lastMonitoringLog".to_string(), json!(true)),
+                ("monitorId".to_string(), left_out),
+            ]);
+            let read = world.selected(row, select, reader).await?;
+            assert_eq!(read["lastMonitoringLog"], seen);
+            assert_eq!(read.get("monitorId"), None);
+        }
         let asked = ["monitorId", "lastMonitoringLog"];
         let read = world.last_check(row, &asked, reader).await?;
         assert_eq!(read["lastMonitoringLog"], seen);
         assert_eq!(read["monitorId"], json!(monitor));
+        // Nor do the rows a search finds tell what is hidden, their number, or a list's order.
+        let mut compared = vec![world.listed(&Map::new(), Some(&by_check), reader).await];
+        for query in searches_of_last_checks() {
+            compared.push(world.listed(&query, None, reader).await);
+            compared.push(world.counted(&query, reader).await);
+        }
+        for refused in compared {
+            let words = refused.err().ok_or("it was compared")?.to_string();
+            assert!(
+                words.contains("protected column 'lastMonitoringLog'"),
+                "{words}"
+            );
+        }
+        let is_checked = object(json!({"lastMonitoringLog": {"_type": "NotNull"}}));
+        assert_eq!(world.listed(&is_checked, None, reader).await?, 1);
+        assert_eq!(world.counted(&is_checked, reader).await?, 1);
     }
 
-    // OneUptime itself reads the check as it came.
+    // OneUptime itself reads the check as it came, and searches it.
     let root = InteractionProps::root();
     let read = world.last_check(row, &["lastMonitoringLog"], &root).await?;
     assert_eq!(read["lastMonitoringLog"], stored["lastMonitoringLog"]);
+    assert_eq!(world.listed(&Map::new(), Some(&by_check), &root).await?, 1);
+    for query in searches_of_last_checks() {
+        assert_eq!(world.listed(&query, None, &root).await?, 1);
+        assert_eq!(world.counted(&query, &root).await?, 1);
+    }
 
     // A monitor that keeps no response content shows none, whoever asks.
     let off = json!({"keepResponseContent": false});

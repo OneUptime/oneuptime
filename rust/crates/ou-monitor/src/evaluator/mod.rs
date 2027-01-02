@@ -63,6 +63,7 @@ use crate::monitor_log::{
     MonitorLogWriter, ProbeLastLogWriteFence,
 };
 use crate::monitor_metrics::{extract_monitor_metric_points, MonitorMetricPoint, PortLookedBackOn};
+use crate::packed_series::{self, METRIC_SERIES};
 use crate::probe_agreement::{
     can_reuse_compact_verdict, check_probe_agreement, criteria_hash_of_step, read_assigned_probes,
     CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementInput,
@@ -78,6 +79,7 @@ use crate::records::{
     MonitorRecordResources, MonitorRecords, Opening, RecordEvidence, RecordKind, RecordsError,
     Resolution, Resolving,
 };
+use crate::requests_at_once::{NoRoom, Room};
 use crate::retry_hints::has_recovery_condition;
 use crate::silent_series::CannotRunWatch;
 use crate::stored_check::{with_fewer_series, CheckToKeep};
@@ -101,6 +103,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -172,6 +175,9 @@ pub enum EvaluationError {
     /// The monitor is set up in a way that cannot be judged; trying again changes nothing.
     #[error("{0}")]
     NotJudged(#[from] NotJudged),
+    /// The same of one that asks for more than a server can search, hold or wait for.
+    #[error("{0}")]
+    OverLimit(NotJudged),
     #[error("The monitor's tables could not be read: {0}")]
     Database(#[from] sqlx::Error),
     #[error("The monitor's status could not be written: {0}")]
@@ -185,13 +191,19 @@ pub enum EvaluationError {
     /// ClickHouse, or what it was asked for, did not answer.
     #[error("The telemetry this monitor checks could not be read: {0}")]
     Telemetry(String),
+    /// Other checks have the memory that this one needs, and give it back once they are judged.
+    #[error("Other checks hold the memory there is for what they read")]
+    Busy,
+    /// Others take the memory that what is judged needs.
+    #[error(transparent)]
+    NoRoom(#[from] NoRoom),
 }
 
 impl EvaluationError {
     /// Whether the same check may be judged a moment later.
     pub(crate) fn may_pass(&self) -> bool {
         match self {
-            Self::Refused(_) | Self::NotJudged(_) => false,
+            Self::Refused(_) | Self::NotJudged(_) | Self::OverLimit(_) => false,
             Self::Database(error) => ou_jobs::may_pass(error),
             Self::Domain(error) => matches!(
                 error,
@@ -203,7 +215,7 @@ impl EvaluationError {
                     | DomainError::TooManyRequestsWithRetryAfter { .. }
             ),
             Self::Records(error) => error.may_pass(),
-            Self::Locked(_) | Self::Telemetry(_) => true,
+            Self::Locked(_) | Self::Telemetry(_) | Self::Busy | Self::NoRoom(_) => true,
         }
     }
 }
@@ -425,7 +437,7 @@ impl Evaluation {
 }
 
 /// The monitor a check is for, as read from Node's `Monitor` table.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct CheckedMonitor {
     project_id: Uuid,
     identity: MonitorIdentity,
@@ -434,6 +446,8 @@ struct CheckedMonitor {
     /// The site it is at itself, for its metrics.
     site: Option<MetricSite>,
     steps: Value,
+    /// The memory that they take.
+    _room: Room,
     monitoring_interval: Option<String>,
     current_status: Option<Uuid>,
     first_measured_at: Option<DateTime<Utc>>,
@@ -730,17 +744,8 @@ fn metric_check_has_no_readings(check: &Value) -> bool {
     if has_data(metric_result) {
         return false;
     }
-    let series_has_data = check
-        .get("seriesBreakdown")
-        .and_then(Value::as_array)
-        .is_some_and(|series| {
-            series.iter().any(|s| {
-                s.get("aggregatedResults")
-                    .and_then(Value::as_array)
-                    .is_some_and(|res| has_data(res))
-            })
-        });
-    !series_has_data
+    let series = check.get(METRIC_SERIES).and_then(Value::as_array);
+    !series.is_some_and(|series| series.iter().any(packed_series::has_data))
 }
 
 /// Returns `true` when a `Metrics` monitor reading managed-device connection metrics
@@ -1173,9 +1178,14 @@ impl PgMonitorEvaluator {
             error,
             "a check could not be evaluated and was given up"
         );
-        let Some(monitor_id) = monitor_id else {
-            return;
-        };
+        if let Some(monitor_id) = monitor_id {
+            let summary = MonitorEvaluationSummary::given_up(Utc::now());
+            self.log_check_without_verdict(monitor_id, summary).await;
+        }
+    }
+
+    /// Lists a check that was not judged in the log of its monitor, as far as that is known.
+    async fn log_check_without_verdict(&self, monitor_id: Uuid, summary: MonitorEvaluationSummary) {
         let monitor: Result<Option<(Uuid, Option<String>)>, sqlx::Error> = sqlx::query_as(
             r#"SELECT "projectId", "monitorType" FROM "Monitor"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -1185,7 +1195,6 @@ impl PgMonitorEvaluator {
         .await;
         match monitor {
             Ok(Some((project_id, monitor_type))) => {
-                let summary = MonitorEvaluationSummary::given_up(Utc::now());
                 let ids = (project_id, monitor_id);
                 let monitor_type = monitor_type.unwrap_or_default();
                 self.log_not_evaluated(ids, &monitor_type, (&json!({}), true), summary)
@@ -1195,7 +1204,7 @@ impl PgMonitorEvaluator {
             Err(error) => tracing::warn!(
                 monitor = %monitor_id,
                 %error,
-                "a check that was given up could not be listed in its monitor's log"
+                "a check that was not judged could not be listed in its monitor's log"
             ),
         }
     }
@@ -1455,6 +1464,31 @@ impl PgMonitorEvaluator {
     ) -> Result<Evaluation, EvaluationError> {
         self.evaluate_incoming_request_with_options(request, presented_key, None, now)
             .await
+    }
+
+    /// Judges an Incoming Request monitor again on the latest request it got, for when that came:
+    /// the heartbeat sweep's `check`, which says as of when, and when the sweep knew the last one
+    /// to have come. The request may be large, and is read once there is memory for it.
+    pub async fn evaluate_latest_request(
+        &self,
+        check: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor_id = id_in(check, "monitorId")
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let project = id_in(check, "projectId");
+        let mut room = Room::for_request();
+        loop {
+            let guard = self.hold_lock(monitor_id).await?;
+            let evaluated = self
+                .evaluate_latest_request_held(monitor_id, check, &room, now, &guard)
+                .await;
+            guard.release().await;
+            match evaluated? {
+                ControlFlow::Break(evaluation) => return Ok(evaluation),
+                ControlFlow::Continue(needed) => room.become_of(needed, project).await?,
+            }
+        }
     }
 
     /// Like [`Self::evaluate_incoming_request`], carrying an optional

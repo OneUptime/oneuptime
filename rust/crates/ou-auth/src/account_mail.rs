@@ -28,6 +28,19 @@ pub enum AccountMailError {
     DeliveryFailed(String),
 }
 
+/// What the owner of an account whose old password is gone is told of a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewPassword {
+    /// Nothing: single sign-on manages how they sign in.
+    NotTheirs,
+    /// How to set one, if they want one.
+    IfWanted,
+    /// To set one now: a master admin's gets them in when single sign-on does not work.
+    Now,
+    /// That the one they have just set, through an emailed link, signs them in.
+    JustSet,
+}
+
 /// Which of Node's emails this is (`EmailTemplateType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountMailKind {
@@ -67,6 +80,12 @@ pub enum AccountMailKind {
     /// The password an account got before its address was confirmed was removed when its owner
     /// first signed in, another way than with it: how to set a new one.
     SignUpPasswordRemoved,
+    /// Whatever there was to sign in to an account with was removed when its owner proved the
+    /// address, which nobody is known to have done before.
+    SignInSettingsRemoved {
+        /// What they are told of a new password.
+        new_password: NewPassword,
+    },
     /// `StatusPageForgotPassword`: a link for a status page's private user
     /// to choose a new password, for a day.
     StatusPageForgotPassword,
@@ -127,8 +146,8 @@ pub enum ExtendedAccountMailKind {
     /// `PrivateUserInvitation`: the invitation a private user the team adds to a dashboard or a
     /// form is emailed, with the link that sets their first password.
     PrivateUserInvitation,
-    /// `ConfirmProjectSsoSignIn`: a link to let the single sign-on of a project, which
-    /// `resource_name` names, sign the account at the address in.
+    /// `ConfirmProjectSsoSignIn`: a link to let a single sign-on provider of a project, which
+    /// `sso_provider` and `resource_name` name, sign the account at the address in.
     ConfirmProjectSsoSignIn,
     /// The same to an address with no account: confirming sets one up.
     ConfirmProjectSsoNewAccount,
@@ -180,6 +199,9 @@ pub struct ExtendedAccountMail {
     pub sso_projects: Vec<SsoSignInProjectLink>,
     /// Whether the user belongs to more SSO projects than the 20-project cap.
     pub has_more_sso_projects: bool,
+    /// The single sign-on provider that asks to sign the address in, as a sentence names it
+    /// (`ProviderToConfirm::in_words`).
+    pub sso_provider: Option<String>,
     /// The language its person reads, for an email that is written in it.
     pub language: Option<String>,
 }
@@ -198,6 +220,7 @@ impl std::fmt::Debug for ExtendedAccountMail {
             .field("status_page_delivery", &self.status_page_delivery)
             .field("sso_projects_count", &self.sso_projects.len())
             .field("has_more_sso_projects", &self.has_more_sso_projects)
+            .field("sso_provider", &self.sso_provider)
             .field("language", &self.language)
             .finish()
     }
@@ -273,6 +296,26 @@ pub struct SpentBackupCode {
 /// known what the change came to.
 pub type JobOf<'a, T> = dyn Fn(&T) -> Option<JobWithRecord> + Send + Sync + 'a;
 
+/// What a sign-in began with whose second step got wrong codes. It decides what the account's
+/// owner does first if it was not them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInBegunWith {
+    /// The account's password.
+    Password,
+    /// An emailed link: its owner has their mailbox to secure.
+    EmailedLink,
+    /// A project's single sign-on, which signed somebody in as its owner.
+    ProjectSso {
+        /// The provider, as a sentence names it.
+        provider: String,
+        /// The project's name.
+        project_name: String,
+        /// Whether single sign-on manages how the owner signs in: no link to a new password is
+        /// emailed to them then.
+        is_managed: bool,
+    },
+}
+
 /// What was just done with an account that its owner is told of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountSecurityEvent {
@@ -281,9 +324,8 @@ pub enum AccountSecurityEvent {
     WrongTwoFactorCodes {
         /// How many in a row.
         in_a_row: u64,
-        /// Whether the last sign-in began with an emailed link, not with the
-        /// password: its owner then has their mailbox to secure first.
-        is_link_sign_in: bool,
+        /// What the last of these sign-ins began with.
+        begun_with: SignInBegunWith,
     },
     /// `TwoFactorBackupCodeUsed`: a backup code was spent.
     BackupCodeUsed {
@@ -675,6 +717,7 @@ mod tests {
             status_page_delivery: None,
             sso_projects: vec![],
             has_more_sso_projects: false,
+            sso_provider: None,
             language: None,
         };
         let debug_text = format!("{ext:?}");

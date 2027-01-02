@@ -184,6 +184,8 @@ pub struct ProjectRecord {
     pub require_sso_for_login: bool,
     /// Whether the project manages its members' sign-in with SSO.
     pub manage_sign_in_with_sso: bool,
+    /// Whether a master admin has blocked the project. Read only: storing the record leaves it.
+    pub is_blocked: bool,
     /// Whether the project has been deleted.
     pub is_deleted: bool,
     /// Whether email/SMS/call/WhatsApp sending is enabled.
@@ -404,6 +406,7 @@ impl ProjectRecord {
             auto_recharge_state: "Ready".to_string(),
             require_sso_for_login: false,
             manage_sign_in_with_sso: false,
+            is_blocked: false,
             is_deleted: false,
             can_send_email: true,
             can_send_sms: true,

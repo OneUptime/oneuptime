@@ -438,7 +438,7 @@ impl PgPlatformStore {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        if updated.rows_affected() == 1 && changed.contains_key("subscribedResourceIds") {
+        if updated.rows_affected() == 1 && changed.contains_key("statusPageResources") {
             let followed = &sub.record.subscribed_resource_ids;
             write_followed_resources(&mut tx, sub_uuid, followed).await?;
         }

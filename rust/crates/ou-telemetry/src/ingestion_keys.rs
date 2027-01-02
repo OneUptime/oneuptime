@@ -28,6 +28,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_crypto::{encrypt, legacy_hash_bare, read_stored_value, timing_safe_equal};
+use ou_db_pg::presented_keys::{key_hash, newest_holder_sql};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -90,15 +91,15 @@ macro_rules! select_key {
     ($condition:literal) => {
         concat!(
             r#"SELECT k._id::text AS id, k."projectId"::text AS project_id, k."secretKey" AS secret_key, k."keyType" AS key_type, k."allowedOrigins" AS allowed_origins, k."pinnedServiceName" AS pinned_service_name, k."isEnabled" AS is_enabled, k."expiresAt" AS expires_at, k."requestsPerMinuteLimit" AS requests_per_minute_limit FROM "TelemetryIngestionKey" k INNER JOIN "Project" p ON p._id = k."projectId" AND p."deletedAt" IS NULL WHERE k."deletedAt" IS NULL AND "#,
-            $condition,
-            " LIMIT 1"
+            $condition
         )
     };
 }
 
-const BY_LOOKUP_HASH_SQL: &str = select_key!(r#"k."secretKeyHash" = $1"#);
-const BY_KEY_AS_WRITTEN_SQL: &str =
-    select_key!(r#"k."secretKey" = $1 AND k."secretKey" NOT LIKE 'U2FsdGVkX1%'"#);
+/// By the key: its hashes (`$1`), and itself while one may still be stored as written (`$2`).
+const BY_KEY_SQL: &str = select_key!(
+    r#"(k."secretKeyHash" = ANY($1) OR (k."secretKey" = $2 AND k."secretKey" NOT LIKE 'U2FsdGVkX1%'))"#
+);
 const BY_ID_SQL: &str = select_key!("k._id = $1::uuid");
 
 /// Why a key, or its project, cannot be used now.
@@ -697,27 +698,27 @@ impl PgIngestionKeys {
             .set(cache_key, lookup, LOOKUP_STALE_GRACE, now);
     }
 
-    /// The key row holding the presented key (`findOneByPresentedKey`).
+    /// The key row holding the presented key (`findOneByPresentedKey`): of several, the one that
+    /// was made last.
     async fn find_by_presented_key(&self, presented: &str) -> Result<Option<KeyRow>, sqlx::Error> {
         let normalized = normalize_key(presented);
         let (hash, previous_hash) = self.secrets.lookup_hashes(&normalized);
-        let mut found = self.key_row(BY_LOOKUP_HASH_SQL, &hash).await?;
-        if let (None, Some(previous_hash)) = (&found, previous_hash) {
-            found = self.key_row(BY_LOOKUP_HASH_SQL, &previous_hash).await?;
-        }
-        let mut matched = found.filter(|row| self.secrets.holds(&normalized, &row.secret_key));
-        if matched.is_none() && self.may_hold_keys_as_written().await {
-            matched = self
-                .key_row(BY_KEY_AS_WRITTEN_SQL, &normalized)
-                .await?
-                .filter(|row| self.secrets.holds(&normalized, &row.secret_key));
-        }
-        Ok(matched)
+        let hashes: Vec<String> = [Some(hash), previous_hash].into_iter().flatten().collect();
+        let as_written = self.may_hold_keys_as_written().await;
+        let sql = format!("{BY_KEY_SQL} {}", newest_holder_sql("k", "$3"));
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(hashes)
+            .bind(as_written.then_some(&normalized))
+            .bind(key_hash("TelemetryIngestionKey", "secretKey", &normalized))
+            .fetch_optional(&self.pool)
+            .await?;
+        let found = row.as_ref().map(key_row).transpose()?;
+        Ok(found.filter(|row| self.secrets.holds(&normalized, &row.secret_key)))
     }
 
-    async fn key_row(&self, sql: &str, value: &str) -> Result<Option<KeyRow>, sqlx::Error> {
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(value)
+    async fn row_by_id(&self, key_id: &str) -> Result<Option<KeyRow>, sqlx::Error> {
+        let row = sqlx::query(BY_ID_SQL)
+            .bind(key_id)
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref().map(key_row).transpose()
@@ -811,7 +812,7 @@ impl PgIngestionKeys {
         key_id: &str,
     ) -> Result<CurrentState, IngestionKeyError> {
         let row = match is_uuid(key_id) {
-            true => self.key_row(BY_ID_SQL, key_id).await?,
+            true => self.row_by_id(key_id).await?,
             false => None,
         };
         let read_at = self.clock.now();
@@ -848,7 +849,7 @@ impl PgIngestionKeys {
         if !is_uuid(key_id) {
             return Ok(None);
         }
-        let row = self.key_row(BY_ID_SQL, key_id).await?;
+        let row = self.row_by_id(key_id).await?;
         Ok(row.and_then(|row| {
             let secret = self.secrets.reveal(&row.secret_key)?;
             Some((row.policy, secret))

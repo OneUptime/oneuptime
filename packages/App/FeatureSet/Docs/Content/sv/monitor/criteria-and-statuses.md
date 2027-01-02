@@ -61,6 +61,8 @@ Från två filter och uppåt visas **Matchningsvillkor** under dem: **Alla** bet
 
 Filter som mäter varje kontroll, som **Är online**, **Statuskod för svar** och **Svarstid (i ms)**, erbjuder **Utvärdera dessa kriterier över en tidsperiod**. Det bedömer ett fönster av senaste kontroller i stället för bara den senaste, och börjar på de senaste 5 minuterna med **Alla värden**, som matchar först när varje kontroll i fönstret har matchat. Fönstret kan vara upp till 24 timmar långt och räkna kontrollerna, som [Bedöma ett fönster av kontroller](#bedöma-ett-fönster-av-kontroller) förklarar. Se [Utvärdering över en tidsperiod](/docs/monitor/website-monitor#utvärdering-över-en-tidsperiod).
 
+En monitor kan ha upp till 500 kriterier med tillsammans upp till 1 000 filter, och ett filters värde kan vara upp till 10 000 tecken långt. I en monitor med flera steg gäller det för varje steg. Dela upp en större i flera monitorer.
+
 ### Åtgärder
 
 Varje åtgärd är en brytare under **Åtgärder**:

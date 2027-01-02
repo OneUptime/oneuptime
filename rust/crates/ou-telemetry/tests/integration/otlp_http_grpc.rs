@@ -1,3 +1,4 @@
+use ou_telemetry::kept_times::keep_fixed_times;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -2046,6 +2047,7 @@ impl TelemetryServiceStore for RecordingMetricCatalogStore {
 #[tokio::test]
 async fn otlp_metrics_ingestion_indexes_metric_type_catalog_and_only_links_otel_services(
 ) -> TestResult {
+    keep_fixed_times();
     let h = TestHarness::new()?;
     let catalog_store = Arc::new(RecordingMetricCatalogStore::new());
     let resolver = Arc::new(TelemetryServiceResolver::new(
@@ -2207,6 +2209,60 @@ async fn otlp_metrics_ingestion_indexes_metric_type_catalog_and_only_links_otel_
     }
     assert!(found_ceph_row, "Ceph metric row not found in WAL");
 
+    Ok(())
+}
+
+/// A metric is in the catalog under the name that its points have, also when that is a part of a
+/// very long one: people choose it there, and its points are read by it.
+#[tokio::test]
+async fn a_long_metric_name_is_the_same_in_the_catalog_as_in_its_points() -> TestResult {
+    let catalog_store = Arc::new(RecordingMetricCatalogStore::new());
+    let h = TestHarness::with_store(Arc::clone(&catalog_store) as _)?;
+    let metric = OtlpMetric {
+        // In lower case each of these letters is two characters.
+        name: "İ".repeat(512),
+        data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+            value: Some(NumberValue::Double(1.0)),
+            ..NumberDataPoint::default()
+        }]),
+        ..OtlpMetric::default()
+    };
+    let body = encode_metrics_protobuf(&OtlpMetricsRequest {
+        resource_metrics: vec![ResourceMetrics {
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![metric],
+                ..ScopeMetrics::default()
+            }],
+            ..ResourceMetrics::default()
+        }],
+    });
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/otlp/v1/metrics")
+        .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+        .header("content-type", "application/x-protobuf")
+        .body(Body::from(body))?;
+    let response = build_otlp_http_router(Arc::clone(&h.service))
+        .oneshot(request)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let stored = "i\u{307}".repeat(256);
+    let indexed = catalog_store.indexed.lock().clone();
+    let in_catalog: Vec<String> = indexed
+        .into_iter()
+        .flat_map(|(_, metrics)| metrics)
+        .map(|metric| metric.name)
+        .collect();
+    assert_eq!(in_catalog, [stored.as_str()]);
+    let mut of_points = Vec::new();
+    for record in h.wal.wal().read_pending().await? {
+        if record.table == "MetricItemV3" {
+            let row: serde_json::Value = serde_json::from_slice(&record.payload)?;
+            of_points.extend(row["name"].as_str().map(str::to_string));
+        }
+    }
+    assert_eq!(of_points, [stored]);
     Ok(())
 }
 
@@ -2810,6 +2866,7 @@ async fn a4_t4_03_llm_enrichment_runs_before_trace_drop_filters_and_recomputes_p
 /// host-only resource).
 #[tokio::test]
 async fn header_and_container_named_services_receive_service_entity_keys() -> TestResult {
+    keep_fixed_times();
     let h = TestHarness::new()?;
     let app = build_otlp_http_router(Arc::clone(&h.service));
 

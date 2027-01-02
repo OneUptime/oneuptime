@@ -389,7 +389,7 @@ pub(super) fn is_absent(value: &Value) -> bool {
 }
 
 /// A text in JSON's quotes.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     Value::String(text.to_string()).to_string()
 }
 

@@ -1,6 +1,7 @@
 use super::nearness::Nearness;
 use super::words::explained::{about_series, met, name_of_series, not_met};
 use super::words::observed::Judged;
+use super::words::quoted::in_short;
 use super::*;
 
 /// Full asynchronous context for judging a monitor step, including ClickHouse
@@ -276,7 +277,7 @@ pub(super) async fn judge_criteria_async(
 
 /// What the filters that a criteria is met by found: with "Any" what the first of them did, with
 /// "All" a list of them all.
-pub(super) fn told_by_filters(condition: &str, findings: &[String]) -> Option<String> {
+pub(super) fn told_by_filters(condition: &str, findings: &[&str]) -> Option<String> {
     let first = findings.first()?;
     if condition == "Any" {
         let told = FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(first)]);
@@ -303,8 +304,8 @@ pub(super) fn sum_up(
         _ => "All".to_string(),
     };
     let filter_count = filters.iter().filter(|filter| filter.counts).count();
-    let mut filter_results = Vec::with_capacity(filters.len());
-    let mut met_findings: Vec<String> = Vec::new();
+    let mut filter_results: Vec<MonitorEvaluationFilterResult> = Vec::with_capacity(filters.len());
+    let mut met_places = Vec::new();
     let mut unread_count = 0;
     let mut nearness = Vec::new();
     for (place, judged) in filters.into_iter().enumerate() {
@@ -318,7 +319,7 @@ pub(super) fn sum_up(
         let message = judgement.message.map(EvaluationText::into_parts);
         let (message, message_sentence) = message.unwrap_or_default();
         if counts && judgement.is_met {
-            met_findings.push(message.clone());
+            met_places.push(place);
         }
         filter_results.push(MonitorEvaluationFilterResult {
             check_on: text_of(filter, "checkOn").to_string(),
@@ -330,6 +331,10 @@ pub(super) fn sum_up(
         });
     }
 
+    let met_findings = met_places
+        .iter()
+        .filter_map(|place| filter_results.get(*place));
+    let met_findings: Vec<&str> = met_findings.map(|told| told.message.as_str()).collect();
     let are_enough = filter_condition == "Any" || met_findings.len() == filter_count;
     let summary_text = are_enough
         .then(|| told_by_filters(&filter_condition, &met_findings))
@@ -471,14 +476,16 @@ fn put_in_order_of_judging(
 }
 
 /// Has each filter of `result` say what it found, as [`in_words`] does. `response` is the check as
-/// `criteria` was judged on it.
-pub(super) fn explain(
+/// `criteria` was judged on it, in a step that is judged on `check`.
+pub(super) async fn explain(
     ctx: &AsyncJudgeContext<'_>,
+    check: &StepCheck,
     response: &Value,
     criteria: &Map<String, Value>,
     result: &mut MonitorEvaluationCriteriaResult,
 ) {
     for (filter, told) in filters_of(criteria).zip(&mut result.filters) {
+        check.next_turn().await;
         explain_filter(ctx, response, filter, told);
     }
 }
@@ -529,10 +536,10 @@ pub(super) fn in_words(
     // What is said of a count that is not met names its group.
     let names_group = matches!(monitor_type, monitor_type::LOGS | monitor_type::TRACES);
     let series = name_of_series(monitor_type, response).filter(|_| is_met || !names_group);
-    match series {
+    in_short(match series {
         Some(series) if !names_its_series(&found, response) => about_series(&series, found),
         _ => found,
-    }
+    })
 }
 
 /// Whether what a filter says of a series has the series' name in it.
@@ -684,11 +691,12 @@ async fn judge_step_async_inner(
                 )
                 .await?;
 
-                explain(ctx, response, &recovery_criteria, &mut recovery.result);
+                let recovered = &mut recovery.result;
+                explain(ctx, &check, response, &recovery_criteria, recovered).await;
                 judged.take_in_recovery(&recovery);
             }
 
-            explain(ctx, response, criteria, &mut judged.result);
+            explain(ctx, &check, response, criteria, &mut judged.result).await;
             summary.push_event(judged_event(&judged.result, ctx.monitor.now));
             summary.criteria_results.push(judged.result);
             let criteria_id = stored_id(criteria.get("id")).unwrap_or_default();

@@ -22,14 +22,17 @@ use flate2::read::ZlibDecoder;
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
 use ou_config::js_json;
+use ou_db_ch::insert_partitions::day_column;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_runtime::turns::out_of_the_way;
 use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decode_budget;
 use ou_telemetry::decode_share::{in_its_share, share_is_of, unpack_in_share, wait_for_share};
 use ou_telemetry::decompress::{
-    decompress_payload_with_limit, gunzip, unpack_out_of_the_way, ContentEncoding, DecompressError,
+    decompress_payload_with_limit, gunzip_into, unpack_out_of_the_way, ContentEncoding,
+    DecompressError,
 };
+use ou_telemetry::past_days::{open_past_days, TooManyPastDays};
 use ou_telemetry::unpacked::{note_request_refused, Unpacked, UnpackedTooLarge};
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
@@ -471,7 +474,20 @@ pub fn snappy_compress_block(input: &[u8]) -> Vec<u8> {
 
 /// Decompresses gzip, in one stream or several, up to `max_bytes`, failing fast with `TooLarge`.
 pub fn gunzip_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
-    gunzip(input, max_bytes).map_err(|refusal| match refusal {
+    gunzip_part(input, max_bytes, &mut 0)
+}
+
+/// [`gunzip_bounded`] of one of the parts of a request. Adds to `unpacked` what it came to, also
+/// of a part that breaks off: to unpack that one took as long.
+pub(crate) fn gunzip_part(
+    part: &[u8],
+    max_bytes: usize,
+    unpacked: &mut usize,
+) -> Result<Vec<u8>, WireCodecError> {
+    let mut out = Vec::new();
+    let read = gunzip_into(&mut out, part, max_bytes);
+    *unpacked += out.len();
+    read.map(|()| out).map_err(|refusal| match refusal {
         DecompressError::DecompressedTooLarge { limit } => {
             WireCodecError::TooLarge { max_bytes: limit }
         }
@@ -599,7 +615,7 @@ pub async fn unpack_http_body(
 }
 
 /// Whether the headers of a request say that its body is not packed.
-fn is_sent_plain(headers: &HeaderMap) -> bool {
+pub(crate) fn is_sent_plain(headers: &HeaderMap) -> bool {
     let encoding = header_str(headers, "content-encoding").unwrap_or("").trim();
     encoding.is_empty() || encoding.eq_ignore_ascii_case("identity")
 }
@@ -1494,6 +1510,30 @@ pub fn json_refusal_with_retry_after(
     resp
 }
 
+/// Lets in `rows` for `table`, which ClickHouse is given at once, unless they are of more days long
+/// past than their project may send for now.
+pub(crate) fn open_past_days_http(
+    project_id: &str,
+    table: &'static str,
+    rows: &[Value],
+) -> Result<(), Response> {
+    let Some(column) = day_column(table) else {
+        return Ok(());
+    };
+    let times = rows.iter().filter_map(|row| row.get(column)?.as_str());
+    open_past_days(project_id, times.map(|time| (table, time)))
+        .map_err(|refusal| too_many_past_days(&refusal))
+}
+
+/// The refusal of rows of too many days long past, with when to send them again.
+pub(crate) fn too_many_past_days(refusal: &TooManyPastDays) -> Response {
+    json_refusal_with_retry_after(
+        StatusCode::TOO_MANY_REQUESTS,
+        refusal.to_string(),
+        refusal.seconds,
+    )
+}
+
 /// Maps a [`WireCodecError`] into the refusal of a body, `{ "error": ... }`
 /// as Node's error handler answers its body readers' refusals.
 pub fn map_wire_codec_error(err: WireCodecError) -> Response {
@@ -1543,7 +1583,8 @@ impl BodyRefusal {
     }
 }
 
-/// Counts what `text` takes once it is read as JSON. `false` where it is something else.
+/// Counts what `text` takes once it is read as JSON. `false` where it is something else, also JSON
+/// that breaks off: nothing of that is counted, and it is not to be read.
 pub(crate) fn count_json(text: &[u8], unpacked: &mut Unpacked) -> Result<bool, UnpackedTooLarge> {
     if js_json::from_slice::<IgnoredAny>(text).is_err() {
         return Ok(false);

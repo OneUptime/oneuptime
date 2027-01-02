@@ -759,22 +759,18 @@ impl SecretGate {
             self.record_activity(monitor_id, sent_valid_secret, decision.problem, now)
                 .await;
         }
-        let headers = match &decision.matched_secret_id {
-            Some(secret_id) if !decision.verdict.is_refused() => {
-                self.record_use(secret_id, now).await;
-                let project_hashes: Vec<String> = policy
-                    .secrets
-                    .iter()
-                    .map(|secret| secret.secret_hash.clone())
-                    .collect();
-                without_secret_in_authorization(&presented.request_headers, &project_hashes)
-            }
-            _ => presented.request_headers,
-        };
+        let is_refused = decision.verdict.is_refused();
+        if let Some(secret_id) = decision.matched_secret_id.filter(|_| !is_refused) {
+            self.record_use(&secret_id, now).await;
+        }
+        // Any of the project's secrets is masked, also one that is for other monitors: whoever
+        // reads this one's incidents may not be allowed to read the secrets.
+        let hashes = policy.secrets.into_iter().map(|secret| secret.secret_hash);
+        let hashes: Vec<String> = hashes.collect();
         Ok(WorkerDecision {
             verdict: decision.verdict,
-            is_refused: decision.verdict.is_refused(),
-            request_headers: headers,
+            is_refused,
+            request_headers: without_secret_in_authorization(&presented.request_headers, &hashes),
         })
     }
 

@@ -87,10 +87,21 @@ async fn post_json(
     uri: &str,
     body: Value,
 ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    post_json_with(app, uri, "", body).await
+}
+
+/// The same, from a browser that keeps `cookie`.
+async fn post_json_with(
+    app: &axum::Router,
+    uri: &str,
+    cookie: &str,
+    body: Value,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
     let req = Request::builder()
         .method("POST")
         .uri(uri)
         .header("content-type", "application/json")
+        .header("cookie", cookie)
         .body(Body::from(body.to_string()))?;
     let resp = app.clone().oneshot(req).await?;
     let status = resp.status();
@@ -564,8 +575,10 @@ async fn router_account_signup_profile_email_change_and_sso_provider_names() -> 
             created_at: Utc::now(),
         })
         .await?;
-    let (st_ver, body_ver) =
-        post_json(&app, "/verify-email", json!({ "token": change_tok })).await?;
+    let session = store.create_session(&created_profile_user.id, true, None, None);
+    let signed_in = format!("user-refresh-token={}", session.await?.refresh_token);
+    let opened = json!({ "token": change_tok });
+    let (st_ver, body_ver) = post_json_with(&app, "/verify-email", &signed_in, opened).await?;
     assert_eq!(st_ver, StatusCode::OK);
     assert_eq!(body_ver["_miscData"]["emailChanged"], json!(true));
     assert_eq!(body_ver["_miscData"]["email"], json!("newaddr@example.com"));

@@ -1126,7 +1126,8 @@ async fn create_pg_episode_in_tx(
 
     match kind {
         EpisodeKind::Incident => {
-            let visible = rule.show_episode_on_status_page;
+            // Private, it is on no status page, also once somebody makes it public.
+            let visible = rule.show_episode_on_status_page && !privacy.is_private_by_a_rule();
             let notif_status = if visible { "Pending" } else { "Skipped" };
             sqlx::query(
                 r#"INSERT INTO "IncidentEpisode"

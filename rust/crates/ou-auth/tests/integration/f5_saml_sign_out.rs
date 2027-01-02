@@ -276,19 +276,10 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "global@example.com").await?, 0);
 
-    // A member who agreed to the project's provider signs in with it: a
-    // RelayState that asks for the mobile app but names no hand-off is a
-    // browser's sign-in.
+    // A member signs in with the project's provider: a RelayState that asks
+    // for the mobile app but names no hand-off is a browser's sign-in.
     app.store
         .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
-    let member = app
-        .store
-        .find_user_by_email("global@example.com")
-        .await?
-        .ok_or("member")?;
-    app.store
-        .grant_project_sso_consent(PROJECT, &member.id)
-        .await?;
     let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
     let response = STANDARD.encode(idp.response(&sp, "global@example.com")?);
     let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
@@ -538,9 +529,11 @@ async fn a_sign_out_names_the_person_as_their_provider_did() -> TestResult {
     let project =
         SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
     let global = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, GLOBAL);
+    // The server's own first: it proves the account's address. Its first sign-in to an account that
+    // a project's provider made, which proves none, is answered with what it removed.
     for (sp, callback) in [
-        (&project, format!("idp-login/{PROJECT}/{PROVIDER}")),
         (&global, format!("global-idp-login/{GLOBAL}")),
+        (&project, format!("idp-login/{PROJECT}/{PROVIDER}")),
     ] {
         for name in &names {
             let response = STANDARD.encode(idp.response_with(sp, name)?);
@@ -559,7 +552,45 @@ async fn a_sign_out_names_the_person_as_their_provider_did() -> TestResult {
     Ok(())
 }
 
+/// A blocked project's provider signs nobody in, but everybody out as before: whoever signs out of
+/// OneUptime is sent to it, and its own sign-out ends the sessions it gave.
+async fn a_blocked_projects_provider_signs_its_people_out_as_before() -> TestResult {
+    let app = saml_app(false)?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    app.store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let signs_in = async || {
+        let response = STANDARD.encode(idp.response(&sp, "member@example.com")?);
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form(&[("SAMLResponse", &response)])))?;
+        app.send(request).await
+    };
+    let (_, first, _) = signs_in().await?;
+    signs_in().await?;
+
+    app.store.set_project_blocked(PROJECT, true);
+    assert_eq!(signs_in().await?.0, StatusCode::BAD_REQUEST);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 2);
+    let sent = signs_out_with(&app, &f5_common::cookies_of(&first)).await?;
+    assert!(sent.contains("member@example.com"), "{sent}");
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+
+    let request = idp.logout_request(&sp, "_lo_blocked", "member@example.com", Some("_si_1"))?;
+    let logout = format!("/api/identity/idp-logout/{PROJECT}/{PROVIDER}");
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 0);
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    a_blocked_projects_provider_signs_its_people_out_as_before,
     a_sign_out_names_the_person_as_their_provider_did,
     a_providers_sign_out_ends_only_the_sessions_it_gave,
     saml_sign_ins_reach_each_outcome,

@@ -17,7 +17,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// What a statement names although the database of this release does not have it: the file, the
 /// name, and why that is right.
-const LISTED: [(&str, &str, &str); 10] = [
+const LISTED: [(&str, &str, &str); 14] = [
     (
         "crates/ou-app/src/data_migration_domain/pre17_security_runbooks/huntress.rs",
         "HuntressConnection",
@@ -37,6 +37,26 @@ const LISTED: [(&str, &str, &str); 10] = [
         "crates/ou-app/src/data_migration_domain/pre17_security_runbooks/huntress.rs",
         "HuntressIncidentReport",
         OF_AN_OLDER_RELEASE,
+    ),
+    (
+        "crates/ou-auth/src/pg_store/consents_from_before.rs",
+        "oidc",
+        OF_A_PART_FILLED_IN,
+    ),
+    (
+        "crates/ou-auth/src/pg_store/consents_from_before.rs",
+        "saml",
+        OF_A_PART_FILLED_IN,
+    ),
+    (
+        "crates/ou-auth/src/pg_store/sso_consent.rs",
+        "oidc",
+        OF_A_PART_FILLED_IN,
+    ),
+    (
+        "crates/ou-auth/src/pg_store/sso_consent.rs",
+        "saml",
+        OF_A_PART_FILLED_IN,
     ),
     (
         "crates/ou-db-pg/src/bridge_custom.rs",
@@ -72,6 +92,7 @@ const LISTED: [(&str, &str, &str); 10] = [
 
 const OF_AN_OLDER_RELEASE: &str = "moves what an older release stored";
 const OF_THE_STATEMENT_AROUND_IT: &str = "names a table of the statement it is filled in to";
+const OF_A_PART_FILLED_IN: &str = "names a column of a part that is filled in to it";
 
 /// The words that a table's name follows.
 const BEFORE_A_TABLE: [&str; 5] = ["FROM", "INTO", "JOIN", "UPDATE", "USING"];

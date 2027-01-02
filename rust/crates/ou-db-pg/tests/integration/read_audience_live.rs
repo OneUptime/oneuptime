@@ -20,6 +20,8 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::deleted_resource_limits::stored;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const PROJECT: &str = "7a110000-0000-4000-8000-000000000001";
@@ -318,6 +320,172 @@ async fn a_read_for_the_audience_leaves_out_what_is_set_apart_and_what_is_read_t
     assert!(!blocked.contains(MONITOR));
     let blocked_for_naming = read_telemetry_blocked_ids(&pool, &naming).await?;
     assert!(!blocked_for_naming.contains(&LABELLED_SERVICE.to_string()));
+    Ok(())
+}
+
+/// What belongs to a security case goes with the incident the case declared, as the case does: a
+/// note of it, a block made for it, and what the block is enforced by.
+#[tokio::test]
+async fn what_belongs_to_a_security_case_goes_with_the_incident_it_declared() -> TestResult {
+    const CASE_OF_LABELLED: &str = "7a110000-0000-4000-8000-000000000501";
+    const CASE_OF_NONE: &str = "7a110000-0000-4000-8000-000000000502";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let project = id(PROJECT)?;
+    for (case, incident) in [
+        (CASE_OF_LABELLED, Some(LABELLED_INCIDENT)),
+        (CASE_OF_NONE, None),
+    ] {
+        let declared = json!({ "incidentId": incident });
+        stored(&pool, "SecurityCase", id(case)?, project, declared).await?;
+    }
+    // One of each for a case, under the case's own id.
+    for case in [CASE, CASE_OF_PRIVATE, CASE_OF_LABELLED, CASE_OF_NONE] {
+        for (kind, of_the_case) in [
+            ("SecurityCaseNote", json!({ "securityCaseId": case })),
+            (
+                "SecurityBlock",
+                json!({ "securityCaseId": case, "value": case }),
+            ),
+            (
+                "SecurityBlockEnforcement",
+                json!({ "securityBlockId": case }),
+            ),
+        ] {
+            stored(&pool, kind, id(case)?, project, of_the_case).await?;
+        }
+    }
+    let db = service(&pool);
+    let reads = async |audience: &ReadAudience, of_cases: &[&str]| {
+        for kind in [
+            "SecurityCase",
+            "SecurityCaseNote",
+            "SecurityBlock",
+            "SecurityBlockEnforcement",
+        ] {
+            assert_eq!(kept(&db, audience, kind).await?, ids(of_cases), "{kind}");
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+
+    // Nobody narrowed: a private incident takes all of it with it.
+    let everyone = ReadAudience::of_project(project);
+    reads(&everyone, &[CASE, CASE_OF_LABELLED, CASE_OF_NONE]).await?;
+    // Some read incidents only by a label, or cases, or what belongs to one.
+    for permission in ["ReadProjectIncident", "ReadSecurityCase", "SecurityViewer"] {
+        let by_label = ReadAudience {
+            labelled_permissions: vec![permission.to_string()],
+            ..everyone.clone()
+        };
+        reads(&by_label, &[CASE, CASE_OF_NONE]).await?;
+    }
+    // What the subject names itself is read, with what belongs to it.
+    let naming = ReadAudience {
+        labelled_permissions: vec!["ReadProjectIncident".to_string()],
+        named: BTreeMap::from([(
+            "SecurityCase".to_string(),
+            vec![CASE_OF_LABELLED.to_string()],
+        )]),
+        ..everyone
+    };
+    reads(&naming, &[CASE, CASE_OF_LABELLED, CASE_OF_NONE]).await?;
+    Ok(())
+}
+
+/// An announcement goes with each status page it is on, and so does a template of one. Once a page is
+/// deleted its labels go on setting them apart.
+#[tokio::test]
+async fn an_announcement_goes_with_the_status_pages_it_is_on() -> TestResult {
+    const LABELLED: &str = "7a110000-0000-4000-8000-000000000601";
+    const OWNED: &str = "7a110000-0000-4000-8000-000000000602";
+    const OPEN: &str = "7a110000-0000-4000-8000-000000000603";
+    const ON_NONE: &str = "7a110000-0000-4000-8000-000000000604";
+    const ON_TWO: &str = "7a110000-0000-4000-8000-000000000605";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let project = id(PROJECT)?;
+    for page in [LABELLED, OWNED, OPEN] {
+        let slug = json!({ "slug": page });
+        stored(&pool, "StatusPage", id(page)?, project, slug).await?;
+    }
+    run(
+        &pool,
+        format!(
+            r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ('{LABELLED}', '{LABEL}');
+               INSERT INTO "StatusPageOwnerTeam" ("projectId", "statusPageId", "teamId", "version")
+               VALUES ('{PROJECT}', '{OWNED}', '{DEV_TEAM}', 1)"#
+        ),
+    )
+    .await?;
+    // One of each on a page, named after it: by an id of its own that ends as the page's does.
+    let lists = [
+        (
+            "StatusPageAnnouncement",
+            r#""AnnouncementStatusPage" ("announcementId", "statusPageId")"#,
+            "0007",
+        ),
+        (
+            "StatusPageAnnouncementTemplate",
+            r#""AnnouncementTemplateStatusPage" ("announcementTemplateId", "statusPageId")"#,
+            "0008",
+        ),
+    ];
+    let named_after = |page: &str, kind_digits: &str| page.replace("0006", kind_digits);
+    for (kind, list, digits) in lists {
+        for page in [LABELLED, OWNED, OPEN, ON_NONE, ON_TWO] {
+            let record = id(&named_after(page, digits))?;
+            stored(&pool, kind, record, project, json!({})).await?;
+        }
+        let on_pages = [
+            (LABELLED, LABELLED),
+            (OWNED, OWNED),
+            (OPEN, OPEN),
+            (ON_TWO, OPEN),
+            (ON_TWO, LABELLED),
+        ];
+        let on = on_pages.map(|(on, page)| format!("('{}', '{page}')", named_after(on, digits)));
+        run(
+            &pool,
+            format!("INSERT INTO {list} VALUES {}", on.join(", ")),
+        )
+        .await?;
+    }
+    let db = service(&pool);
+    let reads = async |audience: &ReadAudience, on_pages: &[&str]| {
+        for (kind, _, digits) in lists {
+            let expected: HashSet<String> = on_pages
+                .iter()
+                .map(|page| named_after(page, digits))
+                .collect();
+            assert_eq!(kept(&db, audience, kind).await?, expected, "{kind}");
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let everyone = ReadAudience::of_project(project);
+    let all = [LABELLED, OWNED, OPEN, ON_NONE, ON_TWO];
+    // Some read status pages only by a label, or what is on them.
+    let by_label = |permission: &str| ReadAudience {
+        labelled_permissions: vec![permission.to_string()],
+        ..everyone.clone()
+    };
+    let by_labels = ["ReadProjectStatusPage", "Viewer"].map(by_label);
+    let by_owner = ReadAudience {
+        owned_only_permissions: vec!["ReadProjectStatusPage".to_string()],
+        ..everyone.clone()
+    };
+    reads(&everyone, &all).await?;
+    for audience in &by_labels {
+        reads(audience, &[OWNED, OPEN, ON_NONE]).await?;
+    }
+    reads(&by_owner, &[LABELLED, OPEN, ON_NONE, ON_TWO]).await?;
+
+    let pages = table("StatusPage")?;
+    db.delete_one_by_id(pages, id(LABELLED)?, false, &InteractionProps::root())
+        .await?;
+    reads(&everyone, &all).await?;
+    for audience in &by_labels {
+        reads(audience, &[OWNED, OPEN, ON_NONE]).await?;
+    }
     Ok(())
 }
 

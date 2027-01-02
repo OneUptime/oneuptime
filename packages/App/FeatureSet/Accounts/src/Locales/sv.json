@@ -289,7 +289,18 @@
     "continueToSignIn": "Fortsätt till inloggning",
     "linkInvalidTitle": "Den här verifieringslänken är inte längre giltig",
     "requestNewLinkDescription": "Om länken har upphört att gälla eller slutat fungera kan vi skicka en ny till dig via e-post.",
-    "tryAgain": "Försök igen"
+    "tryAgain": "Försök igen",
+    "passwordTitle": "Verifiera din e-postadress",
+    "passwordDescription": "Ange lösenordet du valde när du registrerade dig med {{email}}.",
+    "passwordButton": "Verifiera e-postadressen",
+    "wrongPassword": "Det är inte lösenordet som valdes vid registreringen. Kontrollera det och försök igen, eller verifiera din e-postadress utan det.",
+    "withoutPasswordDescription": "Kan du inte lösenordet? Du kan verifiera din e-postadress utan det. Lösenordet som valdes vid registreringen slutar då att fungera, även för andra som känner till det.",
+    "withoutPasswordButton": "Verifiera utan lösenord",
+    "passwordRemovedDescription": "Lösenordet som valdes vid registreringen fungerar inte längre.",
+    "choosePasswordButton": "Välj ett nytt lösenord",
+    "signInNeededTitle": "Logga in för att ändra din e-postadress",
+    "signInNeededDescription": "Den här länken ändrar e-postadressen för ett OneUptime-konto till {{email}}. Om kontot är ditt loggar du in med dess nuvarande e-postadress i den här webbläsaren och öppnar sedan länken igen.",
+    "signInNeededNotYours": "Om du inte har bett om detta kan du stänga sidan. Ingenting har ändrats."
   },
   "resendVerificationEmail": {
     "button": "Skicka verifieringsmejlet igen",

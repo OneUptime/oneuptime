@@ -8,7 +8,7 @@ use crate::maintenance_calendar::{
 };
 use crate::oncall_calendar_feed::{segments_from_materialized, ScheduleSegments, SegmentsFallback};
 use crate::pg_files::DASHBOARD_IMAGES;
-use crate::pg_store::{failed, id_of, id_text, ip_allowlist_of, PgPlatformStore, SYSTEM_ACTOR};
+use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::public_dashboard::extract_stored_promql_queries;
 use crate::state::{
     CalendarFeedFacts, CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, DashboardRecord,
@@ -20,6 +20,7 @@ use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::PlanType;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::shift_materializer::materialize_for_schedules;
+use ou_security::page_ip_allowlist_entries;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -236,7 +237,11 @@ impl PgPlatformStore {
                 hash,
                 salt: master_password_salt,
             });
-        let ip_whitelist = ip_allowlist_of(row.try_get("ipWhitelist").map_err(failed)?);
+        let ip_whitelist = page_ip_allowlist_entries(
+            row.try_get::<Option<&str>, _>("ipWhitelist")
+                .map_err(failed)?
+                .unwrap_or_default(),
+        );
 
         let view_config: Value = row.try_get("dashboardViewConfig").map_err(failed)?;
         let stored_promql_queries = extract_stored_promql_queries(&view_config);
@@ -346,7 +351,8 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       f."includeCoverageGaps", f."minimumGapMinutes", f."rotateWhenMemberLeaves"
                FROM "OnCallDutyPolicyScheduleCalendarFeed" f
                LEFT JOIN "OnCallDutyPolicySchedule" s
-                 ON s."_id" = f."onCallDutyPolicyScheduleId" AND s."deletedAt" IS NULL
+                 ON s."_id" = f."onCallDutyPolicyScheduleId" AND s."projectId" = f."projectId"
+                AND s."deletedAt" IS NULL
                LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
         }
         CalendarFeedKind::OnCallProject => {
@@ -642,7 +648,7 @@ impl PgPlatformStore {
                         "A schedule calendar feed requires a UUID schedule_id.".to_string(),
                     )));
                 };
-                sqlx::query(
+                let written = sqlx::query(
                     r#"INSERT INTO "OnCallDutyPolicyScheduleCalendarFeed" (
                            "_id", "projectId", "onCallDutyPolicyScheduleId", "tokenHash", "token",
                            "previousTokenHash", "previousTokenExpiresAt", "tokenHint",
@@ -651,11 +657,12 @@ impl PgPlatformStore {
                            "lastRenderTruncated", "version", "createdByActorType",
                            "createdAt", "updatedAt"
                        )
-                       VALUES (
-                           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                           $13, $14, $15, $16, 1, $17, now(), now()
-                       )
+                       SELECT $1, s."projectId", s."_id", $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                              $13, $14, $15, $16, 1, $17, now(), now()
+                       FROM "OnCallDutyPolicySchedule" s
+                       WHERE s."_id" = $3 AND s."projectId" = $2 AND s."deletedAt" IS NULL
                        ON CONFLICT ("onCallDutyPolicyScheduleId") DO UPDATE SET
+                           "projectId" = EXCLUDED."projectId",
                            "tokenHash" = EXCLUDED."tokenHash",
                            "token" = EXCLUDED."token",
                            "previousTokenHash" = EXCLUDED."previousTokenHash",
@@ -693,6 +700,11 @@ impl PgPlatformStore {
                 .execute(self.pool())
                 .await
                 .map_err(failed)?;
+                if written.rows_affected() == 0 {
+                    return Err(PlatformError::NotFound(
+                        "On-call schedule not found.".to_string(),
+                    ));
+                }
             }
             CalendarFeedKind::OnCallProject => {
                 sqlx::query(

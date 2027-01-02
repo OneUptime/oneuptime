@@ -25,7 +25,8 @@ pub(super) async fn default_probe_of_site(
            SELECT u."probeId",
                   EXISTS (SELECT 1 FROM "Probe" p
                           WHERE p."_id" = u."probeId" AND p."deletedAt" IS NULL
-                            AND (p."isGlobalProbe" OR p."projectId" = u."projectId"))
+                            AND (p."projectId" = u."projectId"
+                                 OR (p."isGlobalProbe" AND p."projectId" IS NULL)))
            FROM "upwards" u WHERE u."probeId" IS NOT NULL"#,
     )
     .bind(site)

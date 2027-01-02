@@ -63,7 +63,7 @@ flowchart TB
 | Переменная | Описание | Тип |
 | --- | --- | --- |
 | `requestBody` | Тело запроса. | `string` или `JSON` |
-| `requestHeaders` | Заголовки запроса с именами в нижнем регистре. | `Dictionary<string>` |
+| `requestHeaders` | Заголовки запроса, кроме `Cookie`, с именами в нижнем регистре. | `Dictionary<string>` |
 
 ### Мониторы SQL-запросов
 

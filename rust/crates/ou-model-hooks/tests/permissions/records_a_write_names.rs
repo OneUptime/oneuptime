@@ -249,6 +249,172 @@ impl ModelHooks for ScheduledRuns {
     }
 }
 
+/// A private record that an on-call policy may page about.
+struct Paged {
+    table: &'static str,
+    /// What a page of a policy names it by: a relation, whose column is its name and `Id`.
+    named_by: &'static str,
+    id: Uuid,
+}
+
+/// A private record of each kind, owned by `owner` and by the team `watching`.
+async fn private_records(world: &World, owner: &Member, watching: Uuid) -> TestResult<Vec<Paged>> {
+    let project = world.project;
+    let listed = |name: &str| json!({ "projectId": project, "name": name, "slug": name, "color": "#ff0000", "order": 1 });
+    let unnamed = |mut row: Value| {
+        row.as_object_mut().map(|row| row.remove("slug"));
+        row
+    };
+    let state = world.row("IncidentState", listed("created")).await?;
+    let severity = world.row("IncidentSeverity", listed("high")).await?;
+    let alert_state = world.row("AlertState", unnamed(listed("created"))).await?;
+    let alert_severity = world.row("AlertSeverity", listed("high")).await?;
+    let mut records = Vec::new();
+    for (table, named_by, of_kind) in [
+        (
+            "Incident",
+            "triggeredByIncident",
+            json!({ "slug": "breach", "currentIncidentStateId": state, "incidentSeverityId": severity }),
+        ),
+        (
+            "Alert",
+            "triggeredByAlert",
+            json!({ "currentAlertStateId": alert_state, "alertSeverityId": alert_severity }),
+        ),
+        (
+            "IncidentEpisode",
+            "triggeredByIncidentEpisode",
+            json!({ "currentIncidentStateId": state }),
+        ),
+        (
+            "AlertEpisode",
+            "triggeredByAlertEpisode",
+            json!({ "currentAlertStateId": alert_state }),
+        ),
+    ] {
+        let mut row = json!({ "projectId": project, "title": "Breach", "isPrivate": true });
+        for (column, value) in of_kind.as_object().into_iter().flatten() {
+            row[column] = value.clone();
+        }
+        let id = world.row(table, row).await?;
+        let key = named_by.replace("triggeredBy", "");
+        let key = format!("{}{}Id", key[..1].to_lowercase(), &key[1..]);
+        for (of_owner, owned_by) in [
+            ("User", json!({ "userId": owner.user })),
+            ("Team", json!({ "teamId": watching })),
+        ] {
+            let mut row = json!({ "projectId": project, &key: id });
+            for (column, value) in owned_by.as_object().into_iter().flatten() {
+                row[column] = value.clone();
+            }
+            world.row(&format!("{table}Owner{of_owner}"), row).await?;
+        }
+        records.push(Paged {
+            table,
+            named_by,
+            id,
+        });
+    }
+    Ok(records)
+}
+
+/// A page of an on-call policy names an incident, an alert or an episode, each with a key of its
+/// own and in more than one way. For a private one it is made only by who may page through a team
+/// that owns the record, whichever way names it.
+#[tokio::test]
+async fn a_page_about_a_private_record_is_made_only_by_its_owners_however_it_names_it() -> TestResult
+{
+    let runs: Arc<dyn ModelHooks> = Arc::new(ScheduledRuns);
+    let Some(world) = World::with_hooks(&[("OnCallDutyPolicyExecutionLog", runs)]).await? else {
+        return Ok(());
+    };
+    let owner = world.member(&["ProjectMember"]).await?;
+    let other = world.member(&["ProjectMember"]).await?;
+    // In two teams: the one that owns the records lets its members see them, and no more.
+    let watcher = world.member(&["Viewer"]).await?;
+    let paging = world.member(&["ProjectMember"]).await?.team;
+    world
+        .row(
+            "TeamMember",
+            json!({
+                "projectId": world.project, "teamId": paging, "userId": watcher.user,
+                "hasAcceptedInvitation": true,
+            }),
+        )
+        .await?;
+    let records = private_records(&world, &owner, watcher.team).await?;
+    let policy = world
+        .row(
+            "OnCallDutyPolicy",
+            json!({ "projectId": world.project, "name": "Primary", "slug": "primary" }),
+        )
+        .await?;
+    const PAGES: &str = "on-call-duty-policy-execution-log";
+    let page = |named_by: String, record: Value| {
+        json!({ "data": {
+            "projectId": world.project, "onCallDutyPolicyId": policy,
+            "userNotificationEventType": "Incident Created", named_by: record,
+        }})
+    };
+    for Paged {
+        table,
+        named_by,
+        id,
+    } in &records
+    {
+        let column = format!("{named_by}Id");
+        for body in [
+            page(column.clone(), json!(id)),
+            page(column.clone(), json!(id.to_string().to_uppercase())),
+            page(column.clone(), json!(id.simple().to_string())),
+            page(column.clone(), json!({ "_type": "ObjectID", "value": id })),
+            page(named_by.to_string(), json!({ "_id": id })),
+            page(named_by.to_string(), json!(id)),
+        ] {
+            // Who does not see the record is told as much of it as of one that does not exist.
+            let refused = world.ask(&other, Method::POST, PAGES, body.clone()).await?;
+            assert_eq!(
+                refused.status,
+                StatusCode::BAD_REQUEST,
+                "{body}: {refused:?}"
+            );
+            assert!(!refused.message().contains("private"), "{refused:?}");
+            // Who does is told why.
+            let refused = world
+                .ask(&watcher, Method::POST, PAGES, body.clone())
+                .await?;
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            assert_eq!(refused.status, status, "{body}: {refused:?}");
+            assert!(refused.message().contains("is private"), "{refused:?}");
+        }
+        // As another kind of value, an id names a record to nobody.
+        for who in [&other, &watcher, &owner] {
+            let body = page(column.clone(), json!({ "_type": "Name", "value": id }));
+            let refused = world.ask(who, Method::POST, PAGES, body).await?;
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
+        }
+        assert_eq!(
+            world.count("OnCallDutyPolicyExecutionLog").await?,
+            0,
+            "{table}"
+        );
+    }
+    for (done, Paged { named_by, id, .. }) in (1..).zip(&records) {
+        let body = page(format!("{named_by}Id"), json!(id));
+        let paged = world.ask(&owner, Method::POST, PAGES, body).await?;
+        assert_eq!(paged.status, StatusCode::OK, "{named_by}: {paged:?}");
+        assert_eq!(world.count("OnCallDutyPolicyExecutionLog").await?, done);
+    }
+
+    // Nor does its maker say of which kind of record it is a test: that had OneUptime write the
+    // record's title on it.
+    let mut body = page(format!("{}Id", records[0].named_by), json!(records[0].id));
+    body["data"]["testPageRecordKind"] = json!("Incident");
+    let refused = world.ask(&owner, Method::POST, PAGES, body).await?;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{refused:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_record_about_a_private_incident_is_made_only_by_who_sees_it() -> TestResult {
     let runs: Arc<dyn ModelHooks> = Arc::new(ScheduledRuns);

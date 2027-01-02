@@ -302,6 +302,22 @@ async fn group_fix_state_and_read_issue_code_fix_task_enforce_visibility_and_sha
     );
     assert_eq!(opened_group["pullRequestNumber"], 77);
 
+    // An address of another scheme, kept before it was refused, is linked nowhere.
+    let readdress = async |url: &str| {
+        sqlx::query(r#"UPDATE "AIAgentTaskPullRequest" SET "pullRequestUrl" = $1 WHERE "_id" = $2"#)
+            .bind(url)
+            .bind(pr_id)
+            .execute(&pool)
+            .await
+    };
+    readdress("javascript:alert(1)").await?;
+    let unlinked = group_fix_state(&db, &pool, project_id, leak_task_id, &full_viewer)
+        .await
+        .ok_or("expected opened group fix")?;
+    assert_eq!(unlinked["state"], state::OPENED);
+    assert!(unlinked.get("pullRequestUrl").is_none(), "{unlinked}");
+    readdress("https://github.com/acme/api/pull/77").await?;
+
     // Full viewer sees repositoryName, pullRequest.url, and full production report
     let full_issue = read_issue_code_fix_task(
         &db,

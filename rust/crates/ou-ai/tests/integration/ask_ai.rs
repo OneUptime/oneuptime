@@ -2909,6 +2909,8 @@ async fn a_question_is_refused_before_anything_is_written() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let f = fixture(pool, ScriptedProjectLlm::new(vec![]), None).await?;
     let others = seed_provider(&f.pool, Some(f.other_project), false).await?;
+    // Marked as one of the server's, but it has a project, so it is that project's own.
+    let others_marked = seed_provider(&f.pool, Some(f.other_project), true).await?;
     let refusals = [
         (json!({ "content": "   " }), "Message content is required."),
         (json!({ "content": 42 }), "Message content is required."),
@@ -2918,6 +2920,10 @@ async fn a_question_is_refused_before_anything_is_written() -> TestResult {
         ),
         (
             json!({ "content": "Hi", "llmProviderId": others.to_string() }),
+            "The selected LLM provider is not available for this project.",
+        ),
+        (
+            json!({ "content": "Hi", "llmProviderId": others_marked.to_string() }),
             "The selected LLM provider is not available for this project.",
         ),
         (

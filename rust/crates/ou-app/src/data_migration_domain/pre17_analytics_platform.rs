@@ -14,6 +14,7 @@ use ou_cache::DistributedLock;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::data_check_health::{write_health_of, CheckHealthRow};
 use ou_db_pg::natural_order::natural_sort_key;
+use ou_db_pg::whole_json;
 use ou_domain_core::welcome_checklist::{
     parse_welcome_checklist_state, to_welcome_checklist_state_json,
 };
@@ -553,7 +554,7 @@ async fn note_test_pages_acknowledged_before_first_steps(pool: &PgPool) -> Resul
 
         for (project_id, user_ids) in by_project {
             let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
-            let current_raw: Option<Option<Value>> = sqlx::query_scalar(
+            let project = sqlx::query(
                 r#"SELECT "welcomeChecklistState"
                    FROM "Project"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL
@@ -564,11 +565,13 @@ async fn note_test_pages_acknowledged_before_first_steps(pool: &PgPool) -> Resul
             .await
             .map_err(|err| err.to_string())?;
 
+            let current_raw = project
+                .and_then(|row| whole_json(&row, "welcomeChecklistState", "Project", project_id));
             let Some(current_raw) = current_raw else {
                 let _ = tx.rollback().await;
                 continue;
             };
-            let mut state = parse_welcome_checklist_state(current_raw.as_ref());
+            let mut state = parse_welcome_checklist_state(Some(&current_raw));
             let Some(merged) = merge_test_pages_acknowledged_before(
                 &state.test_page_acknowledged_by_user_ids,
                 &user_ids,

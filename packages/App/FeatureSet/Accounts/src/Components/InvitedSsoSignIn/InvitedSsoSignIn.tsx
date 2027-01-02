@@ -68,7 +68,11 @@ const InvitedSsoSignIn: (props: ComponentProps) => ReactElement = (
     props.invitation.ssoSignIn?.providers || [];
 
   // The link said first, then the provider's sign-in, whatever came of it.
-  const signInWith: (route: string) => Promise<void> = async (
+  const signInWith: (
+    provider: SsoSignInProvider,
+    route: string,
+  ) => Promise<void> = async (
+    provider: SsoSignInProvider,
     route: string,
   ): Promise<void> => {
     setIsLeaving(true);
@@ -78,6 +82,7 @@ const InvitedSsoSignIn: (props: ComponentProps) => ReactElement = (
         email: props.link.email,
         token: props.link.token,
         projectId: props.invitation.projectId,
+        provider: provider,
       });
     }
 
@@ -111,7 +116,7 @@ const InvitedSsoSignIn: (props: ComponentProps) => ReactElement = (
             return;
           }
 
-          void signInWith(route);
+          void signInWith(provider, route);
         },
       };
     },

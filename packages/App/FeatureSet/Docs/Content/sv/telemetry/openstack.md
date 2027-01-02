@@ -1571,7 +1571,7 @@ Varje ändring har en stavning, i den ordningen: en annan flaggordning, en förk
 
 **Åtgärder är avstängda tills du väljer dem två gånger.** På agenten, `ONEUPTIME_AI_ALLOW_WRITES=true` och en autentiseringsuppgift för ändringar. På molnet, **Vad AI får göra** annat än Av, eller `ONEUPTIME_AI_FIXES` på agenten. En första anslutning lämnar dem avstängda, till skillnad från de andra slagen av resurs.
 
-**Innan en människa godkänner en ändring** läser agenten vad den rör, och kortet säger hur många instanser och projekt, och vilka. En evakueringskort säger också vilket tillstånd värden är i, och vad mer den håller som planen inte namnger. En evakuering som agenten inte kan läsa i sin helhet föreslås inte. Varje åtgärd är en ändringshändelse i flödet för varje del den rörde, och i molnets, med vem som godkände.
+**Innan en människa godkänner en ändring** läser agenten vad den rör, och kortet säger hur många instanser och projekt, och vilka. En evakueringskort säger också vilket tillstånd värden är i, och vad mer den håller som planen inte namnger. En evakuering som agenten inte kan läsa i sin helhet föreslås inte. Varje åtgärd är en ändringshändelse i flödet för varje del den rörde, och i molnets, med vem som godkände. För en privat incident eller ett privat larm säger den bara att en åtgärd kördes.
 
 **Var en ändring får landa.** Båda inställningarna tar `project:ID`, `host:NAME` och `instance:ID`, avgränsade med kommatecken, där var och en får innehålla en `*`. Ett projekt och en instans går via sina ID:n, eftersom ett namn kan återanvändas: en post som namnger en på något annat sätt håller agenten skrivskyddad tills den rättas.
 

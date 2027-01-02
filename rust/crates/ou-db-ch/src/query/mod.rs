@@ -4,11 +4,14 @@
 //! and single-pass Top-K window queries across all 35 ClickHouse tables.
 
 use crate::client::{ClickHouseError, RowDeletionStatements};
+use crate::patterns::{
+    append_is_like_any, is_found_fast, not_by_index, text_of_row, text_operator_pattern,
+};
 use crate::settings::QuerySettings;
 use crate::statement::{
     any_kept_out_of_plan, bare_identifier, escape_ilike_pattern, format_clickhouse_datetime,
-    format_clickhouse_datetime64, glob_to_like_pattern, is_kept_out_of_plan, parse_datetime_value,
-    to_int32_array_text, ChParamType, ParamOptions, Statement, MAX_WILDCARD_PATTERNS,
+    format_clickhouse_datetime64, is_kept_out_of_plan, parse_datetime_value, to_int32_array_text,
+    ChParamType, ParamOptions, Statement, MAX_WILDCARD_PATTERNS,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_schema_ir::{ChColumnDescriptor, ChTableDescriptor};
@@ -705,6 +708,39 @@ fn multi_search(value: &Value) -> Option<&Map<String, Value>> {
 /// Returns `true` when `value` is a serialized query operator object (`{"_type": ...}`).
 fn is_query_operator(value: &Value) -> bool {
     query_operator_kind(value).is_some() || multi_search(value).is_some()
+}
+
+/// Whether the condition `value` has a text searched or held to a pattern, rather than compared.
+fn searches_a_text(value: &Value) -> bool {
+    use QueryOperatorKind as K;
+    let searches = matches!(
+        query_operator_kind(value),
+        Some(
+            K::Search
+                | K::StartsWith
+                | K::EndsWith
+                | K::NotContains
+                | K::Wildcard
+                | K::NotWildcard
+                | K::BoundWatchlist
+        )
+    );
+    searches || multi_search(value).is_some()
+}
+
+/// Whether the condition `value` may take long on a single row, by what that row says: one that
+/// has a text matched to a pattern, or searched for what is not found fast.
+fn may_take_long(value: &Value) -> bool {
+    use QueryOperatorKind as K;
+    let is_for_a_text = matches!(
+        query_operator_kind(value),
+        Some(K::Search | K::NotContains | K::StartsWith | K::EndsWith)
+    );
+    if !is_for_a_text && multi_search(value).is_none() {
+        return searches_a_text(value);
+    }
+    let text = value.get("value").map(wire_value_to_string);
+    !matches!(text, Some(Ok(text)) if is_found_fast(&text))
 }
 
 mod attributes;

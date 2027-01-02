@@ -4,11 +4,15 @@
 //! server before it stores a result (`RunnerJobService.submitResult`).
 
 use chrono::Utc;
+use ou_config::EnvSource;
 use ou_runbook::{
-    redact_secret_values, Runbook, RunbookExecutionEngine, RunbookStep, RunbookStepType,
-    RunbookTriggerType, RunnerJobOrigin, RunnerJobResult, StartRunbookRequest,
+    redact_secret_values, ClaimedRunnerJob, Runbook, RunbookExecutionEngine, RunbookStep,
+    RunbookStepType, RunbookTriggerType, RunnerConfig, RunnerJobOrigin, RunnerJobResult,
+    RunnerStepExecutor, StartRunbookRequest,
 };
 use serde_json::json;
+use std::os::unix::fs::PermissionsExt as _;
+use tempfile::TempDir;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -177,13 +181,128 @@ fn a_secret_printed_as_json_is_hidden() {
     }
 }
 
+/// What a cut left of a secret is taken out: of a line, of a value of several lines, of one that
+/// JSON writes another way, and of one that the cut went through in the middle of a character.
+#[test]
+fn what_a_cut_leaves_of_a_secret_is_hidden() {
+    let secrets = [PASSWORD, KEY, "clé-privée", "hunter2"].map(str::to_string);
+    let in_json = json!(PASSWORD).to_string();
+    for secret in [PASSWORD, in_json.trim_matches('"'), KEY, "clé-privée"] {
+        for cut in 1..secret.len() {
+            let left = String::from_utf8_lossy(&secret.as_bytes()[..cut]);
+            for note in [
+                "\n... [output truncated]",
+                "\n... [output truncated: stdout cut at 999991 bytes; stderr follows]\n[stderr]\nno",
+            ] {
+                assert_eq!(
+                    redact_secret_values(&format!("key={left}{note}"), &secrets),
+                    format!("key={note}"),
+                    "{left}"
+                );
+            }
+        }
+    }
+    // Nothing else goes: not what only looks like a beginning, nor anything of an output that
+    // was not cut.
+    for text in [
+        "all hunters",
+        "the last hunt",
+        "hunt, then\n... [output truncated]",
+        "caf\u{FFFD}\n... [output truncated]",
+    ] {
+        assert_eq!(redact_secret_values(text, &secrets), text);
+    }
+}
+
+/// Of a secret whose beginning comes again inside it, all that the cut left goes.
+#[test]
+fn the_longest_beginning_of_a_secret_goes_at_a_cut() {
+    for secret in ["aaaa", "abab", "aabaaab", "abaabab"] {
+        let secrets = [secret.to_string()];
+        for letters in 0..512 {
+            let text: String = (0..9)
+                .map(|at| if (letters >> at) & 1 == 0 { 'a' } else { 'b' })
+                .collect();
+            let whole_ones_hidden = text.replace(secret, "[REDACTED]");
+            let left = (0..secret.len())
+                .rev()
+                .find(|&most| whole_ones_hidden.ends_with(&secret[..most]))
+                .unwrap_or_default();
+            let shown = &whole_ones_hidden[..whole_ones_hidden.len() - left];
+            assert_eq!(
+                redact_secret_values(&format!("{text}\n... [output truncated]"), &secrets),
+                format!("{shown}\n... [output truncated]"),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// The Runner cuts what a step prints, returns or fails with before it hides the secrets in it.
+#[tokio::test]
+async fn a_step_that_is_cut_inside_a_secret_shows_none_of_it() -> TestResult {
+    let dir = TempDir::new()?;
+    let kubectl = dir.path().join("kubectl");
+    let fails =
+        "#!/bin/sh\nprintf 'E%.0s' $(seq 490) >&2; echo correct-horse-battery >&2; exit 1\n";
+    std::fs::write(&kubectl, fails)?;
+    std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755))?;
+    let mut executor = RunnerStepExecutor::new(
+        RunnerConfig::from_env(&EnvSource::new())?,
+        "issued-runner-key-1",
+    );
+    executor.kubectl_binary = kubectl.display().to_string();
+    let job = |step_type, script: &str| ClaimedRunnerJob {
+        job_id: Uuid::new_v4(),
+        runbook_execution_id: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "print".to_string(),
+        step_type,
+        script: script.to_string(),
+        payload: json!({ "args": ["get", "pods"] }),
+        credential: Some(json!({ "apiServerUrl": "https://k8s.example", "token": "made-up" })),
+        inputs: json!({}),
+        trigger: None,
+        timeout_in_ms: 30_000,
+        lease_expires_at: None,
+        secret_values: vec!["correct-horse-battery".to_string()],
+    };
+    // Each prints 49,980 bytes of the 50,000 that are kept before the secret, its heading among
+    // them.
+    for (step_type, heading, script) in [
+        (
+            RunbookStepType::Bash,
+            "[stdout]\n",
+            "head -c 49971 /dev/zero | tr '\\0' x; echo correct-horse-battery",
+        ),
+        (
+            RunbookStepType::JavaScript,
+            "Return: ",
+            "return 'x'.repeat(49972) + 'correct-horse-battery'",
+        ),
+    ] {
+        let result = executor.execute(&job(step_type, script)).await;
+        let printed = "x".repeat(49_980 - heading.len());
+        assert_eq!(result.error_message, None);
+        assert_eq!(
+            result.output,
+            format!("{heading}{printed}\n... [output truncated]")
+        );
+    }
+    // kubectl's reason, which keeps 500 characters.
+    let failed = executor.execute(&job(RunbookStepType::Kubectl, "")).await;
+    assert_eq!(
+        failed.error_message,
+        Some(format!("Exit code 1: {}[REDACTED]", "E".repeat(490)))
+    );
+    Ok(())
+}
+
 /// The Runner's side (Node's RunbookExecutor: redactJobResult, then
 /// redactRunnerCredentialsFromResult): the secrets the job was handed, then
 /// the Runner's own credentials, before the result leaves its host.
 #[tokio::test]
 async fn the_runner_hides_secrets_and_its_own_credentials_before_sending() -> TestResult {
-    use ou_config::EnvSource;
-    use ou_runbook::{ClaimedRunnerJob, RunnerConfig, RunnerStepExecutor};
     use std::collections::BTreeMap;
 
     let mut executor = RunnerStepExecutor::new(

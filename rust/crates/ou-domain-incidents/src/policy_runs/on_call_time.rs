@@ -58,7 +58,8 @@ pub(super) async fn keep_time_of_schedule(
                            AND member."hasAcceptedInvitation" = TRUE
                            AND member."deletedAt" IS NULL)
              AND NOT EXISTS (SELECT 1 FROM "OnCallDutyPolicyTimeLog" log
-                             WHERE log."onCallDutyPolicyEscalationRuleId" = rule."_id"
+                             WHERE log."projectId" = policy."projectId"
+                               AND log."onCallDutyPolicyEscalationRuleId" = rule."_id"
                                AND log."onCallDutyPolicyScheduleId" = $1
                                AND log."userId" = on_call.person
                                AND log."teamId" IS NULL AND log."endsAt" IS NULL
@@ -94,7 +95,8 @@ pub(super) async fn keep_time_of_schedule(
            FROM unnest($3::uuid[], $4::uuid[], $5::uuid[], $6::uuid[], $7::uuid[])
              AS row(id, project_id, policy_id, rule_id, user_id)
            WHERE NOT EXISTS (SELECT 1 FROM "OnCallDutyPolicyTimeLog" log
-                             WHERE log."onCallDutyPolicyEscalationRuleId" = row.rule_id
+                             WHERE log."projectId" = row.project_id
+                               AND log."onCallDutyPolicyEscalationRuleId" = row.rule_id
                                AND log."onCallDutyPolicyScheduleId" = $1
                                AND log."userId" = row.user_id
                                AND log."teamId" IS NULL AND log."endsAt" IS NULL
@@ -166,7 +168,8 @@ pub(crate) async fn start_time_on(pool: &PgPool, policies: &[Uuid]) -> Result<()
                            AND member."hasAcceptedInvitation" = TRUE
                            AND member."deletedAt" IS NULL)
              AND NOT EXISTS (SELECT 1 FROM "OnCallDutyPolicyTimeLog" log
-                             WHERE log."onCallDutyPolicyEscalationRuleId" = rule."_id"
+                             WHERE log."projectId" = policy."projectId"
+                               AND log."onCallDutyPolicyEscalationRuleId" = rule."_id"
                                AND log."userId" = path."userId"
                                AND log."teamId" IS NOT DISTINCT FROM path."teamId"
                                AND log."onCallDutyPolicyScheduleId"
@@ -205,7 +208,8 @@ pub(crate) async fn start_time_on(pool: &PgPool, policies: &[Uuid]) -> Result<()
            FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], $6::uuid[], $7::uuid[])
              AS row(id, project_id, policy_id, rule_id, team_id, schedule_id, user_id)
            WHERE NOT EXISTS (SELECT 1 FROM "OnCallDutyPolicyTimeLog" log
-                             WHERE log."onCallDutyPolicyEscalationRuleId" = row.rule_id
+                             WHERE log."projectId" = row.project_id
+                               AND log."onCallDutyPolicyEscalationRuleId" = row.rule_id
                                AND log."userId" = row.user_id
                                AND log."teamId" IS NOT DISTINCT FROM row.team_id
                                AND log."onCallDutyPolicyScheduleId"

@@ -415,8 +415,8 @@ impl LlmProviderStore for PgAiStore {
     }
 
     async fn global_providers(&self) -> Result<Vec<LlmProviderRecord>, DbError> {
-        self.providers(json!({"isGlobalLlm": true}), &[], LIMIT_MAX)
-            .await
+        let query = json!({"projectId": {"_type": "IsNull"}, "isGlobalLlm": true});
+        self.providers(query, &[], LIMIT_MAX).await
     }
 
     async fn project_owned_provider(

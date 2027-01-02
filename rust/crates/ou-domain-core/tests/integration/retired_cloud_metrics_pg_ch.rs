@@ -22,7 +22,8 @@ use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::testing::{fresh_pool, UnreadableRows};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::retired_cloud_metrics::job::{
     move_charts_and_slos, move_monitors, MOVE_OFF_RETIRED_CLOUD_METRICS_JOB,
 };
@@ -329,6 +330,7 @@ async fn a_pub_sub_monitor_reads_the_messages_published_and_its_feed_says_what_c
     let monitor = seed_monitor(&pool, project, "Metrics", &steps).await?;
     // A monitor of another type is no Metrics monitor: left alone.
     let logs = seed_monitor(&pool, project, "Logs", &steps).await?;
+    let unreadable = UnreadableRows::that_nobody_reads_whole(&pool).await?;
     let deps = deps_of(&pool, None);
 
     let result = run_job(&deps).await??;
@@ -371,6 +373,7 @@ async fn a_pub_sub_monitor_reads_the_messages_published_and_its_feed_says_what_c
     let again = run_job(&deps).await??;
     assert_eq!(again.records_processed, 0, "{}", again.summary);
     assert_eq!(monitor_feed(&pool, monitor).await?.len(), 1);
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
     Ok(())
 }
 
@@ -688,6 +691,7 @@ async fn a_dashboard_s_chart_moves_and_an_slo_moves_with_its_feed() -> TestResul
         "goodFilter": "@response_code:success",
     });
     let counter = seed_slo(&pool, project_id, &one_code).await?;
+    let unreadable = UnreadableRows::that_nobody_reads_whole(&pool).await?;
     let deps = deps_of(&pool, None);
 
     let result = run_job(&deps).await??;
@@ -751,6 +755,7 @@ async fn a_dashboard_s_chart_moves_and_an_slo_moves_with_its_feed() -> TestResul
     // As the data migration told it once: why it stays, and what to count instead.
     let counts = move_charts_and_slos(&deps, Utc::now(), true).await?;
     assert_eq!((counts.slos.moved, counts.slos.kept), (0, 1));
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
     assert_eq!(
         slo_feed(counter).await?,
         vec![(
@@ -826,6 +831,56 @@ async fn a_page_of_monitors_is_read_after_the_last_one_and_every_page_is_moved()
         .fetch_one(&pool)
         .await?;
     assert_eq!(u64::try_from(told)?, total);
+    Ok(())
+}
+
+/// Each monitor and each dashboard is read at its turn: many large ones together may be more than
+/// fits into memory.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn large_monitors_and_dashboards_are_moved_one_at_a_time() -> TestResult {
+    const OF_EACH: u64 = 12;
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let queries = vec![query("a", PUBSUB_PUBLISH_OPERATIONS_METRIC, topic(), &[])];
+    let steps = monitor_steps(queries, vec![], "a", 1.0);
+    let deps = deps_of(&pool, None);
+    // The first round makes ready what is needed once.
+    for (large, notes, most_mib) in [
+        ("Monitor", 1, u64::MAX),
+        ("Monitor", 25_000, 100),
+        ("Dashboard", 1, u64::MAX),
+        ("Dashboard", 25_000, 100),
+    ] {
+        let column = if large == "Monitor" {
+            "monitorSteps"
+        } else {
+            "dashboardViewConfig"
+        };
+        for _ in 0..OF_EACH {
+            if large == "Monitor" {
+                seed_monitor(&pool, project, "Metrics", &steps).await?;
+            } else {
+                seed_dashboard(&pool, project.0, &chart_board(3.0), false).await?;
+            }
+        }
+        // Small objects take many times more memory than text.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{large}" SET "{column}" = "{column}" || jsonb_build_object(
+                   'notes', (SELECT jsonb_agg('{{"": 0}}'::jsonb) FROM generate_series(1, $1)))
+               WHERE "{column}"::text LIKE '%send_message_operation_count%'"#
+        )))
+        .bind(notes)
+        .execute(&pool)
+        .await?;
+
+        ou_testkit::forget_most_memory()?;
+        let before = ou_testkit::most_memory_kb()?;
+        let result = run_job(&deps).await??;
+        let grown = (ou_testkit::most_memory_kb()? - before) / 1024;
+        assert_eq!(result.records_processed, OF_EACH, "{}", result.summary);
+        assert!(grown < most_mib, "{large}: {grown} MiB");
+    }
     Ok(())
 }
 

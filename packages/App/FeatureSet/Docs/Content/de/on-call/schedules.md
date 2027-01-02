@@ -124,6 +124,8 @@ Feiertage werden einmal in einem Feiertagskalender hinterlegt, statt für jede P
 
 Statt die Feiertage einzutragen, kann ein Kalender einem öffentlichen Feiertagskalender folgen: Klicken Sie auf seiner Seite unter **Kalenderlink** auf **Link hinzufügen** und fügen Sie den iCal-Link (.ics) dieses Kalenders ein. OneUptime liest ihn sofort und danach jeden Tag und übernimmt seine ganztägigen Ereignisse als Feiertage, sodass die des nächsten Jahres schon da sind, ohne dass jemand sie einträgt. Der Link wird verschlüsselt gespeichert und nie wieder angezeigt: Die Karte zeigt die Website, von der er gelesen wird, wann er zuletzt gelesen wurde und was schiefging, wenn ein Lesevorgang fehlschlug.
 
+Ein Kalender gehört dem ganzen Projekt: Die Bereitschaftspläne jedes Teams können ihm folgen. Deshalb braucht es eine Berechtigung für Bereitschaftspläne [mit Geltungsbereich auf alle Ressourcen im Projekt](/docs/permissions/index#geltungsbereich-wie-weit-eine-erlaubt-berechtigung-reicht), um einen Kalender oder einen Feiertag darin anzulegen, zu bearbeiten oder zu löschen. Ist Ihre Rolle auf das beschränkt, was Ihnen gehört, oder auf einige Labels, sind die Schaltflächen gesperrt und nennen den Grund; Sie sehen weiterhin jeden Kalender und können einen für eine Ebene Ihrer eigenen Bereitschaftspläne auswählen.
+
 An jedem Feiertag hat vom Beginn bis zum Ende des Tages, nach der Uhr des Bereitschaftsplans, niemand in der Ebene Bereitschaft:
 
 - Die Ebenen darunter übernehmen, wie außerhalb ihrer aktiven Stunden. Gibt es keine Ebene darunter, wird niemand alarmiert.

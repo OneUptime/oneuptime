@@ -377,6 +377,84 @@ async fn a_suggested_root_cause_is_used_by_who_may_change_the_incident() -> Test
         .await
 }
 
+/// Waits until a statement in the database waits for a row that another one holds.
+async fn waits_for_a_row(pool: &PgPool) -> TestResult {
+    let waiting = async {
+        loop {
+            let held: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(pool)
+            .await?;
+            if held > 0 {
+                return Ok::<(), sqlx::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), waiting)
+        .await
+        .map_err(|_| "nothing waited for the incident")??;
+    Ok(())
+}
+
+/// A root cause is used while somebody else's change of the incident is being saved: it is held to
+/// the incident as that change leaves it, and writes nothing besides the root cause. It wrote the
+/// whole incident back as it had been read, which made one public again that its owner had just
+/// made private.
+#[tokio::test]
+async fn a_root_cause_used_while_the_incident_is_changed_leaves_that_change() -> TestResult {
+    let Some((_database, w)) = world().await? else {
+        return Ok(());
+    };
+    for (role, is_used) in [("ProjectMember", false), ("ProjectOwner", true)] {
+        w.set_permissions(vec![grant(role, w.team_a, "Team A")]);
+        let fixture = w.seed(Kind::Search).await?;
+        let call = w.call_of(fixture.id).await?;
+        let before = w.stored_call(call).await?;
+
+        let mut owners_change = w.pool.begin().await?;
+        sqlx::query(
+            r#"UPDATE "Incident" SET "isPrivate" = TRUE, "isVisibleOnStatusPage" = FALSE,
+                   "title" = 'Customer data was read' WHERE "_id" = $1"#,
+        )
+        .bind(fixture.id)
+        .execute(&mut *owners_change)
+        .await?;
+        let saves = async {
+            waits_for_a_row(&w.pool).await?;
+            owners_change.commit().await?;
+            TestResult::Ok(())
+        };
+        let (answer, saved) = tokio::join!(w.use_as_root_cause(call), saves);
+        saved?;
+        let (status, body) = answer?;
+        // Somebody who no longer reads the incident finds none.
+        let (expected, root_cause) = match is_used {
+            false => (StatusCode::NOT_FOUND, None),
+            true => (StatusCode::OK, Some("The pool was full")),
+        };
+        assert_eq!(status, expected, "{role}: {body}");
+        let incident: (bool, bool, String) = sqlx::query_as(
+            r#"SELECT "isPrivate", "isVisibleOnStatusPage", "title" FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(fixture.id)
+        .fetch_one(&w.pool)
+        .await?;
+        let changed = (true, false, "Customer data was read".to_string());
+        assert_eq!(incident, changed, "{role}");
+        assert_eq!(
+            w.root_cause_of(fixture).await?.as_deref(),
+            root_cause,
+            "{role}"
+        );
+        let after = w.stored_call(call).await?;
+        assert_eq!(after != before, is_used, "{role}: {after}");
+    }
+    Ok(())
+}
+
 /// A deleted incident leaves its calls to who sees every record of the project: they may still
 /// remove a transcript.
 #[tokio::test]

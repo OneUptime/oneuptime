@@ -289,7 +289,18 @@
     "continueToSignIn": "Continuer vers la connexion",
     "linkInvalidTitle": "Ce lien de vérification n'est plus valide",
     "requestNewLinkDescription": "Si votre lien a expiré ou ne fonctionne plus, nous pouvons vous en envoyer un nouveau par e-mail.",
-    "tryAgain": "Réessayer"
+    "tryAgain": "Réessayer",
+    "passwordTitle": "Vérifiez votre adresse e-mail",
+    "passwordDescription": "Saisissez le mot de passe que vous avez choisi en vous inscrivant avec {{email}}.",
+    "passwordButton": "Vérifier l'adresse e-mail",
+    "wrongPassword": "Ce n'est pas le mot de passe choisi à l'inscription. Vérifiez-le et réessayez, ou vérifiez votre adresse e-mail sans lui.",
+    "withoutPasswordDescription": "Vous ne connaissez pas le mot de passe ? Vous pouvez vérifier votre adresse e-mail sans lui. Le mot de passe choisi à l'inscription cesse alors de fonctionner, y compris pour toute autre personne qui le connaît.",
+    "withoutPasswordButton": "Vérifier sans mot de passe",
+    "passwordRemovedDescription": "Le mot de passe choisi à l'inscription ne fonctionne plus.",
+    "choosePasswordButton": "Choisir un nouveau mot de passe",
+    "signInNeededTitle": "Connectez-vous pour changer votre adresse e-mail",
+    "signInNeededDescription": "Ce lien remplace l'adresse e-mail d'un compte OneUptime par {{email}}. Si ce compte est le vôtre, connectez-vous dans ce navigateur avec son adresse e-mail actuelle, puis ouvrez de nouveau le lien.",
+    "signInNeededNotYours": "Si vous n'avez rien demandé, vous pouvez fermer cette page. Rien n'a changé."
   },
   "resendVerificationEmail": {
     "button": "Renvoyer l'e-mail de vérification",

@@ -19,6 +19,7 @@ use ou_telemetry::auth::{
     BudgetLimits, BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal, InMemoryBudgetGate,
     IngestionBudgetGate,
 };
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -189,6 +190,7 @@ fn senders() -> Vec<Sender> {
 
 /// A server that holds its senders to `gate`, and what it stores.
 fn server_of(gate: Arc<dyn IngestionBudgetGate>) -> (TelemetryState, Arc<MemoryIngestBuffer>) {
+    keep_fixed_times();
     let (state, keys, stored, _, _) = TelemetryState::in_memory();
     keys.upsert_key(TelemetryKeyPolicy::server("k1", "p1", "a-key"));
     (state.with_budget_gate(gate), stored)

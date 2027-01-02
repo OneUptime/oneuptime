@@ -387,10 +387,12 @@ OneUptime risponde a un'esportazione non appena i dati sono in coda, e i dati co
 | `413` | — | La richiesta supera il limite di dimensione. | Invia batch più piccoli. |
 | `415` | — | `Content-Encoding` non supportato. | Usa `gzip`, `deflate` o `zstd`, oppure nessuna compressione. |
 | `422` | `PERMISSION_DENIED` | La chiave è disattivata, oppure è una chiave Browser usata fuori dalle sue origini consentite. | Riattiva la chiave, oppure invia con una chiave Server. |
-| `429` | `RESOURCE_EXHAUSTED` | È stato raggiunto il **Limite di richieste al minuto** della chiave. | All'inizio niente: gli exporter riprovano dopo il tempo indicato da `Retry-After`. Alza il limite se succede spesso. |
+| `429` | `RESOURCE_EXHAUSTED` | È stato raggiunto il **Limite di richieste al minuto** della chiave, oppure il progetto ha inviato in una volta la telemetria di moltissimi giorni passati diversi. La risposta dice quale delle due cose. | All'inizio niente: gli exporter riprovano dopo il tempo indicato da `Retry-After`. Se succede spesso, alza il limite o invia la telemetria vecchia in ordine cronologico. Un collector che la invia in un altro ordine ha bisogno di `max_elapsed_time: 0` sotto `retry_on_failure`, altrimenti scarta ciò che viene rifiutato per alcuni minuti. |
 | `503` | `UNAVAILABLE` | OneUptime si sta avviando, oppure la coda di acquisizione non è disponibile. | Niente: gli exporter OTLP riprovano da soli dopo un `503`, trascorso il tempo di `Retry-After` (5 secondi). |
 
 `401`, `402`, `413`, `415` e `422` sono errori permanenti per gli exporter OTLP: l'exporter scarta il batch e registra l'errore invece di riprovare.
+
+Un record che una volta decompresso supera i 64 MB viene rifiutato con `413`. Le metriche di più di 400 giorni fa (`TELEMETRY_MAX_AGE_DAYS` su un'installazione self-hosted) vengono scartate. I log, gli span e i profili altrettanto vecchi vengono salvati con l'ora del loro arrivo, come tutto ciò che è datato più di un giorno avanti o più di dieci anni fa: grafici e monitor lo contano come di oggi. Un log, uno span o un profilo conserva allora l'ora con cui è stato inviato nell'attributo `oneuptime.original_time`. Perciò invia uno storico più vecchio solo a un'installazione self-hosted, e prima aumenta lì l'impostazione.
 
 ### Riavvii e aggiornamenti
 

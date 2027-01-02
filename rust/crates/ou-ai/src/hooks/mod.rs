@@ -46,7 +46,7 @@ pub mod llm_connections;
 
 pub use ai_run::{
     AiAgentTaskPullRequestHooks, AiRunEventHooks, AiRunHooks, AI_RUNS_ARE_PERSONAL_MESSAGE,
-    PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE,
+    PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE, PULL_REQUEST_REPOSITORY_REFUSED_MESSAGE,
 };
 pub use external_mcp_server::ExternalMcpServerHooks;
 pub use external_mcp_tool_read_only_mark::ExternalMcpToolReadOnlyMarkHooks;

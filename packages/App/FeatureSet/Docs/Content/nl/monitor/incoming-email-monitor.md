@@ -85,7 +85,7 @@ Regels voor een aangepast adres:
 
 - 3 tot 64 tekens: kleine letters, cijfers, punten (`.`), koppeltekens (`-`) en underscores (`_`), zonder twee punten achter elkaar. Het moet beginnen en eindigen met een letter of een cijfer. Hoofdletters worden voor u in kleine letters omgezet.
 - Het domein is altijd het domein van de server voor inkomende e-mail.
-- De naam mag niet al door een andere monitor worden gebruikt. Alle projecten op de server delen het domein voor inkomende e-mail, dus de naam moet over al die projecten uniek zijn.
+- De naam mag niet al door een andere monitor worden gebruikt en ook niet eerder door een ander project zijn gebruikt. Alle projecten op de server delen het domein voor inkomende e-mail, dus de naam moet over al die projecten uniek zijn.
 - Namen in de vorm `monitor-{id}` en `workflow-{id}` zijn voorbehouden aan gegenereerde adressen. Namen van postvakken die bij het domein zelf horen, zijn ook voorbehouden: `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` en `webmaster`.
 
 Een aangepast adres is net zo goed een inloggegeven als een gegenereerd adres: wie het kent, kan e-mail sturen die deze monitor toetst. Gegenereerde adressen zijn praktisch niet te raden, maar een korte, voor de hand liggende naam wel. Kies iets dat moeilijk te raden is als dat voor u belangrijk is.

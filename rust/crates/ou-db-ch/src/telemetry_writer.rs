@@ -42,6 +42,10 @@ pub const ROWS_REFUSED: &str = "rowsRefused";
 /// Where a writer takes inserts (`TELEMETRY_WRITER_INSERT_ROUTE`).
 pub const TELEMETRY_WRITER_INSERT_ROUTE: &str = "/telemetry-writer/insert";
 
+/// The header that says of the rows of an insert that they are of a history, which the writer
+/// writes apart from others' rows. A writer of an earlier release does not know it.
+pub const TELEMETRY_WRITER_HISTORY_HEADER: &str = "x-oneuptime-history";
+
 /// Where a replica takes the rows another hands it as it stops, into its own write-ahead log
 /// (#14872): the insert route inserts into ClickHouse before it answers, so it takes nothing
 /// while ClickHouse is away, which is when a stopping replica has rows left.
@@ -123,13 +127,6 @@ impl TelemetryWriterSettings {
     }
 }
 
-/// What a handoff says of the rows it brings.
-#[derive(Debug, Clone, Copy)]
-struct HandedOff<'a> {
-    from: &'a str,
-    waited: Duration,
-}
-
 /// What a post sends.
 struct PostBody {
     bytes: Vec<u8>,
@@ -163,8 +160,14 @@ impl TelemetryWriterClient {
 
     /// Has the writers insert `rows`, the JSONEachRow lines of `table`: in
     /// posts of at most `max_body_bytes`, one after the other, each halved
-    /// between two rows while it is larger.
-    pub async fn insert(&self, table: &str, rows: &[u8]) -> Result<(), ClickHouseError> {
+    /// between two rows while it is larger. Rows `of_a_history` it writes
+    /// apart from others.
+    pub async fn insert(
+        &self,
+        table: &str,
+        rows: &[u8],
+        of_a_history: bool,
+    ) -> Result<(), ClickHouseError> {
         let posts = self.posts_of(rows).await;
         if posts.len() > 1 {
             // A batch too large for one post (Node's `countSplit`).
@@ -173,8 +176,9 @@ impl TelemetryWriterClient {
                 &[("db.collection.name", collection_name(table))],
             );
         }
+        let says = of_a_history.then_some((TELEMETRY_WRITER_HISTORY_HEADER, "true"));
         for rows in posts {
-            self.post(TELEMETRY_WRITER_INSERT_ROUTE, None, table, &rows)
+            self.post(TELEMETRY_WRITER_INSERT_ROUTE, says.as_slice(), table, &rows)
                 .await?;
         }
         Ok(())
@@ -192,9 +196,16 @@ impl TelemetryWriterClient {
         from: &str,
         waited: Duration,
     ) -> Result<(), ClickHouseError> {
-        let handed_off = HandedOff { from, waited };
+        let waited = waited.as_millis().to_string();
+        let says = [
+            (TELEMETRY_WAL_HANDOFF_FROM_HEADER, from),
+            (TELEMETRY_WAL_HANDOFF_WAITED_HEADER, &waited),
+            // Each handoff on a connection of its own: one a replica refused is posted again,
+            // and the Service may send the next connection to another replica.
+            ("Connection", "close"),
+        ];
         for rows in self.posts_of(rows).await {
-            self.post(TELEMETRY_WAL_HANDOFF_ROUTE, Some(handed_off), table, &rows)
+            self.post(TELEMETRY_WAL_HANDOFF_ROUTE, &says, table, &rows)
                 .await?;
         }
         Ok(())
@@ -247,10 +258,11 @@ impl TelemetryWriterClient {
         out_of_the_way(rows.len(), write).await
     }
 
+    /// Posts `rows`, of which the headers of the post say `says`.
     async fn post(
         &self,
         route: &str,
-        handed_off: Option<HandedOff<'_>>,
+        says: &[(&str, &str)],
         table: &str,
         rows: &[u8],
     ) -> Result<(), ClickHouseError> {
@@ -270,16 +282,8 @@ impl TelemetryWriterClient {
         {
             request = request.header("traceparent", traceparent);
         }
-        if let Some(HandedOff { from, waited }) = handed_off {
-            // Each handoff on a connection of its own: one a replica refused is posted again,
-            // and the Service may send the next connection to another replica.
-            request = request
-                .header(TELEMETRY_WAL_HANDOFF_FROM_HEADER, from)
-                .header(
-                    TELEMETRY_WAL_HANDOFF_WAITED_HEADER,
-                    waited.as_millis().to_string(),
-                )
-                .header("Connection", "close");
+        for (name, value) in says {
+            request = request.header(*name, *value);
         }
         // The bytes handed to the writers, as written and, gzipped, as sent.
         let collection = collection_name(table);

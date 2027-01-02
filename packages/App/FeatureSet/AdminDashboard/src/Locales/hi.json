@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "इस एडमिन डैशबोर्ड सहित पूरे प्लेटफ़ॉर्म तक पूरी पहुंच।",
       "masterAdminSwitchOffDescription": "केवल उन प्रोजेक्ट तक पहुंच जिनका यह उपयोगकर्ता सदस्य है।",
       "masterAdminGrantConfirmTitle": "इस उपयोगकर्ता को मास्टर एडमिन बनाएं?",
-      "masterAdminGrantConfirmDescription": "उन्हें पूरे प्लेटफ़ॉर्म तक पूरी पहुंच मिलती है: हर प्रोजेक्ट, हर उपयोगकर्ता और यह एडमिन डैशबोर्ड, जिसमें दूसरों को मास्टर एडमिन बनाना भी शामिल है।",
+      "masterAdminGrantConfirmDescription": "उन्हें पूरे प्लेटफ़ॉर्म तक पूरी पहुंच मिलती है और वे हर जगह से साइन आउट हो जाते हैं। फिर से साइन इन करने के लिए उन्हें पासवर्ड या सर्वर के अपने सिंगल साइन-ऑन की ज़रूरत होती है।",
       "masterAdminGrantConfirmButton": "मास्टर एडमिन बनाएं",
       "masterAdminRevokeConfirmTitle": "मास्टर एडमिन पहुंच हटाएं?",
       "masterAdminRevokeConfirmDescription": "यह उपयोगकर्ता इस एडमिन डैशबोर्ड तक पहुंच खो देगा। जिन प्रोजेक्ट का वह सदस्य है, वे जैसे हैं वैसे ही रहेंगे।",
@@ -7699,5 +7699,6 @@
   "Delivery Report Callback URL": "डिलीवरी रिपोर्ट कॉलबैक URL",
   "Delivery Report Secret": "डिलीवरी रिपोर्ट सीक्रेट",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति इवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।",
+  "Not found.": "नहीं मिला।"
 }

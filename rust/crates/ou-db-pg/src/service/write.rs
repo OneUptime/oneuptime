@@ -1,4 +1,4 @@
-//! Update, delete, list-move, and user/switch attribution write pipelines.
+//! Update, list-move, and user/switch attribution write pipelines.
 
 use super::audit_changes::{audit_log_include_columns, AuditedChange};
 use super::list_entries::EntryWrites;
@@ -9,19 +9,18 @@ use crate::empty_values::{read_emptied_settings, read_empty_lists};
 use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{
-    id_query, DeleteBy, FailedStatement, HookContext, ModelHooks, OnDelete, OnUpdate, UpdateBy,
-    WriteStep,
+    id_query, FailedStatement, HookContext, ModelHooks, OnUpdate, UpdateBy, WriteStep,
 };
-use crate::id_values::refuse_values_that_are_no_id;
+use crate::id_values::{make_ids_one_text, refuse_values_that_are_no_id};
 use crate::job_with_record::JobWithRecord;
 use crate::longest_texts::{cut_longer_texts, refuse_longer_texts};
-use crate::metadata::{find_column, list_order_spec};
+use crate::metadata::{find_column, keeps_its_value_when_sent_empty, list_order_spec};
 use crate::named_records::AskedOfUpdate;
 use crate::project_references::{self, RefusedRecords};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
-    clean_nul_write_columns, compile_delete, compile_update, compile_update_with_row_sql,
-    single_pk_lookup_id, stringify_json_text_columns, ScopePredicate, ScopedQueryBranch,
+    clean_nul_write_columns, compile_update, compile_update_with_row_sql, single_pk_lookup_id,
+    stringify_json_text_columns, ScopePredicate, ScopedQueryBranch,
 };
 use crate::record_actor::{
     refuse_nothing_to_change, stamp_last_change, take_out_what_oneuptime_says,
@@ -35,6 +34,7 @@ use crate::rule_emptied_limits;
 use crate::stored_boolean::{
     make_switches_booleans, refuse_values_no_switch_stores, to_stored_boolean,
 };
+use crate::table_permission::written_on_others_refusal;
 use crate::typed_columns::{read_typed_values, store_typed_values};
 use crate::unique_constraints::{
     is_numbers_taken_name, unique_when_required_spec, FREE_NAME_ATTEMPTS,
@@ -306,6 +306,8 @@ impl PgService {
         // or hook reads one.
         make_switches_booleans(table, &mut update_by.data);
         read_typed_values(table, &mut update_by.data)?;
+        // And every ID, which a check reads in fewer spellings than the database.
+        make_ids_one_text(table, &mut update_by.data)?;
         read_empty_lists(table, &mut update_by.data);
         RbacEngine::assert_credential_can_write(&update_by.props, DatabaseRequestType::Update)?;
         boxed(|| self.assert_product_is_on_for_write(table, &update_by.props)).await?;
@@ -349,6 +351,8 @@ impl PgService {
                 DatabaseRequestType::Update,
                 Some(&update_by.data),
             )?;
+            boxed(|| self.hold_to_reach_of_fields(table, &mut update_by, &pre_query.branches))
+                .await?;
             refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
             boxed(|| self.refuse_new_unknown_time_zones(table, &update_by, &pre_query.branches))
@@ -386,12 +390,13 @@ impl PgService {
             };
             // What a hook set, too, for everything that reads the write from here on.
             make_switches_booleans(table, &mut on_update.update_by.data);
+            make_ids_one_text(table, &mut on_update.update_by.data)?;
             read_empty_lists(table, &mut on_update.update_by.data);
             read_emptied_settings(table, &mut on_update.update_by.data);
             // Node's checkUpdateQueryPermissions: the update as the hooks leave it, including
             // column-level update permissions and `@OwnerOnlyColumn`.
             let update_by = &on_update.update_by;
-            let checked = self.config.rbac.check_update_permission(
+            let checked = self.config.rbac.check_update_columns(
                 table,
                 &update_by.query,
                 &update_by.data,
@@ -413,12 +418,16 @@ impl PgService {
             (on_update, checked)
         } else {
             read_emptied_settings(table, &mut update_by.data);
-            let checked = self.config.rbac.check_update_permission(
+            let mut checked = self.config.rbac.check_update_columns(
                 table,
                 &update_by.query,
                 &update_by.data,
                 &update_by.props,
             )?;
+            boxed(|| self.hold_to_reach_of_fields(table, &mut update_by, &checked.branches))
+                .await?;
+            let written = &update_by.data;
+            checked.data.retain(|name, _| written.contains_key(name));
             refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
             refuse_values_that_are_no_id(table, &update_by.data, &[])?;
@@ -484,7 +493,7 @@ impl PgService {
         stringify_json_text_columns(table, &mut update_by.data);
         clean_nul_write_columns(table, &mut update_by.data);
         refuse_longer_texts(table, &update_by.data, &update_by.props)?;
-        store_typed_values(table, &mut update_by.data, true, update_by.props.is_root)?;
+        store_typed_values(table, &mut update_by.data, true)?;
         if self.executor.enforces_required_fields() {
             check_emptied_fields(table, &on_update.update_by.data)?;
         }
@@ -557,6 +566,7 @@ impl PgService {
                         boxed(|| self.delete_unheld_files(&update.files_let_go)).await;
                     }
                     let (name, props) = (update.name.as_ref(), &update.update_by.props);
+                    let error = boxed(|| self.word_taken_key(table, error, props)).await;
                     return Err(boxed(|| self.word_lost_name(name, error, props)).await);
                 }
             };
@@ -635,6 +645,12 @@ impl PgService {
             for (row_id, row_limits) in unique_limits {
                 update_limits.entry(row_id).or_default().extend(row_limits);
             }
+        }
+        // A key that senders present is given to a record that may have it (presented_keys).
+        let claims = self.claims_of_update(table, &stored_patch, &update_row_ids)?;
+        if let (Some(row_id), false) = (update_row_ids.first(), claims.is_empty()) {
+            let update_limits = &mut update_by.to_mut().limits;
+            update_limits.entry(*row_id).or_default().extend(claims);
         }
         let props = &update_by.props;
         // A rule OneUptime switched off because every record a list of it was limited to was
@@ -961,411 +977,6 @@ impl PgService {
         }
     }
 
-    /// Deletes a single record by `_id`: as [`Self::hard_delete_by`] does with `hard_delete`,
-    /// else as [`Self::delete_by`] does.
-    pub fn delete_one_by_id(
-        &self,
-        table: &'static PgTableDescriptor,
-        id: Uuid,
-        hard_delete: bool,
-        props: &InteractionProps,
-    ) -> BoxFuture<'_, Result<u64, DbError>> {
-        let delete_by = DeleteBy::by_id(id, props.clone());
-        Box::pin(self.delete_with(table, delete_by, hard_delete))
-    }
-
-    /// Node's `deleteBy`: deletes the rows a `DeleteBy` names, with the table's hooks run where
-    /// `DatabaseService` runs them (see `ModelHooks`). It is a `DELETE` on every table, also on
-    /// one with `deletedAt`: what runs after it finds no row any more. Returns how many rows it
-    /// deleted.
-    pub fn delete_by(
-        &self,
-        table: &'static PgTableDescriptor,
-        delete_by: DeleteBy,
-    ) -> BoxFuture<'_, Result<u64, DbError>> {
-        Box::pin(self.delete_with(table, delete_by, false))
-    }
-
-    /// Node's `hardDeleteBy`: deletes the rows a `DeleteBy` names, those with `deletedAt` set
-    /// too, telling no audit log, workflow or open page, with the table's hooks run where
-    /// `DatabaseService` runs them (`on_hard_delete_success` in place of `on_delete_success`).
-    /// Returns how many rows it deleted.
-    pub fn hard_delete_by(
-        &self,
-        table: &'static PgTableDescriptor,
-        delete_by: DeleteBy,
-    ) -> BoxFuture<'_, Result<u64, DbError>> {
-        Box::pin(self.delete_with(table, delete_by, true))
-    }
-
-    async fn delete_with(
-        &self,
-        table: &'static PgTableDescriptor,
-        mut delete_by: DeleteBy,
-        hard_delete: bool,
-    ) -> Result<u64, DbError> {
-        // A delete for good takes the rows deleted before too (Node's `hardDeleteBy`).
-        delete_by.finds_deleted_rows |= hard_delete;
-        let hooks = self.hooks_for(table.table_name);
-        let ctx = HookContext {
-            service: self,
-            table,
-        };
-        let mut handed_back = None;
-        let mut statement = FailedStatement::AROUND_WRITE;
-        let result = boxed(|| {
-            self.delete_pipeline(
-                ctx,
-                hooks,
-                (delete_by, hard_delete),
-                &mut handed_back,
-                &mut statement,
-            )
-        })
-        .await;
-        if let (Err(error), Some(hooks)) = (&result, hooks) {
-            hooks
-                .on_delete_error(ctx, error, handed_back.as_mut(), statement)
-                .await;
-        }
-        result
-    }
-
-    async fn delete_pipeline(
-        &self,
-        ctx: HookContext<'_>,
-        hooks: Option<&dyn ModelHooks>,
-        (mut delete_by, hard_delete): (DeleteBy, bool),
-        handed_back: &mut Option<OnDelete>,
-        statement: &mut FailedStatement,
-    ) -> Result<u64, DbError> {
-        let table = ctx.table;
-        RbacEngine::assert_credential_can_write(&delete_by.props, DatabaseRequestType::Delete)?;
-        boxed(|| self.assert_product_is_on_for_write(table, &delete_by.props)).await?;
-        let hooks = hooks.filter(|_| !delete_by.props.ignore_hooks);
-        // Before any row is read, so that those that stay take no place in the delete's window
-        // (Node's `leaveRowsKeptOnDeleteByQuery`).
-        let kept = rows_a_delete_leaves(table, &delete_by.query)
-            .filter(|_| !delete_by.props.ignore_hooks)
-            .map(|kept| ScopePredicate::KeptOnDelete { kept, stays: false });
-        delete_by.narrowed_by.extend(kept);
-        let privacy = privacy_narrowing(table, &delete_by.props, ServiceRequest::Delete);
-        delete_by.narrowed_by.extend(privacy);
-        let checked = self.config.rbac.check_query_permissions(
-            table,
-            &delete_by.query,
-            None,
-            None,
-            &delete_by.props,
-            DatabaseRequestType::Delete,
-            None,
-        )?;
-        let (on_delete, checked) = match hooks {
-            Some(hooks) => {
-                // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
-                // delete, and for none when there are none.
-                if !writes_any_row(&delete_by.props) {
-                    let page = (delete_by.skip, delete_by.limit);
-                    let branches = narrowed(checked.branches, &delete_by.narrowed_by);
-                    let ids = self
-                        .read_ids(
-                            table,
-                            &branches,
-                            &delete_by.props,
-                            page,
-                            delete_by.finds_deleted_rows,
-                        )
-                        .await?;
-                    if ids.is_empty() {
-                        return Ok(0);
-                    }
-                    if pin_query_to_rows(table, &mut delete_by.query, &ids, &delete_by.props) {
-                        delete_by.skip = 0;
-                        delete_by.limit = page_size(ids.len());
-                    }
-                }
-                let on_delete = handed_back.insert(hooks.on_before_delete(ctx, delete_by).await?);
-                // Node's checkDeleteQueryPermission: the delete as the hook leaves it.
-                let checked = self.config.rbac.check_query_permissions(
-                    table,
-                    &on_delete.delete_by.query,
-                    None,
-                    None,
-                    &on_delete.delete_by.props,
-                    DatabaseRequestType::Delete,
-                    None,
-                )?;
-                (on_delete, checked)
-            }
-            None => (handed_back.insert(OnDelete::new(delete_by)), checked),
-        };
-
-        let branches = narrowed(checked.branches, &on_delete.delete_by.narrowed_by);
-        let updates = std::mem::take(&mut on_delete.updates);
-        let updates = boxed(|| self.begin_updates_with_write(updates)).await?;
-        let statements = updates
-            .iter()
-            .flat_map(|update| update.statements.iter().cloned())
-            .collect();
-        let written = self
-            .write_delete(
-                table,
-                &branches,
-                (&on_delete.delete_by, hard_delete),
-                statements,
-                statement,
-            )
-            .await;
-        let (affected, deleted_ids, updated) = match written {
-            Ok(written) => written,
-            Err(error) => {
-                Self::tell_updates_failed(updates, &error, *statement).await;
-                return Err(error);
-            }
-        };
-        boxed(|| self.finish_updates_with_write(updates, updated)).await;
-
-        match hooks {
-            Some(hooks) if hard_delete => {
-                hooks
-                    .on_hard_delete_success(ctx, on_delete, &deleted_ids)
-                    .await?;
-            }
-            Some(hooks) => {
-                hooks
-                    .on_delete_success(ctx, on_delete, &deleted_ids)
-                    .await?;
-            }
-            None => {}
-        }
-        Ok(affected)
-    }
-
-    /// Deletes the rows `branches` reach, with the `updates` that go with that, and, unless the
-    /// delete is hard, tells the audit log, workflows and open pages of each. Returns how many it
-    /// deleted, the rows it actually deleted, and how many rows each of the updates wrote.
-    async fn write_delete(
-        &self,
-        table: &'static PgTableDescriptor,
-        branches: &[ScopedQueryBranch],
-        (delete_by, hard_delete): (&DeleteBy, bool),
-        updates: Vec<UpdateExecRequest>,
-        statement: &mut FailedStatement,
-    ) -> Result<(u64, Vec<Uuid>, Vec<u64>), DbError> {
-        let props = &delete_by.props;
-        let (branches, ids) = match single_pk_lookup_id(branches) {
-            Some(id) => (branches.to_vec(), vec![id]),
-            None => {
-                let page = (delete_by.skip, delete_by.limit);
-                let ids = self
-                    .read_ids(table, branches, props, page, delete_by.finds_deleted_rows)
-                    .await?;
-                if ids.is_empty() {
-                    return Ok((0, ids, Vec::new()));
-                }
-                (branches_of_rows(branches, &ids), ids)
-            }
-        };
-
-        // What the audit log, the workflows and the open pages are told of the rows once they are
-        // gone, read while they are there: nothing is deleted that could not be read. A delete for
-        // good tells nobody.
-        let (told, mut snapshots) = if hard_delete {
-            Default::default()
-        } else {
-            boxed(|| self.read_before_delete(table, &ids, delete_by)).await?
-        };
-
-        // Snapshot attached files & custom-field files (`#14406` Finding 5) and
-        // published image tokens (`#14421` Finding 7) BEFORE DELETE removes/cascades rows.
-        let released_files = self
-            .snapshot_released_files_before_delete(table, &ids)
-            .await;
-        let before_delete_published = self
-            .snapshot_published_images_before_delete(table, &ids)
-            .await;
-        let may_be_empty = self.projects_a_delete_may_empty(table, &ids).await;
-
-        // Who could read the rows before they are gone (Node's `getRealtimeAccessBeforeDelete`):
-        // once deleted, no read finds them, so a page is told of the delete on that account.
-        let readers_before = if hard_delete {
-            None
-        } else {
-            boxed(|| self.decide_realtime_before_delete(table, &ids, &snapshots, props)).await
-        };
-        let compiled = compile_delete(table, &branches, hard_delete, props)?;
-        // A rule limited to these rows alone is switched off first, with a note of why, and put
-        // back if the DELETE fails: the database takes a deleted row out of every rule's list,
-        // and an empty list puts no limit on a rule (Node's `deleteSwitchingOffEmptiedRules`).
-        // A failure to switch such a rule off refuses the delete.
-        let emptied = match self.primary_pool() {
-            Some(pool) if !rule_emptied_limits::lists_holding(table.table_name).is_empty() => {
-                // Only the rows the DELETE removes: those its branches reach, read as the caller.
-                let page = (0, page_size(ids.len()));
-                let reached = self
-                    .read_ids(table, &branches, props, page, delete_by.finds_deleted_rows)
-                    .await?;
-                rule_emptied_limits::before_delete(pool, table.table_name, &reached).await?
-            }
-            _ => None,
-        };
-        // Marked for the read replica's routing as it starts, and once it is done in its rows'
-        // projects too, read before they are gone (Node's `markWriteForReadReplica`).
-        self.config
-            .replica_router
-            .mark_write(props, table.table_name, &[])
-            .await;
-        let record_tenants = self.tenants_of_ids(table, &ids).await;
-        // What starts the workflows that wait for these deletes goes with them.
-        let awaited = if hard_delete {
-            HashMap::new()
-        } else {
-            boxed(|| self.awaited_deletes(table, &snapshots, props)).await
-        };
-        let mut delete_by = Cow::Borrowed(delete_by);
-        if !awaited.is_empty() {
-            let jobs = awaited.values().map(WorkflowChange::job);
-            delete_by.to_mut().jobs.extend(jobs);
-        }
-        let told = if hard_delete {
-            Vec::new()
-        } else {
-            Self::told_deletes(table, &ids, props, &snapshots, told)
-        };
-        let told = boxed(|| self.owe_entries_of_delete(table, told)).await;
-        *statement = FailedStatement::write(false);
-        let deleted = self
-            .executor
-            .delete(&DeleteExecRequest {
-                table,
-                compiled,
-                branches,
-                hard_delete,
-                props: props.clone(),
-                jobs: delete_by.jobs.clone(),
-                reads: delete_by.reads.clone(),
-                updates,
-                entries: told.iter().filter_map(|(_, owed)| owed.clone()).collect(),
-            })
-            .await;
-        let (affected, deleted_ids, updated) = match deleted {
-            Ok(written) => (written.deleted, written.deleted_ids, written.updated),
-            Err(error) => {
-                if let Some(pool) = self.primary_pool() {
-                    rule_emptied_limits::after_delete_failed(pool, emptied.as_ref()).await;
-                }
-                return Err(error);
-            }
-        };
-        *statement = FailedStatement::AROUND_WRITE;
-        self.config
-            .replica_router
-            .mark_write(props, table.table_name, &record_tenants)
-            .await;
-        if let Some(pool) = self.primary_pool() {
-            if affected == 0 {
-                // Nothing was deleted: the rules stay as they were.
-                rule_emptied_limits::after_delete_failed(pool, emptied.as_ref()).await;
-            } else {
-                let noted = rule_emptied_limits::after_delete(pool, emptied).await;
-                self.record_rules_switched_off(&noted, props).await;
-            }
-        }
-        if affected == 0 {
-            return Ok((0, Vec::new(), Vec::new()));
-        }
-        self.tell_of_deleted_rows(table, &record_tenants).await;
-
-        let deleted_set: HashSet<Uuid> = deleted_ids.iter().copied().collect();
-
-        // In the audit log at once, so that nothing that comes after can leave rows gone that it
-        // never saw go (Node's `recordDeleteInAuditLog`). Rows already deleted by another
-        // transaction are skipped and their owed audit entries withdrawn.
-        let mut kept_told = Vec::with_capacity(told.len());
-        for (change, owed) in told {
-            let is_deleted = Uuid::parse_str(&change.event().record_id)
-                .ok()
-                .is_some_and(|id| deleted_set.contains(&id));
-            if is_deleted {
-                kept_told.push((change, owed));
-            } else {
-                self.forget_entry(owed.as_ref()).await;
-            }
-        }
-        boxed(|| self.record_each_delete(table, kept_told)).await;
-
-        // Clean up unheld attached / custom-field files and unpublish images no
-        // longer shown by any published surface (both best-effort).
-        self.after_delete_media_and_files(
-            table,
-            &deleted_ids,
-            released_files,
-            before_delete_published,
-        )
-        .await;
-        for project_id in may_be_empty {
-            self.tell_of_product_usage(table, project_id, None).await;
-        }
-
-        if !hard_delete {
-            for id in &deleted_ids {
-                if let Some(change) = awaited.get(id) {
-                    boxed(|| self.start_awaited_workflows(change)).await;
-                }
-                let snapshot = snapshots.remove(id).unwrap_or_default();
-                let tenant_id = Self::event_tenant_id(table, &snapshot, props);
-                let delete = (DatabaseRequestType::Delete, readers_before.clone());
-                self.emit_realtime_with(table, delete, &id.to_string(), tenant_id)
-                    .await;
-            }
-            if let Some(pool) = self.primary_pool() {
-                for (id, change) in &awaited {
-                    if !deleted_set.contains(id) {
-                        let _ = change.job().take_back(pool).await;
-                    }
-                }
-            }
-        }
-        Ok((affected, deleted_ids, updated))
-    }
-
-    /// The rows `ids` that `delete_by` is about to delete, by id: whole, where an audit log is
-    /// kept of the table, and for whoever else is told of the delete, the project each is in and
-    /// whether it is private.
-    async fn read_before_delete(
-        &self,
-        table: &'static PgTableDescriptor,
-        ids: &[Uuid],
-        delete_by: &DeleteBy,
-    ) -> Result<(HashMap<Uuid, PgRow>, HashMap<Uuid, PgRow>), DbError> {
-        let whole = self.rows_told_of_delete(table, ids, delete_by).await?;
-        let is_told = self.workflow_emitter().is_some()
-            || self.config.audit_emitter.is_some()
-            || self.realtime_emitter().is_some();
-        let is_private = find_column(table, "isPrivate").map(|column| column.name);
-        let columns: Vec<String> = (table.tenant_column.into_iter())
-            .chain(is_private)
-            .map(str::to_string)
-            .collect();
-        let mut snapshots = HashMap::with_capacity(ids.len());
-        for id in ids {
-            let mut snapshot: PgRow = match whole.get(id) {
-                Some(row) => (columns.iter())
-                    .filter_map(|column| Some((column.clone(), row.get(column)?.clone())))
-                    .collect(),
-                None if is_told && !columns.is_empty() => self
-                    .executor
-                    .snapshot_row_for_diff(table, *id, &columns)
-                    .await?
-                    .unwrap_or_default(),
-                None => PgRow::new(),
-            };
-            snapshot.insert("_id".to_string(), Value::String(id.to_string()));
-            snapshots.insert(*id, snapshot);
-        }
-        Ok((whole, snapshots))
-    }
-
     /// Node's `UpdatePermission.checkParentPermission`, of an update of the rows `branches` reach,
     /// before its hooks: a part moves to a private record only through its owners, and only to a
     /// parent its editor may read. The parents it names. One that is refused for a parent is
@@ -1429,6 +1040,59 @@ impl PgService {
             return Ok(());
         }
         project_references::check_references_of_update(ctx, hooks, update_by).await
+    }
+
+    /// Holds an update to the rows, of those `branches` reach, on which its caller may write every
+    /// field they sent (`fields_written_on_fewer_records`), before a hook adds to it. An update of
+    /// one row that they may change, but not in such a field, is refused, with the field that is
+    /// why. A form sends every field it shows, though: one that they read there as they sent it
+    /// ([`says_the_same`]), or a secret that they sent empty, is left out of the update instead.
+    async fn hold_to_reach_of_fields(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &mut UpdateBy,
+        branches: &[ScopedQueryBranch],
+    ) -> Result<(), DbError> {
+        let (props, page) = (&update_by.props, (update_by.skip, update_by.limit));
+        let fields = RbacEngine::fields_written_on_fewer_records(table, &update_by.data, props);
+        let one = single_pk_lookup_id(branches);
+        for field in fields {
+            let rows = narrowed(branches.to_vec(), &update_by.narrowed_by);
+            let reached = narrowed(rows.clone(), &field.reach);
+            if let Some(id) = one {
+                let found = self.read_ids(table, &rows, props, page, false).await?;
+                let reached = self.read_ids(table, &reached, props, page, false).await?;
+                if reached.is_empty() && !found.is_empty() {
+                    let asked = Map::from_iter([(field.name.to_string(), Value::Bool(true))]);
+                    let rbac = &self.config.rbac;
+                    let select = rbac.without_unreadable_columns(table, &asked, props);
+                    let by_id = id_query(id);
+                    let read = self.find_by(table, by_id, Some(&select), None, 0, 1, props, false);
+                    let stored = read.await?.rows.pop().unwrap_or_default();
+                    let sent = update_by.data.get(field.name);
+                    let is_kept = sent.and_then(Value::as_str) == Some("")
+                        && find_column(table, field.name)
+                            .is_some_and(|column| keeps_its_value_when_sent_empty(table, column));
+                    let both = stored.get(field.name).zip(sent);
+                    let is_same = both.is_some_and(|(stored, sent)| says_the_same(stored, sent));
+                    if !is_kept && !is_same {
+                        return Err(DbError::NotAuthorized(written_on_others_refusal(
+                            table,
+                            field.title,
+                            &field.permissions,
+                        )));
+                    }
+                    update_by.data.remove(field.name);
+                    continue;
+                }
+            }
+            for condition in field.reach {
+                if !update_by.narrowed_by.contains(&condition) {
+                    update_by.narrowed_by.push(condition);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Node's `keepRowsCallerMayWrite`: holds an update to those of its rows, which `branches`
@@ -1854,6 +1518,7 @@ impl PgService {
         self.protect_write_columns(table, &mut patch, true, true)?;
         normalize_bytea_for_wire(table, &mut patch);
         let columns: Vec<String> = patch.keys().cloned().collect();
+        let limits = self.claims_of_update(table, &patch, &[id])?;
         let compiled = compile_update(table, &checked.branches, &patch, &props)?;
         // OneUptime's own write, by no one and in no project: no mark (Node marks none).
         self.config
@@ -1869,7 +1534,7 @@ impl PgService {
                 patch,
                 m2m_replacements: Default::default(),
                 list_changes: None,
-                limits: Vec::new(),
+                limits,
                 job: None,
                 writes: writes.into_iter().map(|writes| (id, writes)).collect(),
                 awaited: None,
@@ -1894,6 +1559,16 @@ fn columns_written(update_by: &UpdateBy) -> Vec<&str> {
         .chain(update_by.row_write_sql.keys())
         .map(String::as_str)
         .collect()
+}
+
+/// Whether `sent` leaves a field that holds `stored` as it is. That a field holds nothing, a script
+/// or a Terraform file may say with a blank text, or with a switch that is off.
+fn says_the_same(stored: &Value, sent: &Value) -> bool {
+    match sent {
+        Value::String(text) if stored.is_null() => text.trim().is_empty(),
+        Value::Bool(is_on) if stored.is_null() => !is_on,
+        _ => stored == sent,
+    }
 }
 
 /// Takes the stamps out of what one row is written with where nothing of it changed: who turned a

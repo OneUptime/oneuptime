@@ -96,7 +96,7 @@ sequenceDiagram
 
 | Valor                    | Qué contiene                                                                                                         |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| **Encabezados de la solicitud**      | Todas las cabeceras de la solicitud, por su nombre en minúsculas, como `content-type`.                               |
+| **Encabezados de la solicitud**      | Todas las cabeceras de la solicitud excepto `Cookie`, por su nombre en minúsculas, como `content-type`.              |
 | **Parámetros de consulta de la solicitud** | Los parámetros de la cadena de consulta de la URL, por su nombre.                                                    |
 | **Cuerpo de la solicitud**         | El cuerpo que envió quien llama. Un cuerpo JSON, enviado con `Content-Type: application/json` o un tipo `+json` como los CloudEvents de Azure Event Grid, se puede leer campo a campo, y también el JSON enviado como texto plano, como lo envía Amazon SNS. Cualquier otro texto plano es el propio texto. |
 

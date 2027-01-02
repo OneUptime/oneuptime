@@ -107,6 +107,9 @@ pub(crate) async fn seed_person(
     Ok(person)
 }
 
+/// An email to this address ends on an error in OneUptime's own code.
+pub(crate) const PANICS: &str = "panics@example.com";
+
 /// Capturing mail transport that records `(to, subject, html)` in memory.
 #[derive(Debug, Default)]
 pub(crate) struct CaptureMailTransport {
@@ -124,6 +127,7 @@ impl MailTransport for CaptureMailTransport {
         if self.fail {
             return Err(EmailError::Validation("simulated send failure".to_string()));
         }
+        assert_ne!(msg.to, PANICS, "no such sum");
         self.sent
             .lock()
             .await

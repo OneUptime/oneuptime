@@ -9,6 +9,7 @@ use super::postgres_monitors::{
 use super::run_pre17_data_migration;
 use crate::test_support::{allow, migrated, refuse, TestResult};
 use chrono::{Duration, Utc};
+use ou_db_pg::testing::UnreadableRows;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -389,11 +390,13 @@ async fn pre17_network_and_monitors_migrations_execute_end_to_end() -> TestResul
         "BackfillNetworkEndpointCoarseLastSeenAt",
         "BackfillMonitorFirstMeasuredAt",
     ];
+    let unreadable = UnreadableRows::beside(&pool).await?;
     for name in migrations {
         run_pre17_data_migration(name, &pool, "sec", None, None)
             .await
             .ok_or("expected Some")??;
     }
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
 
     // Record a fresh BackfillMonitorFirstMeasuredAt executedAt (replacing any
     // baseline row) so BackfillMonitorFirstMeasuredAtForUptimeHistory runs on nd_mon!

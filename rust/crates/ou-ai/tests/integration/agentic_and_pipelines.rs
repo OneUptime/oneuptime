@@ -3,11 +3,13 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_ai::*;
+use ou_runtime::turns::WorkTime;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -298,14 +300,17 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
             "notNull": { "not": { "type": "null" } }
         }
     });
+    let mut time = WorkTime::up_to(Duration::from_secs(60));
     assert!(validate_against_json_schema(
         &json!({"nullableStr": null, "fixed": "v1", "num": 5.5, "choice": 1, "notNull": "ok"}),
-        &rich_schema
+        &rich_schema,
+        &mut time
     )
     .is_empty());
     let errs = validate_against_json_schema(
         &json!({"fixed": "wrong", "num": 0, "choice": true, "notNull": null}),
         &rich_schema,
+        &mut time,
     );
     assert!(errs.len() >= 4);
 

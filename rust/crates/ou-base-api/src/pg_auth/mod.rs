@@ -384,8 +384,9 @@ impl PgAuthResolver {
     }
 
     /// A clock reading for the caches, owned.
-    fn clock_fn(&self) -> impl Fn() -> i64 + '_ {
-        move || self.clock.now_ms()
+    fn clock_fn(&self) -> impl Fn() -> i64 + Send + 'static {
+        let clock = Arc::clone(&self.clock);
+        move || clock.now_ms()
     }
 
     /// Hears the access changes every server announces, and forgets here what each makes

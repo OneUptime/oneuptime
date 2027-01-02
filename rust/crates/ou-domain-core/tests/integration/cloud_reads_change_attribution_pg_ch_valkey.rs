@@ -11,8 +11,8 @@
 //!    (`ai_change_attribution`) and written to ClickHouse `ChangeEventV1` with
 //!    `oneuptime.change.made_by = "oneuptime-ai"`, `oneuptime.runner_job.id`, `oneuptime.ai.step`
 //!    (`"fix"` or `"rollback"`), `oneuptime.auto_remediation_suggestion.id`, `oneuptime.ai_run.id`,
-//!    and `oneuptime.incident.id` or `oneuptime.alert.id`, while dry runs, read jobs, and human
-//!    changes on the same resource stay unmarked.
+//!    and `oneuptime.incident.id` or `oneuptime.alert.id` unless that record is private, while dry
+//!    runs, read jobs, and human changes on the same resource stay unmarked.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -1054,6 +1054,19 @@ async fn azure_and_gcp_oneuptime_ai_changes_are_attributed_on_change_event_v1() 
 
     seed_project(&pool, project_id).await?;
     let (incident_id, _) = seed_incident_and_alert(&pool, project_id).await?;
+    let private_incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "isPrivate")
+           SELECT $1, 1, "projectId", 'Leaked keys', $2, "currentIncidentStateId",
+                  "incidentSeverityId", TRUE
+           FROM "Incident" WHERE "_id" = $3"#,
+    )
+    .bind(private_incident_id)
+    .bind(format!("inc-{}", private_incident_id.simple()))
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
 
     let pull_state = json!({
         "inventoryListedAt": iso(now),
@@ -1147,9 +1160,10 @@ async fn azure_and_gcp_oneuptime_ai_changes_are_attributed_on_change_event_v1() 
     .execute(&pool)
     .await?;
 
-    for (suggestion_id, job_id, resource_type, account_row, args) in [
+    for (suggestion_id, for_incident, job_id, resource_type, account_row, args) in [
         (
             azure_suggestion_id,
+            incident_id,
             azure_job_id,
             "AzureSubscription",
             azure_account_row,
@@ -1157,6 +1171,7 @@ async fn azure_and_gcp_oneuptime_ai_changes_are_attributed_on_change_event_v1() 
         ),
         (
             gcp_suggestion_id,
+            private_incident_id,
             gcp_job_id,
             "GoogleCloudProject",
             gcp_account_row,
@@ -1170,7 +1185,7 @@ async fn azure_and_gcp_oneuptime_ai_changes_are_attributed_on_change_event_v1() 
         )
         .bind(suggestion_id)
         .bind(project_id)
-        .bind(incident_id)
+        .bind(for_incident)
         .bind(ai_run_id)
         .execute(&pool)
         .await?;
@@ -1380,9 +1395,12 @@ async fn azure_and_gcp_oneuptime_ai_changes_are_attributed_on_change_event_v1() 
         gcp_ai["attributes"][attribute::AUTO_REMEDIATION_SUGGESTION_ID],
         gcp_suggestion_id.to_string()
     );
-    assert_eq!(
-        gcp_ai["attributes"][attribute::INCIDENT_ID],
-        incident_id.to_string()
+    // It was for a private incident, which fewer people may read than the change.
+    assert!(
+        !gcp_ai
+            .to_string()
+            .contains(&private_incident_id.to_string()),
+        "{gcp_ai}"
     );
 
     let gcp_human = events.get("gcp-human").ok_or("missing gcp-human")?;

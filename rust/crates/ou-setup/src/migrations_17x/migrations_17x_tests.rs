@@ -26,6 +26,7 @@ use crate::migrations_18x::ClickHouseMigrationContext;
 use crate::test_support::{allow, migrated, refuse, TestResult};
 use chrono::{Duration, Utc};
 use ou_db_ch::{ClickHouseBaseline, ClusterTarget};
+use ou_db_pg::testing::UnreadableRows;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::{Arc, Mutex};
@@ -678,11 +679,13 @@ async fn postgres_17x_migrations_execute_end_to_end_with_mock_clickhouse() -> Te
         "MoveWeeklyWindowsOntoTheirDays",
         "BackfillIncidentCallTranscriptSignInAccount",
     ];
+    let unreadable = UnreadableRows::beside(&pool).await?;
     for name in pg_17x {
         run_17x_data_migration(name, &pool, Some(ctx), None)
             .await
             .ok_or("expected Some")??;
     }
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
 
     // Verify outcomes across the 17.x migrations.
     let next_check: Option<chrono::DateTime<Utc>> =

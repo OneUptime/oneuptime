@@ -124,6 +124,8 @@ Le festività si registrano una sola volta, in un calendario delle festività, i
 
 Invece di inserire le festività a mano, un calendario può seguire un calendario pubblico delle festività: in **Link del calendario**, nella sua pagina, fai clic su **Aggiungi link** e incolla il link iCal (.ics) di quel calendario. OneUptime lo legge subito e poi ogni giorno, e ne tiene gli eventi di tutto il giorno come festività, così quelle dell'anno prossimo ci sono già senza che nessuno debba inserirle. Il link viene salvato cifrato e non viene più mostrato: la scheda mostra il sito da cui viene letto, quando è stato letto l'ultima volta e cosa è andato storto se una lettura non è riuscita.
 
+Un calendario è condiviso da tutto il progetto: possono seguirlo le pianificazioni di qualsiasi team. Per questo crearne, modificarne o eliminarne uno, o una sua festività, richiede un'autorizzazione per le pianificazioni di reperibilità [con ambito su tutte le risorse del progetto](/docs/permissions/index#ambito-fin-dove-arriva-unautorizzazione-concessa). Se il tuo ruolo è limitato a ciò che possiedi o ad alcune etichette, i pulsanti sono bloccati e dicono perché; vedi comunque tutti i calendari e puoi sceglierne uno per un livello delle tue pianificazioni.
+
 In ogni festività, dall'inizio del giorno alla sua fine sull'orologio della pianificazione, nessuno del livello è reperibile:
 
 - Subentrano i livelli sottostanti, come fanno fuori dalle sue ore attive. Se sotto non c'è nessun livello, nessuno viene avvisato.

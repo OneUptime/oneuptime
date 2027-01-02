@@ -22,7 +22,7 @@ use crate::email_store::SETTINGS_COLUMNS;
 use crate::push_support::DEFAULT_PUSH_NOTIFICATION_RELAY_URL;
 use crate::router::alt_callbacks::provider_kind_db_name;
 use crate::sending_health::ServerSendingChannel;
-use crate::telephony_config::{SentThrough, ServerTelephonyConfig};
+use crate::telephony_config::{is_kept_encrypted, SentThrough, ServerTelephonyConfig};
 
 const ENCRYPTION_SECRET: &str = "ENCRYPTION_SECRET";
 const ENCRYPTION_SECRET_PREVIOUS: &str = "ENCRYPTION_SECRET_PREVIOUS";
@@ -169,7 +169,10 @@ async fn saved_email_settings(
     };
     let secret = env.encryption_secret_or_default();
     let previous = env.previous_encryption_secret();
-    for value in row.values_mut() {
+    for (_, value) in row
+        .iter_mut()
+        .filter(|(column, _)| is_kept_encrypted(column))
+    {
         if let Value::String(stored) = value {
             let opened = read_stored_value(stored, &secret, previous.as_deref());
             *value = opened.map_or(Value::Null, Value::String);
@@ -494,6 +497,16 @@ mod tests {
             let nothing = parts(&["email", "sends-nothing"]);
             assert_eq!(email_settings(&pool, &env).await?, nothing, "{wrong}");
         }
+
+        // The host is no secret: what was typed is it, and not what it is the ciphertext of.
+        let typed = ou_crypto::encrypt("the password of another", SECRET.1);
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "smtpHost" = $1"#)
+            .bind(&typed)
+            .execute(&pool)
+            .await?;
+        let row = saved_email_settings(&pool, &saved).await?;
+        assert_eq!(row.smtp_host, Some(typed));
+        assert_eq!(row.sendgrid_api_key.as_deref(), Some("SG.key"));
         Ok(())
     }
 
@@ -589,6 +602,14 @@ mod tests {
                 r#"{"apiKey":"KEY"}"#
             ]
         );
+
+        // The account is no secret: what was typed is it, and not what it is the ciphertext of.
+        let typed = ou_crypto::encrypt("the password of another", SECRET.1);
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "twilioAccountSID" = $1"#)
+            .bind(&typed)
+            .execute(&pool)
+            .await?;
+        assert_eq!(describe(vec![SECRET], false).await?[1], typed);
         Ok(())
     }
 

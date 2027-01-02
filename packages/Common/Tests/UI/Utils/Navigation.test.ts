@@ -400,6 +400,48 @@ describe("Navigation last parameter", () => {
   });
 });
 
+/*
+ * A page that puts an id of its address into the path of a request takes
+ * nothing but an id: whoever answers decodes and resolves that path, so any
+ * other text there could ask another route than the page's own.
+ */
+describe("Navigation.parseIdParam", () => {
+  const ID: string = "5f8a1c2e-3b4d-4e6f-8a9b-0c1d2e3f4a5b";
+
+  test.each([
+    [ID, ID],
+    [ID.toUpperCase(), ID.toUpperCase()],
+    // Other spellings of it: the server decodes the path, and trims the id.
+    [`%35${ID.slice(1)}`, ID],
+    [ID.split("-").join("%2D"), ID],
+    [`${ID}%20`, ID],
+  ])("%s names an id", (param: string, id: string) => {
+    expect(Navigation.parseIdParam(param)?.toString()).toBe(id);
+  });
+
+  test.each([
+    null,
+    "",
+    ":id",
+    "not-an-id",
+    "status.example.com",
+    "..",
+    "%2e%2e",
+    `..%2Felsewhere%2F${ID}`,
+    `%2E%2E%2felsewhere%2f${ID}`,
+    `${ID}%2F..%2F..%2Felsewhere%2F${ID}`,
+    `${ID}%3Fx=1`,
+    `${ID}%0Ax`,
+    // Encoded twice: it is decoded once, and what is left is no id.
+    `%2535${ID.slice(1)}`,
+    // Escapes that cannot be decoded.
+    `${ID}%`,
+    "%E0%A4%A",
+  ])("%s names none", (param: string | null) => {
+    expect(Navigation.parseIdParam(param)).toBeNull();
+  });
+});
+
 describe("Navigation current route", () => {
   const clearRouterLocation: () => void = (): void => {
     (Navigation as unknown as { location: unknown }).location = undefined;

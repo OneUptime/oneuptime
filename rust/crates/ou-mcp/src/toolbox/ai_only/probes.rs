@@ -61,7 +61,7 @@ async fn own_probes(read: Reader<'_>, page: Page) -> Result<(Vec<PgRow>, u64), T
 /// project, so nobody's own read finds them.
 async fn installation_probes(read: Reader<'_>, page: Page) -> Result<(Vec<PgRow>, u64), ToolError> {
     let table = pg_table("Probe")?;
-    let query = || object(json!({ "isGlobalProbe": true }));
+    let query = || object(json!({ "isGlobalProbe": true, "projectId": { "_type": "IsNull" } }));
     let root = InteractionProps::root();
     let total = read
         .service

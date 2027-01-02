@@ -3,7 +3,9 @@
 //! `checkCreateScopeOf`). `PgService`'s creates ask it themselves; a domain flow that adds a
 //! record on a caller's behalf around them asks it with `PgService::check_create_scope_of`.
 
-use crate::labelled_references::{labelled_references, LabelJoin};
+use crate::labelled_references::{
+    followed_references, labelled_references, FollowedReference, LabelJoin,
+};
 use crate::metadata::{find_table, operational_wildcard_for, parent_list_rule, OwnerTableRegistry};
 use crate::owned_scope::{narrows_records, owned_through, parents_plural_name_of};
 use crate::project_references::{resolve_reference_id, resolve_reference_ids};
@@ -11,8 +13,9 @@ use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PermissionScope, UserPermission,
 };
 use crate::rbac::RbacEngine;
-use crate::service::PgService;
+use crate::service::{unhooked_root, PgService};
 use crate::table_permission::{block_refusal_clause, label_blocking_permissions};
+use crate::update_scope::LabelColumns;
 use ou_config::each_once;
 use ou_schema_ir::{permission_display_title, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -365,9 +368,9 @@ impl PgService {
 
     /// Node's `CreateScopePermission.getRecordLabelIds`: the labels the record carries, in lower
     /// case - a model that carries labels by the labels it is created with; one that does not by
-    /// those of the labelled records it names (its parents through a list among them), read as
-    /// OneUptime, `pending` by the labels it is created with - or `None` when it names no labelled
-    /// record at all.
+    /// those of the labelled records it names (its parents through a list among them, and what a
+    /// record without labels that it follows names), read as OneUptime, `pending` by the labels it
+    /// is created with - or `None` when it names no labelled record at all.
     pub(crate) async fn record_label_ids(
         &self,
         table: &PgTableDescriptor,
@@ -386,7 +389,7 @@ impl PgService {
                     .collect(),
             ));
         }
-        let Some(named) = labelled_records_named(table, row) else {
+        let Some(named) = self.labelled_records_of(table, row).await? else {
             return Ok(None);
         };
         let mut labels = HashSet::new();
@@ -406,6 +409,40 @@ impl PgService {
             labels.extend(pairs.into_iter().map(|(_, label)| label.to_string()));
         }
         Ok(Some(labels))
+    }
+
+    /// The labelled records whose labels a row of `table` carries: those it names
+    /// ([`labelled_records_named`]), and those that each record without labels it follows names
+    /// ([`followed_references`]), read as OneUptime. A record it follows that is not there names
+    /// one that carries no label, as a malformed id does.
+    async fn labelled_records_of(
+        &self,
+        table: &PgTableDescriptor,
+        row: &Map<String, Value>,
+    ) -> Result<Option<Vec<(LabelJoin, Vec<Uuid>)>>, DbError> {
+        let mut named = labelled_records_named(table, row);
+        let mut to_follow = records_followed(followed_references(table), row);
+        while let Some((reference, id)) = to_follow.pop() {
+            let record = match Uuid::parse_str(id.trim()) {
+                Ok(id) => {
+                    let select = LabelColumns::of(reference.table).select(reference.table);
+                    self.find_one_by_id(reference.table, id, Some(&select), &unhooked_root())
+                        .await?
+                }
+                Err(_) => None,
+            };
+            let named_by_it = match &record {
+                Some(record) => labelled_records_named(reference.table, record),
+                None => Some(Vec::new()),
+            };
+            if let Some(named_by_it) = named_by_it {
+                named.get_or_insert_default().extend(named_by_it);
+            }
+            if let Some(record) = &record {
+                to_follow.extend(records_followed(&reference.through, record));
+            }
+        }
+        Ok(named)
     }
 
     /// The names of `label_ids` in the request's project, as the project wrote them, in their
@@ -500,6 +537,18 @@ fn labelled_records_named(
     }
     let each_id_once = named.into_iter().map(|(kind, ids)| (kind, each_once(ids)));
     names_a_record.then(|| each_id_once.collect())
+}
+
+/// The ids `row` names the records it follows by, each with its reference.
+fn records_followed(
+    references: &'static [FollowedReference],
+    row: &Map<String, Value>,
+) -> Vec<(&'static FollowedReference, String)> {
+    let named = references.iter().filter_map(|reference| {
+        let id = row.get(reference.column).and_then(resolve_reference_id)?;
+        (!id.trim().is_empty()).then_some((reference, id))
+    });
+    named.collect()
 }
 
 #[cfg(test)]

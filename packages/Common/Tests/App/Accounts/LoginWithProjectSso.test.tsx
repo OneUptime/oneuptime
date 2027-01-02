@@ -23,6 +23,7 @@ import UserUtil from "../../../UI/Utils/User";
 import SsoProviderType from "../../../Types/SSO/SsoProviderType";
 import {
   PROJECT_SSO_SIGN_IN_PATH,
+  SsoSignInProvider,
   getProjectSignInMethodsRoute,
   getProjectSsoSignInRoute,
 } from "../../../Types/SSO/SignInMethods";
@@ -577,13 +578,20 @@ describe("A project's SSO sign-in link", () => {
    * An invitation opens this page too, for someone who has signed up whose
    * sign-in the project's single sign-on manages (#10178). On OneUptime
    * Cloud its link carries a single-use link of the invitation's own:
-   * picking a provider sends it first - the token, the signature and the
-   * project, nothing else - and then starts the provider's sign-in,
-   * whatever the server answers, or if it answers nothing in time.
+   * picking a provider sends it first - the token, the signature, the
+   * project and the provider picked, nothing else - and then starts the
+   * provider's sign-in, whatever the server answers, or if it answers
+   * nothing in time.
    */
   describe("opened from an invitation, with its single-use link", () => {
     const TOKEN: string = "66666666-6666-4666-8666-666666666666";
     const SIGNATURE: string = "ab".repeat(32);
+    const PICKED: SsoSignInProvider = {
+      type: SsoProviderType.ProjectSSO,
+      id: SAML_PROVIDER,
+      name: "Okta",
+      description: "",
+    };
 
     let posts: Array<{ url: string; data: unknown; at: number }>;
     let postAnswer: () => Promise<HTTPResponse<JSONObject> | HTTPErrorResponse>;
@@ -637,14 +645,20 @@ describe("A project's SSO sign-in link", () => {
       });
     });
 
-    test("picking a provider sends the link first - token, signature and project, nothing else - then starts its sign-in", async () => {
+    test("picking a provider sends the link first - token, signature, project and that provider, nothing else - then starts its sign-in", async () => {
       await renderWithLink(`?invitation=${TOKEN}&signature=${SIGNATURE}`);
       await clickButton(signInWith("Okta"));
 
       expect(posts).toEqual([
         {
           url: `${IDENTITY_ORIGIN}/invitation-sso-sign-in`,
-          data: { token: TOKEN, signature: SIGNATURE, projectId: PROJECT },
+          data: {
+            token: TOKEN,
+            signature: SIGNATURE,
+            projectId: PROJECT,
+            providerType: SsoProviderType.ProjectSSO,
+            providerId: SAML_PROVIDER,
+          },
           at: 1,
         },
       ]);
@@ -665,6 +679,8 @@ describe("A project's SSO sign-in link", () => {
         token: TOKEN,
         signature: SIGNATURE,
         projectId: PROJECT,
+        providerType: SsoProviderType.ProjectSSO,
+        providerId: SAML_PROVIDER,
       });
     });
 
@@ -716,7 +732,12 @@ describe("A project's SSO sign-in link", () => {
 
       await expect(
         confirmInvitationSsoSignIn(
-          { token: TOKEN, signature: SIGNATURE, projectId: PROJECT },
+          {
+            token: TOKEN,
+            signature: SIGNATURE,
+            projectId: PROJECT,
+            provider: PICKED,
+          },
           50,
         ),
       ).resolves.toBeUndefined();
@@ -731,6 +752,7 @@ describe("A project's SSO sign-in link", () => {
           token: TOKEN,
           signature: SIGNATURE,
           projectId: PROJECT,
+          provider: PICKED,
         }),
       ).resolves.toBeUndefined();
 

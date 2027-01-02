@@ -5,8 +5,9 @@
 //! be built fails, as Node's does, and makes no session.
 
 use crate::common::{
-    query_value, saml_provider, user, App, Idp, TestResult, HOST, PROJECT, PROVIDER, TEAM,
+    saml_provider, sends_email, user, App, Idp, TestResult, HOST, PROJECT, PROVIDER, TEAM,
 };
+use crate::sso_confirmation::provider_now;
 use axum::http::{header, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -23,7 +24,7 @@ use uuid::Uuid;
 const UNEXPLAINED: &str =
     "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
 /// A second project, which the server's provider is attached to.
-const ATTACHED: &str = "8b4c0d2e-1f3a-4b5c-9d6e-7f8091a2b3c4";
+pub const ATTACHED: &str = "8b4c0d2e-1f3a-4b5c-9d6e-7f8091a2b3c4";
 const ATTACHED_TEAM: &str = "9c5d1e3f-2a4b-4c6d-8e7f-8091a2b3c4d5";
 
 fn password() -> String {
@@ -337,6 +338,7 @@ async fn a_server_wide_sign_in_is_kept_as_a_single_sign_on() -> TestResult {
 /// its person is signed in at once, and in the projects the provider is attached to.
 async fn a_server_wide_sign_in_proves_the_address() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let idp = Idp::new()?;
     let (sp, acs) = attached_global_provider(&app, &idp);
     let mut unproved = user("ada@example.com", &password())?;
@@ -361,10 +363,11 @@ async fn a_full_project_takes_nobody_who_signs_in() -> TestResult {
     let idp = Idp::new()?;
     app.seed_project_saml(&idp, 1);
     let mut accounts = Vec::new();
+    let provider = provider_now(&app, "saml", PROVIDER).await?.consent;
     for email in ["ada@example.com", "bo@example.com", "cy@example.com"] {
         let account = app.store.upsert_user(user(email, &password())?).await?;
         app.store
-            .grant_project_sso_consent(PROJECT, &account.id)
+            .give_project_sso_consent(PROJECT, &account.id, &provider, false, None)
             .await?;
         accounts.push(account);
     }
@@ -377,34 +380,13 @@ async fn a_full_project_takes_nobody_who_signs_in() -> TestResult {
 
     let (status, _, _) = app.saml_sign_in(&idp, &ada.email).await?;
     assert_eq!(status, StatusCode::FOUND);
-    // Bo is not an active member of PROJECT: even with a stale consent row, Bo cannot
-    // sign in directly and confirming via mailbox hits the seat limit.
-    let (status, headers, _) = app.saml_sign_in(&idp, &bo.email).await?;
+    // Bo confirmed the provider, and is told that the project has no room.
+    let (status, headers, page) = app.saml_sign_in(&idp, &bo.email).await?;
     assert_eq!(status, StatusCode::OK);
     assert!(headers.get(header::SET_COOKIE).is_none());
+    let page = String::from_utf8(page)?;
+    assert!(page.contains("Ask a Project Owner"), "{page}");
     assert!(app.store.list_user_sessions(&bo.id).await?.is_empty());
-    let link = app
-        .extended_outbox()
-        .await?
-        .into_iter()
-        .find(|mail| mail.to == bo.email)
-        .and_then(|mail| mail.link)
-        .ok_or("confirmation link for bo")?;
-    let token = query_value(&link, "token")?;
-    let signature = query_value(&link, "signature")?;
-    let (status, _, confirm_bytes) = app
-        .post_form(
-            &format!("/api/identity/sso-sign-in-confirmation/saml/{PROJECT}/{PROVIDER}"),
-            &[("token", token.as_str()), ("signature", signature.as_str())],
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    let confirm_html = String::from_utf8(confirm_bytes)?;
-    assert!(
-        confirm_html.contains("No room in this project.")
-            && confirm_html.contains("Ask a Project Owner"),
-        "{confirm_html}"
-    );
     assert!(app.store.user_projects(&bo.id).await?.is_empty());
 
     app.store

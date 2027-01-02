@@ -42,10 +42,11 @@ struct ScriptedProjectGuard {
 
 #[async_trait]
 impl ProjectEventAccessGuard for ScriptedProjectGuard {
-    async fn is_project_blocked(&self, project_id: &str) -> bool {
-        self.blocked_project
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, String> {
+        Ok(self
+            .blocked_project
             .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case(project_id))
+            .is_some_and(|p| p.eq_ignore_ascii_case(project_id)))
     }
 
     async fn api_key_plan_cutoff_refusal(&self, project_id: &str) -> Option<String> {
@@ -1951,5 +1952,371 @@ async fn mcp_webhook_create_enforces_bounded_body_and_gzip_limits() -> TestResul
         )
         .await?;
     assert_eq!(ok_resp.status(), StatusCode::CREATED);
+    Ok(())
+}
+
+/// What looking an API key up answers.
+type KeyLookup = Result<Option<ApiKeyIdentity>, ApiKeyVerificationError>;
+
+/// An API key and its project, as a test changes them while a stream opened with the key is read.
+#[derive(Debug)]
+struct ScriptedKey {
+    /// What looking the key up answers; while it is `None`, the look-up never ends.
+    lookup: Mutex<Option<KeyLookup>>,
+    is_project_blocked: Mutex<Result<bool, String>>,
+}
+
+#[async_trait]
+impl ApiKeyVerifier for ScriptedKey {
+    async fn verify_api_key(&self, raw_key: &str) -> Option<ApiKeyIdentity> {
+        self.verify_api_key_detailed(raw_key).await.ok().flatten()
+    }
+
+    async fn verify_api_key_detailed(&self, _raw_key: &str) -> KeyLookup {
+        let lookup = self.lookup.lock().clone();
+        match lookup {
+            Some(found) => found,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+#[async_trait]
+impl ProjectEventAccessGuard for ScriptedKey {
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, String> {
+        self.is_project_blocked.lock().clone()
+    }
+
+    async fn api_key_plan_cutoff_refusal(&self, _project_id: &str) -> Option<String> {
+        None
+    }
+}
+
+/// A server with the live events of one project, which an API key reads, and an MCP client that
+/// a member signed in. A test changes what each may do while its stream is open.
+struct LiveEvents {
+    app: Router,
+    broadcaster: Arc<McpEventBroadcaster>,
+    project: String,
+    key: Arc<ScriptedKey>,
+    members: Arc<InMemoryLiveAccessChecker>,
+    member: LiveUserAccess,
+    connections: Arc<InMemoryMcpOAuthStore>,
+    connection: OAuthGrantRecord,
+    access_token: String,
+}
+
+/// A change of who may read the events.
+type Change = fn(&LiveEvents);
+
+impl LiveEvents {
+    async fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let project = Uuid::new_v4().to_string();
+        let config = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
+        let member = LiveUserAccess {
+            user_id: Uuid::new_v4().to_string(),
+            user_email: "ada@example.com".to_string(),
+            user_name: "Ada".to_string(),
+            user_active: true,
+            is_project_member: true,
+            project_active: true,
+            has_authorize_mcp_permission: true,
+            sso_fresh: true,
+            permissions: vec![UserPermission::allow("ProjectMember")],
+        };
+        let members = Arc::new(InMemoryLiveAccessChecker::new());
+        members.upsert(&project, member.clone());
+        let connection = OAuthGrantRecord {
+            grant_id: Uuid::new_v4().to_string(),
+            client_id: "client-1".to_string(),
+            client_name: "Client 1".to_string(),
+            user_id: member.user_id.clone(),
+            project_id: project.clone(),
+            scopes: vec![McpOAuthScope::Read],
+            resource: config.resource(),
+            sso: None,
+            revoked: false,
+        };
+        let code = StoredOAuthToken {
+            token_type: McpOAuthTokenType::AuthorizationCode,
+            grant_id: connection.grant_id.clone(),
+            redirect_uri: None,
+            code_challenge: None,
+            expires_at: now + chrono::Duration::minutes(5),
+            consumed_at: None,
+            revoked: false,
+        };
+        let connections = Arc::new(InMemoryMcpOAuthStore::new());
+        connections
+            .create_grant_with_code(&connection, &McpOAuthSecret::hash("code"), &code, now)
+            .await?;
+        let access_token = McpOAuthSecret::mint(McpOAuthTokenType::AccessToken);
+        connections
+            .issue_token_pair(
+                &connection.grant_id,
+                None,
+                &McpOAuthSecret::hash(&access_token),
+                now + chrono::Duration::hours(1),
+                &McpOAuthSecret::hash("refresh"),
+                now + chrono::Duration::days(1),
+                now,
+            )
+            .await?;
+
+        let oauth = McpOAuthServer::with_store(
+            config,
+            Arc::new(CimdResolver::new()),
+            members.clone(),
+            Arc::new(McpRateLimiter::new(Arc::new(
+                ou_cache::LocalCacheBackend::new(1024),
+            ))),
+            connections.clone(),
+        );
+        let key = Arc::new(ScriptedKey {
+            lookup: Mutex::new(None),
+            is_project_blocked: Mutex::new(Ok(false)),
+        });
+        let broadcaster = Arc::new(McpEventBroadcaster::new());
+        let state = McpState::with_components(
+            Arc::new(McpCatalog::build_from_schema_ir()),
+            Arc::new(oauth),
+            WritePolicy::default(),
+            Arc::new(InMemoryMcpBackend::new()),
+            key.clone(),
+        )
+        .with_event_broadcaster(broadcaster.clone())
+        .with_project_event_guard(key.clone());
+        let server = Self {
+            app: build_router(Arc::new(state)),
+            broadcaster,
+            project,
+            key,
+            members,
+            member,
+            connections,
+            connection,
+            access_token,
+        };
+        server.let_key_read();
+        Ok(server)
+    }
+
+    /// The key as it is at first: one that may read the project's events.
+    fn let_key_read(&self) {
+        self.find_key(&self.project, vec![UserPermission::allow("ProjectMember")]);
+        *self.key.is_project_blocked.lock() = Ok(false);
+    }
+
+    fn find_key(&self, project_id: &str, permissions: Vec<UserPermission>) {
+        *self.key.lookup.lock() = Some(Ok(Some(ApiKeyIdentity {
+            project_id: Some(project_id.to_string()),
+            key_id: None,
+            key_name: "Reader".to_string(),
+            permissions,
+            can_write: false,
+            is_master_admin: false,
+        })));
+    }
+
+    /// The header that the key is sent in.
+    fn with_key(&self) -> (&'static str, String) {
+        (HEADER_X_API_KEY, "events-reader".to_string())
+    }
+
+    /// The header that the member's client sends.
+    fn with_client(&self) -> (&'static str, String) {
+        ("authorization", format!("Bearer {}", self.access_token))
+    }
+
+    async fn ask(
+        &self,
+        (header, credential): (&str, String),
+    ) -> Result<axum::response::Response, Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .uri("/mcp/events")
+            .header(header, credential)
+            .body(Body::empty())?;
+        Ok(self.app.clone().oneshot(request).await?)
+    }
+
+    /// Opens a stream, on which an event is told.
+    async fn open(
+        &self,
+        credential: (&str, String),
+    ) -> Result<LiveStream, Box<dyn std::error::Error>> {
+        let opened = self.ask(credential).await?;
+        assert_eq!(opened.status(), StatusCode::OK);
+        let mut stream = LiveStream {
+            body: Some(opened.into_body()),
+        };
+        self.publish("ev-at-first").await;
+        let told = stream.hear(1).await?;
+        assert!(told.contains("ev-at-first"), "{told}");
+        Ok(stream)
+    }
+
+    async fn publish(&self, event_id: &str) {
+        let event = make_event(
+            event_id,
+            &self.project,
+            McpClosedLoopEventType::FixRegressed,
+        );
+        self.broadcaster.publish(event).await;
+    }
+
+    /// Once its caller lost access, a stream tells nothing more from its next heartbeat on, also
+    /// not what waited to be read: it ends, and frees its place.
+    async fn assert_ends(&self, mut stream: LiveStream, why: &str) -> TestResult {
+        self.publish("ev-afterwards").await;
+        tokio::time::advance(Duration::from_secs(MCP_EVENTS_HEARTBEAT_SECS)).await;
+        let told = stream.hear(120).await?;
+        assert!(!told.contains("ev-afterwards"), "{why}: {told}");
+        assert!(stream.body.is_none(), "{why}: {told}");
+        let open = self
+            .broadcaster
+            .active_subscriber_count(Some(&self.project));
+        assert_eq!(open, 0, "{why}");
+        Ok(())
+    }
+}
+
+/// A live events stream, as its caller reads it.
+struct LiveStream {
+    /// What is still to be read: `None` once the stream ended.
+    body: Option<Body>,
+}
+
+impl LiveStream {
+    /// What is told in the next `seconds`, or until the stream ends.
+    async fn hear(&mut self, seconds: u64) -> Result<String, Box<dyn std::error::Error>> {
+        let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        let mut told = String::new();
+        while let Some(mut body) = self.body.take() {
+            let next = tokio::time::timeout_at(until, body.frame()).await;
+            if let Ok(None) = next {
+                break;
+            }
+            self.body = Some(body);
+            let Ok(Some(frame)) = next else {
+                break;
+            };
+            let chunk = frame?.into_data().map_err(|_| "expected data")?;
+            told.push_str(std::str::from_utf8(&chunk)?);
+        }
+        Ok(told)
+    }
+}
+
+/// An API key that may not read the events any more hears of none on a stream that it opened
+/// while it could.
+#[tokio::test(start_paused = true)]
+async fn a_live_events_stream_ends_once_its_key_may_not_read_the_events() -> TestResult {
+    let ways: [(&str, Change); 4] = [
+        ("the key lost its permissions", |server| {
+            server.find_key(&server.project, Vec::new());
+        }),
+        ("the key was deleted", |server| {
+            *server.key.lookup.lock() = Some(Ok(None));
+        }),
+        ("the key names another project", |server| {
+            let another = Uuid::new_v4().to_string();
+            server.find_key(&another, vec![UserPermission::allow("ProjectMember")]);
+        }),
+        ("the project was blocked", |server| {
+            *server.key.is_project_blocked.lock() = Ok(true);
+        }),
+    ];
+    for (why, change) in ways {
+        let server = LiveEvents::new().await?;
+        let stream = server.open(server.with_key()).await?;
+        change(&server);
+        server.assert_ends(stream, why).await?;
+    }
+    Ok(())
+}
+
+/// Nor does an MCP client whose member was removed from the project, or that was disconnected.
+#[tokio::test(start_paused = true)]
+async fn a_live_events_stream_ends_once_its_member_was_removed_or_its_client_disconnected(
+) -> TestResult {
+    let server = LiveEvents::new().await?;
+    let stream = server.open(server.with_client()).await?;
+    let removed = LiveUserAccess {
+        is_project_member: false,
+        permissions: Vec::new(),
+        ..server.member.clone()
+    };
+    server.members.upsert(&server.project, removed);
+    server
+        .assert_ends(stream, "the member was removed from the project")
+        .await?;
+
+    let server = LiveEvents::new().await?;
+    let stream = server.open(server.with_client()).await?;
+    server
+        .connections
+        .revoke_grant_family(&server.connection.grant_id, Utc::now(), None)
+        .await?;
+    server
+        .assert_ends(stream, "the client was disconnected")
+        .await
+}
+
+/// A stream whose caller keeps access goes on, heartbeat after heartbeat.
+#[tokio::test(start_paused = true)]
+async fn a_live_events_stream_goes_on_while_its_caller_may_read_the_events() -> TestResult {
+    let server = LiveEvents::new().await?;
+    for credential in [server.with_key(), server.with_client()] {
+        let mut stream = server.open(credential).await?;
+        let told = stream.hear(20 * MCP_EVENTS_HEARTBEAT_SECS).await?;
+        assert_eq!(told.matches(": heartbeat ").count(), 20, "{told}");
+        server.publish("ev-later").await;
+        let told = stream.hear(1).await?;
+        assert!(told.contains("ev-later"), "{told}");
+        assert!(stream.body.is_some(), "{told}");
+    }
+    Ok(())
+}
+
+/// While its caller's access cannot be checked a stream stays open and tells no event; what
+/// happened meanwhile is told once the access was checked.
+#[tokio::test(start_paused = true)]
+async fn a_live_events_stream_waits_while_its_callers_access_cannot_be_checked() -> TestResult {
+    let ways: [(&str, Change); 3] = [
+        ("looking the key up fails", |server| {
+            let away = ApiKeyVerificationError::Internal("the database is away".to_string());
+            *server.key.lookup.lock() = Some(Err(away));
+        }),
+        ("looking the key up never ends", |server| {
+            *server.key.lookup.lock() = None;
+        }),
+        ("the project cannot be read", |server| {
+            *server.key.is_project_blocked.lock() = Err("the database is away".to_string());
+        }),
+    ];
+    for (why, change) in ways {
+        let server = LiveEvents::new().await?;
+        let mut stream = server.open(server.with_key()).await?;
+        change(&server);
+        stream.hear(2 * MCP_EVENTS_HEARTBEAT_SECS).await?;
+        server.publish("ev-meanwhile").await;
+        let told = stream.hear(10 * MCP_EVENTS_HEARTBEAT_SECS).await?;
+        assert!(!told.contains("ev-meanwhile"), "{why}: {told}");
+        assert!(told.contains(": heartbeat "), "{why}: {told}");
+        assert!(stream.body.is_some(), "{why}: {told}");
+
+        server.let_key_read();
+        let told = stream.hear(2 * MCP_EVENTS_HEARTBEAT_SECS).await?;
+        assert!(told.contains("ev-meanwhile"), "{why}: {told}");
+    }
+
+    // Whoever asks anew is told that the project could not be read, not that it is blocked.
+    let server = LiveEvents::new().await?;
+    *server.key.is_project_blocked.lock() = Err("the database is away".to_string());
+    let refused = server.ask(server.with_key()).await?;
+    assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let refused: Value = serde_json::from_slice(&refused.into_body().collect().await?.to_bytes())?;
+    assert_eq!(refused["error"], "server_error");
     Ok(())
 }

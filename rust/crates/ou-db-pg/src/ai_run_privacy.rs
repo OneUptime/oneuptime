@@ -3,8 +3,9 @@
 //!
 //! AI runs mix two kinds of row. A chat is personal: only the person who asked reads it, not
 //! even Project Owners and Project Admins. A code fix is the project's. A run OneUptime starts by
-//! itself - an investigation, the runs that work out and apply a fix, a security case's - is read
-//! where its record is. Whatever its kind, a run about a private incident or alert - by the keys
+//! itself - an investigation, the runs that work out and apply a fix - is read where its record
+//! is, and a security case's by no one: the case's own page tells those who read the case what it
+//! found. Whatever its kind, a run about a private incident or alert - by the keys
 //! it names it by, a fix proposed for one, or the task it is a turn of - is read only by those
 //! who see that record, and one carrying a record that is gone only by those who see every
 //! private record. A Data Security fix task is read only by those who read Data Security issues.
@@ -364,6 +365,16 @@ pub enum AiRunCondition {
     CarriesSeenRecords(AiRunReader),
     /// The AI runs about nothing the reader may not see, whoever asked for them.
     About(AiRunReader),
+    /// The rows whose `column` names an AI run, and those that `kind_column` does not call
+    /// `kind`: what is made for a run, and names none, does not say who may read it.
+    NamesRunOfKind {
+        /// The column naming the run.
+        column: String,
+        /// The column with the kind of a row.
+        kind_column: String,
+        /// The kind that is made for a run.
+        kind: String,
+    },
 }
 
 impl AiRunCondition {
@@ -377,6 +388,18 @@ impl AiRunCondition {
             }
             Self::CarriesSeenRecords(reader) => carried_records_sql(alias, reader, binder)?,
             Self::About(reader) => run_about_sql(alias, reader, binder)?,
+            Self::NamesRunOfKind {
+                column,
+                kind_column,
+                kind,
+            } => {
+                let run = crate::query::quote_ident(column)?;
+                let kind_column = crate::query::quote_ident(kind_column)?;
+                let kind = binder.push(SqlParam::Text(kind.clone()));
+                Some(format!(
+                    "({alias}.{kind_column} IS DISTINCT FROM {kind}::text OR {alias}.{run} IS NOT NULL)"
+                ))
+            }
         };
         Ok(condition.unwrap_or_else(|| "TRUE".to_string()))
     }
@@ -467,8 +490,11 @@ pub fn readable_runs_sql(
     ));
     let mut read_by = vec![
         format!("{run}.\"runType\" = ANY({project_wide}::text[])"),
+        // A security case is not read by everybody who reads what names a run: its runs are kept
+        // from them all, as they are kept from a read of the runs themselves.
         format!(
-            "({run}.\"userId\" IS NULL AND {run}.\"runType\" = ANY({started_by_oneuptime}::text[]))"
+            "({run}.\"userId\" IS NULL AND {run}.\"triggeredBySecurityCaseId\" IS NULL AND \
+             {run}.\"runType\" = ANY({started_by_oneuptime}::text[]))"
         ),
     ];
     if let Some(user) = reader.user_id {
@@ -920,6 +946,7 @@ pub fn data_security_issue_read_scope(props: &InteractionProps) -> DataSecurityI
 fn readable_issue_sql(issue: &str, scope: &LabelledIssueScope, binder: &mut ParamBinder) -> String {
     let mut parts = vec![format!("{issue}.\"deletedAt\" IS NULL")];
     let store = format!("{issue}.\"dataStoreId\"");
+    let project = format!("{issue}.\"projectId\"");
     if !scope.granted_label_ids.is_empty() || scope.owned_team_ids.is_some() {
         let mut grants: Vec<String> = Vec::new();
         if !scope.granted_label_ids.is_empty() {
@@ -934,14 +961,14 @@ fn readable_issue_sql(issue: &str, scope: &LabelledIssueScope, binder: &mut Para
                 let user = binder.push(SqlParam::Uuid(user));
                 let alias = binder.next_alias("airdsownu");
                 grants.push(one_row_exists(&format!(
-                    "SELECT 1 FROM \"DataStoreOwnerUser\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"userId\" = {user} AND {alias}.\"deletedAt\" IS NULL"
+                    "SELECT 1 FROM \"DataStoreOwnerUser\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"projectId\" = {project} AND {alias}.\"userId\" = {user} AND {alias}.\"deletedAt\" IS NULL"
                 )));
             }
             if !teams.is_empty() {
                 let teams = binder.push(SqlParam::UuidArray(teams.clone()));
                 let alias = binder.next_alias("airdsownt");
                 grants.push(one_row_exists(&format!(
-                    "SELECT 1 FROM \"DataStoreOwnerTeam\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"teamId\" = ANY({teams}::uuid[]) AND {alias}.\"deletedAt\" IS NULL"
+                    "SELECT 1 FROM \"DataStoreOwnerTeam\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"projectId\" = {project} AND {alias}.\"teamId\" = ANY({teams}::uuid[]) AND {alias}.\"deletedAt\" IS NULL"
                 )));
             }
         }

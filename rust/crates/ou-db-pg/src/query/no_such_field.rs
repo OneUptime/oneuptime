@@ -141,7 +141,7 @@ fn fields_to_sort_by(
                             &effective_column_permissions(listed, column, read),
                         )));
             if is_read
-                && !is_protected(column)
+                && !is_protected(listed, column)
                 && kept_to_owners_column_refusal(listed, column, props, &held).is_none()
             {
                 columns.push(name);
@@ -174,7 +174,7 @@ fn related_fields_to_sort_by(related: &PgTableDescriptor) -> Vec<&'static str> {
         .filter(|name| !NOT_OFFERED.contains(name))
         .filter(|name| {
             find_column(related, name).is_some_and(|column| {
-                !is_protected(column)
+                !is_protected(related, column)
                     && !is_owner_only_column(related.table_name, name)
                     && !is_account_date_column(related.table_name, name)
                     && (is_read_by_every_reader_of_relation(column)

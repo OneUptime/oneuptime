@@ -457,11 +457,12 @@ impl MobilePasskeyLogin {
         Ok(Some(validated))
     }
 
-    /// Creates a 120s one-time authorization code (`mobile-passkey-code-<s256(code)>`) and
+    /// Creates a 120s one-time authorization code (`mobile-passkey-code-<s256(code)>`) for the
+    /// account `user_id`, which signed in with the passkey kept as `passkey_id`, and
     /// returns the fixed deep link `oneuptime://passkey?code=...&state=...&serverOrigin=...`.
     pub async fn create_authorization_code(
         store: &dyn ChallengeStore,
-        user_id: &str,
+        (user_id, passkey_id): (&str, &str),
         context: &MobilePasskeyContext,
         rp: &RelyingPartyConfig,
     ) -> Result<(String, String), AuthError> {
@@ -476,6 +477,7 @@ impl MobilePasskeyLogin {
             "state": context.state,
             "serverOrigin": context.server_origin,
             "userId": user_id,
+            "passkeyId": passkey_id,
         });
         let ok = store
             .set_nx(&key, stored.to_string(), MOBILE_PASSKEY_CODE_TTL)
@@ -492,13 +494,14 @@ impl MobilePasskeyLogin {
         Ok((code, callback))
     }
 
-    /// Exchanges the one-time authorization code with PKCE `codeVerifier` and `state`.
+    /// Exchanges the one-time authorization code with PKCE `codeVerifier` and `state` for the
+    /// account and the passkey it was made for, which the account may have lost since.
     /// A wrong verifier leaves the code intact for the legitimate mobile app.
     pub async fn exchange_authorization_code(
         store: &dyn ChallengeStore,
         req: &MobilePasskeyExchangeRequest,
         rp: &RelyingPartyConfig,
-    ) -> Result<String, AuthError> {
+    ) -> Result<(String, String), AuthError> {
         if rp.protocol != HttpProtocol::Https
             || !is_valid_b64url_32(&req.code)
             || !is_valid_pkce_value(&req.code_verifier)
@@ -522,12 +525,10 @@ impl MobilePasskeyLogin {
             .ok_or_else(|| AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()))?;
         // Taken only as JSON whose fields matched.
         let parsed: Value = serde_json::from_str(&raw).unwrap_or_default();
-        let user_id = parsed["userId"]
-            .as_str()
-            .ok_or_else(|| AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()))?;
-        if Uuid::parse_str(user_id).is_err() {
-            return Err(AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()));
-        }
-        Ok(user_id.to_string())
+        let id = |kept: &str| parsed[kept].as_str().map(str::to_string);
+        id("userId")
+            .filter(|user_id| Uuid::parse_str(user_id).is_ok())
+            .zip(id("passkeyId"))
+            .ok_or_else(|| AuthError::BadData(MOBILE_PASSKEY_HANDOFF_ERROR.to_string()))
     }
 }

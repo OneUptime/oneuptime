@@ -1775,7 +1775,10 @@ fn openapi_helper_edge_cases_cover_fallbacks_and_relation_filters() -> TestResul
 
     let mut common_col = *sample_col;
     common_col.column_type = Some("Port");
-    assert_eq!(pg_query_filter(&common_col), "QueryFilterCommon");
+    assert_eq!(
+        pg_query_filter(base_table, &common_col),
+        "QueryFilterCommon"
+    );
 
     // Non-existent target table yields None for relation select & sort schemas.
     let mut schemas = BTreeMap::new();
@@ -1799,6 +1802,8 @@ fn protected_columns_only_describe_presence_filters_and_never_sort() -> TestResu
         ("Dashboard", "masterPassword"),
         ("DataProduct", "badgeToken"),
         ("IoTDeviceCredential", "secretKey"),
+        // Masked when it is read.
+        ("MonitorProbe", "lastMonitoringLog"),
         ("StatusPageSubscriber", "subscriberWebhook"),
     ] {
         let query_props = &schemas[format!("{model}QuerySchema")]["properties"];

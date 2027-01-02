@@ -146,6 +146,8 @@ En **Usuarios**, abra el menú de la fila de la persona, **⋯**, y haga clic en
 
 Si su rol solo quita personas de algunos equipos, como los suyos, **Eliminar del proyecto** queda bloqueado para alguien que también está en un equipo del que usted no puede quitarlo, y nombra los equipos que lo mantienen en el proyecto, los que usted puede ver. Quitar a varias personas a la vez lo deja fuera, y lo dice.
 
+Cuando el inicio de sesión único o SCIM añade personas al proyecto por sí solo, alguien cuyo último equipo [bloquea un permiso](/docs/permissions/index#permitir-y-bloquear) no puede abandonarlo por su cuenta, porque volvería sin el bloqueo: tiene que sacarlo del equipo alguien que tenga ese permiso, como un Propietario del proyecto.
+
 Quitar a alguien lo saca de cada equipo del proyecto. Pierde el acceso al instante, aunque tenga la sesión iniciada, se le quita de las programaciones de guardia y de las reglas de escalado, y deja de recibir las notificaciones del proyecto. Su cuenta de OneUptime no se elimina, y puede volver a invitarlo. [Usuarios, equipos y permisos](/docs/permissions/index#usuarios) enumera todo lo que se lleva salir de un proyecto.
 
 ## Otras formas de unirse

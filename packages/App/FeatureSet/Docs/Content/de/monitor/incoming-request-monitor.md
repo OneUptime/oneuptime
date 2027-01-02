@@ -287,7 +287,7 @@ Das passt zum häufigen Fall, dass der Absender seinen eigenen Zustand in der Nu
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Eingehende Anfrage | Ob in einem Zeitfenster eine Anfrage einging | Die einzige Prüfung, die auslösen kann, wenn nichts ankommt |
 | Anfragetext | Den Body der Anfrage | Teilzeichenkettensuche. Objekt-Bodys werden als kompaktes JSON verglichen |
-| Anfrage-Header | Die Namen der Anfrage-Header | Exakter Vergleich mit einem ganzen Header-Namen, ohne Beachtung der Groß- und Kleinschreibung |
+| Anfrage-Header | Die Namen der Anfrage-Header außer `Cookie` | Exakter Vergleich mit einem ganzen Header-Namen, ohne Beachtung der Groß- und Kleinschreibung |
 | Anfrage-Header-Wert | Die Werte der Anfrage-Header | Exakter Vergleich mit einem ganzen Header-Wert, ohne Beachtung der Groß- und Kleinschreibung |
 | JavaScript-Ausdruck | Jeden Ausdruck über `requestBody` und `requestHeaders` | Die flexibelste Option — siehe [JavaScript-Ausdrücke](/docs/monitor/javascript-expression) |
 

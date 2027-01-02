@@ -74,13 +74,13 @@ mod tests;
 
 pub(crate) use queries::*;
 
-/// Deletes those of the sites `ids` that nothing uses, and answers how many. One whose last device
+/// Deletes those of the sites `ids` that nothing uses, and answers which. One whose last device
 /// has just left may still have its alert open, which is resolved then.
 async fn delete_empty_sites(
     pool: &PgPool,
     project: Uuid,
     ids: &[Uuid],
-) -> Result<usize, DomainError> {
+) -> Result<Vec<String>, DomainError> {
     let mut transaction = pool.begin().await.map_err(failed)?;
     let deleted: Vec<(Uuid, Option<String>, Option<Uuid>)> =
         sqlx::query_as(SOFT_DELETE_EMPTY_SITES)
@@ -98,7 +98,8 @@ async fn delete_empty_sites(
         }
     }
     transaction.commit().await.map_err(failed)?;
-    Ok(deleted.len())
+    let deleted = deleted.iter().map(|(site_id, _, _)| site_id.to_string());
+    Ok(deleted.collect())
 }
 
 #[async_trait]
@@ -189,10 +190,10 @@ impl NetworkInventoryStore for PgCoreStore {
         &self,
         project_id: &str,
         site_ids: &[String],
-    ) -> Result<usize, DomainError> {
+    ) -> Result<Vec<String>, DomainError> {
         let ids: Vec<Uuid> = site_ids.iter().filter_map(|s| id_of(s)).collect();
         let Some(project) = id_of(project_id).filter(|_| !ids.is_empty()) else {
-            return Ok(0);
+            return Ok(Vec::new());
         };
         // A site that is just being put below one of them keeps that one.
         let turn = SiteTreeTurn::wait_for(self.pool(), [project].into()).await?;

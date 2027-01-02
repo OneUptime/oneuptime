@@ -124,6 +124,8 @@ Los festivos se guardan una sola vez, en un calendario de festivos, en lugar de 
 
 En lugar de añadir los festivos a mano, un calendario puede seguir un calendario público de festivos: en **Enlace del calendario**, en su página, haz clic en **Añadir enlace** y pega el enlace iCal (.ics) de ese calendario. OneUptime lo lee al momento y después cada día, y conserva sus eventos de todo el día como festivos, así que los del año que viene ya están ahí sin que nadie los añada a mano. El enlace se guarda cifrado y no se vuelve a mostrar: la tarjeta muestra el sitio desde el que se lee, cuándo se leyó por última vez y qué falló si una lectura no salió bien.
 
+Un calendario lo comparte todo el proyecto: lo pueden seguir las programaciones de cualquier equipo. Por eso, crear, editar o eliminar uno, o un festivo suyo, requiere un permiso de programaciones de guardia [con alcance sobre todos los recursos del proyecto](/docs/permissions/index#alcance-hasta-dónde-llega-un-permiso-concedido). Si tu rol se limita a lo que te pertenece o a algunas etiquetas, los botones están bloqueados e indican el motivo; sigues viendo todos los calendarios y puedes elegir uno para una capa de tus propias programaciones.
+
 En cada festivo, desde el inicio del día hasta su final en el reloj de la programación, nadie de la capa está de guardia:
 
 - Las capas de debajo toman el relevo, como hacen fuera de sus horas activas. Si no hay ninguna capa debajo, no se avisa a nadie.

@@ -14,6 +14,7 @@ use ou_ingest::auth::{
 };
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoWriter};
 use ou_ingest::{compatible, secondary};
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -451,6 +452,7 @@ pub(crate) async fn answer_of(
     request: Sent,
     is_stored: bool,
 ) -> Result<Answered, Box<dyn std::error::Error>> {
+    keep_fixed_times();
     let (mut state, keys, kept, _, google) = TelemetryState::in_memory();
     let pipeline = Pipeline::in_memory()?;
     state.otlp_service = is_stored.then(|| Arc::clone(&pipeline.service));

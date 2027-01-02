@@ -8,8 +8,9 @@
 //! changes nothing about the incident.
 //!
 //! What it tells is bounded. Whoever may see an incident's audience may ask; an incident that
-//! exists is read with their own permissions; and of the status pages that are told, those they
-//! may not read are neither shown nor named, only counted. No subscriber's address leaves the
+//! exists is read with their own permissions, and one that is being declared names only the
+//! monitors they could declare it with; and of the status pages that are told, those they may
+//! not read are neither shown nor named, only counted. No subscriber's address leaves the
 //! server, and a test goes to whoever asks for it and to nobody else.
 
 use axum::body::Bytes;
@@ -198,9 +199,11 @@ impl<'a> Asked<'a> {
         let (project_id, props) = (self.caller.project_id, &self.caller.props);
         check_may_see(props, project_id)?;
 
-        // Nothing of an incident that exists is read before the caller is found to read it.
+        // Nothing of an incident that exists is read before the caller is found to read it, nor of
+        // the monitors of one that is being declared, whose custom fields it takes over.
         let (declared, reach, quiet) = match request {
             PreviewRequest::IncidentCreated(draft) => {
+                let reach = Reach::of_draft(pool, service, project_id, props, draft).await?;
                 let incident = Incident::of_draft(pool, service, project_id, props, draft).await?;
                 let quiet = if draft.is_private {
                     Some(NothingSent::PrivateIncident)
@@ -209,7 +212,6 @@ impl<'a> Asked<'a> {
                 } else {
                     Some(NothingSent::NotifyOff)
                 };
-                let reach = Reach::of_draft(pool, project_id, draft).await?;
                 (Some(incident), reach, quiet)
             }
             PreviewRequest::PublicNoteCreated(note) => {

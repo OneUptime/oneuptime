@@ -248,27 +248,49 @@ pub fn render(title: &str, message: &str) -> String {
 /// The page with `title` and pre-parsed custom invite `paragraphs`
 /// (`Message.ejs` when `locals.messageParagraphs` is non-empty).
 pub fn render_with_invite_paragraphs(title: &str, paragraphs: &[InviteMessageParagraph]) -> String {
-    let block = render_invite_paragraphs_html(paragraphs);
+    render_block(title, &render_invite_paragraphs_html(paragraphs))
+}
+
+/// The page with `title` and the HTML `block` where its message goes.
+fn render_block(title: &str, block: &str) -> String {
     TEMPLATE
         .split(TITLE_SLOT)
-        .map(|part| part.replace(MESSAGE_PARAGRAPH_SLOT, &block))
+        .map(|part| part.replace(MESSAGE_PARAGRAPH_SLOT, block))
         .collect::<Vec<_>>()
         .join(&escape(title))
+}
+
+/// The page with `title`, `paragraphs`, and a button under them that says `text` and leads to
+/// `href`, which may be the link of an app.
+pub fn response_with_button(
+    title: &str,
+    paragraphs: &[InviteMessageParagraph],
+    (text, href): (&str, &str),
+) -> Response {
+    let block = format!(
+        r#"{}
+                        <div class="mt-6">
+                            <a href="{}" data-testid="sso-message-button"
+                                class="inline-flex w-full justify-center rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700">{}</a>
+                        </div>"#,
+        render_invite_paragraphs_html(paragraphs),
+        escape(href),
+        escape(text)
+    );
+    answer(render_block(title, &block))
 }
 
 /// The page as Node's `Response.render` answers it: `200`, as HTML, here
 /// with `Response.setNoCacheHeaders`' headers, which every route that
 /// renders it sets.
 pub fn response(title: &str, message: &str) -> Response {
-    let mut page = (
-        StatusCode::OK,
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/html; charset=utf-8"),
-        )],
-        render(title, message),
-    )
-        .into_response();
+    answer(render(title, message))
+}
+
+/// `200` with the page `html`, which nothing on the way keeps.
+fn answer(html: String) -> Response {
+    let content_type = HeaderValue::from_static("text/html; charset=utf-8");
+    let mut page = (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], html).into_response();
     set_no_cache_headers(&mut page);
     page
 }
@@ -279,17 +301,7 @@ pub fn response_with_invite_paragraphs(
     title: &str,
     paragraphs: &[InviteMessageParagraph],
 ) -> Response {
-    let mut page = (
-        StatusCode::OK,
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/html; charset=utf-8"),
-        )],
-        render_with_invite_paragraphs(title, paragraphs),
-    )
-        .into_response();
-    set_no_cache_headers(&mut page);
-    page
+    answer(render_with_invite_paragraphs(title, paragraphs))
 }
 
 /// Node's `Response.setNoCacheHeaders`: nothing on the way keeps the answer.

@@ -572,7 +572,9 @@ pub async fn interrupted(
             .as_deref()
             .and_then(time)
             .is_none_or(|at| at < silent_since);
-        let fix = Suggestion::of_row(row)?;
+        let Some(fix) = Suggestion::of_one_row(row) else {
+            continue;
+        };
         // A plan this server cannot act on is nobody's to take up.
         if !is_silent || CommandPlan::parse(fix.command_plan.as_ref()).is_none() {
             continue;

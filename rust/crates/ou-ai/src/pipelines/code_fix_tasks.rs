@@ -223,6 +223,15 @@ pub(super) fn code_worker_kind(agent: Option<&AiAgentRecord>) -> CodeWorkerKind 
     }
 }
 
+/// `agent` as a repository's Runner setting reads it
+/// ([`crate::store::RepositoryRunnerDecision::lets_work`]): its kind and its id.
+pub(super) fn code_worker(agent: Option<&AiAgentRecord>) -> (CodeWorkerKind, Option<&str>) {
+    (
+        code_worker_kind(agent),
+        agent.map(|identity| identity.id.as_str()),
+    )
+}
+
 /// Refuses a worker the repository's Runner setting in Code does not pick
 /// (`CodeRepositoryRunnerChoice.mayWorkInRepository`): the Runner it picks, or - for one
 /// that picks none - the project's default Runner, else a global Runner while the project
@@ -239,10 +248,8 @@ pub(super) async fn ensure_worker_works_in_repository(
     else {
         return Ok(());
     };
-    if decision.lets_work(
-        code_worker_kind(agent),
-        agent.map(|identity| identity.id.as_str()),
-    ) {
+    let (kind, worker_id) = code_worker(agent);
+    if decision.lets_work(kind, worker_id) {
         return Ok(());
     }
     Err(AiError::BadData(
@@ -449,6 +456,7 @@ pub(super) async fn code_fix_update_status(
         pull_request_record::record_reported(
             state.pipeline_store.as_ref(),
             &run,
+            code_worker(agent.as_ref()),
             ai_agent_id.as_deref(),
             reported,
             state.pull_request_opened(),

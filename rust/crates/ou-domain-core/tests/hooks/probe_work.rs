@@ -182,6 +182,42 @@ async fn a_diagnostic_is_filled_in_from_its_device_and_its_probe_is_told() -> Te
             );
         }
     }
+
+    // A probe that has a project is that project's own, whatever it is marked as: it reaches what
+    // the project's network has, and no device of another project.
+    let marked_probe_of = async |project: Uuid| -> Res<Uuid> {
+        let id = self::probe(&api, Some(project), None).await?;
+        sqlx::query(r#"UPDATE "Probe" SET "isGlobalProbe" = true WHERE "_id" = $1"#)
+            .bind(id)
+            .execute(&api.pool)
+            .await?;
+        Ok(id)
+    };
+    let own = marked_probe_of(api.project).await?;
+    let theirs = marked_probe_of(api.other_project().await?).await?;
+    let (status, device) = api
+        .create(
+            "network-device",
+            json!({ "name": "Loopback", "hostname": "127.0.0.1", "probeId": own }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{device}");
+    let ping = json!({ "networkDeviceId": id_of(&device), "diagnosticType": "Ping" });
+    let ping_from = |probe: Uuid| {
+        let mut ping = ping.clone();
+        ping["probeId"] = json!(probe);
+        ping
+    };
+    for data in [ping.clone(), ping_from(own)] {
+        let (status, body) = api.create(path, data.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{data}: {body}");
+    }
+    let (status, body) = api.create(path, ping_from(theirs)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        message_of(&body),
+        format!("This network device diagnostic references records that are not in this project: Probe \"{theirs}\". Please pick values from this project and try again.")
+    );
     Ok(())
 }
 

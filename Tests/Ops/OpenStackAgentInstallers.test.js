@@ -487,9 +487,12 @@ describe("agents/OpenStackAgent/install.sh, a fresh install", () => {
       // Named after its directory, agent/ (OpenStackAgentContainerNames.test.js).
       OPENSTACK_AGENT_CONTAINER_NAME: "'oneuptime-openstack-agent-agent'",
       OPENSTACK_EXPORTER_CONTAINER_NAME: "'oneuptime-openstack-exporter-agent'",
-      OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME: "'oneuptime-openstack-quota-exporter-agent'",
-      OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME: "'oneuptime-openstack-database-exporter-agent'",
-      OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME: "'oneuptime-openstack-worker-state-exporter-agent'",
+      OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME:
+        "'oneuptime-openstack-quota-exporter-agent'",
+      OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME:
+        "'oneuptime-openstack-database-exporter-agent'",
+      OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME:
+        "'oneuptime-openstack-worker-state-exporter-agent'",
       OPENSTACK_AI_AGENT_CONTAINER_NAME: "'oneuptime-openstack-ai-agent-agent'",
     });
     expect(mode(path.join(run.installDir, ".env"))).toBe(0o600);
@@ -707,7 +710,9 @@ describe("each project's quotas", () => {
 
     expect(run.status).toBe(0);
     const env = composeReadAll(run.envFile);
-    expect(env.COMPOSE_PROFILES).toBe("openstack-exporter,openstack-ai-agent,openstack-quotas");
+    expect(env.COMPOSE_PROFILES).toBe(
+      "openstack-exporter,openstack-ai-agent,openstack-quotas",
+    );
     expect(env.OPENSTACK_COLLECT_QUOTAS).toBe("true");
     expect(env.OPENSTACK_QUOTA_CLOUDS).toBe(env.OPENSTACK_EXPORTER_CLOUDS);
     expect(env.OPENSTACK_QUOTA_EXPORTER_ADDRESS).toBe(
@@ -732,7 +737,9 @@ describe("each project's quotas", () => {
 
     expect(again.status).toBe(0);
     const env = composeReadAll(again.envFile);
-    expect(env.COMPOSE_PROFILES).toBe("openstack-exporter,openstack-ai-agent,openstack-quotas");
+    expect(env.COMPOSE_PROFILES).toBe(
+      "openstack-exporter,openstack-ai-agent,openstack-quotas",
+    );
     expect(env.OPENSTACK_QUOTA_CLOUDS).toBe(env.OPENSTACK_EXPORTER_CLOUDS);
   });
 
@@ -1602,9 +1609,9 @@ describe("bring your own exporter", () => {
       ONEUPTIME_AI_FIXES: "ask-for-approval",
       ONEUPTIME_AI_PROTECTED_TARGETS: "host:compute-01",
     });
-    expect(
-      envLines(ownExporter(scratch()).envFile).COMPOSE_PROFILES,
-    ).toBe("''");
+    expect(envLines(ownExporter(scratch()).envFile).COMPOSE_PROFILES).toBe(
+      "''",
+    );
   });
 
   /*
@@ -1618,7 +1625,9 @@ describe("bring your own exporter", () => {
         "- **Your own exporter.**",
       )[1];
       const settings = {};
-      for (const line of section.match(/```bash\n([\s\S]*?)```/)[1].split("\n")) {
+      for (const line of section
+        .match(/```bash\n([\s\S]*?)```/)[1]
+        .split("\n")) {
         if (line.trim()) {
           const at = line.indexOf("=");
           settings[line.slice(0, at).trim()] = line.slice(at + 1);
@@ -2071,7 +2080,9 @@ describe("the database path, as the docs turn it on", () => {
     const dir = scratch();
     const moved = movedToTheDatabasePath(dir);
     fs.writeFileSync(path.join(dir, "keystone.answer"), "401");
-    const callsBefore = composeCalls(readIfExists(path.join(dir, "docker.log")));
+    const callsBefore = composeCalls(
+      readIfExists(path.join(dir, "docker.log")),
+    );
 
     const run = install(dir);
 
@@ -2194,9 +2205,9 @@ describe("the database path, as the docs turn it on", () => {
       },
     });
     expect(kept.status).toBe(0);
-    expect(composeReadAll(kept.envFile).OPENSTACK_DATABASE_EXPORTER_TARGETS).toBe(
-      DATABASE_TARGETS,
-    );
+    expect(
+      composeReadAll(kept.envFile).OPENSTACK_DATABASE_EXPORTER_TARGETS,
+    ).toBe(DATABASE_TARGETS);
 
     const local = scratch();
     const moved = movedToTheDatabasePath(local);
@@ -2527,7 +2538,9 @@ describe("what the cloud stands on, as lists of targets", () => {
     const run = withLists(scratch(), { OPENSTACK_RABBITMQ_TARGETS: typed });
 
     expect(run.status).toBe(0);
-    expect(composeReadAll(run.envFile).OPENSTACK_RABBITMQ_TARGETS).toBe(written);
+    expect(composeReadAll(run.envFile).OPENSTACK_RABBITMQ_TARGETS).toBe(
+      written,
+    );
     // It is valid YAML with one entry per target.
     expect(yaml.load(written).length).toBe(written.split(",").length);
   });
@@ -2684,9 +2697,12 @@ describe("install.sh, as the upgrade", () => {
       // An .env without the names: the directory's.
       OPENSTACK_AGENT_CONTAINER_NAME: "oneuptime-openstack-agent-agent",
       OPENSTACK_EXPORTER_CONTAINER_NAME: "oneuptime-openstack-exporter-agent",
-      OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME: "oneuptime-openstack-quota-exporter-agent",
-      OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME: "oneuptime-openstack-database-exporter-agent",
-      OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME: "oneuptime-openstack-worker-state-exporter-agent",
+      OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME:
+        "oneuptime-openstack-quota-exporter-agent",
+      OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME:
+        "oneuptime-openstack-database-exporter-agent",
+      OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME:
+        "oneuptime-openstack-worker-state-exporter-agent",
       OPENSTACK_AI_AGENT_CONTAINER_NAME: "oneuptime-openstack-ai-agent-agent",
     });
   });
@@ -3211,7 +3227,7 @@ describe("the compose file, for the installer", () => {
     expect(exporter.user).toBe("${OPENSTACK_EXPORTER_USER:-65532:65532}");
     expect(exporter.read_only).toBe(true);
     expect(exporter.cap_drop).toEqual(["ALL"]);
-    expect(exporter.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(exporter.security_opt).toEqual(["no-new-privileges=true"]);
     expect(exporter.volumes).toEqual([
       "./clouds.yaml:/etc/openstack/clouds.yaml:ro",
       "${OPENSTACK_CA_FILE:-/dev/null}:/etc/openstack/ca.pem:ro",
@@ -3708,7 +3724,10 @@ describe("a person with the docker group and no rights on /opt", () => {
     return path.join(dir, "oneuptime-openstack-agent");
   };
   const fromHome = (dir, options = {}) => {
-    return install(dir, { ...options, env: { INSTALL_DIR: "", ...options.env } });
+    return install(dir, {
+      ...options,
+      env: { INSTALL_DIR: "", ...options.env },
+    });
   };
 
   whereOptIsClosed(
@@ -3750,18 +3769,25 @@ describe("a person with the docker group and no rights on /opt", () => {
     const again = fromHome(dir);
 
     expect(again.status).toBe(0);
-    expect(again.output).toContain(`Found an existing configuration in ${inHome(dir)}/.env`);
+    expect(again.output).toContain(
+      `Found an existing configuration in ${inHome(dir)}/.env`,
+    );
     expect(again.output).toContain(`Installing to: ${inHome(dir)}\n`);
   });
 
-  whereOptIsClosed("a folder they name is the folder, and no more is said", () => {
-    const dir = scratch();
-    const run = install(dir, { input: FRESH });
+  whereOptIsClosed(
+    "a folder they name is the folder, and no more is said",
+    () => {
+      const dir = scratch();
+      const run = install(dir, { input: FRESH });
 
-    expect(run.status).toBe(0);
-    expect(run.output).toContain(`Installing to: ${path.join(dir, "agent")}\n`);
-    expect(run.output).not.toContain("home folder");
-  });
+      expect(run.status).toBe(0);
+      expect(run.output).toContain(
+        `Installing to: ${path.join(dir, "agent")}\n`,
+      );
+      expect(run.output).not.toContain("home folder");
+    },
+  );
 
   whereOptIsClosed(
     "an install without Docker still asks for root, with no home folder on offer",
@@ -3786,7 +3812,9 @@ describe("a person with the docker group and no rights on /opt", () => {
       expect(run.output).toContain(
         "Error: could not create /opt/oneuptime-openstack-agent. Nothing was installed or changed.",
       );
-      expect(run.output).toContain("INSTALL_DIR=$HOME/oneuptime-openstack-agent bash install.sh");
+      expect(run.output).toContain(
+        "INSTALL_DIR=$HOME/oneuptime-openstack-agent bash install.sh",
+      );
       expect(fs.existsSync(inHome(dir))).toBe(false);
       expect(composeCalls(run.docker)).toEqual([]);
     },

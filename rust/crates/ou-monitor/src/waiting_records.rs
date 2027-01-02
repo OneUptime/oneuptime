@@ -20,7 +20,8 @@ use uuid::Uuid;
 /// How long a job goes on before it queues again. A server that stops gives its jobs longer.
 const JOB_WORKS_FOR: Duration = Duration::from_secs(20);
 
-/// How soon a monitor that is busy with a check is looked at again.
+/// How soon a monitor that is busy with a check is looked at again, and a record for whose texts
+/// there is no memory.
 const BUSY_MONITOR_TRIED_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 /// Writes the records that wait.
@@ -120,6 +121,9 @@ impl WaitingRecords {
             );
             records.take_back(&waiting).await?;
             return Ok(None);
+        };
+        let Some(_memory) = waiting.record.memory() else {
+            return Ok(Some(BUSY_MONITOR_TRIED_AGAIN_AFTER));
         };
         let Some(tries) = self.queue.count_try_in_list(waiting.item_id).await? else {
             return Ok(None);

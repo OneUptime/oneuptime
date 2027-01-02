@@ -439,6 +439,53 @@ describe("SyntheticRuntime WorkerController", () => {
     }
   });
 
+  test("uses the options Playwright has, and tells the script's author about the others", async () => {
+    const result: SandboxExecutionResult = await run({
+      html: `<!doctype html>
+        <button onclick="document.title = 'clicked'">Save</button>
+        <button>Save as</button>`,
+      code: `
+        await page.goto("${TARGET_URL}", {
+          waitUntil: "load",
+          url: "${TARGET_URL}elsewhere",
+        });
+        await page.waitForSelector("button", { state: "visible", visible: true });
+        await page.waitForSelector("button", { visible: true });
+        console.log("loaded");
+        await page
+          .getByRole("button", { name: "Save", exact: true })
+          .click({ timeout: 5000 });
+        const count = await page.getByRole("button", { name: /^save/i }).count();
+
+        let refusal;
+        try {
+          await page.evaluate((value) => value, 1, { exposeFunctions: true });
+        } catch (error) {
+          refusal = error.message;
+        }
+        return {
+          data: { url: page.url(), title: await page.title(), count, refusal },
+        };
+      `,
+    });
+
+    expect(result.scriptError).toBeUndefined();
+    expect(result.returnValue).toEqual({
+      data: {
+        url: TARGET_URL,
+        title: "clicked",
+        count: 2,
+        refusal:
+          "Playwright option 'exposeFunctions' of 'evaluate' is not available in synthetic monitors: a page cannot call functions of the script.",
+      },
+    });
+    expect(result.logMessages).toEqual([
+      "page.goto() has no option 'url' in Playwright, so it was ignored.",
+      "page.waitForSelector() has no option 'visible' in Playwright, so it was ignored.",
+      "loaded",
+    ]);
+  });
+
   test("reconstructs target-page evaluation functions without compiling them in Node", async () => {
     const result: SandboxExecutionResult = await run({
       code: `

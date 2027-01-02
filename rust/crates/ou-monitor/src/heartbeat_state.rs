@@ -23,7 +23,8 @@ use crate::records::criteria_of_steps;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
@@ -47,6 +48,14 @@ pub const RECEIPT_EXPIRES_IN_SECONDS: u64 = 24 * 60 * 60;
 pub const EVALUATION_EXPIRES_IN_SECONDS: u64 = 60 * 60;
 /// Maximum entries kept in the process-local L1 cache.
 const MAX_LOCAL_ENTRIES: usize = 50_000;
+
+/// What a request says that is like the last one, or is not.
+#[derive(Serialize)]
+struct SaidByRequest<'a> {
+    body: Option<&'a Value>,
+    headers: Option<&'a Value>,
+    method: Option<&'a str>,
+}
 
 /// Kind of heartbeat monitor whose evaluations can be skipped while unchanged (`HeartbeatKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -184,11 +193,12 @@ impl MonitorHeartbeatState {
     }
 
     /// Deterministic SHA-256 fingerprint of a JSON payload (`MonitorHeartbeatState.getFingerprint`).
-    pub fn fingerprint(value: &Value) -> String {
-        let serialized = value.to_string();
-        let digest = Sha256::digest(serialized.as_bytes());
+    pub fn fingerprint(value: &impl Serialize) -> String {
+        let mut digest = Sha256::new();
+        // A digest takes all that is written to it, and a large request is not written twice.
+        let _ = serde_json::to_writer(&mut digest, value);
         let mut hex = String::with_capacity(64);
-        for b in digest {
+        for b in digest.finalize() {
             let _ = write!(hex, "{b:02x}");
         }
         hex
@@ -636,22 +646,13 @@ impl MonitorHeartbeatState {
             .filter(|s| !s.is_empty());
         let body = request
             .get(REQUEST_BODY_TEXT)
-            .or_else(|| request.get("requestBody"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let headers = if judges_headers {
-            request
-                .get("requestHeaders")
-                .cloned()
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
-        Self::fingerprint(&json!({
-            "method": method,
-            "body": body,
-            "headers": headers,
-        }))
+            .or_else(|| request.get("requestBody"));
+        let headers = request.get("requestHeaders").filter(|_| judges_headers);
+        Self::fingerprint(&SaidByRequest {
+            body,
+            headers,
+            method,
+        })
     }
 
     /// How long an unchanged incoming request PG write is fenced (`getIncomingRequestWriteEverySeconds`):

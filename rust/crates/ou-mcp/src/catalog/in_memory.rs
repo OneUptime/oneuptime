@@ -94,7 +94,7 @@ impl InMemoryMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
-        let request = RecordRequest::of(tool, table, arguments)?;
+        let request = RecordRequest::of(tool, table, arguments, ctx.can_write)?;
         let project_id = ctx
             .project_id
             .clone()

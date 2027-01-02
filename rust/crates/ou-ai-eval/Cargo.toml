@@ -21,16 +21,16 @@ async-trait.workspace = true
 chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
-ou-ai = { version = "19.1.0", path = "../ou-ai" }
+ou-ai = { version = "19.2.0", path = "../ou-ai" }
 ou-code-host.workspace = true
 ou-config.workspace = true
 ou-data-classifier.workspace = true
-ou-domain-platform = { version = "19.1.0", path = "../ou-domain-platform" }
-ou-frontend-host = { version = "19.1.0", path = "../ou-frontend-host" }
+ou-domain-platform = { version = "19.2.0", path = "../ou-domain-platform" }
+ou-frontend-host = { version = "19.2.0", path = "../ou-frontend-host" }
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-kubectl-policy.workspace = true
-ou-mcp = { version = "19.1.0", path = "../ou-mcp" }
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
+ou-mcp = { version = "19.2.0", path = "../ou-mcp" }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks" }
 ou-runbook.workspace = true
 ou-runtime.workspace = true
 parking_lot.workspace = true

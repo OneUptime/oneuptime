@@ -48,6 +48,9 @@ struct StaffFollowUpAuth {
     can_edit: bool,
 }
 
+/// What somebody is told who may read the private notes of other records, and not of this one.
+const MAY_NOT_READ_NOTES_OF_FOLLOWED_RECORD: &str = "Only people who may read this record's private notes can see who follows its request and what they wrote.";
+
 async fn authorize_staff_follow_up(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
@@ -95,20 +98,14 @@ async fn authorize_staff_follow_up(
         if usage == FollowUpUse::Change && !may_edit {
             return Err(may_not_edit());
         }
-        let of_record = Map::from_iter([(notes_column.to_string(), json!(id.to_string()))]);
-        service
-            .find_by(
-                notes_model,
-                of_record,
-                Some(&only_id),
-                None,
-                0,
-                1,
-                props,
-                false,
-            )
-            .await
-            .map_err(map_db_error)?;
+        // A permission to read private notes may reach those of some records alone.
+        let note = json!({ notes_column: id, "projectId": project_id });
+        let would_read = service.would_read(notes_model, &note, props).await;
+        if !would_read.map_err(map_db_error)? {
+            return Err(PlatformError::NotAuthorized(
+                MAY_NOT_READ_NOTES_OF_FOLLOWED_RECORD.to_string(),
+            ));
+        }
         may_edit
     } else {
         if !principal.may(record_table, DatabaseRequestType::Read) {

@@ -96,7 +96,7 @@ sequenceDiagram
 
 | Value                    | What it holds                                                                                                   |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| **Request Headers**      | Every header of the request, by name in lower case, such as `content-type`.                                     |
+| **Request Headers**      | Every header of the request except `Cookie`, by name in lower case, such as `content-type`.                     |
 | **Request Query Params** | The query string parameters in the URL, by name.                                                                |
 | **Request Body**         | The body the caller sent. A JSON body, sent with `Content-Type: application/json` or a `+json` type such as Azure Event Grid's CloudEvents, can be read field by field, and so can JSON sent as plain text, as Amazon SNS sends it. Any other plain text is the text itself. |
 

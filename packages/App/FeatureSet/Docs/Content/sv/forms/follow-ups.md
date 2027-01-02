@@ -17,7 +17,7 @@ Med **Uppföljning** påslagen kan de som skickar ett formulär följa det de sk
 
 ## Svara från postens sida
 
-En post som en inlämning skapade visar ett kort **Uppföljning**: formuläret den kom från, de som följer och konversationen. För att svara krävs behörighet att redigera posten.
+En post som en inlämning skapade visar ett kort **Uppföljning**: formuläret den kom från, de som följer och konversationen. För att se kortet krävs behörighet att läsa postens privata anteckningar, och för att svara krävs också behörighet att redigera posten.
 
 - **Skicka svar** mejlar ditt svar till alla som följer och sparar det som din privata anteckning på posten.
 - **Lägg till person** mejlar någon en egen länk; **Ta bort** får deras att sluta fungera.

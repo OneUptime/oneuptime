@@ -30,7 +30,7 @@ use std::sync::LazyLock;
 
 mod reach;
 
-pub use reach::{earlier, later, latest, EARLIEST};
+pub use reach::{earlier, is_on_calendar, later, latest, EARLIEST};
 
 /// IANA's placeholder for a machine whose zone was never set ("-00"): no zone of a place,
 /// and no zone chrono-tz or moment-timezone offered, so not one here either.

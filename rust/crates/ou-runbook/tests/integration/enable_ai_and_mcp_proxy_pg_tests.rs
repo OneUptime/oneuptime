@@ -437,14 +437,56 @@ async fn mcp_proxy_job_carries_the_decrypted_sign_in_in_the_runners_format() -> 
     );
     assert_eq!(claimed["secretValues"], json!([client_secret]));
 
-    // A stdio server signs in on the Runner's side: nothing is sent from here.
+    // A server that is a program its Runner starts signs in with the program's environment. The
+    // Runner is handed the program as the server's settings name it now, also for a job stored by
+    // an older version, which holds one itself.
+    let token = format!("program-{}", Uuid::new_v4().simple());
+    let program = json!({
+        "command": "/usr/local/bin/mcp-server",
+        "args": ["--stdio"],
+        "env": { "MCP_TOKEN": token, "MODE": "ro" },
+    });
     let server = insert_server("BearerToken", true).await?;
+    let save_program = async |proxy: Value| {
+        sqlx::query(r#"UPDATE "ExternalMcpServer" SET "headers" = $2 WHERE "_id" = $1"#)
+            .bind(server)
+            .bind(json!({ "_oneuptimeRunnerProxy": proxy }))
+            .execute(&pool)
+            .await
+    };
+    save_program(json!({ "runnerId": runner_id.to_string(), "stdio": program })).await?;
+    let mut older = proxy_job(server, "Stdio", false);
+    older.payload["stdio"] = json!({ "command": "mcp-server-1", "env": { "MCP_TOKEN": "old" } });
+    for job in [proxy_job(server, "Stdio", false), older] {
+        queue(&store, &pool, &job, None).await?;
+        let claimed = claim(&router, runner_id).await?;
+        assert_eq!(claimed["jobId"], json!(job.job_id));
+        assert_eq!(claimed["payload"]["stdio"], program);
+        assert_eq!(claimed["payload"]["operation"], "ListTools");
+        assert_eq!(claimed["credential"], Value::Null);
+        assert_eq!(claimed["secretValues"], json!([token]));
+        // The job, which people read, goes on without it.
+        let stored: String = sqlx::query_scalar(
+            r#"SELECT to_jsonb(job)::text FROM "RunnerJob" job WHERE "_id" = $1"#,
+        )
+        .bind(job.job_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(!stored.contains(&token), "{stored}");
+    }
+
+    // One whose settings name no program any more is not sent.
+    save_program(json!({ "runnerId": runner_id.to_string() })).await?;
     let job = proxy_job(server, "Stdio", false);
     queue(&store, &pool, &job, None).await?;
-    let claimed = claim(&router, runner_id).await?;
-    assert_eq!(claimed["jobId"], json!(job.job_id));
-    assert_eq!(claimed["credential"], Value::Null);
-    assert_eq!(claimed["secretValues"], json!([]));
+    assert_eq!(claim(&router, runner_id).await?, Value::Null);
+    assert_eq!(
+        job_status(&pool, job.job_id).await?,
+        (
+            "Failed".to_string(),
+            Some("The settings of the External MCP Server no longer name a program for the Runner to start, so this proxy job was not sent to the Runner. Try again.".to_string())
+        )
+    );
 
     // A disabled server, or one of another project, is never handed to the Runner.
     let disabled = insert_server("BearerToken", true).await?;
@@ -929,11 +971,14 @@ async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postg
         "RunbookVariable secrets must be redacted from errorMessage: {bash_err}"
     );
 
-    // Part B: ExternalMcpServer credentials (bearerToken, oauthClientSecret, headers Bearer inner, stdio.env).
+    // Part B: ExternalMcpServer credentials (bearerToken, oauthClientSecret, headers Bearer inner,
+    // the environment of a program in the server's settings, and in a job stored before it was
+    // left to them).
     let mcp_bearer = "mcp-bearer-secret-998877";
     let mcp_oauth = "mcp-oauth-client-secret-665544";
     let mcp_hdr_inner = "mcp-header-inner-token-332211";
     let stdio_env_secret = "mcp-stdio-env-secret-112233";
+    let older_env_secret = "mcp-older-env-secret-445566";
     let server_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "ExternalMcpServer"
@@ -946,9 +991,10 @@ async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postg
     .bind(project_id)
     .bind(encrypt(mcp_bearer, ENCRYPTION_SECRET))
     .bind(encrypt(mcp_oauth, ENCRYPTION_SECRET))
-    .bind(
-        json!({ "Authorization": encrypt(&format!("Bearer {mcp_hdr_inner}"), ENCRYPTION_SECRET) }),
-    )
+    .bind(json!({
+        "Authorization": encrypt(&format!("Bearer {mcp_hdr_inner}"), ENCRYPTION_SECRET),
+        "_oneuptimeRunnerProxy": { "stdio": { "env": { "MCP_SECRET": stdio_env_secret } } },
+    }))
     .execute(&pool)
     .await?;
 
@@ -961,7 +1007,7 @@ async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postg
             "serverId": server_id.to_string(),
             "transportMode": "PrivateHttp",
             "operation": "CallTool",
-            "stdio": { "env": { "MCP_SECRET": stdio_env_secret } },
+            "stdio": { "env": { "MCP_SECRET": older_env_secret } },
             "requestId": Uuid::new_v4().simple().to_string(),
         }),
     );
@@ -977,7 +1023,7 @@ async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postg
             "agentId": runner_id.to_string(),
             "agentKey": RUNNER_KEY,
             "success": true,
-            "output": format!("b={mcp_bearer} o={mcp_oauth} h={mcp_hdr_inner} e={stdio_env_secret}"),
+            "output": format!("b={mcp_bearer} o={mcp_oauth} h={mcp_hdr_inner} e={stdio_env_secret} {older_env_secret}"),
         }),
     )
     .await?;
@@ -989,7 +1035,13 @@ async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postg
         .await?
         .ok_or("mcp job must exist")?;
     let mcp_out = stored_mcp.result.ok_or("mcp result must be stored")?.output;
-    for secret in [mcp_bearer, mcp_oauth, mcp_hdr_inner, stdio_env_secret] {
+    for secret in [
+        mcp_bearer,
+        mcp_oauth,
+        mcp_hdr_inner,
+        stdio_env_secret,
+        older_env_secret,
+    ] {
         assert!(
             !mcp_out.contains(secret),
             "ExternalMcpServer secret `{secret}` leaked into output: {mcp_out}"

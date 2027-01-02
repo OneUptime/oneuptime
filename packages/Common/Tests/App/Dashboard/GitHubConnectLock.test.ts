@@ -16,7 +16,9 @@ import {
  * locked and says in one plain sentence what it takes - the plan first, as the
  * server asks it first. Someone it knows nothing about yet keeps the card, and
  * the server decides. A team's block row is never a grant, and a block with
- * no labels takes the permission away.
+ * no labels takes the permission away. Somebody who may create code
+ * repositories only with some labels connects none: what is connected carries
+ * no label, and the connection is the whole project's.
  */
 
 let isMasterAdminForTest: boolean = false;
@@ -80,6 +82,8 @@ jest.mock("../../../UI/Utils/Project", () => {
 });
 
 import {
+  CODE_CONNECT_LABELS_REASON,
+  getCodeConnectLock,
   getGitHubConnectLock,
   GITHUB_CONNECT_PERMISSION_REASON,
   GITHUB_CONNECT_PLAN_REASON,
@@ -87,11 +91,14 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/CodeRepository/GitHubConnectLock";
 import CodeRepository from "../../../Models/DatabaseModels/CodeRepository";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
+import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import HeldPermissionsUtil from "../../../Types/HeldPermissions";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import { keepProjectPermissionsInTab } from "../../Helpers/TabProjectPermissions";
+import fs from "fs";
+import path from "path";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "7e000000-0000-4000-8000-000000000001",
@@ -101,6 +108,11 @@ const LABEL_ID: ObjectID = new ObjectID("7e000000-0000-4000-8000-000000000002");
 const PERMISSION_LOCK: GitHubConnectLock = {
   isLocked: true,
   reason: GITHUB_CONNECT_PERMISSION_REASON,
+};
+
+const LABELS_LOCK: GitHubConnectLock = {
+  isLocked: true,
+  reason: CODE_CONNECT_LABELS_REASON,
 };
 
 // The Code Repositories page's create list: each may connect.
@@ -265,6 +277,80 @@ describe("Connect GitHub: who may connect", () => {
         }),
       }),
     ).toEqual(PERMISSION_LOCK);
+  });
+});
+
+describe("Connecting repositories with a permission limited to labels", () => {
+  const CONNECT_LOCKS: Array<[string, () => GitHubConnectLock]> = [
+    ["GitHub", getGitHubConnectLock],
+    ["any host", getCodeConnectLock],
+  ];
+
+  test.each(CONNECT_LOCKS)(
+    "%s: locked, and the card says whose permission it takes",
+    (_host: string, getLock: () => GitHubConnectLock) => {
+      for (const permission of [
+        Permission.CodeMember,
+        Permission.ProjectMember,
+        Permission.CreateCodeRepository,
+      ]) {
+        storeSnapshot([
+          row(Permission.Viewer, false),
+          row(permission, false, [LABEL_ID]),
+        ]);
+
+        expect([permission, getLock()]).toEqual([permission, LABELS_LOCK]);
+      }
+    },
+  );
+
+  test.each(CONNECT_LOCKS)(
+    "%s: works for somebody who holds another that is not limited to labels",
+    (_host: string, getLock: () => GitHubConnectLock) => {
+      const owned: UserPermission = {
+        ...row(Permission.CodeMember, false),
+        scope: PermissionScope.Owned,
+      };
+
+      for (const beside of [
+        row(Permission.CreateCodeRepository, false),
+        owned,
+      ]) {
+        storeSnapshot([row(Permission.CodeMember, false, [LABEL_ID]), beside]);
+
+        expect(getLock()).toEqual({ isLocked: false });
+      }
+    },
+  );
+
+  test("a role that no label limits connects, whatever labels its row carries", () => {
+    storeSnapshot([
+      {
+        ...row(Permission.SettingsAdmin, false, [LABEL_ID]),
+        scope: PermissionScope.All,
+      },
+    ]);
+
+    expect(getCodeConnectLock()).toEqual({ isLocked: false });
+  });
+
+  test("a server admin connects, whatever their own teams give them", () => {
+    isMasterAdminForTest = true;
+    storeSnapshot([row(Permission.CodeMember, false, [LABEL_ID])]);
+
+    expect(getCodeConnectLock()).toEqual({ isLocked: false });
+  });
+
+  test("the server refuses with the same words", () => {
+    const server: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-ai/src/code_connect.rs",
+      ),
+      "utf8",
+    );
+
+    expect(server).toContain(`"${CODE_CONNECT_LABELS_REASON}"`);
   });
 });
 

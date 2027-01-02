@@ -284,13 +284,19 @@ pub(super) async fn check_site(
     ))
 }
 
-/// TelemetryIngestionTeamLabelBudgetService's `readTargetId`: the id column, else the relation.
-pub(super) fn budget_target(data: &PgRow, id_column: &str, relation: &str) -> Option<String> {
+/// TelemetryIngestionTeamLabelBudgetService's `readTargetId`: the id column, else the relation. One
+/// that is no ID is refused: passed over, nothing would hold what is stored to the project.
+pub(super) fn budget_target(
+    data: &PgRow,
+    id_column: &str,
+    relation: &str,
+) -> Result<Option<String>, DbError> {
     let value = data
         .get(id_column)
         .filter(|value| !value.is_null())
-        .or_else(|| data.get(relation))?;
-    read(value).filter(|id| is_uuid(id))
+        .or_else(|| data.get(relation));
+    let target = value.and_then(read).map(|id| validate_uuid(&id));
+    Ok(target.transpose()?.map(|id| id.to_string()))
 }
 
 /// PacketCaptureService's checks of the probe and the network device a capture names.
@@ -305,7 +311,7 @@ pub(super) async fn check_packet_capture(
         let facts = read_probe(ctx.service, &probe)
             .await?
             .ok_or_else(not_found)?;
-        if facts.is_global || facts.project.is_none() {
+        if facts.project.is_none() {
             return Err(DbError::BadData(
                 PACKET_CAPTURE_GLOBAL_PROBE_MESSAGE.to_string(),
             ));
@@ -531,7 +537,7 @@ pub(crate) async fn check_create(
                 ("labelId", "label", "Label", LABEL_NOT_IN_PROJECT_MESSAGE),
             ];
             for (id_column, relation, target, refusal) in targets {
-                if let Some(id) = budget_target(data, id_column, relation) {
+                if let Some(id) = budget_target(data, id_column, relation)? {
                     check_in_project(service, target, &id, &project, refusal).await?;
                 }
             }

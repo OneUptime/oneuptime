@@ -99,6 +99,8 @@ export interface PlaywrightRpcResponse {
   readonly value?: unknown;
   readonly error?: string;
   readonly state?: RuntimeStateSnapshot;
+  // Lines for the run's log: what the script's author should know of the call.
+  readonly notes?: string[];
 }
 
 export interface RuntimeStateSnapshot {

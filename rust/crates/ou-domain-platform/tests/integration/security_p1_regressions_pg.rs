@@ -26,6 +26,7 @@ use ou_crypto::legacy_hash_bare;
 use ou_db_pg::server_products::{ProductKey, ServerProductOffReason};
 use ou_db_pg::{
     AuditEmitter, AuditEvent, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserPermission,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data_hooks::{
@@ -1293,6 +1294,168 @@ async fn p1_16399_take_over_page_now_and_approval_readout_state_machine_and_payl
 // ============================================================================
 // #16401 (R2-T4-09): atomic blocklist feed secret rotate/revoke + audit + 400
 // ============================================================================
+
+/// A security case, what the AI and the playbooks do on it and the secret of a blocklist feed are
+/// for the Security roles. Who holds none is refused each of their routes, and who may only read
+/// them each change, also one that writes nothing but columns the server sets.
+#[tokio::test]
+async fn cases_runs_and_feed_secrets_are_refused_to_who_may_not_read_or_change_them() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let (project, _) = seed_project_and_user(&pool, "Cases and feeds").await?;
+    let (open, _, critical, _) = seed_case_taxonomy(&pool, project).await?;
+    let (severity, _) = seed_incident_taxonomy(&pool, project).await?;
+    let [case, action, run, feed] = [(); 4].map(|()| Uuid::new_v4());
+    let secret = legacy_hash_bare("what-every-firewall-reads-it-with", TEST_SECRET);
+    let steps = json!([{ "id": "block", "action": "Block Address", "requiresApproval": true, "config": {} }]);
+    let results = json!([{
+        "stepId": "block", "status": "Waiting for Approval",
+        "targets": [{ "value": "203.0.113.7", "reason": "On the Case", "state": "Proposed" }],
+    }]);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "SecurityCase" ("_id", "version", "projectId", "caseNumberWithPrefix",
+               "title", "securityCaseStatusId", "securityCasePriorityId", "aiResponseState",
+               "aiHoldOutcome")
+           VALUES ('{case}', 1, '{project}', 'SEC-1', 'Payroll export by jane.doe', '{open}',
+               '{critical}', 'Working', 'Holding');
+           INSERT INTO "SecurityCaseEvidence" ("_id", "version", "projectId", "securityCaseId",
+               "kind", "name", "eventUid", "eventSnapshot")
+           VALUES (gen_random_uuid(), 1, '{project}', '{case}', 'Event', 'jane.doe read payroll',
+               'evt-1', '{snapshot}');
+           INSERT INTO "SecurityCaseAiAction" ("_id", "version", "projectId", "securityCaseId",
+               "kind", "status", "reason", "askedAt")
+           VALUES ('{action}', 1, '{project}', '{case}', 'TakeCase', 'Asked', 'SettingAsks', NOW());
+           INSERT INTO "SecurityPlaybookRun" ("_id", "version", "projectId", "securityCaseId",
+               "playbookName", "status", "trigger", "steps", "stepResults")
+           VALUES ('{run}', 1, '{project}', '{case}', 'Contain jane.doe', 'Waiting for Approval',
+               'Manual', '{steps}', '{results}');
+           INSERT INTO "SecurityBlocklistFeed" ("_id", "version", "projectId", "name", "firewall",
+               "secret", "secretHint", "secretMadeAt")
+           VALUES ('{feed}', 1, '{project}', 'Edge firewalls', 'PaloAlto', '{secret}', 'with', NOW());"#,
+        snapshot = json!({ "eventUid": "evt-1", "message": "jane.doe read payroll" }),
+    )))
+    .execute(&pool)
+    .await?;
+
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let state = build_pg_state(pool.clone(), Some(Arc::clone(&audit)), None)?;
+    let router = common::router(state);
+    let project = project.to_string();
+    let [viewer, reader, worker, key] = [(); 4].map(|()| Uuid::new_v4().to_string());
+    let viewer = common::member_headers(&viewer, &project, "Viewer");
+    let reader = common::member_headers(&reader, &project, "SecurityViewer");
+    let worker = common::member_headers(&worker, &project, "SecurityMember");
+    let labels_alone = vec![UserPermission::allow("ReadProjectLabel")];
+    let key = common::api_key_holding(&project, &key, labels_alone, false);
+
+    let of_case = |route: &str| format!("/api/security-case/{case}/{route}");
+    let of_run = |route: &str| format!("/api/security-playbook-run/{route}");
+    let of_feed = |route: &str| format!("/api/security-blocklist-feed/{feed}/{route}");
+    let block =
+        json!({ "securityCaseId": case, "value": "203.0.113.7", "values": ["203.0.113.8"] });
+    let event = json!({ "eventUid": "evt-2", "time": Utc::now().to_rfc3339() });
+    let reads = [
+        ("/api/security-case/overview".to_string(), json!({})),
+        (of_case("ai-triage"), json!({})),
+        (
+            of_case("ai-triage/evidence"),
+            json!({ "runId": Uuid::new_v4(), "citationId": "C1" }),
+        ),
+        (of_case("ai-response"), json!({})),
+        (of_run(&format!("{run}/approval")), json!({})),
+    ];
+    let changes = [
+        (of_case("ai-triage/start"), json!({})),
+        (of_case("ai-response/start"), json!({})),
+        (of_case("ai-response/take-over"), json!({})),
+        (of_case("ai-response/page-now"), json!({})),
+        (
+            of_case(&format!("ai-response/actions/{action}/approve")),
+            json!({}),
+        ),
+        (
+            of_case(&format!("ai-response/actions/{action}/decline")),
+            json!({}),
+        ),
+        (
+            of_case("declare-incident"),
+            json!({ "incidentSeverityId": severity }),
+        ),
+        (
+            "/api/security-case-evidence/add-events".to_string(),
+            json!({ "securityCaseId": case, "events": [event] }),
+        ),
+        (of_run(&format!("{run}/approve")), json!({})),
+        (of_run(&format!("{run}/reject")), json!({})),
+        (
+            of_run(&format!("{run}/undo")),
+            json!({ "stepId": "block", "value": "203.0.113.7" }),
+        ),
+        (of_run("block-address"), block.clone()),
+        (of_run("block-campaign"), block),
+    ];
+    let secrets = ["rotate-secret", "revoke-secret"].map(|route| (of_feed(route), json!({})));
+
+    let stored = async || -> TestResult<Vec<Value>> {
+        let mut rows = Vec::new();
+        for table in [
+            "SecurityCase",
+            "SecurityCaseEvidence",
+            "SecurityCaseAiAction",
+            "SecurityCaseFeed",
+            "SecurityPlaybookRun",
+            "SecurityBlocklistFeed",
+            "Incident",
+            "AIRun",
+        ] {
+            let of_table = format!(r#"SELECT to_jsonb(r) FROM "{table}" r ORDER BY r."_id""#);
+            let of_table = sqlx::query_scalar(sqlx::AssertSqlSafe(of_table));
+            rows.extend(of_table.fetch_all(&pool).await?);
+        }
+        Ok(rows)
+    };
+    let before = stored().await?;
+    let mut let_through = Vec::new();
+    for (who, headers, refused) in [
+        (
+            "a viewer",
+            &viewer,
+            [&reads[..], &changes, &secrets].concat(),
+        ),
+        ("a key", &key, [&reads[..], &changes, &secrets].concat()),
+        (
+            "a security viewer",
+            &reader,
+            [&changes[..], &secrets].concat(),
+        ),
+        ("a security member", &worker, secrets.to_vec()),
+    ] {
+        for (path, body) in refused {
+            let answer = send_json(&router, Method::POST, &path, headers, &body).await?;
+            let said = answer.text()?;
+            let is_refused = answer.status == StatusCode::UNPROCESSABLE_ENTITY;
+            if !is_refused || said.contains("jane.doe") {
+                let_through.push(format!("{who} at {path}: {} {said}", answer.status));
+            }
+        }
+    }
+    assert!(let_through.is_empty(), "{let_through:#?}");
+    assert_eq!(stored().await?, before);
+    assert_eq!(audit.events.lock().len(), 0);
+
+    // Who may read them does, and is told that there is no such triage.
+    for (path, body) in reads {
+        let answer = send_json(&router, Method::POST, &path, &reader, &body).await?;
+        let expected = if path.ends_with("/evidence") {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(answer.status, expected, "{path}: {}", answer.text()?);
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn p1_16401_blocklist_feed_rotate_and_revoke_atomic_audit_and_validation() -> TestResult {

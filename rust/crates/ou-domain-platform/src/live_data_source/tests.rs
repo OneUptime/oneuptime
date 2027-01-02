@@ -623,6 +623,20 @@ fn the_host_the_headers_the_times_and_the_errors_of_a_data_source(
         .map(String::as_str),
         Some("v")
     );
+    // Each value is decrypted once: one that looks encrypted in headers that were encrypted whole
+    // is what somebody typed there.
+    for whole in [
+        serde_json::json!("enc:{\"X-D\":\"enc:typed\"}"),
+        serde_json::json!({"_type": "Encrypted", "value": "enc:{\"X-D\":\"enc:typed\"}"}),
+    ] {
+        let once = |text: String| text.strip_prefix("enc:").unwrap_or(&text).to_string();
+        let headers = decrypt_custom_headers(Some(whole.clone()), once);
+        assert_eq!(
+            headers.get("X-D").map(String::as_str),
+            Some("enc:typed"),
+            "{whole}"
+        );
+    }
 
     // sanitize_sql_error
     let mut err_src = ds("", Some("secret-host"), Some(3306));

@@ -13,6 +13,7 @@ use uuid::Uuid;
 const PROJECT: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
 const SEVERITY: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2222);
 const INCIDENT: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6666);
+const MONITOR: Uuid = Uuid::from_u128(0x7777_7777_7777_4777_8777_7777_7777_7777);
 
 /// As Node's `UUIDColumnFilter` and `ObjectID.validateUUID` say it.
 #[tokio::test]
@@ -81,6 +82,23 @@ async fn what_is_no_id_is_refused_with_the_name_of_its_field() -> TestResult {
                 json!({ "error": format!("Invalid ID for {given}. An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".") })
             ),
             "{path} {body}"
+        );
+    }
+
+    // Nor is another typed value one, whatever it holds.
+    let name = json!({ "_type": "Name", "value": SEVERITY });
+    let refused = format!(
+        r#"Invalid ID for "incidentSeverityId" in the data: the object {name}. An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000", sent as text or as {{"_type": "ObjectID", "value": "550e8400-e29b-41d4-a716-446655440000"}}."#
+    );
+    let body = json!({ "data": { "title": "Checkout is down", "incidentSeverityId": name } });
+    for (method, path) in [
+        (Method::POST, "/incident".to_string()),
+        (Method::PUT, format!("/incident/{INCIDENT}")),
+    ] {
+        assert_eq!(
+            api.ask(method, &path, &body.to_string()).await?,
+            (StatusCode::BAD_REQUEST, json!({ "error": refused })),
+            "{path}"
         );
     }
 
@@ -164,6 +182,65 @@ async fn an_empty_id_is_no_records_and_a_related_record_may_be_named_whole() -> 
             (StatusCode::OK, json!({ "count": found })),
             "{body}"
         );
+    }
+    Ok(())
+}
+
+/// A body is a plain object and so is its `data`, whatever type either says it is: what they hold is
+/// read as in every other body. An ID is its value, and one that is empty names no record.
+#[tokio::test]
+async fn a_body_that_says_it_is_a_typed_value_is_read_as_every_other() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    for (table, id) in [
+        ("IncidentSeverity", SEVERITY),
+        ("Incident", INCIDENT),
+        ("Monitor", MONITOR),
+    ] {
+        let descriptor = find_pg_table(table).ok_or("no such table")?;
+        let record = any_record(descriptor, id, PROJECT, |column| {
+            !column.nullable && column.name != "isArchived"
+        });
+        store_record(&pool, table, &record).await?;
+    }
+    let api = Api::over(Arc::new(SqlxPgExecutor::new(pool.clone(), None)));
+    let path = format!("/incident/{INCIDENT}");
+    let of_two = |id: String| json!({ "_type": "ObjectID", "value": id, "_id": MONITOR });
+    let (severity, empty) = (of_two(SEVERITY.to_string()), of_two(String::new()));
+    for (body_is, data_is) in [
+        (None, None),
+        (Some("MonitorSteps"), None),
+        (None, Some("Recurring")),
+        (Some("DashboardViewConfig"), Some("MonitorSteps")),
+    ] {
+        let said = format!("{body_is:?} {data_is:?}");
+        for (data, answered) in [
+            (
+                json!({ "title": said, "incidentSeverityId": severity }),
+                StatusCode::OK,
+            ),
+            (json!({ "monitors": [empty] }), StatusCode::BAD_REQUEST),
+            (
+                json!({ "monitors": [{ "_id": empty }] }),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let mut body = json!({ "data": data });
+            if let Some(body_is) = body_is {
+                body["_type"] = json!(body_is);
+            }
+            if let Some(data_is) = data_is {
+                body["data"]["_type"] = json!(data_is);
+            }
+            let (status, answer) = api.ask(Method::PUT, &path, &body.to_string()).await?;
+            assert_eq!(status, answered, "{body} {answer}");
+        }
+        let stored: (String, Uuid, i64) = sqlx::query_as(
+            r#"SELECT title, "incidentSeverityId", (SELECT COUNT(*) FROM "IncidentMonitor")
+               FROM "Incident""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stored, (said, SEVERITY, 0));
     }
     Ok(())
 }

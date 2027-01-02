@@ -715,22 +715,6 @@ pub fn normalize_private_user_email(data: &mut PgRow) -> Result<Option<String>, 
     Ok(Some(normalized))
 }
 
-pub(super) fn is_already_hashed_password(val: &Value) -> bool {
-    match val {
-        Value::String(s) => {
-            s.starts_with("scrypt$") || (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        }
-        Value::Object(obj) => {
-            obj.get("isHashed").and_then(Value::as_bool) == Some(true)
-                || obj
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s.starts_with("scrypt$"))
-        }
-        _ => false,
-    }
-}
-
 pub(super) fn is_predictable_password(password: &str) -> bool {
     if password.trim().is_empty() {
         return true;
@@ -787,15 +771,14 @@ pub(super) fn is_predictable_password(password: &str) -> bool {
     false
 }
 
-/// Validates a new plaintext password against Node's `NewPasswordRule` (`Types/Password.ts`).
-/// Non-root writes always treat supplied strings and `HashedString` envelopes as plaintext so
-/// caller-supplied `isHashed` flags, 64-char hex strings, or `scrypt$` prefixes cannot bypass
-/// strength validation. Root writes may pass pre-hashed password digests unchanged.
-pub fn validate_new_password_for(value: Option<&Value>, is_root: bool) -> Result<(), DbError> {
+/// Validates a new plaintext password against Node's `NewPasswordRule` (`Types/Password.ts`),
+/// whoever writes it. What a write holds is a password, to be hashed as it is stored: an
+/// `isHashed` flag, 64 hex digits or a `scrypt$` prefix make it no hash.
+pub fn validate_new_password(value: Option<&Value>) -> Result<(), DbError> {
     let Some(val) = value else {
         return Ok(());
     };
-    if val.is_null() || (is_root && is_already_hashed_password(val)) {
+    if val.is_null() {
         return Ok(());
     }
     let raw = match val {
@@ -829,11 +812,6 @@ pub fn validate_new_password_for(value: Option<&Value>, is_root: bool) -> Result
         ));
     }
     Ok(())
-}
-
-/// Validates a new caller-supplied plaintext password against Node's `NewPasswordRule`.
-pub fn validate_new_password(value: Option<&Value>) -> Result<(), DbError> {
-    validate_new_password_for(value, false)
 }
 
 /// Which private-user table [`PrivateUserHooks`] is attached to.
@@ -1163,7 +1141,7 @@ impl ModelHooks for PrivateUserHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let email = normalize_private_user_email(&mut create_by.data)?;
-        validate_new_password_for(create_by.data.get("password"), create_by.props.is_root)?;
+        validate_new_password(create_by.data.get("password"))?;
 
         let (id_key, rel_key, label) = self.kind.parent_keys();
         let (_, parent_id) =
@@ -1343,7 +1321,7 @@ impl ModelHooks for PrivateUserHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let new_email = normalize_private_user_email(&mut update_by.data)?;
-        validate_new_password_for(update_by.data.get("password"), update_by.props.is_root)?;
+        validate_new_password(update_by.data.get("password"))?;
         let password_changed = !is_missing_str(update_by.data.get("password"));
 
         let (id_key, _, _) = self.kind.parent_keys();

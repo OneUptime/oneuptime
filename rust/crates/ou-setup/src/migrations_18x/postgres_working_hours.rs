@@ -5,6 +5,7 @@ use crate::error_text;
 use chrono::{
     DateTime, Datelike, Duration as ChronoDuration, NaiveDateTime, SecondsFormat, Timelike, Utc,
 };
+use ou_db_pg::whole_json;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
@@ -746,7 +747,9 @@ async fn migrate_rules_table(
             after = id;
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
             let name: Option<String> = row.try_get("name").map_err(error_text)?;
-            let working_hours: Value = row.try_get("workingHours").map_err(error_text)?;
+            let Some(working_hours) = whole_json(&row, "workingHours", rules.table, id) else {
+                continue;
+            };
             let timezone: Option<String> = row.try_get("timezone").map_err(error_text)?;
 
             let Some(read) = read_stored_hours(&working_hours, timezone.as_deref()) else {
@@ -883,7 +886,9 @@ async fn migrate_steps_table(
             let id: Uuid = row.try_get("id").map_err(error_text)?;
             after = id;
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
-            let monitor_steps: Value = row.try_get("monitorSteps").map_err(error_text)?;
+            let Some(monitor_steps) = whole_json(&row, "monitorSteps", steps.table, id) else {
+                continue;
+            };
 
             let Some(read) = read_stored_steps(&monitor_steps) else {
                 continue;

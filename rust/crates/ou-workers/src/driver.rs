@@ -113,6 +113,10 @@ const LARGE_JOBS_TOLD_EVERY: Duration = Duration::from_secs(60);
 /// How long a queue's worker waits before it looks for small jobs again.
 const LOOK_FOR_SMALL_AGAIN: Duration = Duration::from_secs(1);
 
+/// How long a queue's worker waits before it looks again for a job of a project that runs fewer
+/// than its share.
+const LOOK_FOR_OTHERS_AGAIN: Duration = Duration::from_secs(1);
+
 /// The queues whose jobs page people and decide whether to, in the order they get places of
 /// their own among the jobs that may run at once: nothing another queue runs keeps them waiting
 /// (Node gave paging a queue of its own for the same reason, #11749).
@@ -241,6 +245,65 @@ pub(crate) enum JobsToTake {
     /// they take none of the server's memory.
     Small,
     None,
+}
+
+/// Whose jobs a queue's worker takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OfProjects {
+    All,
+    /// Those that run fewer of the queue's jobs than one project's share
+    /// ([`QueueName::max_per_project_for`]), and fewer than this.
+    BelowShare(usize),
+}
+
+/// The slots of a queue that are kept for projects with fewer running jobs than their share
+/// ([`QueueName::kept_for_others`]). The fewer of them are left, the fewer a project may run that
+/// gets one: several projects together do not fill them, and the last is for one that runs none.
+#[derive(Debug)]
+struct KeptSlots {
+    at_once: usize,
+    kept: usize,
+    /// When none of those projects had a job waiting. To look for one goes over all that the
+    /// others have waiting, so it is not done for every job.
+    none_waited_at: Option<Instant>,
+}
+
+impl KeptSlots {
+    const fn of(queue: QueueName, at_once: usize) -> Self {
+        Self {
+            at_once,
+            kept: queue.kept_for_others(at_once),
+            none_waited_at: None,
+        }
+    }
+
+    /// Whose job goes beside `running` others. An error says in how long to ask again: only slots
+    /// that are kept are left, and nobody waited for them a moment ago.
+    fn next(&self, running: usize) -> Result<OfProjects, Duration> {
+        if self.kept == 0 {
+            return Ok(OfProjects::All);
+        }
+        let asked = self.none_waited_at.map_or(Duration::MAX, |at| at.elapsed());
+        let left = if self.kept < self.at_once {
+            self.at_once.saturating_sub(running)
+        } else {
+            self.at_once
+        };
+        match LOOK_FOR_OTHERS_AGAIN.checked_sub(asked) {
+            None => Ok(OfProjects::BelowShare(left)),
+            Some(_) if running + self.kept < self.at_once => Ok(OfProjects::All),
+            Some(wait) => Err(wait),
+        }
+    }
+
+    /// Notes that none waited `of` them. Whether other projects may have one.
+    fn none_waited(&mut self, of: OfProjects) -> bool {
+        let others_may = of != OfProjects::All && self.kept < self.at_once;
+        if others_may {
+            self.none_waited_at = Some(Instant::now());
+        }
+        others_may
+    }
 }
 
 /// A job a queue's worker runs.
@@ -740,6 +803,7 @@ impl WorkerRuntime {
         let jobs = RunningJobs::default();
         let mut taken: u64 = 0;
         let mut told = None;
+        let mut kept = KeptSlots::of(queue, at_once);
         while stop.borrow().is_none() {
             while running.try_join_next().is_some() {}
             let takes = jobs_to_take(&jobs);
@@ -751,13 +815,20 @@ impl WorkerRuntime {
                 }
                 continue;
             }
+            let of = match kept.next(running.len()) {
+                Ok(of) => of,
+                Err(wait) => {
+                    wait_for_work_or_slot(&wake, wait, &mut running, &mut stop).await;
+                    continue;
+                }
+            };
             let Some(place) = next_place(places.as_ref(), queue, &mut stop).await else {
                 break;
             };
             let round = self
                 .rounds
                 .begin(format!("The worker of queue {}", queue.as_str()));
-            match claimed(self.claim_job_of(queue, lease, takes)).await {
+            match claimed(self.claim_job_of(queue, lease, takes, of)).await {
                 Ok(Some(claimed)) => {
                     // If shutdown began while `claim_job` was in flight, immediately
                     // hand the job back instead of starting new work during drain (`#14396`).
@@ -795,11 +866,12 @@ impl WorkerRuntime {
                         Arc::clone(&self).run_job(queue, claimed, None, lease, started, place),
                     );
                 }
+                Ok(None) if kept.none_waited(of) => {}
                 Ok(None) if takes == JobsToTake::Small => {
                     drop((place, round));
                     wait_beside_large(&wake, &mut running, &mut stop).await;
                 }
-                Ok(None) if queue.max_per_project_for(at_once).is_some() && !running.is_empty() => {
+                Ok(None) if of != OfProjects::All && !running.is_empty() => {
                     drop(place);
                     let wait = self.time_to_look_again(queue, look_again).await;
                     drop(round);
@@ -814,7 +886,9 @@ impl WorkerRuntime {
                 Err(err) => {
                     drop((place, round));
                     say_queue_error(queue, &err);
-                    wait_for_work(&wake, look_again, &mut stop).await;
+                    if !matches!(err, WorkerError::GaveUpJob(_)) {
+                        wait_for_work(&wake, look_again, &mut stop).await;
+                    }
                 }
             }
         }
@@ -908,7 +982,9 @@ impl WorkerRuntime {
                 Err(err) => {
                     drop((place, round));
                     say_queue_error(queue, &err);
-                    wait_for_work(&wake, look_again, &mut stop).await;
+                    if !matches!(err, WorkerError::GaveUpJob(_)) {
+                        wait_for_work(&wake, look_again, &mut stop).await;
+                    }
                 }
             }
         }

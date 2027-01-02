@@ -474,8 +474,10 @@ pub async fn startup_gate_middleware(
 
     if wants_html {
         let escaped_name = escape_html(state.gate.product_name());
+        // `no-referrer`: the address may hold the key of an emailed link, and the browser would
+        // name it where it asks for the icon, to the ingress that logs a request nobody answers.
         let html = format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"5\"><title>{name} {status_phrase}</title></head><body><h1>{name} {status_phrase}</h1><p>Please try again in a few seconds.</p></body></html>",
+            "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"refresh\" content=\"5\"><title>{name} {status_phrase}</title></head><body><h1>{name} {status_phrase}</h1><p>Please try again in a few seconds.</p></body></html>",
             name = escaped_name
         );
         let mut resp = (StatusCode::SERVICE_UNAVAILABLE, html).into_response();
@@ -1983,6 +1985,9 @@ mod tests {
             html.contains("<h1>R&amp;D &lt;&quot;Ops&quot;&gt; &#39;Team&#39; is starting</h1>")
         );
         assert!(!html.contains(r#"<"Ops">"#));
+        // The address it is shown at may hold a key, which goes to nobody.
+        let tells_nobody = r#"<meta name="referrer" content="no-referrer">"#;
+        assert!(html.contains(tells_nobody), "{html}");
 
         // Once the gate opens the same request reaches the application route.
         state.gate().open();
@@ -2008,6 +2013,7 @@ mod tests {
         assert!(shutdown_page
             .contains("<h1>R&amp;D &lt;&quot;Ops&quot;&gt; &#39;Team&#39; is shutting down</h1>"));
         assert!(!shutdown_page.contains("is starting"));
+        assert!(shutdown_page.contains(tells_nobody), "{shutdown_page}");
 
         let shutting_down_json = app
             .oneshot(

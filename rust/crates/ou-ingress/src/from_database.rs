@@ -875,7 +875,7 @@ impl FromDatabase {
             let Some((certificate, key)) = pair else {
                 self.say(
                     LogLevel::Error,
-                    &format!("Custom certificate or key is missing for domain: {domain}"),
+                    &format!("Not writing the uploaded certificate of {domain}: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with."),
                 );
                 continue;
             };

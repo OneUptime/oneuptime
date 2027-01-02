@@ -783,7 +783,7 @@ impl PgMcpBackend {
         }
         assert_key_is_accepted(ctx)?;
         let headers = credential_headers(ctx)?;
-        let request = RecordRequest::of(tool, table, arguments)?;
+        let request = RecordRequest::of(tool, table, arguments, ctx.can_write)?;
         self.refuse_write_that_asks_a_person(tool, table.table_name, arguments, ctx)
             .await?;
         let api = self.api_client.as_deref().ok_or_else(|| {
@@ -890,9 +890,9 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
 }
 
 /// [`ProjectEventAccessGuard`] over the live `"Project"` row, read through the shared
-/// [`AuthResolver`] on every subscription and webhook change (`ProjectService.isProjectBlocked`):
-/// a blocked project, a project that is gone, or a project whose row cannot be read is refused,
-/// as Node refused it.
+/// [`AuthResolver`] on every subscription, at each of its heartbeats and on every webhook change
+/// (`ProjectService.isProjectBlocked`): a blocked project or a project that is gone is refused, as
+/// Node refused it. Where its row cannot be read the request fails, and a stream waits.
 ///
 /// An API key of a project whose plan has no API keys never reaches the guard: the
 /// [`AuthResolver`] that [`PgApiKeyVerifier`] asks refuses such a key itself
@@ -918,15 +918,10 @@ impl PgProjectEventAccessGuard {
 
 #[async_trait]
 impl ProjectEventAccessGuard for PgProjectEventAccessGuard {
-    async fn is_project_blocked(&self, project_id: &str) -> bool {
-        match self.resolver.get_project(project_id.trim()).await {
-            Ok(Some(project)) => project.is_blocked,
-            Ok(None) => true,
-            Err(error) => {
-                tracing::warn!(%error, project_id, "MCP events: the project could not be read, so it is treated as blocked.");
-                true
-            }
-        }
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, String> {
+        let project = self.resolver.get_project(project_id.trim()).await;
+        let project = project.map_err(|error| format!("failed to read the project: {error}"))?;
+        Ok(project.is_none_or(|project| project.is_blocked))
     }
 
     async fn api_key_plan_cutoff_refusal(&self, _project_id: &str) -> Option<String> {
@@ -1219,7 +1214,7 @@ mod tests {
             api_key: None,
         }));
         assert!(format!("{active_guard:?}").contains("PgProjectEventAccessGuard"));
-        assert!(!active_guard.is_project_blocked("p1").await);
+        assert_eq!(active_guard.is_project_blocked("p1").await, Ok(false));
         assert!(active_guard
             .api_key_plan_cutoff_refusal("p1")
             .await
@@ -1235,19 +1230,19 @@ mod tests {
             })),
             api_key: None,
         }));
-        assert!(blocked_guard.is_project_blocked("p1").await);
+        assert_eq!(blocked_guard.is_project_blocked("p1").await, Ok(true));
 
         let missing_guard = PgProjectEventAccessGuard::new(Arc::new(StubResolver {
             project: Ok(None),
             api_key: None,
         }));
-        assert!(missing_guard.is_project_blocked("p1").await);
+        assert_eq!(missing_guard.is_project_blocked("p1").await, Ok(true));
 
         let err_guard = PgProjectEventAccessGuard::new(Arc::new(StubResolver {
             project: Err("pg down".to_string()),
             api_key: None,
         }));
-        assert!(err_guard.is_project_blocked("p1").await);
+        assert!(err_guard.is_project_blocked("p1").await.is_err());
 
         // PgApiKeyVerifier Debug, invalid UUID, Master key, blocked project key
         let master_verifier = PgApiKeyVerifier::new(Arc::new(StubResolver {

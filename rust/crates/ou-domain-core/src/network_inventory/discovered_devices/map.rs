@@ -177,8 +177,8 @@ impl<'a> ProjectMap<'a> {
             .fetch_all(self.pool)
             .await
             .map_err(failed)?;
-        // Who may show devices again need not be one who may read what is hidden. It is written
-        // down as theirs.
+        // Whether the caller may show devices again was asked before (`assert_can_change_map`). It
+        // is written down as theirs.
         let by_the_caller = InteractionProps {
             tenant_id: Some(self.project.to_string()),
             ..self.props.on_behalf_of()

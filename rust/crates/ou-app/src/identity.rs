@@ -321,6 +321,12 @@ impl SignInEmailStatus {
         auth.environment = env.clone();
         Self(PgIdentityStore::new(postgres, &auth))
     }
+
+    /// Whether it can, or could if somebody entered the secret of its email settings again. Fails
+    /// while the settings cannot be read.
+    pub(crate) async fn is_set_up(&self) -> Result<bool, AuthError> {
+        self.0.is_email_set_up().await
+    }
 }
 
 #[async_trait]

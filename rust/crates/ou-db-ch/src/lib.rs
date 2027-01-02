@@ -51,8 +51,8 @@ pub use client::{
     is_missing_table_or_database_error, is_permanent_clickhouse_insert_error,
     is_row_data_clickhouse_error, is_too_many_partitions_error, BudgetedRows, ClickHouseClient,
     ClickHouseConfig, ClickHouseError, JsonRowStream, ReleaseTables, RowDeletionKind,
-    RowDeletionStatements, RowsLeft, WalFlushOutcome, WalFlushReport, WalTableHold,
-    DEFAULT_IDLE_CONNECTION_TTL, DEFAULT_MAX_OPEN_CONNECTIONS,
+    RowDeletionStatements, RowsLeft, WalFlushOutcome, WalFlushReport, WalRows, WalTableHold,
+    DEFAULT_IDLE_CONNECTION_TTL, DEFAULT_MAX_OPEN_CONNECTIONS, READ_SETTINGS,
 };
 pub use insert_partitions::{
     parse_partition_key, slice_ndjson_by_partition, table_rows_partition, PartitionUnit,
@@ -64,17 +64,20 @@ pub use mutable_metric::{
     next_mutable_metric_version, replace_entity_mutable_metrics, MutableMetricPoint,
     DEFAULT_MUTABLE_METRIC_RETENTION_DAYS, MUTABLE_METRIC_NAME_PREFIXES,
 };
-pub use patterns::pattern_for_clickhouse;
+pub use patterns::{
+    check_pattern_length, is_found_fast, not_by_index, pattern_for_clickhouse, text_of_row,
+    AnyPattern, PatternsTooLong, MAX_PATTERN_CHARACTERS,
+};
 pub use query::{
     append_attribute_filters, append_attribute_operator_filter, attribute_keys, attribute_value,
     attribute_value_in, attribute_values_present, build_bucket_timestamp_select_statement,
     column_type_to_param_type, count_in_answer, granules_with_any_attribute_key, has_attribute,
     holds_postgres_query_operator, is_array_text_column, is_json_column, is_map_column,
     is_text_column, resource_attribute_key, rows_with_attribute, rows_with_attribute_value,
-    to_attribute_operator, unwrap_wire_scalar, validate_and_canonicalize_timezone,
-    wire_value_to_f64, wire_value_to_string, AggregateRequest, AggregationInterval,
-    AggregationType, CompiledQuery, CountRequest, ExceptionSpanScope, FindRequest, SortOrder,
-    StatementGenerator, TopKConfig, TopKRankBy, BOUND_WATCHLIST_OP_TYPE,
+    split_attribute_filters, to_attribute_operator, unwrap_wire_scalar,
+    validate_and_canonicalize_timezone, wire_value_to_f64, wire_value_to_string, AggregateRequest,
+    AggregationInterval, AggregationType, CompiledQuery, CountRequest, ExceptionSpanScope,
+    FindRequest, SortOrder, StatementGenerator, TopKConfig, TopKRankBy, BOUND_WATCHLIST_OP_TYPE,
     EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS, EXCEPTION_SCOPE_MAX_OCCURRENCES,
     EXCEPTION_SCOPE_TIME_SLACK_MINUTES, MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_TOP_K_GROUPS,
     QUERY_OR_GROUPS_KEY,
@@ -126,7 +129,8 @@ pub use statement::{
 pub use telemetry_writer::{
     TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED,
     TELEMETRY_WAL_HANDOFF_FROM_HEADER, TELEMETRY_WAL_HANDOFF_ROUTE,
-    TELEMETRY_WAL_HANDOFF_WAITED_HEADER, TELEMETRY_WRITER_INSERT_ROUTE,
+    TELEMETRY_WAL_HANDOFF_WAITED_HEADER, TELEMETRY_WRITER_HISTORY_HEADER,
+    TELEMETRY_WRITER_INSERT_ROUTE,
 };
 pub use wal::{
     IngestBuffer, LocalDiskWal, WalConfig, WalRecord, DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,

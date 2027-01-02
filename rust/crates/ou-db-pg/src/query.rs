@@ -18,8 +18,8 @@ use crate::deleted_resource_limits;
 use crate::empty_values::falls_back_to_its_default;
 use crate::last_collected;
 use crate::metadata::{
-    find_column, find_relation, is_count_by_group_column, is_retired_column, list_order_spec,
-    target_table_of, ListOrderSpec,
+    find_column, find_relation, find_table, is_count_by_group_column, is_retired_column,
+    list_order_spec, target_table_of, ListOrderSpec,
 };
 use crate::props::{DbError, InteractionProps};
 use crate::typed_values::refused_value;
@@ -34,9 +34,12 @@ use uuid::Uuid;
 
 mod json_columns;
 mod no_such_field;
-mod values;
+mod scope_predicate;
+pub(crate) mod values;
 pub(crate) mod where_clause;
 
+pub(crate) use scope_predicate::record_in_project;
+pub use scope_predicate::{OwnerTables, ScopePredicate};
 #[cfg(test)]
 use values::{accepts_json_text_on_write, value_to_plain_string};
 use values::{bind_column_array, bind_compared_value, reject_nul_in_filter_value};
@@ -45,14 +48,12 @@ pub use values::{
     written_boolean,
 };
 pub(crate) use values::{clean_nul_write_columns, stringify_json_text_columns};
-pub use where_clause::{
-    compile_branches_where, OwnerTables, ScopePredicate, ScopedQueryBranch, WhereOptions,
-};
+pub use where_clause::{compile_branches_where, ScopedQueryBranch, WhereOptions};
 #[cfg(test)]
 use where_clause::{compile_owned_by, compile_relation_filter, m2m_join_table, m2o_join_column};
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use where_clause::{extract_wildcard_patterns, searched_text};
-use where_clause::{parse_uuid_list, relation_target};
+use where_clause::{in_one_project, parse_uuid_list, relation_target};
 
 /// Example UUID cited in malformed UUID validation errors.
 pub const EXAMPLE_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -64,6 +65,51 @@ pub const MAX_JSON_QUERY_KEYS: usize = 50;
 pub const MAX_JSON_QUERY_VALUES_PER_KEY: usize = 200;
 /// Maximum length of a JSONB query key, in the UTF-16 units Node counts.
 pub const MAX_JSON_QUERY_KEY_LENGTH: usize = 500;
+/// How many bytes of SQL the conditions a request asks for may come to. PostgreSQL takes a hundred
+/// times that in memory and more to plan them, and no time limit ends that half-way: the longest
+/// filter on a custom field, of 200 values, comes to 23 KB.
+const MAX_CONDITIONS_LENGTH: usize = 256 * 1024;
+/// What each project's part may always come to, in a read across a great many.
+const MIN_CONDITIONS_LENGTH: usize = 1024;
+/// How many relation subqueries each project's part may always have.
+const MIN_RELATION_SUBQUERIES: usize = 4;
+/// How many characters of text one query looks for in all, in the columns it searches for a part
+/// of what they hold. One comparison takes PostgreSQL as long as the stored text times the text
+/// looked for, and no time limit ends it half-way: this much takes about five seconds for each
+/// megabyte of a stored text made to match almost everywhere.
+pub const MAX_SEARCHED_CHARACTERS: usize = 8_192;
+/// What a shorter text counts as, so that a great many short ones come to an end too.
+const MIN_SEARCHED_CHARACTERS: usize = 16;
+
+/// What `pattern` counts of [`MAX_SEARCHED_CHARACTERS`] in each column it is looked for in.
+fn searched_characters(pattern: &str) -> usize {
+    pattern.chars().count().max(MIN_SEARCHED_CHARACTERS)
+}
+
+/// `globs` in the lists that one `Wildcard` filter takes each, for what OneUptime itself looks up
+/// by many names: so many patterns, and so much text that a quarter of what a query may look for
+/// is left to its other conditions.
+pub fn wildcard_batches(globs: impl IntoIterator<Item = String>) -> Vec<Vec<String>> {
+    let mut batches: Vec<Vec<String>> = Vec::new();
+    let mut searched = 0;
+    for glob in globs {
+        let length = searched_characters(&glob_to_like_pattern(&glob));
+        searched += length;
+        match batches.last_mut() {
+            Some(batch)
+                if batch.len() < MAX_WILDCARD_PATTERNS
+                    && searched <= MAX_SEARCHED_CHARACTERS * 3 / 4 =>
+            {
+                batch.push(glob);
+            }
+            _ => {
+                batches.push(vec![glob]);
+                searched = length;
+            }
+        }
+    }
+    batches
+}
 /// Maximum columns in a single `count-by-group` request.
 pub const COUNT_BY_GROUP_MAX_COLUMNS: usize = 3;
 /// Maximum groups returned by `count-by-group` (`hasMore: true` if exceeded).
@@ -120,12 +166,26 @@ pub const MAX_SORT_RELATION_DEPTH: usize = 3;
 /// Maximum distinct `LEFT JOIN`s generated for `ORDER BY` relation sorting.
 const MAX_SORT_JOINS: usize = 16;
 
+/// How many filters through a relation are joins.
+const MAX_RELATED_JOINS: usize = 4;
+
 /// Sequential `$1..$N` parameter allocator.
 #[derive(Debug, Default)]
 pub struct ParamBinder {
     params: Vec<SqlParam>,
     alias_counter: usize,
     relation_subqueries: usize,
+    related_joins: usize,
+    searched_characters: usize,
+    conditions_length: usize,
+    /// How many projects the query reads, each in a part of its own.
+    projects: usize,
+    /// The project that the rows of an alias are held to where this is written, if it is to one.
+    held_to: HashMap<String, Uuid>,
+    /// How a page is sorted once its rows are compared with something in one project.
+    sort_in_project: Option<SortInProject>,
+    /// Whether the rows of a list are compared with something behind the project they are held to.
+    compares_in_project: bool,
 }
 
 impl ParamBinder {
@@ -140,15 +200,45 @@ impl ParamBinder {
         format!("${}", self.params.len())
     }
 
+    /// Binds `pattern`, which so many columns are searched for, and returns its placeholder. What
+    /// a query looks for in all is at most [`MAX_SEARCHED_CHARACTERS`] long.
+    pub(crate) fn push_pattern(
+        &mut self,
+        pattern: String,
+        columns: usize,
+    ) -> Result<String, DbError> {
+        self.searched_characters += searched_characters(&pattern) * columns;
+        if self.searched_characters > MAX_SEARCHED_CHARACTERS {
+            return Err(DbError::BadData(format!(
+                "A query can look for at most {MAX_SEARCHED_CHARACTERS} characters in all, counted for each column it looks in. Search for a shorter text, or for fewer at once."
+            )));
+        }
+        Ok(self.push(SqlParam::Text(pattern)))
+    }
+
     /// Generates a unique table/subquery alias (`r1`, `r2`, ...).
     pub fn next_alias(&mut self, prefix: &str) -> String {
         self.alias_counter += 1;
         format!("{prefix}{}", self.alias_counter)
     }
 
+    /// Counts `length` more bytes of conditions that the request asks for.
+    pub(crate) fn reserve_conditions(&mut self, length: usize) -> Result<(), DbError> {
+        self.conditions_length += length;
+        if self.conditions_length > MAX_CONDITIONS_LENGTH.max(self.projects * MIN_CONDITIONS_LENGTH)
+        {
+            return Err(DbError::BadData(
+                "This query has too many conditions. Filter by fewer values at once.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Reserves one nested relation `EXISTS` subquery slot, failing closed when a query
-    /// attempts pathological branching fan-out across self-referential or deep relations.
+    /// attempts pathological branching fan-out across self-referential or deep relations. The
+    /// projects of a read across several share `max` of them, and each has a few of its own.
     pub(crate) fn reserve_relation_subquery(&mut self, max: usize) -> Result<(), DbError> {
+        let max = (max / self.projects.max(1)).max(MIN_RELATION_SUBQUERIES);
         self.relation_subqueries += 1;
         if self.relation_subqueries > max {
             return Err(DbError::BadData(
@@ -158,9 +248,46 @@ impl ParamBinder {
         Ok(())
     }
 
-    /// Counts the relation subqueries anew: the next project's part of the query starts.
-    pub(crate) fn start_relation_count(&mut self) {
+    /// Whether one more filter through a relation is a join, as the first [`MAX_RELATED_JOINS`]
+    /// are. Each repeats what the rows are held to; PostgreSQL looks up the others for each row
+    /// that is left.
+    pub(crate) fn joins_related(&mut self) -> bool {
+        self.related_joins += 1;
+        self.related_joins <= MAX_RELATED_JOINS
+    }
+
+    /// Counts the relation subqueries and the text looked for anew: the next part of a query
+    /// across `projects` starts, which asks the same of rows of its own.
+    pub(crate) fn start_project_part(&mut self, projects: usize) {
         self.relation_subqueries = 0;
+        self.related_joins = 0;
+        self.searched_characters = 0;
+        self.projects = projects;
+    }
+
+    pub(crate) fn reads_several_projects(&self) -> bool {
+        self.projects > 1
+    }
+
+    /// Notes that what is written of the rows `alias` from here on holds for those of `project`
+    /// alone, or for those of any.
+    pub(crate) fn hold_to_project(&mut self, alias: &str, project: Option<Uuid>) {
+        match project {
+            Some(project) => self.held_to.insert(alias.to_string(), project),
+            None => self.held_to.remove(alias),
+        };
+    }
+
+    /// The project that the rows `alias` are held to.
+    pub(crate) fn project_of(&self, alias: &str) -> Option<Uuid> {
+        self.held_to.get(alias).copied()
+    }
+
+    /// Notes that the rows `alias` of the list itself are compared with what was sent, behind
+    /// what they are held to. Answers whether their project is a part of the order.
+    pub(crate) fn note_compared(&mut self, alias: &str) -> bool {
+        self.compares_in_project = self.projects <= 1 && self.held_to.contains_key(alias);
+        self.compares_in_project && self.sort_in_project == Some(SortInProject::ByProject)
     }
 
     /// Borrows all parameters bound so far.
@@ -493,7 +620,8 @@ pub struct SelectedRelation {
 pub struct SelectPlan {
     /// Sanitized select map (always contains `"_id": true`; entity `true` coerced to `{"_id": true}`).
     pub select_map: Map<String, Value>,
-    /// Scalar columns selected on the root table.
+    /// Scalar columns read of the root table: those selected, and what its relations are read by,
+    /// which the rows do not keep: the columns naming the related rows, and the rows' own project.
     pub scalar_columns: Vec<String>,
     /// Many-to-One relations selected.
     pub m2o_relations: Vec<SelectedRelation>,
@@ -506,7 +634,7 @@ pub struct SelectPlan {
 /// Whether a select reads what it names: `false` and `null` leave it out, anything else reads it.
 /// The compiler, the permission checks and what is left out of the rows ask the same question, so
 /// a column one of them reads is never one another takes for left out.
-pub(crate) fn is_selected(selected: &Value) -> bool {
+pub fn is_selected(selected: &Value) -> bool {
     !matches!(selected, Value::Null | Value::Bool(false))
 }
 
@@ -577,6 +705,18 @@ pub fn sanitize_select(
                 return Err(no_such_field::select_refusal(table, key));
             }
         }
+    }
+
+    // A related row is read for one of its own project alone (`service::read`).
+    let is_of_a_project = |rel: &SelectedRelation| {
+        find_table(rel.target_table).is_some_and(|target| target.tenant_column.is_some())
+    };
+    if m2o_relations
+        .iter()
+        .chain(&m2m_relations)
+        .any(is_of_a_project)
+    {
+        scalar_set.extend(table.tenant_column.map(str::to_string));
     }
 
     Ok(SelectPlan {
@@ -900,8 +1040,8 @@ fn sort_leaf_value_sql(
 }
 
 /// Join/filter conditions for walking relation `rel_name` (`join_column`) from `table` (`alias`)
-/// to `target` (`sub`) during a sort, including soft-delete filtering, record privacy, and
-/// leaf-column reach when `leaf_column` is `Some`.
+/// to `target` (`sub`) during a sort, including soft-delete filtering, record privacy, and where
+/// the caller reads `read` there: the column ordered by, or the relation followed from there.
 #[allow(clippy::too_many_arguments)]
 fn sort_relation_conditions(
     table: &PgTableDescriptor,
@@ -910,7 +1050,7 @@ fn sort_relation_conditions(
     join_column: &str,
     target: &PgTableDescriptor,
     sub: &str,
-    leaf_column: Option<&str>,
+    read: &str,
     props: &InteractionProps,
     binder: &mut ParamBinder,
 ) -> Result<Vec<String>, DbError> {
@@ -921,25 +1061,23 @@ fn sort_relation_conditions(
     if find_column(target, "deletedAt").is_some() {
         conditions.push(format!("{sub}.\"deletedAt\" IS NULL"));
     }
+    conditions.extend(in_one_project(table, alias, target, sub)?);
     let mut held = crate::record_privacy::relation_conditions(table, rel_name, props, true);
-    if let Some(column) = leaf_column {
-        let mut read = Map::new();
-        read.insert(column.to_string(), Value::Bool(true));
-        if props.is_multi_tenant_request
-            && props.normalized_tenant_id().is_none()
-            && !props.is_root
-            && !props.is_master_admin
+    let read = Map::from_iter([(read.to_string(), Value::Bool(true))]);
+    if props.is_multi_tenant_request
+        && props.normalized_tenant_id().is_none()
+        && !props.is_root
+        && !props.is_master_admin
+    {
+        if let Some(expr) =
+            multi_tenant_related_sort_condition(table, alias, target, sub, &read, props, binder)?
         {
-            if let Some(expr) = multi_tenant_related_sort_condition(
-                table, alias, target, sub, &read, props, binder,
-            )? {
-                conditions.push(expr);
-            }
-        } else {
-            held.extend(crate::related_columns::filter_conditions(
-                target, &read, props, None,
-            ));
+            conditions.push(expr);
         }
+    } else {
+        held.extend(crate::related_columns::filter_conditions(
+            target, &read, props, None,
+        ));
     }
     for condition in &held {
         conditions.push(condition.compile(sub, binder)?);
@@ -984,7 +1122,7 @@ fn sort_value_sql(
         join_column,
         target,
         &sub,
-        rest.is_empty().then_some(column),
+        rest.first().map_or(column, String::as_str),
         props,
         binder,
     )?;
@@ -1014,7 +1152,6 @@ fn sort_item_with_joins(
     let mut cur_table = table;
     let mut cur_alias = alias.to_string();
     for (idx, rel_name) in item.relations.iter().enumerate() {
-        let is_last = idx + 1 == item.relations.len();
         let unknown = || {
             DbError::BadData(format!(
                 "Unknown sort column '{rel_name}' on '{}'.",
@@ -1024,15 +1161,11 @@ fn sort_item_with_joins(
         let rel = find_relation(cur_table, rel_name).ok_or_else(unknown)?;
         let join_column = rel.join_column.ok_or_else(unknown)?;
         let target = relation_target(rel)?;
-        let leaf_filter_key = if is_last {
-            let mut read = Map::new();
-            read.insert(item.column.clone(), Value::Bool(true));
-            crate::related_columns::needs_filter_conditions(target, &read, props)
-                .then(|| item.column.clone())
-        } else {
-            None
-        };
-        let key = (cur_alias.clone(), rel_name.clone(), leaf_filter_key);
+        let read = item.relations.get(idx + 1).unwrap_or(&item.column);
+        let reads = Map::from_iter([(read.clone(), Value::Bool(true))]);
+        let held_by = crate::related_columns::needs_filter_conditions(target, &reads, props)
+            .then(|| read.clone());
+        let key = (cur_alias.clone(), rel_name.clone(), held_by);
         let next_alias = if let Some(existing) = joined_aliases.get(&key) {
             existing.clone()
         } else {
@@ -1049,7 +1182,7 @@ fn sort_item_with_joins(
                 join_column,
                 target,
                 &sub,
-                is_last.then_some(item.column.as_str()),
+                read,
                 props,
                 binder,
             )?;
@@ -1294,6 +1427,61 @@ fn compile_sort_with_joins(
     Ok((items, joins, parts.join(", ")))
 }
 
+/// How the rows of one project are sorted that are compared with what a caller sent, where an index
+/// holds those of the whole server in the order of the page. PostgreSQL can't know how few of them
+/// answer: it would read that index until the page is full, which is to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SortInProject {
+    /// By the project first. The condition on it is written so that PostgreSQL does not take it
+    /// for a constant: then only the index that holds each project's rows in the order has it.
+    ByProject,
+    /// By a `COALESCE`, which no index has. What is found is sorted, as an index in the order
+    /// holds the rows of each project nowhere.
+    Apart,
+}
+
+impl SortInProject {
+    /// How a page of `table` is sorted whose order begins with `first`, if not as it says.
+    fn of(table: &PgTableDescriptor, first: &SortItem) -> Option<Self> {
+        let project = table.tenant_column?;
+        let column = first.column.as_str();
+        let leads = |columns: &[&str]| {
+            let mut indexes = table.indexes().iter();
+            indexes
+                .any(|index| index.where_clause.is_none() && index.columns().starts_with(columns))
+        };
+        if !first.relations.is_empty() || column == project || !leads(&[column]) {
+            return None;
+        }
+        let is_in_each = first.nulls.is_none() && leads(&[project, column]);
+        Some(if is_in_each {
+            Self::ByProject
+        } else {
+            Self::Apart
+        })
+    }
+
+    /// `order_by`, the order of the page, sorted so.
+    fn sorted(
+        self,
+        table: &PgTableDescriptor,
+        first: &SortItem,
+        order_by: String,
+    ) -> Result<String, DbError> {
+        let value = column_expr_sql(table.table_name, &first.column, "t0")?;
+        Ok(match (self, table.tenant_column) {
+            (Self::ByProject, Some(project)) => {
+                let (project, direction) = (quote_ident(project)?, first.direction.as_sql());
+                format!("t0.{project} {direction}, {order_by}")
+            }
+            _ => match order_by.strip_prefix(&value) {
+                Some(rest) => format!("COALESCE({value}, {value}){rest}"),
+                None => order_by,
+            },
+        })
+    }
+}
+
 /// Puts two rows at one number of a list in the order the list shows them, for a sort that ends on
 /// that number: from the list's top down, or from its end up where the number is read the other way
 /// round, so that the first row read is the last one shown (Node's `getListOrderReadSort`). A sort
@@ -1423,8 +1611,16 @@ pub fn compile_paged_find_with_sort_keys(
         select_exprs.push(select_column_sql(table.table_name, col_name, "t0")?);
     }
 
+    let first = sort_items.first();
+    binder.sort_in_project = first.and_then(|first| SortInProject::of(table, first));
     let where_sql =
         compile_branches_where(table, "t0", branches, props, include_deleted, &mut binder)?;
+    let order_by_sql = match (first, binder.sort_in_project) {
+        (Some(first), Some(sort)) if binder.compares_in_project => {
+            sort.sorted(table, first, order_by_sql)?
+        }
+        _ => order_by_sql,
+    };
     let p_limit = binder.push(SqlParam::I64(i64::from(limit)));
     let p_offset = binder.push(SqlParam::I64(i64::try_from(skip).unwrap_or(i64::MAX)));
 
@@ -1493,6 +1689,16 @@ pub fn compile_capped_count(
     })
 }
 
+/// Refuses a grouped count by no column, or by more than it may name.
+pub(crate) fn check_number_of_groups(group_by: &[String]) -> Result<(), DbError> {
+    if group_by.is_empty() || group_by.len() > COUNT_BY_GROUP_MAX_COLUMNS {
+        return Err(DbError::BadData(format!(
+            "A grouped count names from 1 to {COUNT_BY_GROUP_MAX_COLUMNS} columns in groupBy."
+        )));
+    }
+    Ok(())
+}
+
 /// Validates and compiles a `POST /<path>/count-by-group` SQL query
 /// (`1..=3` groupable columns, `LIMIT 1001` to detect `hasMore`).
 pub fn compile_count_by_group(
@@ -1502,11 +1708,7 @@ pub fn compile_count_by_group(
     props: &InteractionProps,
     include_deleted: bool,
 ) -> Result<CompiledSql, DbError> {
-    if group_by.is_empty() || group_by.len() > COUNT_BY_GROUP_MAX_COLUMNS {
-        return Err(DbError::BadData(format!(
-            "A grouped count names from 1 to {COUNT_BY_GROUP_MAX_COLUMNS} columns in groupBy."
-        )));
-    }
+    check_number_of_groups(group_by)?;
     let mut seen = BTreeSet::new();
     let mut select_group_cols = Vec::with_capacity(group_by.len());
     let mut group_by_cols = Vec::with_capacity(group_by.len());
@@ -1688,8 +1890,8 @@ pub fn compile_update_with_row_sql(
 ///   legacy rows are not matched, and deletes live rows outright (freeing non-partial unique
 ///   indexes and firing PostgreSQL `ON DELETE CASCADE` / `RESTRICT` constraints).
 /// - `hard_delete == true` (`hard_delete_by`): purges rows regardless of `deletedAt`.
-/// - The delete of a resource that telemetry is kept of also writes down what limited who reads
-///   it, as the telemetry is kept longer than the row ([`crate::deleted_resource_limits`]).
+/// - The delete of a resource also writes down what limited who reads what is kept longer than its
+///   row: its telemetry, a status page's announcements ([`crate::deleted_resource_limits`]).
 pub fn compile_delete(
     table: &PgTableDescriptor,
     branches: &[ScopedQueryBranch],
@@ -1728,6 +1930,7 @@ pub fn compile_m2m_batch_read(
 mod tests {
     use super::*;
     use crate::props::{UserPermission, UserTenantAccessPermission, UserType};
+    use crate::record_privacy::INCIDENT;
     use ou_schema_ir::find_pg_table;
     use serde_json::json;
 
@@ -3061,6 +3264,12 @@ mod tests {
             where_sql(incident, search, &props),
             bad("MultiSearch requires a 'fields' array.")
         );
+        let search =
+            json!({"s": {"_type": "MultiSearch", "value": "x", "fields": vec!["title"; 33]}});
+        assert_eq!(
+            where_sql(incident, search, &props),
+            bad("MultiSearch cannot specify more than 32 fields.")
+        );
 
         // One record is linked through the column of its id, and is not asked for by the name of
         // its relation, whose read is not the column's.
@@ -3503,7 +3712,7 @@ mod tests {
         .compile("t0", &mut binder)?;
         assert_eq!(
             grant_sql,
-            "t0.\"_id\" IN (SELECT ou1.\"incidentId\" FROM \"IncidentOwnerUser\" ou1 WHERE ou1.\"deletedAt\" IS NULL AND ou1.\"userId\" = $1 UNION ALL SELECT ot2.\"incidentId\" FROM \"IncidentOwnerTeam\" ot2 WHERE ot2.\"deletedAt\" IS NULL AND ot2.\"teamId\" = ANY($2::uuid[]))"
+            "(t0.\"_id\", t0.\"projectId\") IN (SELECT ou1.\"incidentId\", ou1.\"projectId\" FROM \"IncidentOwnerUser\" ou1 WHERE ou1.\"deletedAt\" IS NULL AND ou1.\"userId\" = $1 UNION ALL SELECT ot2.\"incidentId\", ot2.\"projectId\" FROM \"IncidentOwnerTeam\" ot2 WHERE ot2.\"deletedAt\" IS NULL AND ot2.\"teamId\" = ANY($2::uuid[]))"
         );
         let kept = ScopePredicate::InOwnedRecords {
             column: "telemetryServiceId".into(),
@@ -3931,7 +4140,7 @@ mod tests {
         );
         assert_eq!(
             sql,
-            "(SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL) DESC, t0.\"title\" DESC NULLS LAST, t0.\"rootCause\" ASC NULLS FIRST, t0.\"_id\" ASC"
+            "(SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL AND NULLIF(srt1.\"projectId\" = t0.\"projectId\", FALSE) IS NOT NULL) DESC, t0.\"title\" DESC NULLS LAST, t0.\"rootCause\" ASC NULLS FIRST, t0.\"_id\" ASC"
         );
 
         // Through two relations: the incident a timeline entry is of, then its state.
@@ -3941,7 +4150,7 @@ mod tests {
         assert_eq!(items[0].relations, ["incident", "currentIncidentState"]);
         assert_eq!(
             sql,
-            "(SELECT (SELECT srt2.\"order\" FROM \"IncidentState\" srt2 WHERE srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL) FROM \"Incident\" srt1 WHERE srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL) ASC, t0.\"_id\" ASC"
+            "(SELECT (SELECT srt2.\"order\" FROM \"IncidentState\" srt2 WHERE srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL AND NULLIF(srt2.\"projectId\" = srt1.\"projectId\", FALSE) IS NOT NULL) FROM \"Incident\" srt1 WHERE srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL AND NULLIF(srt1.\"projectId\" = t0.\"projectId\", FALSE) IS NOT NULL) ASC, t0.\"_id\" ASC"
         );
 
         // What TypeORM could not read as written is refused, saying what to send.
@@ -4084,7 +4293,7 @@ mod tests {
         )?;
         assert!(
             nested_plan.primary_sql.sql.contains(
-                "LEFT JOIN \"Incident\" srt1 ON srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL LEFT JOIN \"IncidentState\" srt2 ON srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL"
+                "LEFT JOIN \"Incident\" srt1 ON srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL AND NULLIF(srt1.\"projectId\" = t0.\"projectId\", FALSE) IS NOT NULL LEFT JOIN \"IncidentState\" srt2 ON srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL AND NULLIF(srt2.\"projectId\" = srt1.\"projectId\", FALSE) IS NOT NULL"
             ),
             "{}",
             nested_plan.primary_sql.sql
@@ -4374,7 +4583,7 @@ mod tests {
         );
 
         // A relation-label column (`name`) readable by every reader of the relation needs no
-        // per-project reach clause at all.
+        // per-project reach clause at all: only to be of the project of the row that names it.
         let name_sort = json!({ "monitor": { "name": "ASC" } })
             .as_object()
             .cloned()
@@ -4389,7 +4598,9 @@ mod tests {
             &mut name_binder,
         )?;
         assert!(
-            !name_sql.contains("projectId"),
+            name_sql.contains(
+                "AND NULLIF(srt1.\"projectId\" = t0.\"projectId\", FALSE) IS NOT NULL) ASC"
+            ) && name_sql.matches("projectId").count() == 2,
             "relation-label sort should not add redundant projectId conditions: {name_sql}"
         );
 
@@ -4451,6 +4662,1072 @@ mod tests {
             ),
             Err(DbError::BadData(_))
         ));
+        Ok(())
+    }
+
+    /// One comparison of a long stored text with a long pattern keeps a core of PostgreSQL busy
+    /// for minutes, and no time limit ends it: what one query looks for is counted, however it is
+    /// written and however many texts it is spread over.
+    #[test]
+    fn a_query_looks_for_so_much_text_and_no_more() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let too_much = || {
+            bad("A query can look for at most 8192 characters in all, counted for each column it looks in. Search for a shorter text, or for fewer at once.")
+        };
+        let text = |characters: usize| "a".repeat(characters);
+
+        // Each operator, with what it adds to the text, on a column and on a custom field, which
+        // is compared as it is and as a list.
+        for (operator, added) in [
+            ("Search", 2),
+            ("NotContains", 2),
+            ("StartsWith", 1),
+            ("EndsWith", 1),
+            ("Wildcard", 0),
+            ("NotWildcard", 0),
+        ] {
+            let looked_for =
+                |characters: usize| typed(operator, json!({ "value": text(characters) }));
+            let in_column = |characters| json!({ "title": looked_for(characters) });
+            let in_field =
+                |characters| json!({ "customFields": { "Team": looked_for(characters) } });
+            let through_a_relation =
+                |characters| json!({ "currentIncidentState": { "name": looked_for(characters) } });
+            where_sql(incident, in_column(8192 - added), &props)?;
+            where_sql(incident, in_field(4096 - added), &props)?;
+            where_sql(incident, through_a_relation(8192 - added), &props)?;
+            for refused in [
+                in_column(8193 - added),
+                in_field(4097 - added),
+                through_a_relation(8193 - added),
+            ] {
+                assert_eq!(
+                    where_sql(incident, refused, &props),
+                    too_much(),
+                    "{operator}"
+                );
+            }
+        }
+
+        // Once for every column, each of which it is compared with.
+        let in_columns = |fields: &[&str], characters: usize| {
+            typed(
+                "MultiSearch",
+                json!({ "fields": fields, "value": text(characters) }),
+            )
+        };
+        let two = ["title", "description"];
+        where_sql(incident, json!({ "_s": in_columns(&two, 4094) }), &props)?;
+        // A column named again is one, and the white space around a text is none of it.
+        let named_again = in_columns(&["title", "title"], 8190);
+        where_sql(incident, json!({ "_s": named_again }), &props)?;
+        let pasted = typed(
+            "Search",
+            json!({ "value": format!("{}x{}", " ".repeat(9000), " ".repeat(9000)) }),
+        );
+        where_sql(incident, json!({ "title": pasted }), &props)?;
+        // In characters, not in bytes.
+        let in_japanese = typed("Search", json!({ "value": "\u{652f}".repeat(8190) }));
+        where_sql(incident, json!({ "title": in_japanese }), &props)?;
+
+        // And those of one query together, whichever way it holds them.
+        let half = typed("Search", json!({ "value": text(4094) }));
+        let more_than_half = typed("Search", json!({ "value": text(4095) }));
+        let both = |one: &Value, other: &Value| {
+            [
+                json!({ "title": one, "description": other }),
+                json!({ "title": one, "currentIncidentState": { "name": other } }),
+                json!({ "filterGroups": typed("FilterGroups", json!({ "groups": [{ "title": one }, { "title": other }] })) }),
+            ]
+        };
+        for fits in both(&half, &half) {
+            where_sql(incident, fits, &props)?;
+        }
+        let in_many_keys: Map<String, Value> = (0..600)
+            .map(|at| (format!("_search{at}"), in_columns(&["title"], 1)))
+            .collect();
+        for refused in both(&half, &more_than_half).into_iter().chain([
+            json!({ "_s": in_columns(&two, 4095) }),
+            json!({ "_a": in_columns(&two, 2047), "_b": in_columns(&two, 2048) }),
+            // However short each is.
+            Value::Object(in_many_keys),
+            json!({ "title": typed("Wildcard", json!({ "value": vec![text(200); 50] })) }),
+        ]) {
+            let keys: Vec<String> = refused
+                .as_object()
+                .map(|query| query.keys().cloned().collect())
+                .unwrap_or_default();
+            assert_eq!(
+                where_sql(incident, refused, &props),
+                too_much(),
+                "{:?}",
+                keys.first()
+            );
+        }
+
+        // A filter that compares whole values looks for no text.
+        let whole = text(100_000);
+        for compares in [
+            json!({ "title": whole }),
+            json!({ "title": typed("Includes", json!({ "value": [whole] })) }),
+            json!({ "customFields": { "Team": whole } }),
+        ] {
+            where_sql(incident, compares, &props)?;
+        }
+
+        // In a read across projects each project's part looks for the same text in rows of its
+        // own.
+        let of_project = |project: &str| {
+            let looked_for = typed("Search", json!({ "value": text(8190) }));
+            branch(json!({ "projectId": project, "title": looked_for }))
+        };
+        let of_projects = [of_project(U1), of_project(U2), of_project(U3)];
+        let mut binder = ParamBinder::new();
+        compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder)?;
+        Ok(())
+    }
+
+    #[test]
+    fn many_names_are_looked_up_in_lists_that_a_query_takes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resource = find_pg_table("CloudResource").ok_or("CloudResource")?;
+        let props = InteractionProps::root();
+        // Of an Azure subnet, of 200 characters or so, and short ones with more escapes than text.
+        let long = |at: usize| format!("*/subscriptions/{}/subnets/snet-{at:03}", "a".repeat(160));
+        let short = |at: usize| format!("*{}{at}", "_".repeat(20));
+        for (names, of_each) in [
+            ((0..200).map(long).collect::<Vec<_>>(), 31),
+            ((0..200).map(short).collect(), 50),
+        ] {
+            let batches = wildcard_batches(names.clone());
+            assert_eq!(batches.concat(), names);
+            assert_eq!(batches.first().map(Vec::len), Some(of_each));
+            for batch in batches {
+                // Beside another condition.
+                let query = json!({
+                    "cloudAccountId": typed("Wildcard", json!({ "value": "1".repeat(100) })),
+                    "providerResourceId": typed("Wildcard", json!({ "value": batch })),
+                });
+                where_sql(resource, query, &props)?;
+            }
+        }
+        assert!(wildcard_batches(Vec::new()).is_empty());
+        // One that no query looks for stands alone, and keeps none of the others out.
+        let too_long = "a".repeat(9000);
+        assert_eq!(
+            wildcard_batches(["a".to_string(), too_long.clone(), "b".to_string()]),
+            [vec!["a".to_string()], vec![too_long], vec!["b".to_string()]]
+        );
+        Ok(())
+    }
+
+    /// A column holds one value: whether it is each of several is one question with one list, and
+    /// not one for each value, which PostgreSQL would plan one by one.
+    #[test]
+    fn a_value_is_compared_with_a_long_list_in_one_condition(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let many = |value: &dyn Fn(usize) -> Value| -> Value { (1..=1000).map(value).collect() };
+        let id = |at: usize| format!("11111111-1111-4111-8111-{at:012}");
+        for (column, values) in [
+            ("title", many(&|at| json!(format!("Outage {at}")))),
+            ("incidentNumber", many(&|at| json!(at))),
+            ("incidentSeverityId", many(&|at| json!(id(at)))),
+            (
+                "declaredAt",
+                many(&|at| json!(format!("2026-12-01T10:00:00.{at:04}Z"))),
+            ),
+            ("isPrivate", many(&|at| json!(at % 2 == 0))),
+        ] {
+            let mut binder = ParamBinder::new();
+            let asked = branch(json!({ column: typed("IncludesAll", json!({ "value": values })) }));
+            let sql = compile_branches_where(incident, "t0", &[asked], &props, true, &mut binder)?;
+            assert_eq!(binder.into_params().len(), 1, "{column}");
+            assert!(sql.len() < 100, "{column}: {sql}");
+        }
+        // One value is that value, which an index finds.
+        let only = json!({ "title": typed("IncludesAll", json!({ "value": ["Outage"] })) });
+        let sql = where_sql(incident, only, &props)?;
+        assert!(sql.ends_with(r#"t0."title" = $1"#), "{sql}");
+        Ok(())
+    }
+
+    /// What one filter may ask PostgreSQL to plan has an end, however it is written.
+    #[test]
+    fn a_query_writes_so_many_conditions_and_no_more() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let fields = |keys: usize, values: usize| {
+            let values: Vec<String> = (0..values).map(|at| format!("Value {at}")).collect();
+            let keys = (0..keys).map(|at| {
+                let any = typed("Includes", json!({ "value": values }));
+                (format!("Field {at}"), any)
+            });
+            json!({ "customFields": Value::Object(keys.collect()) })
+        };
+        where_sql(incident, fields(10, 200), &props)?;
+        where_sql(incident, fields(50, 40), &props)?;
+        let too_much = bad("This query has too many conditions. Filter by fewer values at once.");
+        assert_eq!(where_sql(incident, fields(50, 200), &props), too_much);
+        // Those of every project's part together.
+        let of_projects: Vec<ScopedQueryBranch> =
+            (1..=8).map(|_| branch(fields(10, 200))).collect();
+        let mut binder = ParamBinder::new();
+        let compiled =
+            compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder);
+        assert_eq!(compiled, too_much);
+        // A person in a great many projects asks the same short thing in each.
+        let of_projects: Vec<ScopedQueryBranch> = (0..1000)
+            .map(|at| {
+                branch(json!({
+                    "projectId": format!("11111111-1111-4111-8111-{at:012}"),
+                    "currentIncidentStateId": typed("Includes", json!({ "value": [U1, U2] })),
+                    "title": typed("Search", json!({ "value": "checkout" })),
+                }))
+            })
+            .collect();
+        let mut binder = ParamBinder::new();
+        compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder)?;
+        Ok(())
+    }
+
+    /// PostgreSQL makes a join of a condition on linked records, and what it takes to plan many
+    /// of those grows with the square of their number.
+    #[test]
+    fn a_filter_for_all_of_many_labels_makes_few_joins() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let labels = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|at| format!("11111111-1111-4111-8111-{at:012}"))
+                .collect()
+        };
+        for (count, looked_up) in [(8, 0), (9, 1), (64, 56)] {
+            let all_of = typed("IncludesAll", json!({ "value": labels(count) }));
+            let sql = where_sql(incident, json!({ "labels": all_of }), &props)?;
+            assert_eq!(sql.matches("EXISTS (").count(), count);
+            assert_eq!(sql.matches(" OR FALSE)").count(), looked_up, "{sql}");
+        }
+        let groups: Vec<Vec<String>> = labels(20).into_iter().map(|label| vec![label]).collect();
+        let of_each = typed("IncludesAnyOfGroups", json!({ "value": groups }));
+        let sql = where_sql(incident, json!({ "labels": of_each }), &props)?;
+        assert_eq!(sql.matches(" OR FALSE)").count(), 12, "{sql}");
+
+        // The projects of a read across many share them, and each has four of its own.
+        let across = |projects: usize, count: usize| {
+            let all_of = typed("IncludesAll", json!({ "value": labels(count) }));
+            let of_projects = vec![branch(json!({ "labels": all_of })); projects];
+            let mut binder = ParamBinder::new();
+            compile_branches_where(incident, "t0", &of_projects, &props, false, &mut binder)
+        };
+        across(2, 32)?;
+        across(500, 4)?;
+        for (projects, count) in [(1, 65), (2, 33), (500, 5)] {
+            assert_eq!(
+                across(projects, count),
+                bad("Query filters reference too many nested relations.")
+            );
+        }
+        Ok(())
+    }
+
+    /// For each place where `sql` reads the parameter `placeholder`, what the `CASE`s around it ask
+    /// first. Nothing where no `CASE` is around it.
+    fn asked_before(sql: &str, placeholder: &str) -> Vec<String> {
+        let reads_it = |word: &str| {
+            word.match_indices(placeholder).any(|(at, _)| {
+                let next = word[at + placeholder.len()..].chars().next();
+                !next.is_some_and(|c| c.is_ascii_digit())
+            })
+        };
+        let mut open: Vec<(String, bool)> = Vec::new();
+        let mut found = Vec::new();
+        for word in sql.split_whitespace() {
+            match word.trim_matches(['(', ')']) {
+                "CASE" => open.push((String::new(), false)),
+                "THEN" => {
+                    if let Some((_, is_asked)) = open.last_mut() {
+                        *is_asked = true;
+                    }
+                }
+                "END" => {
+                    open.pop();
+                }
+                _ => {
+                    if reads_it(word) {
+                        let asked = open.iter().filter(|(_, is_asked)| *is_asked);
+                        found.push(asked.map(|(when, _)| when.as_str()).collect());
+                    }
+                    for (when, _) in open.iter_mut().filter(|(_, is_asked)| !is_asked) {
+                        when.push_str(word);
+                        when.push(' ');
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// PostgreSQL evaluates the parts of an `AND` in the order it finds cheapest, and how long a
+    /// comparison takes tells what it read. So a text that a caller sent is compared behind a
+    /// `CASE` that asks first whether the record is one of theirs.
+    #[test]
+    fn what_a_caller_sent_is_compared_in_their_reach_alone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let member = InteractionProps::for_user(U2, None::<String>);
+        let in_project = |project: &str| {
+            let search = typed("Search", json!({ "value": "nowhere" }));
+            let mut asked = branch(json!({
+                "projectId": project,
+                "title": "nowhere",
+                "description": search,
+                "customFields": { "Region": "nowhere" },
+                "monitors": { "description": search, "labels": { "name": search } },
+                "filterGroups": {
+                    "_type": "FilterGroups", "match": "AnyOf",
+                    "groups": [{ "rootCause": search }, { "title": "nowhere" }],
+                },
+                "currentIncidentStateId": U3,
+            }));
+            asked.scope_predicates.push(ScopePredicate::HasAnyLabel {
+                join_table: "IncidentLabel".to_string(),
+                source_fk: "incidentId".to_string(),
+                target_fk: "labelId".to_string(),
+                label_ids: vec![validate_uuid(U3)?],
+            });
+            Ok::<_, DbError>(asked)
+        };
+        let one = [in_project(U1)?];
+        let both = [in_project(U1)?, in_project(U3)?];
+        let change = json!({ "rootCause": "Disk" });
+        let change = change.as_object().ok_or("change")?;
+        let groups = ["currentIncidentStateId".to_string()];
+        let statements = [
+            compile_paged_find(incident, &one, None, None, 0, 10, &member, false)?.primary_sql,
+            compile_paged_find(incident, &both, None, None, 0, 10, &member, false)?.primary_sql,
+            compile_capped_count(incident, &one, Some(100), &member, false)?,
+            compile_capped_count(incident, &both, None, &member, false)?,
+            compile_count_by_group(incident, &one, &groups, &member, false)?,
+            compile_update(incident, &one, change, &member)?,
+            compile_delete(incident, &one, true, &member)?,
+        ];
+        for CompiledSql { sql, params } in statements {
+            let pins: Vec<String> = (1..=params.len())
+                .map(|at| format!("t0.\"projectId\" = ${at} "))
+                .filter(|pin| sql.contains(pin))
+                .collect();
+            let is_sent = |param: &SqlParam| matches!(param, SqlParam::Text(text) if text.contains("nowhere"));
+            let sent: Vec<usize> = (1..=params.len())
+                .filter(|at| is_sent(&params[at - 1]))
+                .collect();
+            assert!(!pins.is_empty() && sent.len() >= 7 * pins.len(), "{sql}");
+            // Each project's part asks the same, one after the other.
+            for (nth, at) in sent.iter().enumerate() {
+                let pin = &pins[nth * pins.len() / sent.len()];
+                let places = asked_before(&sql, &format!("${at}"));
+                assert!(!places.is_empty(), "${at} of {sql}");
+                for asked in places {
+                    assert!(asked.contains(pin), "${at} of {sql}");
+                    assert!(asked.contains("\"IncidentLabel\""), "${at} of {sql}");
+                }
+            }
+            // An index finds the incidents of a state.
+            let state = validate_uuid(U3)?;
+            let states = (1..=params.len()).filter(|at| params[at - 1] == SqlParam::Uuid(state));
+            let is_plain =
+                |at: usize| asked_before(&sql, &format!("${at}")).contains(&String::new());
+            assert!(
+                states.clone().count() > 0 && states.into_iter().all(is_plain),
+                "{sql}"
+            );
+        }
+
+        // Nobody else's records are kept from OneUptime itself, which reads for no project.
+        let mut everywhere = in_project(U1)?;
+        everywhere.query.remove("projectId");
+        everywhere.scope_predicates.clear();
+        let root = InteractionProps::root();
+        let sql = compile_capped_count(incident, &[everywhere], None, &root, false)?.sql;
+        assert!(!sql.contains("CASE "), "{sql}");
+        Ok(())
+    }
+
+    /// What waits for the scope asks it of each row: the records of an owner, and the record that a
+    /// row is a part of, are looked up one by one, as PostgreSQL reads a set that is too large for
+    /// its memory again for each row. A scope that leads to no row is asked there alone.
+    #[test]
+    fn a_scope_is_asked_of_each_row_that_waits_for_it() -> Result<(), Box<dyn std::error::Error>> {
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let owned = ScopePredicate::OwnedByGrant {
+            owner_user_table: "IncidentOwnerUser".to_string(),
+            owner_team_table: "IncidentOwnerTeam".to_string(),
+            fk_column: "incidentId".to_string(),
+            user_id: Some(validate_uuid(U2)?),
+            grant_team_ids: vec![validate_uuid(U3)?],
+        };
+        let of_owned = ScopePredicate::InOwnedRecords {
+            column: "incidentId".to_string(),
+            kinds: vec![OwnerTables {
+                user_table: "IncidentOwnerUser".to_string(),
+                team_table: "IncidentOwnerTeam".to_string(),
+                fk_column: "incidentId".to_string(),
+            }],
+            user_id: None,
+            grant_team_ids: vec![validate_uuid(U3)?],
+            project_id: None,
+            also_ids: Vec::new(),
+            or_null: false,
+        };
+        let readable = INCIDENT.self_filter(&member).ok_or("every incident")?;
+        let of_readable = INCIDENT
+            .related_filter("incidentId", &member)
+            .ok_or("every incident")?;
+        for (table, scope, set, one) in [
+            (
+                "Incident",
+                owned,
+                "IN (SELECT ou",
+                "EXISTS (SELECT 1 FROM \"IncidentOwnerTeam\"",
+            ),
+            (
+                "IncidentInternalNote",
+                of_owned,
+                "IN (SELECT io",
+                "EXISTS (SELECT 1 FROM \"IncidentOwnerTeam\"",
+            ),
+            (
+                "Incident",
+                readable,
+                "t0.\"isPrivate\" IS NULL",
+                "t0.\"isPrivate\" IS NULL",
+            ),
+            (
+                "IncidentInternalNote",
+                of_readable,
+                "EXISTS (SELECT 1 FROM \"Incident\"",
+                "EXISTS (SELECT 1 FROM \"Incident\"",
+            ),
+        ] {
+            let descriptor = find_pg_table(table).ok_or(table)?;
+            let leads = set != one;
+            let compiled = |asked: Value| {
+                let mut asked = branch(asked);
+                asked.scope_predicates.push(scope.clone());
+                compile_capped_count(descriptor, &[asked], None, &member, false)
+            };
+            let all = compiled(json!({ "projectId": U1 }))?.sql;
+            assert!(all.contains(set) && !all.contains("CASE "), "{all}");
+            let text = if table == "Incident" { "title" } else { "note" };
+            let has = typed("Search", json!({ "value": "gateway" }));
+            let some = compiled(json!({ "projectId": U1, text: has }))?.sql;
+            let (found, waits) = some.split_once("CASE WHEN ").ok_or("nothing waits")?;
+            assert_eq!(found.contains(set), leads, "{some}");
+            assert_eq!(waits.matches(one).count(), 1, "{some}");
+            assert!(!leads || !waits.contains(" IN (SELECT"), "{some}");
+
+            // What is asked of a related record waits there, for the scope as well. This one is
+            // held to it all the same.
+            let related = if table == "Incident" {
+                "currentIncidentState"
+            } else {
+                "incident"
+            };
+            let name = if table == "Incident" { "name" } else { "title" };
+            let has = typed("Search", json!({ "value": "gateway" }));
+            for asked in [
+                json!({ "_id": typed("NotNull", json!({})) }),
+                json!({ name: has }),
+            ] {
+                let some = compiled(json!({ "projectId": U1, related: asked }))?.sql;
+                let itself = some.split("CASE WHEN ").next().unwrap_or_default();
+                assert!(itself.contains(set), "{some}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The owner rows of a list of one project are held to that project, in words that PostgreSQL
+    /// does not count with: it would take them for a few, and read a list of thousands for minutes.
+    #[test]
+    fn owner_rows_are_held_to_the_project_of_the_list() -> Result<(), Box<dyn std::error::Error>> {
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let owned = ScopePredicate::OwnedByGrant {
+            owner_user_table: "MonitorOwnerUser".to_string(),
+            owner_team_table: "MonitorOwnerTeam".to_string(),
+            fk_column: "monitorId".to_string(),
+            user_id: Some(validate_uuid(U2)?),
+            grant_team_ids: vec![validate_uuid(U3)?],
+        };
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let mine = typed(
+            "OwnedBy",
+            json!({ "match": "AnyOf", "userIds": [U2], "teamIds": [U3] }),
+        );
+        for (project, named, columns, same) in [
+            (
+                Some(U1),
+                "t0.\"_id\" IN (SELECT ",
+                "\"monitorId\" FROM",
+                "NULLIF(ou1.\"projectId\" = $1, FALSE) IS NOT NULL",
+            ),
+            (
+                None,
+                "(t0.\"_id\", t0.\"projectId\") IN (SELECT ",
+                "\"projectId\" FROM",
+                "",
+            ),
+        ] {
+            let mut asked = branch(json!({ "owners": mine }));
+            asked.scope_predicates.push(owned.clone());
+            if let Some(project) = project {
+                asked.query.insert("projectId".to_string(), json!(project));
+            }
+            let compiled = compile_capped_count(monitor, &[asked], None, &member, false)?;
+            let sql = &compiled.sql;
+            assert_eq!(sql.matches(named).count(), 2, "{sql}");
+            assert_eq!(sql.matches(columns).count(), 4, "{sql}");
+            assert_eq!(
+                sql.matches("IS NOT NULL").count(),
+                if project.is_some() { 4 } else { 0 }
+            );
+            assert!(sql.contains(same), "{sql}");
+            for at in 1..=compiled.params.len() {
+                assert!(sql.contains(&format!("${at}")), "{at} of {sql}");
+            }
+        }
+        Ok(())
+    }
+
+    /// What an index finds stays a condition of its own, which a `CASE` would keep from it: unless
+    /// PostgreSQL may take one that holds texts, or people, of other projects too.
+    #[test]
+    fn an_index_finds_what_tells_nothing_of_other_projects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let root = InteractionProps::root();
+        let since = typed(
+            "GreaterThan",
+            json!({ "value": { "_type": "DateTime", "value": "2026-12-01T10:00:00.000Z" } }),
+        );
+        let any_of = |values: Value| typed("Includes", json!({ "value": values }));
+        let has = typed("Search", json!({ "value": "gateway" }));
+        for (table, column, asked, for_a_member, for_oneuptime) in [
+            (
+                "Incident",
+                "currentIncidentStateId",
+                any_of(json!([U2, U3])),
+                true,
+                true,
+            ),
+            ("Incident", "incidentNumber", json!(7), true, true),
+            ("Incident", "declaredAt", since.clone(), true, true),
+            ("Incident", "title", json!("Outage"), false, true),
+            ("Incident", "title", has.clone(), false, false),
+            (
+                "Incident",
+                "acknowledgedByUserId",
+                any_of(json!([U2, U3])),
+                true,
+                true,
+            ),
+            (
+                "OnCallDutyPolicyUserOverride",
+                "overrideUserId",
+                json!(U3),
+                false,
+                true,
+            ),
+            (
+                "OnCallDutyPolicyUserOverride",
+                "overrideUserId",
+                json!(U2),
+                true,
+                true,
+            ),
+            ("Incident", "description", json!("Outage"), false, false),
+            (
+                "Incident",
+                "currentIncidentStateId",
+                typed("NotEqual", json!({ "value": U3 })),
+                false,
+                false,
+            ),
+            ("Monitor", "name", json!("Checkout"), false, true),
+            ("InventoryItem", "entityKey", json!("host-1"), true, true),
+            ("InventoryItem", "entityType", json!("host"), true, true),
+            (
+                "InventoryItem",
+                "entityType",
+                typed("GreaterThan", json!({ "value": "host" })),
+                false,
+                false,
+            ),
+            ("InventoryItem", "entityKey", has.clone(), false, false),
+            // A hash that no two projects have in common, and words of a fixed list.
+            (
+                "TelemetryException",
+                "fingerprint",
+                any_of(json!(["a1b2", "c3d4"])),
+                true,
+                true,
+            ),
+            (
+                "TelemetryException",
+                "fingerprint",
+                has.clone(),
+                false,
+                false,
+            ),
+            ("WorkflowLog", "workflowStatus", json!("Error"), true, true),
+            ("Monitor", "monitorType", json!("API"), true, true),
+            (
+                "KubernetesResource",
+                "healthSeverity",
+                any_of(json!(["critical", "warning"])),
+                true,
+                true,
+            ),
+            (
+                "KubernetesResource",
+                "healthSeverity",
+                typed("NotNull", json!({})),
+                true,
+                true,
+            ),
+            // The hash of a series is made of its labels alone: another project may have it too.
+            ("Incident", "seriesFingerprint", json!("a1b2"), false, true),
+            // An index holds the runs whose context has a key. It finds none by a value.
+            (
+                "AIRun",
+                "taskContext",
+                json!({ "repository": has }),
+                false,
+                false,
+            ),
+            (
+                "AIRun",
+                "taskContext",
+                typed("NotNull", json!({})),
+                true,
+                true,
+            ),
+        ] {
+            let table = find_pg_table(table).ok_or(table)?;
+            for (props, is_found) in [(&member, for_a_member), (&root, for_oneuptime)] {
+                let asked = json!({ "projectId": U1, column: asked });
+                let sql = where_sql(table, asked, props)?;
+                assert_eq!(!sql.contains("CASE "), is_found, "{sql}");
+            }
+            // Of a record that is named nothing is left to find.
+            let named = json!({ "projectId": U1, "_id": U3, column: asked });
+            let sql = where_sql(table, named, &member)?;
+            let is_the_callers = asked == json!(U2);
+            assert_eq!(sql.contains("CASE "), !is_the_callers, "{sql}");
+        }
+        // A read across projects looks a text up in none of them.
+        let templates = find_pg_table("ScheduledMaintenanceTemplate").ok_or("templates")?;
+        let of = |project| branch(json!({ "projectId": project, "templateName": "Upgrade" }));
+        for (branches, is_found) in [(vec![of(U1)], true), (vec![of(U1), of(U3)], false)] {
+            let mut binder = ParamBinder::new();
+            let sql =
+                compile_branches_where(templates, "t0", &branches, &member, false, &mut binder)?;
+            assert_eq!(!sql.contains("CASE "), is_found, "{sql}");
+        }
+        Ok(())
+    }
+
+    /// PostgreSQL would take a `CASE` for half of the rows, and read those of all projects in the
+    /// order of the list until the page is full. So it is told that little is found. But not where
+    /// the labels of each row are asked first, or what the row names: it reads those at once for
+    /// half of the rows, and would look them up one by one for a few.
+    #[test]
+    fn a_search_is_expected_to_find_little() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let owned = ScopePredicate::OwnedByGrant {
+            owner_user_table: "IncidentOwnerUser".to_string(),
+            owner_team_table: "IncidentOwnerTeam".to_string(),
+            fk_column: "incidentId".to_string(),
+            user_id: Some(validate_uuid(U2)?),
+            grant_team_ids: Vec::new(),
+        };
+        let labelled = ScopePredicate::HasAnyLabel {
+            join_table: "IncidentLabel".to_string(),
+            source_fk: "incidentId".to_string(),
+            target_fk: "labelId".to_string(),
+            label_ids: vec![validate_uuid(U3)?],
+        };
+        let either = ScopePredicate::Or(vec![owned.clone(), labelled.clone()]);
+        let readable = INCIDENT.self_filter(&member).ok_or("every incident")?;
+        let has = typed("Search", json!({ "value": "gateway" }));
+        let itself = json!({ "title": has });
+        let open = json!({ "title": has, "isPrivate": false });
+        let one = json!({ "title": has, "_id": U3 });
+        for (scope, asked, is_rare) in [
+            (vec![], itself.clone(), true),
+            (vec![owned], itself.clone(), true),
+            (vec![labelled.clone()], itself.clone(), false),
+            (vec![either], itself, false),
+            (vec![readable.clone()], open.clone(), true),
+            (vec![readable.clone(), labelled.clone()], open, false),
+            (vec![readable, labelled], one, true),
+            (
+                vec![],
+                json!({ "currentIncidentState": { "name": has } }),
+                false,
+            ),
+        ] {
+            let mut asked = branch(asked);
+            asked.query.insert("projectId".to_string(), json!(U1));
+            asked.scope_predicates.extend(scope);
+            let sql = compile_capped_count(incident, &[asked], None, &member, false)?.sql;
+            assert_eq!(
+                sql.contains(" THEN 1 END) END) IN (1, 2)"),
+                is_rare,
+                "{sql}"
+            );
+            assert_eq!(sql.contains(" ELSE FALSE END"), !is_rare, "{sql}");
+        }
+        Ok(())
+    }
+
+    /// An item of the inventory is a record of one of many kinds, and most kinds have none with
+    /// the labels of a role. That is asked once of each kind, and not of each item. Few kinds are
+    /// looked up as they are: their statement stays prepared, and would not with twice the tables.
+    #[test]
+    fn which_of_many_kinds_have_the_labels_is_asked_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let items = find_pg_table("InventoryItem").ok_or("InventoryItem")?;
+        let named = crate::labelled_references::labelled_references(items);
+        let [reference] = named else {
+            return Err("an item names one record".into());
+        };
+        assert!(reference.kinds.len() > 40, "{}", reference.kinds.len());
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let has = typed("Search", json!({ "value": "gateway" }));
+        for (many, filter) in [
+            (true, json!({ "projectId": U1 })),
+            (true, json!({ "projectId": U1, "displayName": has })),
+            (false, json!({ "projectId": U1 })),
+            (false, json!({ "projectId": U1, "displayName": has })),
+        ] {
+            let count = if many { reference.kinds.len() } else { 7 };
+            let kinds = reference.kinds[..count].to_vec();
+            let label_ids = vec![validate_uuid(U3)?];
+            let column = reference.column.to_string();
+            let of_one = ScopePredicate::KeyLinkedToAnyLabel {
+                column: column.clone(),
+                kinds: kinds.clone(),
+                label_ids: label_ids.clone(),
+            };
+            let of_none = ScopePredicate::KeyLinkedToNoLabel {
+                column,
+                kinds: kinds.clone(),
+                label_ids,
+            };
+            for scope in [of_one, of_none] {
+                let is_block = matches!(scope, ScopePredicate::KeyLinkedToNoLabel { .. });
+                let mut asked = branch(filter.clone());
+                asked.scope_predicates.push(scope);
+                let sql = compile_capped_count(items, &[asked], None, &member, false)?.sql;
+                for kind in &kinds {
+                    let (table, record) = (&kind.join_table, &kind.source_fk);
+                    let look_ups: Vec<&str> = sql
+                        .split(" OR ")
+                        .filter(|look_up| look_up.contains(&format!("FROM \"{table}\" ")))
+                        .collect();
+                    let [look_up] = look_ups.as_slice() else {
+                        return Err(format!("{table} is asked {} times", look_ups.len()).into());
+                    };
+                    let of_the_row = format!(".\"{record}\" = t0.\"resourceId\" AND ");
+                    let (first, _) = look_up.split_once(&of_the_row).ok_or("no look-up")?;
+                    assert_eq!(
+                        first.contains("::uuid[])) AND EXISTS (SELECT 1 "),
+                        many,
+                        "{sql}"
+                    );
+                }
+                assert_eq!(sql.contains(" THEN FALSE ELSE TRUE END"), many && is_block);
+                let reads = sql.matches("EXISTS (SELECT 1 FROM ").count();
+                assert_eq!(reads, if many { 2 * count } else { count }, "{sql}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A search reads an index in the order of its page only where that holds the records of each
+    /// project for themselves, so that it never walks through those of others. Where none does, it
+    /// sorts what it finds.
+    #[test]
+    fn a_search_is_sorted_within_its_project() -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let has = typed("Search", json!({ "value": "gateway" }));
+        let found = json!({ "projectId": U1, "title": has });
+        let every = json!({ "projectId": U1 });
+        for (asked, column, order, is_by_project) in [
+            (
+                &found,
+                "title",
+                "COALESCE(t0.\"title\", t0.\"title\") DESC",
+                false,
+            ),
+            (&found, "createdAt", "t0.\"createdAt\" DESC", false),
+            (
+                &found,
+                "declaredAt",
+                "t0.\"projectId\" DESC, t0.\"declaredAt\" DESC",
+                true,
+            ),
+            (&every, "title", "t0.\"title\" DESC", false),
+            (&every, "declaredAt", "t0.\"declaredAt\" DESC", false),
+        ] {
+            let sort = json!({ column: "DESC" });
+            let list = |asked: &[ScopedQueryBranch]| {
+                compile_paged_find(
+                    incident,
+                    asked,
+                    None,
+                    sort.as_object(),
+                    0,
+                    10,
+                    &member,
+                    false,
+                )
+            };
+            let one = branch(asked.clone());
+            let sql = list(std::slice::from_ref(&one))?.primary_sql.sql;
+            assert!(sql.contains(&format!(" ORDER BY {order}, ")), "{sql}");
+            let project = if is_by_project {
+                "WHERE t0.\"deletedAt\" IS NULL AND t0.\"projectId\" = ANY(ARRAY[$1]) AND "
+            } else {
+                "WHERE t0.\"deletedAt\" IS NULL AND t0.\"projectId\" = $1"
+            };
+            assert!(sql.contains(project), "{sql}");
+            // A page of several projects is none of one.
+            let mut other = one.clone();
+            other.query.insert("projectId".to_string(), json!(U3));
+            let sql = list(&[one, other])?.primary_sql.sql;
+            assert!(
+                sql.contains(&format!(" ORDER BY t0.\"{column}\" DESC, ")),
+                "{sql}"
+            );
+            assert!(!sql.contains("ARRAY["), "{sql}");
+        }
+        Ok(())
+    }
+
+    /// Somebody may know that a record is there which they don't read: by its ID, by the number
+    /// it has in its project, or as the one that another is a part of. What else they ask of it
+    /// waits until it is theirs, as an index would find it by that or not.
+    #[test]
+    fn what_is_asked_of_a_known_record_waits_for_the_scope(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let readable = INCIDENT.self_filter(&member).ok_or("every incident")?;
+        let part = INCIDENT
+            .related_filter("incidentId", &member)
+            .ok_or("every incident")?;
+        let over = |value: Value| typed("GreaterThan", json!({ "value": value }));
+        let only = |value: Value| {
+            typed(
+                "InBetween",
+                json!({ "startValue": &value, "endValue": &value }),
+            )
+        };
+        let incidents = ("Incident", &readable, "incidentSeverityId");
+        let timeline = ("IncidentStateTimeline", &part, "incidentStateId");
+        for ((kind, scope, asked), key, named, is_known) in [
+            (incidents, "_id", json!(U3), true),
+            (incidents, "_id", only(json!(U3)), true),
+            (incidents, "incidentNumber", json!(7), true),
+            (incidents, "incidentNumber", only(json!(7)), true),
+            (timeline, "incidentId", json!(U3), true),
+            (timeline, "incident", json!(U3), true),
+            // All from one on are many, and so are those of a state.
+            (incidents, "_id", over(json!(U3)), false),
+            (incidents, "incidentNumber", over(json!(7)), false),
+            (incidents, "currentIncidentStateId", json!(U3), false),
+        ] {
+            let table = find_pg_table(kind).ok_or(kind)?;
+            let is_id = key == "_id" && named.is_string();
+            let filter = json!({ "projectId": U1, key: named, asked: U3 });
+            let in_scope = |scope: &[ScopePredicate]| {
+                let mut asked = branch(filter.clone());
+                asked.scope_predicates.extend_from_slice(scope);
+                Ok::<_, DbError>(compile_capped_count(table, &[asked], None, &member, false)?.sql)
+            };
+            let sql = in_scope(std::slice::from_ref(scope))?;
+            let (found, waits) = sql.split_once("CASE WHEN ").unwrap_or((&sql, ""));
+            let asked = format!("t0.\"{asked}\" =");
+            assert_eq!(waits.contains(&asked), is_known, "{sql}");
+            assert_eq!(found.contains(&asked), !is_known, "{sql}");
+            // Where the project alone decides, no project has the number of another's record.
+            assert_eq!(in_scope(&[])?.contains("CASE "), is_id, "{kind} by {key}");
+        }
+
+        // The same of a record that another names, and of the project that is asked of it.
+        let notes = find_pg_table("IncidentInternalNote").ok_or("notes")?;
+        let has = typed("Search", json!({ "value": "gateway" }));
+        for (asked, waits) in [
+            (
+                json!({ "incidentNumber": 7, "incidentSeverityId": U3 }),
+                "\"incidentSeverityId\" =",
+            ),
+            (json!({ "projectId": U3, "title": has }), "ILIKE"),
+        ] {
+            let filter = json!({ "projectId": U1, "incident": asked });
+            let mut binder = ParamBinder::new();
+            let sql = compile_branches_where(
+                notes,
+                "t0",
+                &[branch(filter)],
+                &member,
+                false,
+                &mut binder,
+            )?;
+            let reach = sql.split("CASE WHEN ").nth(1).ok_or("nothing waits")?;
+            let (reach, compared) = reach.split_once(" THEN ").ok_or("nothing waits")?;
+            assert!(compared.contains(waits), "{sql}");
+            // Nothing of what was asked says whether the record is in reach.
+            let sent = binder.params().iter().position(|param| {
+                *param == SqlParam::Uuid(Uuid::from_u128(0x33333333_3333_4333_8333_333333333333))
+            });
+            let sent = format!("${} ", sent.ok_or("not asked")? + 1);
+            assert!(!format!("{reach} ").contains(&sent), "{sql}");
+        }
+        Ok(())
+    }
+
+    /// Who reads an incident reads each line of its feed, so what a scope asks of the incident is
+    /// asked once. Of some hundred lines, PostgreSQL would read every incident of the server first.
+    #[test]
+    fn a_scope_asks_once_of_the_record_that_all_rows_name() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let feed = find_pg_table("IncidentFeed").ok_or("feed")?;
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let private = INCIDENT
+            .related_filter("incidentId", &member)
+            .ok_or("every incident")?;
+        let labelled = ScopePredicate::ParentReadable {
+            child_fk_column: "incidentId".to_string(),
+            parent_table: "Incident".to_string(),
+            parent_predicates: vec![ScopePredicate::HasAnyLabel {
+                join_table: "IncidentLabel".to_string(),
+                source_fk: "incidentId".to_string(),
+                target_fk: "labelId".to_string(),
+                label_ids: vec![validate_uuid(U3)?],
+            }],
+        };
+        let has = typed("Search", json!({ "value": "gateway" }));
+        for (incident, is_one) in [
+            (json!(U3), true),
+            (typed("Includes", json!({ "value": [U1, U3] })), false),
+        ] {
+            let filter =
+                json!({ "projectId": U1, "incidentId": incident, "feedInfoInMarkdown": has });
+            let mut asked = branch(filter);
+            asked.scope_predicates = vec![private.clone(), labelled.clone()];
+            let sql = compile_capped_count(feed, &[asked], None, &member, false)?.sql;
+            let (reach, _) = sql
+                .split_once("CASE WHEN ")
+                .and_then(|(_, case)| case.split_once(" THEN "))
+                .ok_or("nothing waits")?;
+            assert_eq!(reach.matches("EXISTS (SELECT 1 FROM").count(), 3, "{sql}");
+            assert_eq!(!reach.contains("= t0.\"incidentId\""), is_one, "{sql}");
+            assert_eq!(reach.contains("AND t0.\"incidentId\" = $"), is_one, "{sql}");
+            // The labels of one incident are no reason to read those of all.
+            assert_eq!(sql.contains(") IN (1, 2)"), is_one, "{sql}");
+        }
+        Ok(())
+    }
+
+    /// PostgreSQL would read the monitors of all projects' incidents to find those with a name
+    /// where it has to ask who may read an incident first. So it looks up the monitors of each
+    /// incident that is left. It may still begin with what an index finds, as the monitors with a
+    /// status.
+    #[test]
+    fn the_names_of_linked_records_are_looked_up_for_each_row(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let private = INCIDENT.self_filter(&member).ok_or("every incident")?;
+        let has = typed("Search", json!({ "value": "gateway" }));
+        for (scope, asked, is_looked_up) in [
+            (vec![private.clone()], json!({ "name": has }), true),
+            (
+                vec![private.clone()],
+                json!({ "name": has, "currentMonitorStatusId": U3 }),
+                false,
+            ),
+            (vec![private], json!({ "labels": [U3] }), false),
+            (vec![], json!({ "name": has }), false),
+        ] {
+            let mut asked = branch(json!({ "projectId": U1, "monitors": asked }));
+            asked.scope_predicates = scope;
+            let sql = compile_capped_count(incident, &[asked], None, &member, false)?.sql;
+            let waits = "THEN (CASE WHEN EXISTS (SELECT 1 FROM \"IncidentMonitor\" ";
+            assert_eq!(sql.contains(waits), is_looked_up, "{sql}");
+            let of_each = sql.matches("FROM \"IncidentMonitor\" ").count();
+            assert_eq!(of_each, 1, "{sql}");
+        }
+        Ok(())
+    }
+
+    /// A project has few workflows and very many runs of them, which an index finds by the
+    /// workflow. Who reads the names of all of them there may have PostgreSQL look for a name
+    /// first. For anybody else it waits until the run is theirs.
+    #[test]
+    fn a_name_is_looked_for_among_the_workflows_of_the_project(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let runs = find_pg_table("WorkflowLog").ok_or("runs")?;
+        let alerts = find_pg_table("Alert").ok_or("alerts")?;
+        let limited = || UserPermission::allow("ReadWorkflow").with_labels([U3.to_string()]);
+        for (table, relation, permissions, is_found_first) in [
+            (
+                runs,
+                "workflow",
+                vec![UserPermission::allow("ProjectOwner")],
+                true,
+            ),
+            (
+                runs,
+                "workflow",
+                vec![UserPermission::allow("ReadWorkflowLog"), limited()],
+                false,
+            ),
+            (
+                alerts,
+                "monitor",
+                vec![UserPermission::allow("ProjectOwner")],
+                false,
+            ),
+        ] {
+            let mut member = InteractionProps::for_user(U2, Some(U1));
+            let access = UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            };
+            member
+                .user_tenant_access_permission
+                .insert(U1.to_string(), access);
+            let has = typed("Search", json!({ "value": "gateway" }));
+            let filter = json!({ "projectId": U1, relation: { "name": has } });
+            let mut binder = ParamBinder::new();
+            let filter = [branch(filter)];
+            let sql = compile_branches_where(table, "t0", &filter, &member, false, &mut binder)?;
+            let text = SqlParam::Text("%gateway%".to_string());
+            let sent = binder.params().iter().position(|param| *param == text);
+            let places = asked_before(&sql, &format!("${}", sent.ok_or("not asked")? + 1));
+            assert!(!places.is_empty(), "{sql}");
+            for asked in places {
+                assert!(asked.contains(".\"projectId\" = "), "{sql}");
+                assert_eq!(!asked.contains("t0."), is_found_first, "{sql}");
+            }
+        }
         Ok(())
     }
 }

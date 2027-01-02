@@ -17,7 +17,7 @@ Med **Oppfølging** slått på kan de som sender et skjema, følge det de sendte
 
 ## Svar fra postens side
 
-En post som en innsending opprettet, viser et kort **Oppfølging**: skjemaet den kom fra, de som følger, og samtalen. Du trenger tillatelse til å redigere posten for å svare.
+En post som en innsending opprettet, viser et kort **Oppfølging**: skjemaet den kom fra, de som følger, og samtalen. Du trenger tillatelse til å lese postens private notater for å se kortet, og for å svare trenger du også tillatelse til å redigere posten.
 
 - **Send svar** sender svaret ditt på e-post til alle som følger, og lagrer det som ditt private notat på posten.
 - **Legg til person** sender noen sin egen lenke; **Fjern** får lenken deres til å slutte å virke.

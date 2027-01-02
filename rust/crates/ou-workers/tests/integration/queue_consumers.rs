@@ -23,6 +23,7 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::is_last_attempt;
 use ou_jobs::{EnqueueJob, NackOutcome};
 use ou_runtime::job_places::JobPlaces;
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_codec::{
     encode_logs_protobuf, encode_metrics_protobuf, encode_traces_protobuf, AnyValue, KeyValue,
     NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric, OtlpMetricData,
@@ -1505,6 +1506,7 @@ async fn telemetry_consumer_persists_to_ch_manages_valkey_and_backpressure() -> 
 #[tokio::test]
 async fn telemetry_consumer_decodes_protobuf_and_json_with_timestamps_pipelines_and_retention(
 ) -> TestResult {
+    keep_fixed_times();
     ou_testkit::trace_everything();
     let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch_client) = ou_testkit::or_skip!(fresh_clickhouse().await?);

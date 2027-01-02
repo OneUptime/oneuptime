@@ -10,6 +10,7 @@ use ou_config::{ConfigWarning, EnvSource};
 use ou_http_kit::ProxyConfig;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use uuid::Uuid;
 
 use super::client::{
     redact_with, ClientInfo, ClientSettings, DirectClient, McpServerHandshake, McpTransport,
@@ -35,7 +36,7 @@ const PRODUCT_NAME: &str = "OneUptime";
 const FALLBACK_CLIENT_VERSION: &str = "1.0.0";
 
 /// What a connection to a project's MCP server is made with: the deployment's timeouts, its
-/// egress settings, and OneUptime's version.
+/// egress settings, OneUptime's version, and the AI run it is made for.
 #[derive(Debug, Clone, Default)]
 pub struct ExternalMcpSettings {
     /// `EXTERNAL_MCP_CONNECT_TIMEOUT_MS` and the others.
@@ -44,6 +45,9 @@ pub struct ExternalMcpSettings {
     pub egress: McpEgress,
     /// `APP_VERSION`, as the environment gives it.
     pub app_version: Option<String>,
+    /// The AI run the connection is made for. What a Runner is sent for it and answers is kept
+    /// as that run's; for no run, as nobody's.
+    pub ai_run_id: Option<Uuid>,
 }
 
 impl ExternalMcpSettings {
@@ -67,6 +71,7 @@ impl ExternalMcpSettings {
                 ..McpEgress::default()
             },
             app_version: env.get("APP_VERSION").map(str::to_string),
+            ai_run_id: None,
         }
     }
 
@@ -221,6 +226,7 @@ struct Parts<'a> {
     client_info: ClientInfo,
     user_agent: String,
     timeouts: McpTimeouts,
+    ai_run_id: Option<Uuid>,
 }
 
 impl<'a> Parts<'a> {
@@ -253,6 +259,7 @@ impl<'a> Parts<'a> {
         Ok(Client::Proxy(Box::new(ProxyClient {
             store: self.store,
             project_id,
+            ai_run_id: self.ai_run_id,
             server_id: self.server.id.to_string(),
             server_is_enabled: self.server.is_enabled,
             url: self.url(),
@@ -390,6 +397,7 @@ async fn session(
         client_info: settings.client_info(),
         user_agent: settings.user_agent(),
         timeouts: settings.timeouts,
+        ai_run_id: settings.ai_run_id,
     };
     let client = parts.create_client().map_err(|error| error.message)?;
     let mut connection = Connection { parts, client };
@@ -497,6 +505,7 @@ pub async fn run_connection_check(
         client_info: settings.client_info(),
         user_agent: settings.user_agent(),
         timeouts: settings.timeouts,
+        ai_run_id: settings.ai_run_id,
     };
     let client = parts.create_client()?;
     let mut connection = Connection { parts, client };

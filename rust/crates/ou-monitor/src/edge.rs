@@ -4,19 +4,14 @@
 //!
 //! - an Incoming Request monitor's (`IncomingRequestSecretGate`): the
 //!   monitor and project of its key (`findMonitorAtEdge`), kept in
-//!   `MonitorSecretKeyCache` and looked up only for a key
-//!   `IncomingRequestKnownKeyStore` knows, unless the request asks for its
-//!   key to be placed; its project's policy
+//!   `MonitorSecretKeyCache`; its project's policy
 //!   (`IncomingRequestSecretPolicy.getPolicy`), its labels
 //!   (`IncomingRequestMonitorLabels`), and, for a signed request, the values
 //!   of its project's secrets (`IncomingRequestSecretValues`);
 //! - a Server monitor's, for its agent's key check
 //!   (`/server-monitor/secret-key/verify`).
 //!
-//! Without Valkey nothing is kept and no key is known, as in Node. A key is
-//! not placed because its heartbeat is tracked
-//! (`IncomingRequestReceivedAtStore`): the worker and the heartbeat check,
-//! which track it, mark it as known, too.
+//! Without Valkey nothing is kept, as in Node.
 
 use crate::heartbeat_state::MonitorHeartbeatState;
 use crate::incoming_request::INCOMING_REQUEST;
@@ -212,17 +207,14 @@ impl EdgeKeys {
         }
     }
 
-    /// The Incoming Request monitor of `secret_key`, as the endpoint may
-    /// place it (`findMonitorAtEdge`): kept, or looked up for a key known
-    /// to be a real monitor's, or for any key when `place_untracked`.
-    /// `None` when it cannot place it. A paused monitor is placed but not
-    /// kept.
+    /// The Incoming Request monitor of `secret_key` (`findMonitorAtEdge`),
+    /// kept or looked up; `None` when no monitor has the key. A paused
+    /// monitor is placed but not kept.
     pub async fn find_incoming(
         &self,
         secret_key: &str,
-        place_untracked: bool,
     ) -> Result<Option<MonitorAtEdge>, sqlx::Error> {
-        let Some(digest) = key_digest(secret_key).filter(|_| is_uuid(secret_key)) else {
+        let Some(digest) = key_digest(secret_key) else {
             return Ok(None);
         };
         let kept_key = kept_monitor_key(&digest);
@@ -234,11 +226,6 @@ impl EdgeKeys {
         {
             return Ok(Some(monitor));
         }
-        let known_key = known_key(&digest);
-        let is_known = !place_untracked && self.kept(&known_key).await.is_some();
-        if !place_untracked && !is_known {
-            return Ok(None);
-        }
         let found = self
             .keys
             .find_monitor(
@@ -248,16 +235,10 @@ impl EdgeKeys {
             )
             .await?;
         let Some(found) = found else {
-            // A key known to be a monitor's that finds none any more is
-            // forgotten, so it is not looked up again.
-            if let Some(cache) = self.cache.as_ref().filter(|_| is_known) {
-                if let Err(error) = cache.delete(&known_key).await {
-                    tracing::debug!(%error, "Could not forget what the ingest endpoint kept of a monitor's key.");
-                }
-            }
             return Ok(None);
         };
-        self.keep(&known_key, "1".to_string(), KNOWN_KEY_TTL).await;
+        self.keep(&known_key(&digest), "1".to_string(), KNOWN_KEY_TTL)
+            .await;
         let monitor = MonitorAtEdge {
             monitor_id: found.monitor_id,
             project_id: found.project_id,

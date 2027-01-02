@@ -8,9 +8,11 @@ use ou_auth::default_notification_settings::seed_default_notification_settings_f
 use ou_auth::member_set_up::SET_UP_JOB;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, ClickHouseClient};
+use ou_db_pg::testing::UnreadableRows;
 use ou_jobs::PgJobQueue;
 use ou_setup::data_migrations::{
-    run_data_migrations, DataMigrationStep, GlobalConfigUpdate, DATA_MIGRATION_LOCK_WAIT, REPAIRS,
+    run_data_migrations, DataMigrationReport, DataMigrationStep, GlobalConfigUpdate,
+    DATA_MIGRATION_LOCK_WAIT, REPAIRS,
 };
 use ou_setup::global_config::CapacitySeed;
 use ou_setup::migrations_17x::DomainDataMigrationRunner;
@@ -350,20 +352,12 @@ async fn the_stored_metrics_of_private_records_lose_their_fields() -> TestResult
     Ok(())
 }
 
-/// A server that starts while ClickHouse is away runs every repair that does not read it, and
-/// leaves the others until it answers (#17777).
-#[tokio::test]
-async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> TestResult {
-    let Some(services) = Services::start().await? else {
-        return Ok(());
-    };
-    let pool = services.db.connect().await?;
-    workers::ensure_queue(&pool).await?;
-    let names = REPAIRS.map(str::to_string);
-    sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = ANY($1)"#)
-        .bind(&names)
-        .execute(&pool)
-        .await?;
+/// The data migrations and repairs that did not run yet, as a server runs them that starts while
+/// ClickHouse is away.
+async fn start_without_clickhouse(
+    services: &Services,
+    pool: &PgPool,
+) -> Result<DataMigrationReport, String> {
     let runner = AppDomainDataMigrationRunner::new(
         pool.clone(),
         None,
@@ -386,8 +380,25 @@ async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> Te
         without_clickhouse: true,
         lock_wait: DATA_MIGRATION_LOCK_WAIT,
     };
+    run_data_migrations(pool, &RunRecorder::begin_job(version), &step).await
+}
+
+/// A server that starts while ClickHouse is away runs every repair that does not read it, and
+/// leaves the others until it answers (#17777).
+#[tokio::test]
+async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    workers::ensure_queue(&pool).await?;
+    let names = REPAIRS.map(str::to_string);
+    sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = ANY($1)"#)
+        .bind(&names)
+        .execute(&pool)
+        .await?;
     // One that reads ClickHouse fails here if the list of those that wait for it lacks it.
-    let report = run_data_migrations(&pool, &RunRecorder::begin_job(version), &step).await?;
+    let report = start_without_clickhouse(&services, &pool).await?;
     let (mut ran, mut left) = (0, 0);
     for name in names {
         ran += usize::from(report.ran.contains(&name));
@@ -395,6 +406,42 @@ async fn a_start_without_clickhouse_runs_the_repairs_that_do_not_read_it() -> Te
     }
     assert!(ran > 0 && left > 0, "{ran} ran, {left} left");
     assert_eq!(ran + left, REPAIRS.len());
+    pool.close().await;
+    Ok(())
+}
+
+/// One project's monitors that cannot be read keep no server from its update: all of it runs, and
+/// leaves them as they are.
+#[tokio::test]
+async fn an_update_runs_to_its_end_beside_monitors_that_cannot_be_read() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    workers::ensure_queue(&pool).await?;
+    let [project, status] = [(); 2].map(|()| Uuid::new_v4());
+    let steps = json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [
+        { "_type": "MonitorStep", "value": { "id": "1", "requestHeaders": { "x-shop": "1" } } },
+    ] } });
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Acme', 'acme-{project}');
+           INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ('{status}', 1, '{project}', 'Up', 'up', '#22c55e', 1);
+           INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType",
+             "currentMonitorStatusId", "monitorSteps")
+           SELECT 1, '{project}', "type", "type", "type", '{status}', '{steps}'
+           FROM unnest(ARRAY['Website', 'OpenStack', 'Metrics']) AS "type";
+           DELETE FROM "DataMigrations" WHERE "name" <> 'UpdateGlobalConfigFromEnv';"#
+    )))
+    .execute(&pool)
+    .await?;
+    let unreadable = UnreadableRows::beside(&pool).await?;
+
+    let report = start_without_clickhouse(&services, &pool).await?;
+    let repair = "Repair:OpenStackMonitorsWaitForTheCause".to_string();
+    assert!(report.ran.contains(&repair), "{report:?}");
+    assert_eq!(unreadable.lost(&pool).await?, Vec::<String>::new());
     pool.close().await;
     Ok(())
 }
@@ -754,6 +801,102 @@ async fn invited_members_without_billing_are_verified_and_set_up() -> TestResult
     .await?;
     assert_eq!(setup_counts, (1, 6, 1, 56));
 
+    pool.close().await;
+    Ok(())
+}
+
+/// A self-hosted server that cannot send email knows, after `Repair:AddressesNobodyProvedAreKnown`,
+/// whose address nobody has proved: of the accounts that somebody chose a password for, all but
+/// the master admins'. Where email is set up, and on the cloud, nothing changes. While nobody can
+/// say whether it is, the repair fails and is left for the next start.
+#[tokio::test]
+async fn addresses_nobody_proved_are_known_where_no_email_is_sent() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let chosen = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "password",
+               "isPasswordGenerated", "isMasterAdmin", "deletedAt")
+           SELECT CASE WHEN a."of" = 'chosen' THEN $1 ELSE gen_random_uuid() END, 1,
+               a."of" || '@example.com', a."of", a."isVerified", a."password", a."isGenerated",
+               a."isAdmin", CASE WHEN a."of" = 'deleted' THEN now() END
+           FROM (VALUES
+               ('chosen', true, 'hashed', false, false),
+               ('generated', true, 'hashed', true, false),
+               ('invited', true, NULL, false, false),
+               ('claimable', true, '', false, false),
+               ('waiting', false, 'hashed', false, false),
+               ('admin', true, 'hashed', false, true),
+               ('deleted', true, 'hashed', false, false)
+           ) AS a ("of", "isVerified", "password", "isGenerated", "isAdmin")"#,
+    )
+    .bind(chosen)
+    .execute(&pool)
+    .await?;
+
+    let smtp = [
+        ("GLOBAL_EMAIL_SERVER_TYPE", "Custom SMTP"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.example.com"),
+        ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "oneuptime@example.com"),
+        ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+    ];
+    let cloud = [("BILLING_ENABLED", "true")];
+    let repaired = async |env: &[(&str, &str)]| {
+        let runner = AppDomainDataMigrationRunner::new(
+            pool.clone(),
+            None,
+            None,
+            &services.env(env),
+            ENCRYPTION_SECRET.to_string(),
+            None,
+        );
+        let ran = runner
+            .run_domain_migration("Repair:AddressesNobodyProvedAreKnown")
+            .await;
+        let unproved: Vec<Uuid> =
+            sqlx::query_scalar(r#"SELECT "_id" FROM "User" WHERE "isEmailUnproved""#)
+                .fetch_all(&pool)
+                .await?;
+        Ok::<_, sqlx::Error>((ran.is_ok(), unproved))
+    };
+    assert_eq!(repaired(&smtp).await?, (true, vec![]));
+    assert_eq!(repaired(&cloud).await?, (true, vec![]));
+
+    // Set up, but for a secret that nobody can decrypt any more: no reason to hold up an update.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "emailServerType", "sendgridApiKey",
+               "sendgridFromEmail", "sendgridFromName")
+           VALUES ($1, 1, 'Sendgrid', $2, 'oneuptime@example.com', 'OneUptime')
+           ON CONFLICT ("_id") DO UPDATE SET "emailServerType" = EXCLUDED."emailServerType",
+               "sendgridApiKey" = EXCLUDED."sendgridApiKey",
+               "sendgridFromEmail" = EXCLUDED."sendgridFromEmail",
+               "sendgridFromName" = EXCLUDED."sendgridFromName""#,
+    )
+    .bind(Uuid::nil())
+    .bind(ou_crypto::encrypt("a-key", "a-secret-of-before"))
+    .execute(&pool)
+    .await?;
+    assert_eq!(repaired(&[]).await?, (true, vec![]));
+
+    let rename = |from: &str, to: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"ALTER TABLE "{from}" RENAME TO "{to}""#
+        )))
+    };
+    rename("GlobalConfig", "Away").execute(&pool).await?;
+    assert_eq!(repaired(&[]).await?, (false, vec![]));
+    rename("Away", "GlobalConfig").execute(&pool).await?;
+
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "emailServerType" = NULL, "sendgridApiKey" = NULL"#)
+        .execute(&pool)
+        .await?;
+    // Twice, as an interrupted upgrade does.
+    for _ in 0..2 {
+        assert_eq!(repaired(&[]).await?, (true, vec![chosen]));
+    }
     pool.close().await;
     Ok(())
 }

@@ -287,7 +287,7 @@ Verander de waarde in wat uw afzender werkelijk stuurt (`"status":"firing"`, `FA
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Inkomende aanvraag | Of er binnen een tijdvenster een verzoek is ontvangen | De enige controle die kan afgaan als er niets binnenkomt |
 | Verzoeklichaam | De body van het verzoek | Zoeken naar een deeltekenreeks. Object-bodies worden als compacte JSON vergeleken |
-| Aanvraagheader | De namen van de verzoekheaders | Exacte vergelijking met een hele headernaam, zonder op hoofdletters te letten |
+| Aanvraagheader | De namen van de verzoekheaders behalve `Cookie` | Exacte vergelijking met een hele headernaam, zonder op hoofdletters te letten |
 | Waarde van aanvraagheader | De waarden van de verzoekheaders | Exacte vergelijking met een hele headerwaarde, zonder op hoofdletters te letten |
 | JavaScript-expressie | Elke expressie over `requestBody` en `requestHeaders` | De flexibelste optie: zie [JavaScript-expressies](/docs/monitor/javascript-expression) |
 

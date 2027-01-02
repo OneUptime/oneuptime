@@ -244,7 +244,8 @@ async fn a_links_token_is_text() -> TestResult {
     let new_password = format!("{}-2", password());
     let sign_in = json!({ "data": { "magicLinkToken": tokens[0] } });
     let reset = json!({ "data": { "resetPasswordToken": tokens[1], "password": new_password } });
-    let verify = json!({ "data": { "token": TOKEN } });
+    let given = json!({ "password": password() });
+    let verify = json!({ "data": { "token": TOKEN }, "miscDataProps": given });
     let links = [
         (
             "/api/identity/login-with-magic-link",
@@ -282,6 +283,17 @@ async fn a_links_token_is_text() -> TestResult {
         "/data/resendToken",
         &no_text(),
         VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE,
+    )
+    .await?;
+    // Nothing at all asks for the password; anything else that is no text is no password.
+    let no_passwords: Vec<Value> = no_text().into_iter().filter(|v| !v.is_null()).collect();
+    refuses(
+        &app,
+        "/api/identity/verify-email",
+        &verify,
+        "/miscDataProps/password",
+        &no_passwords,
+        "Password is required.",
     )
     .await?;
     assert_eq!(app.outbox().await?.len(), 2);

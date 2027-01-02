@@ -8,6 +8,7 @@
 //! SNMP traps wait in such lists from the start ([`crate::snmp_trap_queue`]).
 
 use crate::ingest_jobs::{IngestError, IngestJob};
+use crate::requests_at_once::{Room, ROOM_WITHIN};
 use crate::tries::wait_for_next_try;
 use async_trait::async_trait;
 use ou_crypto::hmac_sha256_hex;
@@ -21,6 +22,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
+use uuid::Uuid;
 
 /// The queue of the jobs that work through the monitors' lists.
 const WAITING_MESSAGES_QUEUE: &str = "monitor-waiting-message";
@@ -40,6 +42,10 @@ const MOST_UNFINISHED_TRIES: i32 = 3;
 /// A message in its monitor's list.
 #[derive(Serialize, Deserialize)]
 struct WaitingMessage {
+    /// The project it is for, where that is known. Its text begins with this one, which is read
+    /// before there is memory for all of it ([`project_in_start`]).
+    #[serde(default)]
+    belongs_to: Option<Uuid>,
     /// The name of the job that judges it.
     job: String,
     /// What tells it from every other that its monitor gets.
@@ -48,6 +54,15 @@ struct WaitingMessage {
     data: Value,
     /// How often it could not be judged.
     failures: u64,
+}
+
+/// How many letters of a message's text tell its project.
+const START: i32 = 64;
+
+/// The project that the `start` of a message's text names.
+fn project_in_start(start: &str) -> Option<Uuid> {
+    let named = start.strip_prefix(r#"{"belongs_to":""#)?;
+    named.split('"').next().and_then(|id| id.parse().ok())
 }
 
 /// What tells a message to `address`, the key or the address of a monitor, from every other: all
@@ -88,10 +103,16 @@ impl MessagePlace {
             .await
     }
 
-    /// Has the message, which could not be judged `failures` times, wait as the last of its
-    /// monitor's.
-    pub(crate) async fn keep(&self, data: &Value, failures: u64) -> Result<(), JobError> {
+    /// Has the message, which is for `project` and could not be judged `failures` times, wait as
+    /// the last of its monitor's.
+    pub(crate) async fn keep(
+        &self,
+        data: &Value,
+        project: Option<Uuid>,
+        failures: u64,
+    ) -> Result<(), JobError> {
         let message = WaitingMessage {
+            belongs_to: project,
             job: self.job.to_string(),
             id: self.id.clone(),
             data: data.clone(),
@@ -148,6 +169,18 @@ impl WaitingMessages {
         let until = Instant::now() + JOB_WORKS_FOR;
         let mut wait = Duration::ZERO;
         for _ in 0..MAX_MESSAGES_PER_JOB {
+            let next = self
+                .queue
+                .look_at_first_in_list(WAITING_MESSAGES_QUEUE, list, START);
+            let (length, start) = next.await?.unwrap_or_default();
+            let mut room = Room::for_request();
+            if let Some(needed) = room.needed_by(length, None).await {
+                let found = room.become_of(needed, project_in_start(&start)).await;
+                if found.is_err() {
+                    wait = ROOM_WITHIN;
+                    break;
+                }
+            }
             let first = self
                 .queue
                 .take_first_in_list(WAITING_MESSAGES_QUEUE, list)
@@ -200,6 +233,11 @@ impl WaitingMessages {
             }
             Err(IngestError::Retry(error)) => (error, false),
             Err(IngestError::Passing(error)) => (error, true),
+            Err(IngestError::NotItsTurn(_)) => {
+                // Others take the memory that it needs: it did not fail.
+                self.try_again(item.id, &message, ROOM_WITHIN).await?;
+                return Ok(Some(ROOM_WITHIN));
+            }
         };
         message.failures += 1;
         let Some(wait) = wait_for_next_try(message.failures, may_pass) else {
@@ -211,10 +249,19 @@ impl WaitingMessages {
             failures = message.failures,
             "{error} The message is judged again in {wait:?}."
         );
-        self.queue
-            .try_again_in_list(item.id, &json!(message), 0, wait)
-            .await?;
+        self.try_again(item.id, &message, wait).await?;
         Ok(Some(wait))
+    }
+
+    async fn try_again(
+        &self,
+        item_id: i64,
+        message: &WaitingMessage,
+        wait: Duration,
+    ) -> Result<(), JobError> {
+        self.queue
+            .try_again_in_list(item_id, &json!(message), 0, wait)
+            .await
     }
 
     async fn done(&self, item_id: i64) -> Result<Option<Duration>, JobError> {
@@ -231,5 +278,31 @@ impl WorkerJobHandler for WaitingMessages {
         };
         let worked = self.work(list).await;
         worked.map_err(|error| HandlerError::caused_by(&error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_messages_text_begins_with_its_project() {
+        let project = Uuid::new_v4();
+        let start_of = |belongs_to| -> String {
+            let message = WaitingMessage {
+                belongs_to,
+                job: "incoming-email-ingest".to_string(),
+                id: "1".to_string(),
+                data: json!({ "attachments": [], "secretKey": "key" }),
+                failures: 0,
+            };
+            let text = json!(message).to_string();
+            text.chars().take(START as usize).collect()
+        };
+        for known in [Some(project), None] {
+            assert_eq!(project_in_start(&start_of(known)), known);
+        }
+        // One that an earlier release kept.
+        assert_eq!(project_in_start(r#"{"data":{"attachments":[]"#), None);
     }
 }

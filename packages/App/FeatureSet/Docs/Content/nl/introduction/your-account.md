@@ -42,7 +42,7 @@ Klik rechtsboven op uw foto en kies **Gebruikersprofiel**. De pagina **Overzicht
 
 Klik op **Gebruiker bewerken** en wijzig wat u nodig hebt:
 
-- **E-mail**: het adres waarmee u inlogt. Als u het wijzigt, stuurt OneUptime een link naar het nieuwe adres, en uw adres verandert zodra u die opent. Tot die tijd logt u in met het huidige adres, en **Wijziging annuleren** stopt de wijziging. Het eigen adres van een hoofdbeheerder verandert meteen. Verloopt de link, dan stuurt **Link opnieuw versturen** een nieuwe. Telkens wanneer uw adres verandert, stuurt OneUptime een e-mail naar het adres dat u had.
+- **E-mail**: het adres waarmee u inlogt. Als u het wijzigt, stuurt OneUptime een link naar het nieuwe adres, en uw adres verandert zodra u die opent in een browser waarin u bent ingelogd. Tot die tijd logt u in met het huidige adres, en **Wijziging annuleren** stopt de wijziging. Het eigen adres van een hoofdbeheerder verandert meteen. Verloopt de link, dan stuurt **Link opnieuw versturen** een nieuwe. Telkens wanneer uw adres verandert, stuurt OneUptime een e-mail naar het adres dat u had.
 - **Volledige naam**: de naam die uw team overal in OneUptime ziet.
 - **Tijdzone**: de tijdzone waarin het dashboard tijden toont en leest, en die van de tijden in meldingen aan u.
 - **Tijdnotatie**: **12 uur** (5:14 PM) of **24 uur** (17:14), voor elke tijd die het dashboard toont, ook in de grafieken, en voor de tijden in meldingen aan u. **Automatisch (van uw browser)**, de standaard, volgt in het dashboard uw browser, en meldingen gebruiken dan 12 uur, behalve de twee die hun tijden altijd al in de 24-uursnotatie schreven: de herinnering voor een oproepdienst en de melding over een stap van een beveiligingszaak die geen stand meer houdt.
@@ -81,7 +81,7 @@ Een nieuw wachtwoord meldt elk apparaat af bij uw account, en elke al verzonden 
 
 Elke pagina waar u een wachtwoord instelt, vraagt hetzelfde: aanmelden, de resetlink van **Wachtwoord vergeten?**, deze pagina en **Wachtwoord instellen** van een serverbeheerder. Een wachtwoord dat u vóór deze regel hebt ingesteld, blijft werken tot u het wijzigt.
 
-Zolang het adres van een nieuw account niet is bevestigd, kan niemand met het wachtwoord ervan inloggen. Logt u eerst op een andere manier in, bijvoorbeeld met Google, Microsoft, SSO of een inloglink, dan bevestigt dat uw adres en wordt het wachtwoord verwijderd, omdat iemand anders het kan hebben gekozen. OneUptime stuurt u dan een e-mail, en met **Wachtwoord vergeten?** stelt u een nieuw wachtwoord in.
+Zolang het adres van een nieuw account niet is bevestigd, kan niemand met het wachtwoord ervan inloggen. In de browser waarin u zich hebt geregistreerd, bevestigt de link die OneUptime u mailt het meteen. In elke andere browser vraagt de pagina om het wachtwoord dat u hebt gekozen: voer het in, of klik op **Bevestigen zonder wachtwoord**, waarmee het wordt verwijderd. Logt u eerst op een andere manier in, bijvoorbeeld met Google, Microsoft, SSO of een inloglink, dan bevestigt dat uw adres en wordt ook het wachtwoord verwijderd, omdat iemand anders het kan hebben gekozen. OneUptime stuurt u dan een e-mail, en met **Wachtwoord vergeten?** stelt u een nieuw wachtwoord in. Op een server die geen e-mail kan versturen, werkt het wachtwoord meteen. Daar wordt het verwijderd wanneer u voor het eerst met Google, Microsoft of de eigen SSO van de server inlogt, en daarmee ook de passkeys, de tweefactorauthenticatie en de gekoppelde MCP-clients van het account. Het account wordt ook overal elders uitgelogd, en een pagina vertelt u dat. Inloggen met de eigen SSO van een project verwijdert niets.
 
 ### Een passkey toevoegen
 
@@ -110,7 +110,7 @@ De link werkt één keer, gedurende 15 minuten, en een nieuwere link vervangt he
 
 ### Tweefactorauthenticatie aanzetten
 
-Tweefactorauthenticatie geldt wanneer u zich aanmeldt met uw wachtwoord of met een gemailde link. Ze wordt pas ingeschakeld als uw tweede stap werkt, dus ze vraagt nooit om een stap die u niet hebt.
+Tweefactorauthenticatie geldt wanneer u zich aanmeldt met uw wachtwoord of met een gemailde link. Ze wordt pas ingeschakeld als uw tweede stap werkt, dus ze vraagt nooit om een stap die u niet hebt. Op OneUptime Cloud vraagt ook single sign-on erom, één keer voor elke provider die u aanmeldt.
 
 :::steps
 ### Uw tweede stap kiezen
@@ -144,12 +144,12 @@ Hebt u nog geen back-upcodes, dan toont OneUptime ze daarna één keer, en bent 
 
 Op een server die single sign-on vereist, meldt u zich alleen aan via de identiteitsprovider van uw organisatie, zoals Okta of Microsoft Entra ID, en stelt OneUptime voor u geen wachtwoord, passkey of tweefactorauthenticatie in. Het **Gebruikersprofiel** heeft dan geen sectie **Beveiliging**, en het **Overzicht** noemt uw provider onder **Single Sign-On**. Wijzig uw wachtwoord en uw tweede stap bij uw identiteitsprovider. Wat u eerder hebt ingesteld, blijft bewaard: het werkt pas weer als de server geen single sign-on meer vereist, tenzij een serverbeheerder het wist, en dan krijgt u een e-mail. Hoofdbeheerders houden hun eigen instellingen onder **Beveiliging**.
 
-Hetzelfde gebeurt als elk project waartoe u behoort single sign-on vereist en **Aanmelden beheren met SSO** heeft ingeschakeld. Uw wachtwoord meldt u nog steeds aan bij OneUptime, maar elk project vraagt om SSO, dus stelt OneUptime voor u geen nieuw wachtwoord, nieuwe passkey of nieuwe tweede stap in:
+Hetzelfde gebeurt als elk project waartoe u behoort single sign-on vereist en **Aanmelden beheren met SSO** heeft ingeschakeld. Een wachtwoord dat u al hebt, meldt u nog steeds aan bij OneUptime, maar elk project vraagt om SSO, dus stelt OneUptime voor u geen nieuw wachtwoord, nieuwe passkey of nieuwe tweede stap in:
 
 - **Een project dat dat niet doet**: zodra u lid bent van, of uitgenodigd bent voor, een project dat geen SSO vereist of **Aanmelden beheren met SSO** niet heeft ingeschakeld, komt uw sectie **Beveiliging** terug. Het **Overzicht** noemt die projecten dan onder **Single Sign-On**, als de reden dat uw instellingen van uzelf zijn. Verlaat u dat project, dan raakt u ze weer kwijt.
 - **Projecten met verschillende providers**: als al uw projecten het aanmelden beheren, elk met een eigen identiteitsprovider, noemt het **Overzicht** elke provider.
-- **Hoofdbeheerders** houden altijd hun eigen instellingen onder **Beveiliging**.
-- **Wat u eerder hebt ingesteld**, blijft bewaard. Een serverbeheerder kan het wissen, en ook een eigenaar van alle projecten waartoe u behoort; u krijgt een e-mail als dat gebeurt.
+- **Hoofdbeheerders** houden altijd hun eigen instellingen onder **Beveiliging**, met één uitzondering: bent u op een server die geen e-mail kan versturen pas na uw registratie hoofdbeheerder geworden, dan verwijdert uw eerste aanmelding met de eigen SSO van de server wat u had ingesteld. Stel dan een nieuw wachtwoord in: daarmee komt u binnen als de provider niet werkt.
+- **Wat u eerder hebt ingesteld**, blijft bewaard, behalve op een server die geen e-mail kan versturen: daar verwijdert uw eerste aanmelding met de eigen SSO van de server, Google of Microsoft het, omdat iemand anders het kan hebben ingesteld. Een serverbeheerder kan het wissen, en ook een eigenaar van alle projecten waartoe u behoort; u krijgt een e-mail als dat gebeurt.
 
 ### Bevestigen dat u het bent
 
@@ -165,7 +165,7 @@ Het venster **Bevestig dat u het bent** vraagt om uw wachtwoord en, zolang tweef
 
 Nadat u hebt bevestigd, wordt het u in die browser 10 minuten lang niet opnieuw gevraagd. Vijf verkeerde pogingen melden die browser af, maar vergrendelen uw account nooit: meld u opnieuw aan en probeer het nog een keer. OneUptime stuurt u een e-mail als dat gebeurt, en telkens wanneer een back-upcode bevestigt dat u het bent.
 
-Op een zelf-gehoste server bevestigen hoofdbeheerders op dezelfde manier dat zij het zijn voordat ze wijzigen hoe iemand anders zich aanmeldt, het account van iemand anders verwijderen, iemand hoofdbeheerder maken, de single sign-on-providers of e-mailinstellingen van de server wijzigen, mensen zonder uitnodiging aan teams laten toevoegen of een master API-sleutel maken of weer inschakelen. De master API-sleutel kan deze wijzigingen niet doen.
+Op een zelf-gehoste server bevestigen hoofdbeheerders op dezelfde manier dat zij het zijn voordat ze wijzigen hoe iemand anders zich aanmeldt, het account van iemand anders verwijderen, iemand hoofdbeheerder maken, de single sign-on-providers of e-mailinstellingen van de server wijzigen, mensen zonder uitnodiging aan teams laten toevoegen, de uitnodigingslink ophalen van iemand die nog geen wachtwoord heeft, of een master API-sleutel maken of weer inschakelen. De master API-sleutel kan deze wijzigingen niet doen.
 
 Opnieuw aanmelden telt alleen als uw identiteitsprovider aangeeft dat u zich hebt aangemeld nadat OneUptime u ernaartoe stuurde. Meldt de provider u aan met een sessie die hij al heeft, zonder om uw wachtwoord te vragen, dan bevestigt dat niets: meld u eerst af bij de provider en klik dan op **Opnieuw aanmelden**. Waar uw server aanmelden met een gemailde link toestaat, doet **Op een andere manier aanmelden** dat in plaats daarvan. Wat OneUptime aan elke provider vraagt, en wat een beheerder kan wijzigen als opnieuw aanmelden niets bevestigt:
 
@@ -224,7 +224,7 @@ Dat adres heeft al een OneUptime-account, dus het registreren heeft niets aangem
 :::
 
 :::details Mijn e-mailadres is niet gewijzigd
-Uw adres verandert pas zodra u de link opent die OneUptime naar het nieuwe adres stuurde. De link werkt 24 uur: is hij verlopen, dan staat dat in uw profiel, en **Link opnieuw versturen** stuurt een nieuwe. Gebruikt een ander account dat adres al, dan staat dat in de e-mail die daarheen ging, en blijft uw adres zoals het is.
+Uw adres verandert pas zodra u de link opent die OneUptime naar het nieuwe adres stuurde, en alleen in een browser waarin u bij uw account bent ingelogd. De link werkt 24 uur: is hij verlopen, dan staat dat in uw profiel, en **Link opnieuw versturen** stuurt een nieuwe. Gebruikt een ander account dat adres al, dan staat dat in de e-mail die daarheen ging, en blijft uw adres zoals het is.
 :::
 
 :::details Ik kreeg een e-mail dat mijn e-mailadres is gewijzigd
@@ -236,11 +236,11 @@ Wanneer iemand zich met alleen uw wachtwoord aanmeldt, vanaf een apparaat of van
 :::
 
 :::details Ik ben mijn authenticator-app kwijt
-Kies bij de tweede stap van het inloggen **Geen toegang meer tot uw authenticator-app?** en voer een van uw back-upcodes in. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg uw nieuwe app toe. Zonder back-upcodes vraagt u een beheerder van uw OneUptime-installatie om de tweefactorauthenticatie van uw account te resetten. Bent u de enige, zie dan [Een hoofdbeheerder weer binnenlaten](/docs/self-hosted/hardening#een-hoofdbeheerder-weer-binnenlaten).
+Kies bij de tweede stap van het inloggen **Geen toegang meer tot uw authenticator-app?** en voer een van uw back-upcodes in. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg uw nieuwe app toe. Zonder back-upcodes vraagt u een beheerder van uw OneUptime-installatie om de tweefactorauthenticatie van uw account te resetten. Bent u de enige, zie dan [Een hoofdbeheerder weer binnenlaten](/docs/self-hosted/hardening#een-hoofdbeheerder-weer-binnenlaten). Op OneUptime Cloud schrijft u in plaats daarvan naar support@oneuptime.com, of vraagt u, als SSO uw aanmelding beheert, een Projecteigenaar om uw aanmeldinstellingen te wissen.
 :::
 
 :::details Inloggen laat mij wachten voordat ik een andere code probeer
-Na vijf verkeerde codes op rij wacht elke volgende code voordat die wordt gecontroleerd: één minuut, dan twee, dan vier, enzovoort, tot een uur. OneUptime telt verkeerde codes voor uw account, waar ze ook worden ingevoerd, stuurt u een e-mail wanneer het wachten begint, en begint opnieuw te tellen zodra u een code goed invoert. Wacht en probeer het opnieuw, log in met een beveiligingssleutel, of kies **Geen toegang meer tot uw authenticator-app?** en voer een back-upcode in. Hebt u die codes niet ingevoerd, dan kent iemand uw wachtwoord of kan iemand uw e-mail lezen, en de e-mail die OneUptime u heeft gestuurd, zegt welke van de twee. Kan iemand uw e-mail lezen, wijzig dan eerst het wachtwoord van uw e-mailaccount en verwijder elke doorstuurregel die u niet zelf hebt ingesteld: een nieuw OneUptime-wachtwoord alleen houdt diegene niet tegen om nog een inloglink aan te vragen. Reset daarna uw wachtwoord met **Wachtwoord vergeten?** op de inlogpagina, wat het wachten beëindigt en elke al verzonden inloglink ongeldig maakt.
+Na vijf verkeerde codes op rij wacht elke volgende code voordat die wordt gecontroleerd: één minuut, dan twee, dan vier, enzovoort, tot een uur. OneUptime telt verkeerde codes voor uw account, waar ze ook worden ingevoerd, stuurt u een e-mail wanneer het wachten begint, en begint opnieuw te tellen zodra u een code goed invoert. Wacht en probeer het opnieuw, log in met een beveiligingssleutel, of kies **Geen toegang meer tot uw authenticator-app?** en voer een back-upcode in. Hebt u die codes niet ingevoerd, dan kent iemand uw wachtwoord, kan iemand uw e-mail lezen of heeft iemand zich op OneUptime Cloud als u aangemeld via de single sign-on van een project, en de e-mail die OneUptime u heeft gestuurd, zegt welke van de drie. Kan iemand uw e-mail lezen, wijzig dan eerst het wachtwoord van uw e-mailaccount en verwijder elke doorstuurregel die u niet zelf hebt ingesteld: een nieuw OneUptime-wachtwoord alleen houdt diegene niet tegen om nog een inloglink aan te vragen. Reset daarna uw wachtwoord met **Wachtwoord vergeten?** op de inlogpagina, wat het wachten beëindigt en elke al verzonden inloglink ongeldig maakt. Op OneUptime Cloud kan daarna geen project u met zijn single sign-on aanmelden tot u die opnieuw bevestigt vanuit uw e-mail: kwam diegene langs die weg, zeg het dan ook tegen een beheerder van het project.
 :::
 
 :::details Tijden in het dashboard wijken een uur af

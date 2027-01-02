@@ -60,6 +60,8 @@ const DAY: number = 24 * HOUR;
 
 const T0: number = Date.parse("2026-11-15T09:00:00.000Z");
 
+const SERVER_URL: string = "https://oneuptime.com";
+
 const SESSION_A: string = "6a6a6a6a-6a6a-46a6-86a6-6a6a6a6a6a6a";
 const SESSION_B: string = "7b7b7b7b-7b7b-47b7-87b7-7b7b7b7b7b7b";
 
@@ -90,6 +92,7 @@ async function signIn(
     }),
     refreshToken: `refresh-of-${sessionId}`,
     refreshTokenExpiresAt: new Date(nowMs + 30 * DAY).toISOString(),
+    serverUrl: SERVER_URL,
   });
 }
 
@@ -266,6 +269,7 @@ describe("how long since the person last used the app", () => {
       }),
       refreshToken: "refresh",
       refreshTokenExpiresAt: new Date(T0 + 30 * DAY).toISOString(),
+      serverUrl: SERVER_URL,
     });
     await launch(T0, "background");
 
@@ -615,6 +619,7 @@ describe("the first launch with nothing kept (an app updated to one that keeps i
       }),
       refreshToken: "refresh",
       refreshTokenExpiresAt: new Date(T0 + 30 * DAY).toISOString(),
+      serverUrl: SERVER_URL,
     });
     await launch(T0 + 45 * MINUTE);
 
@@ -960,6 +965,7 @@ describe("when a report of the person's activity is due", () => {
       }),
       refreshToken: "refresh",
       refreshTokenExpiresAt: new Date(T0 + 30 * DAY).toISOString(),
+      serverUrl: SERVER_URL,
     });
 
     expect(getReportedActivityAtMs()).toBe(T0 - MINUTE);
@@ -970,6 +976,7 @@ describe("when a report of the person's activity is due", () => {
       accessToken: "not-a-jwt",
       refreshToken: "refresh",
       refreshTokenExpiresAt: new Date(T0 + 30 * DAY).toISOString(),
+      serverUrl: SERVER_URL,
     });
 
     expect(getReportedActivityAtMs()).toBeNull();

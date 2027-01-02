@@ -287,8 +287,9 @@ async fn a_privacy_rule_makes_the_episode_of_a_private_record_private_pg() -> Te
         grouping_rule(&w, kind, TEMPLATES, 1, &[policy]).await?;
         let record = open(&w, kind, true, None).await?;
         let episode = episode_of(&w, kind, record).await?;
-        let (is_private, _) = who_may_see(&w, episodes, episode).await?;
-        assert!(is_private, "{kind:?}");
+        // It is on no status page, whatever the grouping rule says.
+        let seen = who_may_see(&w, episodes, episode).await?;
+        assert_eq!(seen, (true, false), "{kind:?}");
         assert_eq!(
             opened_by_bob(&w, episodes, episode).await?,
             None,

@@ -85,7 +85,7 @@ Custom address rules:
 
 - 3 to 64 characters: lowercase letters, numbers, dots (`.`), hyphens (`-`) and underscores (`_`), with no two dots in a row. It must start and end with a letter or a number. Uppercase input is lowercased for you.
 - The domain is always the server's inbound email domain.
-- The name must not already be used by another monitor. Every project on the server shares the inbound domain, so the name must be unique across all of them.
+- The name must not already be used by another monitor, nor have been used by another project. Every project on the server shares the inbound domain, so the name must be unique across all of them.
 - Names in the form `monitor-{id}` and `workflow-{id}` are reserved for generated addresses. Mailbox names that belong to the domain itself are reserved too: `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` and `webmaster`.
 
 A custom address is just as much a credential as a generated one: anyone who knows it can send email that this monitor evaluates. Generated addresses are practically impossible to guess, but a short, obvious name is not. Pick something hard to guess if that matters to you.

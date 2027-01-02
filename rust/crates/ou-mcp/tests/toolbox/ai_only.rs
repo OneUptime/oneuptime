@@ -340,7 +340,11 @@ async fn a_probe_is_told_with_when_it_was_last_alive_and_how_much_it_checks() ->
     let went_quiet = now - Duration::minutes(90);
     let office = make(pool, "Probe", PROJECT_A, probe("Office", now)).await?;
     let warehouse = make(pool, "Probe", PROJECT_A, probe("Warehouse", went_quiet)).await?;
-    make(pool, "Probe", PROJECT_B, probe("Theirs", now)).await?;
+    // Another project's probe is its own, whatever it is marked as.
+    for (name, is_marked) in [("Theirs", false), ("Marked", true)] {
+        let fields = and(probe(name, now), json!({ "isGlobalProbe": is_marked }));
+        make(pool, "Probe", PROJECT_B, fields).await?;
+    }
     // One the installation runs for every project: it is in none.
     let frankfurt = id("frankfurt");
     insert_row(
@@ -1143,6 +1147,44 @@ async fn what_stands_around_a_cloud_resource_is_named_both_ways() -> TestResult 
         .await?;
     assert_eq!(fields(&one, "other"), ["sg-0def"], "{one}");
     assert!(fields(&one, "otherCloudResourceId").is_empty(), "{one}");
+    Ok(())
+}
+
+/// However many stand behind a load balancer, those the answer tells of are told by name.
+#[tokio::test]
+async fn each_of_many_around_a_cloud_resource_is_told_by_its_name() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::new().await?);
+    let pool = &server.pool;
+    // A name its cloud lets a person give, as long as some do, with what a pattern would read.
+    let own_name = |at: usize| format!("web_*_{}-{at:02}", "shop_front".repeat(18));
+    let behind: Vec<Value> = (0..60)
+        .map(|at| json!({ "kind": "routes-to", "target": own_name(at) }))
+        .collect();
+    let front = cloud_resource("Shop front", ("LoadBalancer", "lb-1"), json!(behind));
+    let front = make(pool, "CloudResource", PROJECT_A, front).await?;
+    for at in 0..60 {
+        let name = format!("Server {at:02}");
+        let listed = and(
+            cloud_resource(&name, ("Instance", &own_name(at)), json!([])),
+            json!({ "resourceIdentifier": name }),
+        );
+        make(pool, "CloudResource", PROJECT_A, listed).await?;
+    }
+    for props in askers()? {
+        let one = server
+            .told(
+                &props,
+                "query_cloud_resource",
+                json!({ "cloudResourceId": front }),
+            )
+            .await?;
+        let named: Vec<String> = (0..40).map(|at| format!("Server {at:02}")).collect();
+        assert_eq!(fields(&one, "other"), named, "{one}");
+        assert!(
+            one.contains("20 more relationships are not listed."),
+            "{one}"
+        );
+    }
     Ok(())
 }
 

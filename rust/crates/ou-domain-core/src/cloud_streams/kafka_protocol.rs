@@ -654,11 +654,14 @@ pub struct RecordSet {
     pub skipped: SkippedBatches,
 }
 
-/// A Fetch v4 answer: how long the broker asks the reader to wait, and each partition.
+/// A Fetch v4 answer: how long the broker asks the reader to wait, and each partition. Once its
+/// batches came to more than [`MAX_DECOMPRESSED_FETCH_BYTES`], the rest is left for the next
+/// fetch, and a partition of which nothing was read is not among those returned.
 pub fn decode_fetch(body: &[u8]) -> Result<(i32, Vec<KafkaFetchedPartition>), KafkaProtocolError> {
     let mut reader = KafkaReader::new(body, 0);
     let throttle_time_ms = reader.int32()?;
     let mut partitions = Vec::new();
+    let mut unpacked = 0;
     for _ in 0..reader.array_count(100)?.unwrap_or(0) {
         reader.string()?; // topic
         for _ in 0..reader.array_count(1024)?.unwrap_or(0) {
@@ -670,8 +673,9 @@ pub fn decode_fetch(body: &[u8]) -> Result<(i32, Vec<KafkaFetchedPartition>), Ka
                 reader.int64()?; // aborted transactions
                 reader.int64()?;
             }
-            let set = match reader.bytes()? {
-                Some(records) => decode_record_set(records)?,
+            let set = match reader.bytes()?.filter(|records| !records.is_empty()) {
+                Some(_) if unpacked > MAX_DECOMPRESSED_FETCH_BYTES => continue,
+                Some(records) => decode_record_set(records, &mut unpacked)?,
                 None => RecordSet::default(),
             };
             partitions.push(KafkaFetchedPartition {
@@ -692,6 +696,9 @@ const COMPRESSION_GZIP: i16 = 1;
 const CONTROL_BATCH: i16 = 0x20;
 /// A batch's records, once decompressed, are at most this many bytes.
 pub const MAX_DECOMPRESSED_BATCH_BYTES: usize = 16 * 1024 * 1024;
+/// What the batches of one answer may come to in memory before the rest is left for the next
+/// fetch. An answer whose batches are not packed never comes to as much.
+pub const MAX_DECOMPRESSED_FETCH_BYTES: usize = 32 * 1024 * 1024;
 
 const DAMAGED: &str = "is damaged";
 const TOO_LARGE: &str = "is larger than OneUptime takes";
@@ -699,12 +706,16 @@ const PACKED_OTHERWISE: &str = "is packed in a way that OneUptime does not read"
 
 /// The records of a fetch's record set, every whole batch of it: v2 batches, and v0 and v1
 /// message sets. A batch the set cuts off at its end is left for the next fetch
-/// (`decodeRecordSet`).
-pub fn decode_record_set(data: &[u8]) -> Result<RecordSet, KafkaProtocolError> {
+/// (`decodeRecordSet`), and so is what stands behind [`MAX_DECOMPRESSED_FETCH_BYTES`]: what the
+/// batches come to is added to `unpacked`.
+pub fn decode_record_set(
+    data: &[u8],
+    unpacked: &mut usize,
+) -> Result<RecordSet, KafkaProtocolError> {
     let mut set = RecordSet::default();
     let mut position = 0usize;
     // A batch's header up to its magic byte: base offset, length, epoch.
-    while data.len().saturating_sub(position) >= 17 {
+    while data.len().saturating_sub(position) >= 17 && *unpacked <= MAX_DECOMPRESSED_FETCH_BYTES {
         let mut header = KafkaReader::new(data, position);
         let base_offset = header.int64()?;
         let length = header.int32()?;
@@ -719,7 +730,7 @@ pub fn decode_record_set(data: &[u8]) -> Result<RecordSet, KafkaProtocolError> {
         let magic = batch.get(4).map_or(-1, |byte| i8::from_be_bytes([*byte]));
         match magic {
             2 => {
-                let (records, last_offset) = decode_batch_v2(base_offset, batch)?;
+                let (records, last_offset) = decode_batch_v2(base_offset, batch, unpacked)?;
                 match records {
                     Ok(records) => set.records.extend(records),
                     Err(why) => set.skipped.add(base_offset, why),
@@ -740,10 +751,12 @@ pub fn decode_record_set(data: &[u8]) -> Result<RecordSet, KafkaProtocolError> {
     Ok(set)
 }
 
-/// A v2 batch's records, or what keeps them from being read, and the offset of the last one.
+/// A v2 batch's records, or what keeps them from being read, and the offset of the last one. What
+/// it comes to is added to `unpacked`.
 fn decode_batch_v2(
     base_offset: i64,
     batch: &[u8],
+    unpacked: &mut usize,
 ) -> Result<(Result<Vec<KafkaRecord>, &'static str>, i64), KafkaProtocolError> {
     let mut reader = KafkaReader::new(batch, 0);
     reader.int32()?; // partition leader epoch
@@ -773,12 +786,14 @@ fn decode_batch_v2(
         .ok_or_else(|| error("The message ends before what it says it holds."))?;
     let body = match attributes & 0x07 {
         COMPRESSION_NONE => Ok(rest.to_vec()),
-        COMPRESSION_GZIP => {
-            gunzip(rest, MAX_DECOMPRESSED_BATCH_BYTES).map_err(|error| match error {
+        COMPRESSION_GZIP => gunzip(rest, MAX_DECOMPRESSED_BATCH_BYTES).map_err(|error| {
+            // It was unpacked up to where it breaks off, and counts as the largest does.
+            *unpacked += MAX_DECOMPRESSED_BATCH_BYTES;
+            match error {
                 DecompressError::DecompressedTooLarge { .. } => TOO_LARGE,
                 _ => DAMAGED,
-            })
-        }
+            }
+        }),
         _ => Err(PACKED_OTHERWISE),
     };
     let body = match body {
@@ -789,6 +804,7 @@ fn decode_batch_v2(
         .ok()
         .filter(|count| *count <= 1_000_000)
         .ok_or_else(|| error(format!("A batch of {count} records.")))?;
+    *unpacked += body.len() + count * size_of::<KafkaRecord>();
     let mut records = Vec::with_capacity(count.min(10_000));
     let mut record_reader = KafkaReader::new(&body, 0);
     for _ in 0..count {
@@ -856,6 +872,11 @@ mod tests {
     const KAFKA_ERROR_SASL_AUTHENTICATION_FAILED: i16 = 58;
 
     type TestResult = Result<(), KafkaProtocolError>;
+
+    /// A record set that is all of an answer.
+    fn decode_record_set(data: &[u8]) -> Result<RecordSet, KafkaProtocolError> {
+        super::decode_record_set(data, &mut 0)
+    }
 
     #[test]
     fn crc32c_is_castagnolis() {
@@ -1090,6 +1111,70 @@ mod tests {
                 .and_then(|record| record.value.clone()),
             Some(b"{\"records\":[]}".to_vec())
         );
+        Ok(())
+    }
+
+    /// A fetch's answer that holds each partition's batches.
+    fn answer_of(sets: &[(i32, Vec<u8>)]) -> Result<Vec<u8>, KafkaProtocolError> {
+        let mut body = KafkaWriter::new();
+        body.int32(0)
+            .array_count(1)?
+            .string(Some("logs"))?
+            .array_count(sets.len())?;
+        for (partition, batches) in sets {
+            body.int32(*partition)
+                .int16(KAFKA_ERROR_NONE)
+                .int64(72)
+                .int64(72)
+                .array_count(0)?
+                .bytes(Some(batches))?;
+        }
+        Ok(body.into_bytes())
+    }
+
+    #[test]
+    fn what_the_packed_batches_of_an_answer_come_to_has_a_limit() -> TestResult {
+        // Six batches of 12 events of 1 MiB each, less what stands before an offset.
+        let event = "0".repeat(1024 * 1024);
+        let packed = gzip(&records_of(&[event.as_str(); 12]))?;
+        let batches_from = |offset: i64| {
+            let batches = (offset / 12..6)
+                .map(|batch| framed(batch * 12, COMPRESSION_GZIP, 12, &packed, false));
+            batches.collect::<Vec<_>>().concat()
+        };
+        let mut fetched = Vec::new();
+        for (first, second) in [(0, 0), (36, 0), (72, 0), (72, 36)] {
+            let answer = answer_of(&[(0, batches_from(first)), (1, batches_from(second))])?;
+            let (_, partitions) = decode_fetch(&answer)?;
+            let read = partitions
+                .iter()
+                .map(|read| (read.partition, read.records.len(), read.next_offset));
+            fetched.push(read.collect::<Vec<_>>());
+        }
+        // A partition whose batches were not looked at is not said to be read to its end.
+        assert_eq!(
+            fetched,
+            [
+                vec![(0, 36, Some(36))],
+                vec![(0, 36, Some(72))],
+                vec![(0, 0, None), (1, 36, Some(36))],
+                vec![(0, 0, None), (1, 36, Some(72))],
+            ]
+        );
+
+        // Events of one byte take many times that, and a batch that breaks off is unpacked too.
+        let tiny = gzip(&records_of(&vec!["0"; 400_000]))?;
+        let broken = &packed[..packed.len() - 1];
+        for (packed, count, batches_read) in [(tiny.as_slice(), 400_000, 2), (broken, 12, 3)] {
+            let batches = (0..6).map(|batch| {
+                let offset = batch * i64::from(count);
+                framed(offset, COMPRESSION_GZIP, count, packed, false)
+            });
+            let answer = answer_of(&[(0, batches.collect::<Vec<_>>().concat())])?;
+            let (_, partitions) = decode_fetch(&answer)?;
+            let read_to = partitions.first().and_then(|read| read.next_offset);
+            assert_eq!(read_to, Some(batches_read * i64::from(count)), "{count}");
+        }
         Ok(())
     }
 

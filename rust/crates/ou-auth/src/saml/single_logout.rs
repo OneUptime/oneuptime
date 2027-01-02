@@ -672,7 +672,7 @@ impl SamlSingleLogout {
         let root = (message.kind == SamlLogoutMessageKind::Request)
             .then(|| parse_xml_strict(&message.xml).ok())??;
         let is_request =
-            root.local_name == "LogoutRequest" && root.namespace_uri == SAML_PROTOCOL_NS;
+            root.local_name == "LogoutRequest" && &*root.namespace_uri == SAML_PROTOCOL_NS;
         root.attr("ID")
             .map(str::trim)
             .filter(|id| {
@@ -773,7 +773,7 @@ impl SamlSingleLogout {
             }
         };
 
-        if root.namespace_uri != SAML_PROTOCOL_NS {
+        if &*root.namespace_uri != SAML_PROTOCOL_NS {
             return Err(AuthError::BadData(
                 "SAML SLO root must be in SAML 2.0 protocol namespace.".to_string(),
             ));

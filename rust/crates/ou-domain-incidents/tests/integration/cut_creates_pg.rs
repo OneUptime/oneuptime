@@ -1408,6 +1408,15 @@ fn what_a_node_release_did_not_finish_is_finished_once() -> TestResult {
         .await?;
         assert_eq!(status, puts_offline.id_of("Offline"));
         assert!(server.is_private(&puts_offline, "Incident").await?);
+        let is_shown: bool = sqlx::query_scalar(
+            r#"SELECT "isVisibleOnStatusPage" FROM "Incident"
+               WHERE "projectId" = $1 AND "title" = $2"#,
+        )
+        .bind(puts_offline.project)
+        .bind(TITLE)
+        .fetch_one(&server.pool)
+        .await?;
+        assert!(!is_shown, "also once somebody makes it public");
         // Whoever may read the check may not read of its alert any more.
         assert!(server.is_private(&of_a_check, "Alert").await?);
         let health: String =

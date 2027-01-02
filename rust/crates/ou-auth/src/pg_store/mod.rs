@@ -21,8 +21,10 @@
 //! its person's is kept in the cache (`Reauthentication`), and an OIDC
 //! provider's authorization endpoint is read from its discovery document.
 
+mod consents_from_before;
 mod helpers;
 mod identity_store;
+mod sso_consent;
 mod sso_private;
 
 use helpers::*;
@@ -96,6 +98,10 @@ pub const SIGN_IN_NO_LONGER_ACCEPTED_REASON: &str =
 /// a sign-out, here or at the identity provider, and a reset password.
 const SIGNED_OUT: &str = "User logout";
 const PASSWORD_RESET: &str = "Password reset";
+
+/// The same (`SessionEndCause.AddressProved`): a session from before somebody first proved the
+/// account's address ([`IdentityStore::give_to_owner_of_address`]).
+const ADDRESS_PROVED: &str = "Address proved";
 
 /// The same, a private page's reader who signed out (`STATUS_PAGE_SESSION_SIGNED_OUT_REASON`).
 const READER_SIGNED_OUT: &str = "User logged out";

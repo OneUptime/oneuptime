@@ -109,9 +109,11 @@ import CommandPolicy from "./CommandPolicy";
  *     (a strategic-merge `$patch`, `$retainKeys` or `$setElementOrder` on
  *     a pod spec or above it, a merge patch that sets the containers list
  *     wholesale, a JSON-patch replace or remove of /spec/template/spec or
- *     of a container; see POD_SPEC_PATH_STEPS) — Pod Security Admission
- *     labels, set env --from=secret/..., and creating a
- *     workload that runs an image named in the command — `create
+ *     of a container; see POD_SPEC_PATH_STEPS), or by a JSON-patch copy or
+ *     move into a container or a pod template's metadata, which does not
+ *     say what it writes — Pod Security Admission labels, named or dropped
+ *     with all the labels of a Namespace, set env --from=secret/..., and
+ *     creating a workload that runs an image named in the command — `create
  *     deployment` and `create cronjob` (kubectl requires --image for both)
  *     and `create job --image`. Only `create job NAME --from=cronjob/NAME`
  *     stays, as RiskyWrite: it re-runs the CronJob's existing spec. `set
@@ -1805,11 +1807,13 @@ const PATCH_BODY_TOO_DEEP: string = "\0too-deep";
  * A body that names no forbidden field can still drop them by replacing or
  * removing what holds them; findPodSpecReplacement refuses that, for the
  * patch types kubectl could apply the body as (`patchTypes`, see
- * readPatchTypes).
+ * readPatchTypes), and replacesAllLabels does for the Pod Security Admission
+ * labels of a Namespace (`isOfNamespace`).
  */
 function findPatchBodyProblem(
   body: string,
   patchTypes: Set<PatchType>,
+  isOfNamespace: boolean,
 ): string | null {
   let parsed: unknown = undefined;
 
@@ -1831,7 +1835,13 @@ function findPatchBodyProblem(
       : `kubectl patch that touches ${field} is never allowed for OneUptime AI: it changes which identity, privileges, host access, Secrets or program a pod runs with (patch other fields, or use set image / set env / set resources)`;
   }
 
-  return findPodSpecReplacement(parsed, patchTypes);
+  const replacement: string | null = findPodSpecReplacement(parsed, patchTypes);
+
+  if (!replacement && isOfNamespace && replacesAllLabels(parsed)) {
+    return `kubectl patch that replaces or removes the labels of a Namespace as a whole is never allowed for OneUptime AI: it drops Pod Security Admission's labels, which decide whether privileged pods may run there, without naming any of them (name the label to change, or use kubectl label)`;
+  }
+
+  return replacement;
 }
 
 /*
@@ -1875,7 +1885,11 @@ function findPatchBodyProblem(
  *   - a JSON-patch remove, replace, move or copy whose path or from is on it
  *     (the whole object, "", included), and an add whose path is on it and
  *     names an object member rather than a list position.
- * Anything off that path — metadata and the pod template's labels and
+ * So is a JSON-patch copy or move whose path goes on from there into a
+ * container, or into a pod template's metadata. It says where a value comes
+ * from and not what it holds, and a map of annotations put in those places
+ * is a probe's httpGet with its host, or the pod's AppArmor annotation.
+ * Anything else off that path — metadata and the pod template's labels and
  * annotations, replicas, the update strategy, a container's image or
  * resources, an env entry's value — stays patchable: a strategic-merge patch
  * that names one container and sets its image or resources, a JSON-patch
@@ -2176,6 +2190,33 @@ function readJsonPatchTarget(pointer: string): JsonPatchTarget | undefined {
   return { step, isListPosition };
 }
 
+/*
+ * Whether a JSON-patch path leaves the pod-spec path inside a container or
+ * for a pod template's metadata, where a map that nobody has read can hold a
+ * probe's host or the AppArmor annotation.
+ */
+function isInContainerOrPodMetadata(pointer: string): boolean {
+  let step: PodSpecPathStep = PodSpecPathStep.PodSpecOrAbove;
+  let holder: string = "";
+
+  for (const segment of jsonPointerSegments(pointer).slice(1)) {
+    const key: string = segment.toLowerCase();
+    const next: PodSpecPathStep | undefined = nextPodSpecPathStep(step, key);
+
+    if (next === undefined) {
+      return (
+        step !== PodSpecPathStep.PodSpecOrAbove ||
+        (holder === "template" && key === "metadata")
+      );
+    }
+
+    step = next;
+    holder = key;
+  }
+
+  return false;
+}
+
 function findJsonPatchReplacement(
   operation: Record<string, unknown>,
 ): string | null {
@@ -2202,7 +2243,71 @@ function findJsonPatchReplacement(
     }
   }
 
+  if (
+    (op === "copy" || op === "move") &&
+    typeof path === "string" &&
+    isInContainerOrPodMetadata(path)
+  ) {
+    return `kubectl patch with a JSON-patch "${op}" to ${path} is never allowed for OneUptime AI: the patch does not say what it puts there, which can be a probe's host, an AppArmor annotation or another field that decides what a pod may reach or do (write the value itself with add or replace)`;
+  }
+
   return null;
+}
+
+// Where an object keeps its labels.
+const LABELS_PATH: Array<string> = ["metadata", "labels"];
+
+/*
+ * Whether a parsed patch body replaces or removes an object's labels as a
+ * whole: with a directive that is about them or about what holds them, with
+ * a null there, or with a JSON-patch operation on either.
+ */
+function replacesAllLabels(parsed: unknown): boolean {
+  if (!Array.isArray(parsed)) {
+    return replacesMember(parsed, LABELS_PATH);
+  }
+
+  return parsed.some((operation: unknown) => {
+    return (
+      isPlainObject(operation) &&
+      operation["op"] !== "test" &&
+      (isPointerToLabels(operation["path"]) ||
+        (operation["op"] === "move" && isPointerToLabels(operation["from"])))
+    );
+  });
+}
+
+function replacesMember(value: unknown, path: Array<string>): boolean {
+  if (!isPlainObject(value)) {
+    return true;
+  }
+
+  return Object.entries(value).some(([key, member]: [string, unknown]) => {
+    const field: string = fieldOfPatchKey(key);
+
+    // $patch and $retainKeys are about the whole object that they are in.
+    if (key.startsWith("$") && field === key) {
+      return true;
+    }
+
+    // Any other directive is about its field: the finalizers, say.
+    return (
+      field.toLowerCase() === path[0] &&
+      (field !== key || replacesMember(member, path.slice(1)))
+    );
+  });
+}
+
+// Whether a JSON pointer names the labels or what holds them.
+function isPointerToLabels(pointer: unknown): boolean {
+  return (
+    typeof pointer === "string" &&
+    jsonPointerSegments(pointer)
+      .slice(1)
+      .every((segment: string, index: number) => {
+        return segment.toLowerCase() === LABELS_PATH[index];
+      })
+  );
 }
 
 function describeJsonPointer(pointer: string): string {
@@ -2247,6 +2352,18 @@ function forbiddenFieldInName(name: string, parentKey: string): string | null {
   return null;
 }
 
+/*
+ * The field that a key of a patch body is about. A strategic-merge directive
+ * names the one it edits after its slash: "$setElementOrder/volumes",
+ * "$deleteFromPrimitiveList/args". A map in one is merged into that field:
+ * "$deleteFromPrimitiveList/httpGet".
+ */
+function fieldOfPatchKey(key: string): string {
+  return key.startsWith("$") && key.includes("/")
+    ? key.slice(key.indexOf("/") + 1)
+    : key;
+}
+
 // A JSON pointer ("/spec/template/spec/volumes/-"), decoded segment by segment.
 function jsonPointerSegments(pointer: string): Array<string> {
   return pointer.split("/").map(decodeJsonPointerSegment);
@@ -2271,7 +2388,7 @@ function forbiddenFieldInPath(path: string): string | null {
 /*
  * The first forbidden field a parsed patch body names (see
  * forbiddenFieldInName), PATCH_BODY_TOO_DEEP, or null. `parentKey` is the
- * key that holds `value` — for a JSON-patch operation's value, the last
+ * field that holds `value` — for a JSON-patch operation's value, the last
  * segment of its path, so `{"op": "add", "path": ".../httpGet", "value":
  * {"host": ...}}` is read like the same object written in place.
  */
@@ -2311,23 +2428,12 @@ function findForbiddenJsonField(
       : "";
 
   for (const [key, child] of Object.entries(record)) {
-    const keyProblem: string | null = forbiddenFieldInName(key, parentKey);
+    const field: string = fieldOfPatchKey(key);
+    const keyProblem: string | null =
+      forbiddenFieldInName(key, parentKey) ||
+      forbiddenFieldInName(field, parentKey);
     if (keyProblem) {
       return keyProblem;
-    }
-
-    /*
-     * Strategic-merge directives name the list they edit after the slash:
-     * "$setElementOrder/volumes", "$deleteFromPrimitiveList/args".
-     */
-    if (key.startsWith("$") && key.includes("/")) {
-      const directiveProblem: string | null = forbiddenFieldInName(
-        key.slice(key.indexOf("/") + 1),
-        parentKey,
-      );
-      if (directiveProblem) {
-        return directiveProblem;
-      }
     }
 
     if (
@@ -2344,7 +2450,7 @@ function findForbiddenJsonField(
     const found: string | null = findForbiddenJsonField(
       child,
       depth + 1,
-      isJsonPatchOperation && key === "value" ? operationValueParent : key,
+      isJsonPatchOperation && key === "value" ? operationValueParent : field,
     );
     if (found) {
       return found;
@@ -3485,7 +3591,11 @@ export default class KubectlPolicy {
       );
 
       for (const body of bodies) {
-        const problem: string | null = findPatchBodyProblem(body, patchTypes);
+        const problem: string | null = findPatchBodyProblem(
+          body,
+          patchTypes,
+          targets.kinds.has("namespace"),
+        );
         if (problem) {
           return deny(problem, "patch");
         }

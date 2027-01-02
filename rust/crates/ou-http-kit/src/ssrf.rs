@@ -243,8 +243,12 @@ pub fn classify_ipv6(ip: Ipv6Addr) -> AddressTier {
         return classify_ipv4(server_v4).max(classify_ipv4(client_v4));
     }
 
-    // Private: ULA fc00::/7, deprecated site-local fec0::/10, documentation 2001:db8::/32
-    if (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfec0 || (s[0] == 0x2001 && s[1] == 0x0db8)
+    // Private: ULA fc00::/7, deprecated site-local fec0::/10, documentation 2001:db8::/32,
+    // and the range GKE gives the Services of a cluster with IPv6 (2600:2d00:0:4::/64).
+    if (s[0] & 0xfe00) == 0xfc00
+        || (s[0] & 0xffc0) == 0xfec0
+        || (s[0] == 0x2001 && s[1] == 0x0db8)
+        || (s[0] == 0x2600 && s[1] == 0x2d00 && s[2] == 0 && s[3] == 4)
     {
         return AddressTier::Private;
     }

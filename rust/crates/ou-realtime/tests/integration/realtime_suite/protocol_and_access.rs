@@ -121,6 +121,61 @@ fn engine_io_and_socket_io_v4_codec_round_trips_and_errors(
     Ok(())
 }
 
+/// A packet's JSON is bounded by its values, not only by its bytes: a value takes a hundred times
+/// the memory of its characters. One long string, as a postmortem's edit is, is one value.
+#[test]
+fn a_packet_holds_a_bounded_number_of_json_values() -> Result<(), Box<dyn std::error::Error>> {
+    let of_zeros = |count: usize| format!("2[\"noop\"{}]", ",0".repeat(count));
+    // The array and the event's name are two values more.
+    let fits = SocketPacket::decode(&of_zeros(MAX_PACKET_JSON_VALUES - 2))?;
+    assert!(
+        matches!(&fits, SocketPacket::Event { args, .. } if args.len() == MAX_PACKET_JSON_VALUES - 2)
+    );
+    for too_many in [
+        of_zeros(MAX_PACKET_JSON_VALUES - 1),
+        format!("2[\"noop\"{}]", ",[0]".repeat(1_000_000)),
+        format!("2[\"noop\"{}]", ",{}".repeat(MAX_PACKET_JSON_VALUES)),
+        format!("0{{{}\"a\":0}}", "\"a\":0,".repeat(MAX_PACKET_JSON_VALUES)),
+    ] {
+        assert_eq!(
+            SocketPacket::decode(&too_many),
+            Err(ProtocolError::TooManyJsonValues)
+        );
+    }
+    let open = format!(
+        "0{{\"upgrades\":[{}\"\"]}}",
+        "\"\",".repeat(MAX_PACKET_JSON_VALUES)
+    );
+    assert_eq!(
+        EnginePacket::decode(&open),
+        Err(ProtocolError::TooManyJsonValues)
+    );
+
+    let edit = "A".repeat(5 * 1024 * 1024);
+    let long = SocketPacket::decode(&format!("2[\"edit\",{{\"update\":\"{edit}\"}}]"))?;
+    assert!(matches!(long, SocketPacket::Event { .. }));
+    Ok(())
+}
+
+/// serde_json reads the text under this key as JSON of its own: of values that nobody counted, and
+/// as many levels deep again. The thread has room for far more levels than that.
+#[test]
+fn a_packet_hides_no_json_values_from_the_count() -> Result<(), Box<dyn std::error::Error>> {
+    const KEY: &str = "$serde_json::private::RawValue";
+    let nested = |inside: &str| format!("{}{inside}{}", "[".repeat(100), "]".repeat(100));
+    let deep = nested(&serde_json::json!({ KEY: nested("") }).to_string());
+    let many = format!("[{}0]", "0,".repeat(MAX_PACKET_JSON_VALUES));
+    let many = serde_json::json!({ KEY: many }).to_string();
+    let packets = [deep, many].map(|json| format!("2[\"noop\",{json}]"));
+    let read = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || packets.map(|packet| SocketPacket::decode(&packet).err()))?;
+    for refusal in read.join().map_err(|_| "a packet was not read")? {
+        assert_eq!(refusal, Some(ProtocolError::TooManyJsonValues));
+    }
+    Ok(())
+}
+
 #[test]
 fn rooms_builders_parsers_and_postmortem_validation() {
     let m_room = model_room_id(TENANT_1, "Incident", ModelEventType::Update);

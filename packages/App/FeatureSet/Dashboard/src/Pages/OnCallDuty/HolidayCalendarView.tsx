@@ -1,5 +1,6 @@
 import PageComponentProps from "../PageComponentProps";
 import HolidayCalendarLinkCard from "../../Components/OnCallPolicy/HolidayCalendar/HolidayCalendarLinkCard";
+import { getHolidayCalendarLock } from "../../Components/OnCallPolicy/HolidayCalendar/HolidayCalendarLock";
 import { getHolidayDatesText } from "../../Components/OnCallPolicy/HolidayCalendar/HolidayDatesText";
 import Holiday from "Common/Models/DatabaseModels/Holiday";
 import HolidayCalendar from "Common/Models/DatabaseModels/HolidayCalendar";
@@ -14,6 +15,7 @@ import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
+import { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -26,9 +28,9 @@ import React, {
 
 /*
  * A holiday calendar's page (#12639): its name, its holidays - those typed
- * in, which anyone who may edit schedules can add to, change and delete -
- * and the calendar link it follows, with the holidays read from it, which
- * only the link changes.
+ * in, which anyone who may edit every schedule of the project can add to,
+ * change and delete (HolidayCalendarLock) - and the calendar link it
+ * follows, with the holidays read from it, which only the link changes.
  *
  * A holiday is whole days, from its first to its last, on the clock of each
  * schedule and rule that reads it: Christmas Day is Christmas Day in
@@ -48,6 +50,20 @@ const HolidayCalendarView: FunctionComponent<
   // The link's holidays were read again, replaced or forgotten.
   const [linkHolidaysRefreshToggle, setLinkHolidaysRefreshToggle] =
     useState<string>("");
+
+  // Why the reader may not change what every team's schedules can follow.
+  const editCalendarLock: string | undefined = getHolidayCalendarLock(
+    new HolidayCalendar(),
+    ModelAction.Update,
+  );
+  const editHolidayLock: string | undefined = getHolidayCalendarLock(
+    new Holiday(),
+    ModelAction.Update,
+  );
+  const deleteHolidayLock: string | undefined = getHolidayCalendarLock(
+    new Holiday(),
+    ModelAction.Delete,
+  );
 
   const getDatesElement: (item: Holiday) => ReactElement = (
     item: Holiday,
@@ -71,6 +87,11 @@ const HolidayCalendarView: FunctionComponent<
           title: "Holiday Calendar Details",
         }}
         isEditable={true}
+        editLock={
+          editCalendarLock
+            ? { isAllowed: false, disabledReason: editCalendarLock }
+            : undefined
+        }
         formFields={[
           {
             field: {
@@ -140,8 +161,18 @@ const HolidayCalendarView: FunctionComponent<
         pluralName="Holidays"
         createVerb="Add"
         isDeleteable={true}
+        getDeleteDisabledReason={(): string | undefined => {
+          return deleteHolidayLock;
+        }}
         isEditable={true}
+        getEditDisabledReason={(): string | undefined => {
+          return editHolidayLock;
+        }}
         isCreateable={true}
+        createDisabledReason={getHolidayCalendarLock(
+          new Holiday(),
+          ModelAction.Create,
+        )}
         isViewable={false}
         query={
           {

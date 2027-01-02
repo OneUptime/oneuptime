@@ -42,7 +42,7 @@ Haz clic en tu foto, arriba a la derecha, y elige **Perfil de usuario**. La pág
 
 Haz clic en **Editar Usuario** y cambia lo que necesites:
 
-- **Correo electrónico**: la dirección con la que inicias sesión. Si la cambias, OneUptime envía un enlace a la nueva dirección, y tu dirección cambia cuando lo abres. Hasta entonces inicias sesión con la actual, y **Cancelar cambio** detiene el cambio. La dirección propia de un administrador principal cambia de inmediato. Si el enlace caduca, **Volver a enviar el enlace** envía uno nuevo. Cada vez que cambia tu dirección, OneUptime envía un correo a la dirección que tenías.
+- **Correo electrónico**: la dirección con la que inicias sesión. Si la cambias, OneUptime envía un enlace a la nueva dirección, y tu dirección cambia cuando lo abres en un navegador en el que tienes la sesión iniciada. Hasta entonces inicias sesión con la actual, y **Cancelar cambio** detiene el cambio. La dirección propia de un administrador principal cambia de inmediato. Si el enlace caduca, **Volver a enviar el enlace** envía uno nuevo. Cada vez que cambia tu dirección, OneUptime envía un correo a la dirección que tenías.
 - **Nombre completo**: el nombre que tu equipo ve en todo OneUptime.
 - **Zona horaria**: la zona horaria en la que el panel muestra y lee las horas, y la de las horas de las notificaciones que se te envían.
 - **Formato de hora**: **12 horas** (5:14 PM) o **24 horas** (17:14), para todas las horas que muestra el panel, también en sus gráficos, y para las horas de las notificaciones que se te envían. **Automático (según tu navegador)**, el valor predeterminado, sigue a tu navegador en el panel, y las notificaciones usan entonces 12 horas, salvo dos que siempre han escrito sus horas en 24 horas: el recordatorio de un turno de guardia y el aviso de un paso de un caso de seguridad que dejó de sostenerse.
@@ -81,7 +81,7 @@ Una contraseña nueva cierra la sesión de tu cuenta en todos los dispositivos, 
 
 Todas las páginas que definen una contraseña piden lo mismo: el registro, el enlace de restablecimiento de **¿Olvidó su contraseña?**, esta página y **Definir contraseña** de un administrador del servidor. Una contraseña que definiste antes de esta regla sigue funcionando hasta que la cambies.
 
-Hasta que se confirma la dirección de una cuenta nueva, nadie puede iniciar sesión con su contraseña. Si antes inicias sesión de otra forma, por ejemplo con Google, Microsoft, SSO o un enlace de inicio de sesión, eso confirma tu dirección y elimina la contraseña, porque podría haberla elegido otra persona. OneUptime te avisa por correo electrónico cuando ocurre, y con **¿Olvidó su contraseña?** defines una nueva.
+Hasta que se confirma la dirección de una cuenta nueva, nadie puede iniciar sesión con su contraseña. En el navegador en el que te registraste, el enlace que OneUptime te envía por correo la confirma de inmediato. En cualquier otro navegador, la página pide la contraseña que elegiste: introdúcela o haz clic en **Verificar sin contraseña**, que la elimina. Si antes inicias sesión de otra forma, por ejemplo con Google, Microsoft, SSO o un enlace de inicio de sesión, eso confirma tu dirección y también elimina la contraseña, porque podría haberla elegido otra persona. OneUptime te avisa por correo electrónico cuando ocurre, y con **¿Olvidó su contraseña?** defines una nueva. En un servidor que no puede enviar correo, la contraseña funciona de inmediato. Allí se elimina la primera vez que inicias sesión con Google, Microsoft o el SSO del propio servidor, y con ella las llaves de acceso, la autenticación de dos factores y los clientes MCP conectados de la cuenta. Además, se cierra la sesión de la cuenta en todos los demás lugares, y una página te lo dice. Iniciar sesión con el SSO propio de un proyecto no elimina nada.
 
 ### Añadir una llave de acceso
 
@@ -110,7 +110,7 @@ El enlace funciona una sola vez, durante 15 minutos, y un enlace más reciente l
 
 ### Activar la autenticación de dos factores
 
-La autenticación de dos factores se aplica cuando inicias sesión con tu contraseña o con un enlace enviado por correo. Solo se activa cuando tu segundo paso funciona, así que nunca te pide un paso que no tienes.
+La autenticación de dos factores se aplica cuando inicias sesión con tu contraseña o con un enlace enviado por correo. Solo se activa cuando tu segundo paso funciona, así que nunca te pide un paso que no tienes. En OneUptime Cloud, el inicio de sesión único también la pide, una vez por cada proveedor que inicia tu sesión.
 
 :::steps
 ### Elegir tu segundo paso
@@ -144,12 +144,12 @@ Si aún no tienes códigos de respaldo, OneUptime te los muestra entonces una so
 
 En un servidor que exige el inicio de sesión único, solo inicias sesión a través del proveedor de identidad de tu organización, como Okta o Microsoft Entra ID, y OneUptime no configura para ti ninguna contraseña, llave de acceso ni autenticación de dos factores. El **Perfil de usuario** no tiene entonces la sección **Seguridad**, y su **Vista general** indica tu proveedor en **Inicio de sesión único**. Cambia tu contraseña y tu segundo paso con tu proveedor de identidad. Lo que configuraste antes sigue guardado: solo vuelve a funcionar si el servidor deja de exigir el inicio de sesión único, salvo que un administrador del servidor lo borre, y en ese caso recibes un correo. Los administradores principales conservan sus propios ajustes de **Seguridad**.
 
-Lo mismo ocurre cuando todos los proyectos a los que perteneces exigen el inicio de sesión único y tienen activado **Gestionar el inicio de sesión con SSO**. Tu contraseña sigue iniciando tu sesión en OneUptime, pero cada proyecto pide SSO, así que OneUptime no configura para ti ninguna contraseña, llave de acceso ni segundo paso nuevos:
+Lo mismo ocurre cuando todos los proyectos a los que perteneces exigen el inicio de sesión único y tienen activado **Gestionar el inicio de sesión con SSO**. Una contraseña que ya tengas sigue iniciando tu sesión en OneUptime, pero cada proyecto pide SSO, así que OneUptime no configura para ti ninguna contraseña, llave de acceso ni segundo paso nuevos:
 
 - **Un proyecto que no lo hace**: en cuanto eres miembro de un proyecto, o te invitan a uno, que no exige SSO o no tiene activado **Gestionar el inicio de sesión con SSO**, tu sección **Seguridad** vuelve. **Vista general** nombra entonces esos proyectos en **Inicio de sesión único**, como el motivo de que tus ajustes sean tuyos. Salir de ese proyecto te los vuelve a quitar.
 - **Proyectos con proveedores distintos**: si todos tus proyectos gestionan el inicio de sesión, cada uno con su propio proveedor de identidad, **Vista general** nombra cada proveedor.
-- **Los administradores principales** conservan siempre sus propios ajustes de **Seguridad**.
-- **Lo que configuraste antes** sigue guardado. Un administrador del servidor puede borrarlo, y también un propietario de todos los proyectos a los que perteneces; recibes un correo cuando lo hacen.
+- **Los administradores principales** conservan siempre sus propios ajustes de **Seguridad**, con una excepción: en un servidor que no puede enviar correo, si te convertiste en administrador principal después de registrarte, tu primer inicio de sesión con el SSO del propio servidor elimina lo que habías configurado. Define entonces una contraseña nueva: es tu forma de entrar cuando el proveedor no funciona.
+- **Lo que configuraste antes** sigue guardado, salvo en un servidor que no puede enviar correo: allí, tu primer inicio de sesión con el SSO del propio servidor, Google o Microsoft lo elimina, porque podría haberlo configurado otra persona. Un administrador del servidor puede borrarlo, y también un propietario de todos los proyectos a los que perteneces; recibes un correo cuando lo hacen.
 
 ### Confirmar que eres tú
 
@@ -165,7 +165,7 @@ El cuadro **Confirma que eres tú** te pide tu contraseña y, mientras la autent
 
 Una vez que lo confirmas, no se te vuelve a preguntar durante 10 minutos en ese navegador. Cinco intentos fallidos cierran la sesión de ese navegador, pero nunca bloquean tu cuenta: vuelve a iniciar sesión e inténtalo otra vez. OneUptime te envía un correo cuando esto ocurre, y cada vez que un código de respaldo confirma que eres tú.
 
-En un servidor autoalojado, los administradores principales confirman del mismo modo que son ellos antes de cambiar cómo inicia sesión otra persona, eliminar la cuenta de otra persona, hacer a alguien administrador principal, cambiar los proveedores de inicio de sesión único o los ajustes de correo del servidor, hacer que se añadan personas a equipos sin invitación, o crear una clave API maestra o volver a activarla. La clave API maestra no puede hacer estos cambios.
+En un servidor autoalojado, los administradores principales confirman del mismo modo que son ellos antes de cambiar cómo inicia sesión otra persona, eliminar la cuenta de otra persona, hacer a alguien administrador principal, cambiar los proveedores de inicio de sesión único o los ajustes de correo del servidor, hacer que se añadan personas a equipos sin invitación, obtener el enlace de invitación de alguien que aún no tiene contraseña, o crear una clave API maestra o volver a activarla. La clave API maestra no puede hacer estos cambios.
 
 Volver a iniciar sesión solo cuenta cuando tu proveedor de identidad indica que iniciaste sesión después de que OneUptime te enviara a él. Si el proveedor te inicia sesión con una sesión que ya tenía, sin pedirte la contraseña, eso no confirma nada: cierra primero la sesión en el proveedor y luego haz clic en **Volver a iniciar sesión**. Donde tu servidor permita iniciar sesión con un enlace enviado por correo, **Iniciar sesión de otra forma** hace eso en su lugar. Lo que OneUptime pide a cada proveedor, y lo que un administrador puede cambiar cuando volver a iniciar sesión no confirma nada:
 
@@ -224,7 +224,7 @@ Esa dirección ya tiene una cuenta de OneUptime, así que el registro no creó n
 :::
 
 :::details Mi dirección de correo electrónico no ha cambiado
-Tu dirección cambia solo cuando abres el enlace que OneUptime envió a la nueva dirección. El enlace funciona durante 24 horas: cuando caduca, tu perfil lo indica, y **Volver a enviar el enlace** envía uno nuevo. Si otra cuenta ya usa esa dirección, el correo enviado allí lo dice, y tu dirección se queda como está.
+Tu dirección cambia solo cuando abres el enlace que OneUptime envió a la nueva dirección, y solo en un navegador en el que tienes la sesión iniciada en tu cuenta. El enlace funciona durante 24 horas: cuando caduca, tu perfil lo indica, y **Volver a enviar el enlace** envía uno nuevo. Si otra cuenta ya usa esa dirección, el correo enviado allí lo dice, y tu dirección se queda como está.
 :::
 
 :::details Recibí un correo que dice que se cambió mi dirección de correo electrónico
@@ -236,11 +236,11 @@ Cuando alguien inicia sesión solo con tu contraseña, desde un dispositivo o un
 :::
 
 :::details Perdí mi aplicación de autenticación
-En el segundo paso del inicio de sesión, elige **¿Perdió el acceso a su aplicación de autenticación?** y escribe uno de tus códigos de respaldo. Luego abre **Seguridad → Autenticación de dos factores** y añade tu aplicación nueva. Sin códigos de respaldo, pide a un administrador de tu instalación de OneUptime que restablezca la autenticación de dos factores de tu cuenta. Si eres el único, consulta [Dejar entrar de nuevo a un administrador maestro](/docs/self-hosted/hardening#dejar-entrar-de-nuevo-a-un-administrador-maestro).
+En el segundo paso del inicio de sesión, elige **¿Perdió el acceso a su aplicación de autenticación?** y escribe uno de tus códigos de respaldo. Luego abre **Seguridad → Autenticación de dos factores** y añade tu aplicación nueva. Sin códigos de respaldo, pide a un administrador de tu instalación de OneUptime que restablezca la autenticación de dos factores de tu cuenta. Si eres el único, consulta [Dejar entrar de nuevo a un administrador maestro](/docs/self-hosted/hardening#dejar-entrar-de-nuevo-a-un-administrador-maestro). En OneUptime Cloud, escribe en su lugar a support@oneuptime.com o, si el SSO gestiona tu inicio de sesión, pide a un Propietario del proyecto que borre tu configuración de inicio de sesión.
 :::
 
 :::details Al iniciar sesión me pide esperar antes de probar otro código
-Después de cinco códigos incorrectos seguidos, cada código siguiente espera antes de comprobarse: un minuto, luego dos, luego cuatro, y así sucesivamente, hasta una hora. OneUptime cuenta los códigos incorrectos de tu cuenta desde dondequiera que se escriban, te envía un correo cuando empiezan las esperas y vuelve a contar desde cero cuando aciertas un código. Espera e inténtalo de nuevo, inicia sesión con una llave de seguridad o elige **¿Perdió el acceso a su aplicación de autenticación?** y escribe un código de respaldo. Si no escribiste esos códigos, alguien conoce tu contraseña o puede leer tu correo, y el correo que te envió OneUptime indica cuál de las dos cosas. Si esa persona puede leer tu correo, primero cambia la contraseña de tu cuenta de correo y elimina cualquier reenvío que no hayas configurado: una nueva contraseña de OneUptime no le impide por sí sola pedir otro enlace de inicio de sesión. Después restablece tu contraseña con **¿Olvidó su contraseña?** en la página de inicio de sesión, lo que termina la espera y anula cualquier enlace de inicio de sesión ya enviado.
+Después de cinco códigos incorrectos seguidos, cada código siguiente espera antes de comprobarse: un minuto, luego dos, luego cuatro, y así sucesivamente, hasta una hora. OneUptime cuenta los códigos incorrectos de tu cuenta desde dondequiera que se escriban, te envía un correo cuando empiezan las esperas y vuelve a contar desde cero cuando aciertas un código. Espera e inténtalo de nuevo, inicia sesión con una llave de seguridad o elige **¿Perdió el acceso a su aplicación de autenticación?** y escribe un código de respaldo. Si no escribiste esos códigos, alguien conoce tu contraseña, puede leer tu correo o, en OneUptime Cloud, ha iniciado sesión como tú con el inicio de sesión único de un proyecto, y el correo que te envió OneUptime indica cuál de las tres cosas. Si esa persona puede leer tu correo, primero cambia la contraseña de tu cuenta de correo y elimina cualquier reenvío que no hayas configurado: una nueva contraseña de OneUptime no le impide por sí sola pedir otro enlace de inicio de sesión. Después restablece tu contraseña con **¿Olvidó su contraseña?** en la página de inicio de sesión, lo que termina la espera y anula cualquier enlace de inicio de sesión ya enviado. En OneUptime Cloud, ningún proyecto puede entonces iniciar tu sesión con su inicio de sesión único hasta que lo confirmes de nuevo desde tu correo: si esa persona llegó por ahí, avisa también a un administrador del proyecto.
 :::
 
 :::details Las horas del panel tienen una hora de diferencia

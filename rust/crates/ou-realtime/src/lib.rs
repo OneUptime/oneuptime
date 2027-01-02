@@ -71,7 +71,7 @@ pub use postmortem::{
 pub use protocol::{
     EngineOpenPayload, EnginePacket, ProtocolError, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
     DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_POLLING_SEPARATOR,
-    ENGINE_IO_VERSION,
+    ENGINE_IO_VERSION, MAX_PACKET_JSON_VALUES,
 };
 pub use provider::{
     PgRealtimeAuthProvider, RealtimeAuthSources, SessionLengthsSource, INCIDENT_TABLE,

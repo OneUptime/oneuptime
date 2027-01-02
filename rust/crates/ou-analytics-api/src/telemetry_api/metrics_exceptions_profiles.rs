@@ -35,13 +35,16 @@ pub(super) async fn metrics_has_exemplars(
     let mut stmt = Statement::from_sql("SELECT DISTINCT name FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".MetricItemV3");
-    append_common_where(&mut stmt, SIG_METRIC, &req)?;
-    stmt.push_sql(" AND isNotNull(traceId) AND traceId != ''");
-    if !names.is_empty() {
-        let stored: Vec<String> = names.iter().map(|name| stored_metric_name(name)).collect();
-        stmt.push_sql(" AND name IN ");
-        stmt.push_text_array_param(&stored, ParamOptions::plain());
-    }
+    append_common_where(&mut stmt, SIG_METRIC, &req, |filters| {
+        let stmt = &mut filters.values;
+        if !names.is_empty() {
+            let stored: Vec<String> = names.iter().map(|name| stored_metric_name(name)).collect();
+            stmt.push_sql(" AND name IN ");
+            stmt.push_text_array_param(&stored, ParamOptions::plain());
+        }
+        stmt.push_sql(" AND isNotNull(traceId) AND traceId != ''");
+        Ok(())
+    })?;
     stmt.push_sql(" LIMIT 200");
 
     let rows = st
@@ -116,13 +119,16 @@ pub(super) async fn metrics_for_trace(
     );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".MetricItemV3");
-    append_common_where(&mut stmt, SIG_METRIC, &req)?;
-    stmt.push_sql(" AND traceId = ");
-    stmt.push_text_param(&trace_id, ParamOptions::plain());
-    if !span_ids.is_empty() {
-        stmt.push_sql(" AND spanId IN ");
-        stmt.push_text_array_param(&span_ids, ParamOptions::plain());
-    }
+    append_common_where(&mut stmt, SIG_METRIC, &req, |filters| {
+        let stmt = &mut filters.values;
+        stmt.push_sql(" AND traceId = ");
+        stmt.push_text_param(&trace_id, ParamOptions::plain());
+        if !span_ids.is_empty() {
+            stmt.push_sql(" AND spanId IN ");
+            stmt.push_text_array_param(&span_ids, ParamOptions::plain());
+        }
+        Ok(())
+    })?;
     stmt.push_sql(&format!(" ORDER BY time ASC LIMIT {limit}"));
 
     let rows = st
@@ -173,9 +179,11 @@ pub(super) async fn exceptions_histogram(
     ));
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ExceptionItemV3");
-    append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
-    append_exception_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
-    append_originals_only(&mut stmt, SIG_EXCEPTION);
+    append_common_where(&mut stmt, SIG_EXCEPTION, &req, |filters| {
+        append_originals_only(&mut filters.values, SIG_EXCEPTION);
+        append_exception_filters(filters, &req.body, req.hashed_addresses.as_ref());
+        Ok(())
+    })?;
     push_newest_points(&mut stmt, &["series"]);
 
     let rows = st
@@ -248,9 +256,11 @@ pub(super) async fn exceptions_session_count(
     stmt.push_sql(" FROM ");
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ExceptionItemV3");
-    append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
-    append_exception_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
-    append_originals_only(&mut stmt, SIG_EXCEPTION);
+    append_common_where(&mut stmt, SIG_EXCEPTION, &req, |filters| {
+        append_originals_only(&mut filters.values, SIG_EXCEPTION);
+        append_exception_filters(filters, &req.body, req.hashed_addresses.as_ref());
+        Ok(())
+    })?;
 
     let rows = st
         .client
@@ -964,12 +974,11 @@ pub(super) async fn profiles_get_pprof(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ProfileItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, req.project_id.clone());
-    stmt.push_sql(" AND profileId = ");
-    stmt.push_param(ChParamType::String, profile_id.clone());
-    stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
         .append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" LIMIT 1");
+    stmt.push_sql(" AND profileId = ");
+    stmt.push_param(ChParamType::String, profile_id.clone());
+    stmt.push_sql(" AND retentionDate >= now() LIMIT 1");
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
@@ -986,11 +995,11 @@ pub(super) async fn profiles_get_pprof(
     let (first, last) = time_of_profile(&st.client, &req.project_id, services, &profile_id).await?;
     let mut window = ProfileWindow::new(&st.client, &req.project_id);
     window.taken_between(first, last);
+    services.append_to_statement(&mut window.samples, "primaryEntityId");
     window.samples.push_sql(" AND profileId = ");
     window
         .samples
         .push_text_param(&profile_id, ParamOptions::plain());
-    services.append_to_statement(&mut window.samples, "primaryEntityId");
     let mut sample_stmt =
         Statement::from_sql("SELECT projectId, stacktrace, stacktraceHash, value, labels FROM ");
     sample_stmt.push_identifier(st.client.database());

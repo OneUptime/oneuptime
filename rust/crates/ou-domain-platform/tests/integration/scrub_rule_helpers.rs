@@ -28,10 +28,10 @@ const COUNTS: &str = "/api/telemetry/scrub-rule-value-counts";
 const HIDING: &str = "/api/telemetry/scrub-rules-hiding-addresses";
 const HASH_INSTEAD: &str = "/api/telemetry/scrub-rule-hash-instead";
 
-const NOT_A_MEMBER: &str = "You are not authorized to access this project's data.";
+pub(super) const NOT_A_MEMBER: &str = "You are not authorized to access this project's data.";
 
 /// The platform's router over `pool`, counting from `clickhouse` when there is one.
-fn platform_over(
+pub(super) fn platform_over(
     pool: &PgPool,
     clickhouse: Option<&TestClickHouseDatabase>,
 ) -> (Router, Arc<TwinStore>) {
@@ -58,7 +58,7 @@ fn platform_over(
     (common::router(Arc::new(state)), store)
 }
 
-async fn post(
+pub(super) async fn post(
     router: &Router,
     uri: &str,
     headers: &[(&str, &str)],
@@ -68,7 +68,7 @@ async fn post(
     Ok((response.status, response.json()?))
 }
 
-fn thrown(status: StatusCode, message: &str) -> (StatusCode, Value) {
+pub(super) fn thrown(status: StatusCode, message: &str) -> (StatusCode, Value) {
     (status, json!({ "error": message }))
 }
 

@@ -289,7 +289,18 @@
     "continueToSignIn": "Fortsæt til log ind",
     "linkInvalidTitle": "Dette bekræftelseslink er ikke længere gyldigt",
     "requestNewLinkDescription": "Hvis dit link er udløbet eller er holdt op med at virke, kan vi sende dig et nyt på e-mail.",
-    "tryAgain": "Prøv igen"
+    "tryAgain": "Prøv igen",
+    "passwordTitle": "Bekræft din e-mail",
+    "passwordDescription": "Indtast den adgangskode, du valgte, da du tilmeldte dig med {{email}}.",
+    "passwordButton": "Bekræft e-mail",
+    "wrongPassword": "Det er ikke den adgangskode, der blev valgt ved tilmeldingen. Tjek den og prøv igen, eller bekræft din e-mail uden den.",
+    "withoutPasswordDescription": "Kender du ikke adgangskoden? Du kan bekræfte din e-mail uden den. Adgangskoden, der blev valgt ved tilmeldingen, holder så op med at virke, også for andre, der kender den.",
+    "withoutPasswordButton": "Bekræft uden adgangskode",
+    "passwordRemovedDescription": "Adgangskoden, der blev valgt ved tilmeldingen, virker ikke længere.",
+    "choosePasswordButton": "Vælg en ny adgangskode",
+    "signInNeededTitle": "Log ind for at ændre din e-mailadresse",
+    "signInNeededDescription": "Dette link ændrer e-mailadressen på en OneUptime-konto til {{email}}. Hvis kontoen er din, skal du logge ind med dens nuværende e-mailadresse i denne browser og derefter åbne linket igen.",
+    "signInNeededNotYours": "Hvis du ikke har bedt om dette, kan du lukke siden. Intet er ændret."
   },
   "resendVerificationEmail": {
     "button": "Send bekræftelsesmail igen",

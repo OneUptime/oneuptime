@@ -2,6 +2,7 @@
 //! probe's `MonitorUtil.resolveTimeoutInMs` and `resolveRetryCount` do (`Monitor.ts`), from
 //! the clamps of `MonitorStep.ts`.
 
+use crate::config::MONITOR_CHECK_TIMEOUT_BASELINE_MS;
 use crate::monitors::check_budget::has_time_for_retry;
 use serde_json::Value;
 use std::time::Duration;
@@ -18,6 +19,11 @@ pub(crate) const LOOKUP_REQUEST_TIMEOUT_MS: u64 = 10_000;
 /// The most retries a step's `retryCount` may ask for (`MAX_MONITOR_RETRY_COUNT`), and what
 /// one that is not a usable count means (`DEFAULT_MONITOR_RETRY_COUNT`).
 pub(crate) const MAX_RETRY_COUNT: u32 = 3;
+/// The longest a monitor type's own timeout may ask for: as long as a whole check may take.
+pub(crate) const MAX_TYPE_TIMEOUT_MS: u64 = MONITOR_CHECK_TIMEOUT_BASELINE_MS;
+/// The most retries a monitor type's own setting may ask for, which is also the most that
+/// `PROBE_MONITOR_RETRY_LIMIT` may say.
+pub(crate) const MAX_TYPE_RETRIES: u32 = 20;
 /// The pause before every retry (`MONITOR_RETRY_PAUSE_IN_MS`).
 pub(crate) const RETRY_PAUSE: Duration = Duration::from_secs(1);
 
@@ -35,8 +41,8 @@ pub(crate) fn probe_timeout_failure_cause(tried: u32) -> String {
 }
 
 /// The retries after a check's first attempt: the step's `retryCount` (clamped to 0..=3),
-/// else the monitor type's own setting (`config_retries`, a negative one meaning the type's
-/// `default_when_unset`), else the probe's `PROBE_MONITOR_RETRY_LIMIT`.
+/// else the monitor type's own setting (`config_retries`, 20 at most, a negative one meaning the
+/// type's `default_when_unset`), else the probe's `PROBE_MONITOR_RETRY_LIMIT`.
 pub(crate) fn resolve_retry_count(
     step: &Value,
     config_retries: Option<&Value>,
@@ -58,7 +64,7 @@ pub(crate) fn resolve_retry_count(
                 .as_f64()
                 .filter(|count| count.is_finite() && *count >= 0.0)
                 .map_or(default_when_unset, |count| {
-                    count.min(f64::from(u32::MAX)) as u32
+                    count.min(f64::from(MAX_TYPE_RETRIES)) as u32
                 }),
             None => probe_retry_limit,
         },
@@ -67,7 +73,7 @@ pub(crate) fn resolve_retry_count(
 
 /// The time a check's attempt may take: the step's `requestTimeoutInMs` (60 s at most, a
 /// non-positive one meaning 60 s), else the monitor type's own setting (`config_timeout`,
-/// when set and not zero), else `default_ms`.
+/// 15 minutes at most, when set and not zero), else `default_ms`.
 pub(crate) fn resolve_timeout(
     step: &Value,
     config_timeout: Option<&Value>,
@@ -84,7 +90,7 @@ pub(crate) fn resolve_timeout(
         None => config_timeout
             .and_then(Value::as_f64)
             .filter(|ms| *ms > 0.0)
-            .unwrap_or(default_ms as f64),
+            .map_or(default_ms as f64, |ms| ms.min(MAX_TYPE_TIMEOUT_MS as f64)),
     };
     Duration::from_secs_f64(ms / 1000.0)
 }
@@ -136,6 +142,24 @@ mod tests {
         assert_eq!(resolve_retry_count(&step, Some(&json!(-1)), 1, 2), 2);
         assert_eq!(resolve_retry_count(&step, Some(&Value::Null), 1, 2), 1);
         assert_eq!(resolve_retry_count(&json!({}), None, 4, 2), 4);
+    }
+
+    /// What a step says of its type's own settings reaches a probe as somebody wrote it. So many
+    /// milliseconds are more than a clock counts, and so many attempts more than memory holds.
+    #[test]
+    fn the_settings_of_a_type_ask_for_a_quarter_of_an_hour_and_twenty_retries_at_most() {
+        let step = json!({});
+        for ms in [900_001.0, 1e19, 1e22, 1e30, f64::MAX] {
+            let timeout = resolve_timeout(&step, Some(&json!(ms)), 5_000);
+            assert_eq!(timeout, Duration::from_secs(15 * 60), "{ms}");
+        }
+        for retries in [json!(21), json!(u32::MAX), json!(u64::MAX), json!(1e300)] {
+            assert_eq!(
+                resolve_retry_count(&step, Some(&retries), 1, 2),
+                20,
+                "{retries}"
+            );
+        }
     }
 
     #[test]

@@ -73,6 +73,17 @@ impl Api {
         Ok(api.map(|api| (api, ProbeHints(cache))))
     }
 
+    /// Another project, which none of the callers is in.
+    pub async fn other_project(&self) -> Res<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Other', $2, 1)"#)
+            .bind(id)
+            .bind(format!("other-{id}"))
+            .execute(&self.pool)
+            .await?;
+        Ok(id)
+    }
+
     /// A probe of the project's own.
     pub async fn own_probe(&self) -> Res<Uuid> {
         let id = Uuid::new_v4();

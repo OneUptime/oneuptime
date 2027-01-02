@@ -439,8 +439,11 @@ async fn whether_anyone_may_read_a_status_page_is_told_as_node_tells_it() -> Tes
     let private = page(pool.clone(), project.clone()).await?;
     rows::set(&pool, "StatusPage", &private, "isPublicStatusPage", false).await?;
     assert_eq!(open(private).await, Some(false));
+    // A list of blank lines names no address and lets nobody in; an empty one is no list.
     let blank_list = page(pool.clone(), project.clone()).await?;
     rows::set(&pool, "StatusPage", &blank_list, "ipWhitelist", " \n ").await?;
+    assert_eq!(open(blank_list.clone()).await, Some(false));
+    rows::set(&pool, "StatusPage", &blank_list, "ipWhitelist", "").await?;
     assert_eq!(open(blank_list).await, Some(true));
     let listed = page(pool.clone(), project.clone()).await?;
     rows::set(&pool, "StatusPage", &listed, "ipWhitelist", "192.0.2.1").await?;

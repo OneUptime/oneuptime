@@ -206,8 +206,9 @@ async fn providers(stores: &Stores) -> TestResult {
     let mut global_a = provider("Global A", None);
     global_a.is_global_llm = true;
     global_a.cost_per_million_tokens_in_usd_cents = Some(0);
-    let mut other_global = provider("Shared by other", Some(OTHER_PROJECT));
-    other_global.is_global_llm = true;
+    // A provider that has a project is that project's own, whatever it is marked as.
+    let mut other_marked = provider("Marked by other", Some(OTHER_PROJECT));
+    other_marked.is_global_llm = true;
     let mut own_b = provider("Own B", Some(PROJECT));
     own_b.api_key = Some(["sk", "own", "b"].join("-"));
     own_b.base_url = Some("https://llm.acme.test/v1".to_string());
@@ -225,7 +226,7 @@ async fn providers(stores: &Stores) -> TestResult {
     for each in [
         &global_b,
         &global_a,
-        &other_global,
+        &other_marked,
         &own_b,
         &own_a,
         &other,
@@ -238,7 +239,7 @@ async fn providers(stores: &Stores) -> TestResult {
     let used = provider_for_project(stores.providers.as_ref(), PROJECT).await?;
     assert_eq!(used.as_ref().map(|p| p.id), Some(global_a.id));
     assert!(used.as_ref().is_some_and(is_unowned_global_provider));
-    assert!(!is_unowned_global_provider(&other_global));
+    assert!(!is_unowned_global_provider(&other_marked));
 
     stores.add_provider(&own_default).await?;
     let used = provider_for_project(stores.providers.as_ref(), PROJECT).await?;
@@ -257,13 +258,15 @@ async fn providers(stores: &Stores) -> TestResult {
     };
     assert_eq!(chat(Some(own_b.id.to_string())).await?, Some(own_b.id));
     assert_eq!(
-        chat(Some(other_global.id.to_string())).await?,
-        Some(other_global.id)
+        chat(Some(global_b.id.to_string())).await?,
+        Some(global_b.id)
     );
-    assert_eq!(
-        chat(Some(other.id.to_string())).await?,
-        Some(own_default.id)
-    );
+    for theirs in [&other, &other_marked] {
+        let id = theirs.id.to_string();
+        assert_eq!(chat(Some(id.clone())).await?, Some(own_default.id));
+        let used = provider_for_chat(stores.providers.as_ref(), OTHER_PROJECT, Some(&id)).await?;
+        assert_eq!(used.map(|p| p.id), Some(theirs.id));
+    }
     // One that is no project's and not marked global is nobody's to use.
     assert_eq!(
         chat(Some(nobodys.id.to_string())).await?,
@@ -287,10 +290,10 @@ async fn providers(stores: &Stores) -> TestResult {
         names(selectable_providers(stores.providers.as_ref(), PROJECT).await?),
         vec!["Own Z default", "Own A", "Own B", "Global A", "Global B"]
     );
-    // Every provider marked global, newest first.
+    // The global ones, newest first.
     assert_eq!(
         names(stores.providers.global_providers().await?),
-        vec!["Shared by other", "Global A", "Global B"]
+        vec!["Global A", "Global B"]
     );
     Ok(())
 }

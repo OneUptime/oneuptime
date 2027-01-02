@@ -742,8 +742,6 @@ pub struct RecordAnswer {
 pub struct Readable {
     /// Readable records, by kind.
     pub ids: std::collections::HashMap<RecordKind, HashSet<String>>,
-    /// Whether the caller may read who is on call.
-    pub can_read_responders: bool,
     /// The records whose provider's words the caller may read.
     pub detail_ids: HashSet<String>,
 }
@@ -788,7 +786,6 @@ pub const READ_KINDS: &[RecordKind] = &[
 /// Whether the caller may read a record (`isRecordReadable`).
 pub fn is_record_readable(record: &Record, readable: &Readable) -> bool {
     match record.kind {
-        RecordKind::User => readable.can_read_responders,
         RecordKind::StatusPageDomain | RecordKind::DashboardDomain | RecordKind::FormDomain => {
             false
         }

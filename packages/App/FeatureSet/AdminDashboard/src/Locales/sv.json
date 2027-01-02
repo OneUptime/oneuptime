@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Full åtkomst till hela plattformen, inklusive den här administratörspanelen.",
       "masterAdminSwitchOffDescription": "Åtkomst endast till de projekt som den här användaren är medlem i.",
       "masterAdminGrantConfirmTitle": "Göra den här användaren till huvudadministratör?",
-      "masterAdminGrantConfirmDescription": "Personen får full åtkomst till hela plattformen: alla projekt, alla användare och den här administratörspanelen, inklusive att göra andra till huvudadministratörer.",
+      "masterAdminGrantConfirmDescription": "Personen får full åtkomst till hela plattformen och loggas ut överallt. För att logga in igen behöver personen ett lösenord eller serverns egen enkla inloggning.",
       "masterAdminGrantConfirmButton": "Gör till huvudadministratör",
       "masterAdminRevokeConfirmTitle": "Ta bort huvudadministratörsåtkomst?",
       "masterAdminRevokeConfirmDescription": "Personen förlorar åtkomsten till den här administratörspanelen. De projekt som personen är medlem i förblir oförändrade.",
@@ -7699,5 +7699,6 @@
   "Delivery Report Callback URL": "Återuppringnings-URL för leveransrapporter",
   "Delivery Report Secret": "Hemlighet för leveransrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Ange den här HTTPS-slutpunkten i din AWS SNS-ämnesprenumeration för händelser om SMS-leveransstatus.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter.",
+  "Not found.": "Hittades inte."
 }

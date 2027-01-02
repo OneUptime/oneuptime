@@ -1,11 +1,24 @@
 //! `RbacEngine` query-column, select, sort, create, and update permission checks.
 
 use super::*;
+use crate::query::where_clause::{MAX_FILTER_RELATION_DEPTH, NESTED_FILTER_GROUPS};
 
-/// Whether nobody sorts by the column or compares it in a filter, whoever reads it: a secret, or a
-/// value stored encrypted or hashed, whose stored form says nothing of what it holds.
-pub(crate) fn is_protected(col: &PgColumnDescriptor) -> bool {
-    col.secret || col.hashed || col.encrypted || col.shown_once
+/// The columns of `table` that a hook masks as they are read (`ModelHooks::on_find_success`): a
+/// probe's last check without the credentials in it, a workspace's settings without its old keys.
+pub fn columns_masked_when_read(table: &str) -> &'static [&'static str] {
+    match table {
+        "MonitorProbe" => &["lastMonitoringLog"],
+        "WorkspaceProjectAuthToken" => &["miscData"],
+        _ => &[],
+    }
+}
+
+/// Whether nobody sorts by the column or compares it in a filter, whoever reads it: a secret, a
+/// value stored encrypted or hashed, whose stored form says nothing of what it holds, or one that
+/// is masked when it is read, of which a filter would say what the mask hides.
+pub(crate) fn is_protected(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    let is_secret = col.secret || col.hashed || col.encrypted || col.shown_once;
+    is_secret || columns_masked_when_read(table.table_name).contains(&col.name)
 }
 
 /// Whether a column holds a one-way secret hash, salt, or unencrypted server-only token that no
@@ -47,9 +60,44 @@ pub(crate) fn is_never_selectable_by_api(
 }
 
 /// Columns that no non-root caller may filter on in any way (not even `IsNull` / `NotNull`).
-fn is_unfilterable_secret_column(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+pub(super) fn is_unfilterable_secret_column(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+) -> bool {
     is_never_selectable_by_api(table, col)
         || (table.table_name == "UserTotpAuth" && col.name == "twoFactorOtpUrl")
+}
+
+/// Why a credential that may only read does not get `column` of `table`, if it does not: the column
+/// is kept secret, and only those who may change the record read it, as they do a workflow's
+/// webhook key. Whoever has such a key can do more than read. A secret that plain readers read is
+/// theirs with any credential.
+pub fn kept_from_read_only_refusal(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+) -> Option<String> {
+    let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+    let changers = RbacEngine::table_permissions(table, DatabaseRequestType::Update);
+    let is_kept = column.is_kept_secret()
+        && !readers.is_empty()
+        && readers.iter().all(|reader| changers.contains(reader));
+    is_kept.then(|| {
+        format!(
+            "A credential that may only read does not get \"{}\" of {}, because whoever has it can do more than read. Connect the AI client again and allow read and write access, or use an API key that may make changes.",
+            column.name, table.plural_name
+        )
+    })
+}
+
+/// [`kept_from_read_only_refusal`], for the credential `props` are of.
+fn kept_from_credential(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    props: &InteractionProps,
+) -> Option<String> {
+    (props.is_read_only_credential && !props.is_root)
+        .then(|| kept_from_read_only_refusal(table, column))
+        .flatten()
 }
 
 /// Removes columns that no API caller may ever select (`is_never_selectable_by_api`) from a
@@ -82,9 +130,46 @@ fn strip_never_selectable_columns(
 
 /// Whether `filter` asks only whether a column is filled in, which whoever reads the column may
 /// ask of a protected one too: a status page's webhook subscribers are listed by it.
-fn asks_whether_filled_in(filter: &Value) -> bool {
+pub(super) fn asks_whether_filled_in(filter: &Value) -> bool {
     let kind = filter.get("_type").and_then(Value::as_str);
     matches!(kind, Some("IsNull" | "NotNull"))
+}
+
+/// Whether the filter `value` by `key` of `table` asks only of columns no record has any more,
+/// itself or behind the relations it follows: it compares nothing, and nobody is asked for a
+/// permission.
+pub(super) fn is_of_retired_columns(table: &PgTableDescriptor, key: &str, value: &Value) -> bool {
+    if is_retired_column(table, key) {
+        return true;
+    }
+    let related = find_relation(table, key).and_then(target_table_of);
+    let Some((related, filter)) = related.zip(value.as_object()) else {
+        return false;
+    };
+    !filter.contains_key("_type")
+        && filter
+            .iter()
+            .all(|(key, value)| is_of_retired_columns(related, key, value))
+}
+
+/// Refusal of a filter that follows more relations than one may, at `relation`.
+pub(super) fn too_many_relations(relation: &str) -> DbError {
+    DbError::BadData(format!(
+        "Filter relation nesting cannot exceed {MAX_FILTER_RELATION_DEPTH} levels (at '{relation}')."
+    ))
+}
+
+/// A column, or a list of related records, that an update writes and its caller may write on fewer
+/// of the records than they may change.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FieldWrittenOnFewer {
+    pub(crate) name: &'static str,
+    /// What a refusal calls it.
+    pub(crate) title: &'static str,
+    /// The permissions to write it.
+    pub(crate) permissions: Vec<&'static str>,
+    /// What holds an update to the records those reach.
+    pub(crate) reach: Vec<ScopePredicate>,
 }
 
 /// Columns OneUptime fills in whose value a create leaves out whoever sends it
@@ -143,6 +228,26 @@ fn server_owned_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor) 
     ))
 }
 
+/// The columns an update takes from nobody but OneUptime, a master admin included: a record is
+/// deleted by deleting it, which a hook may refuse or ask a confirmation for, and OneUptime counts
+/// its versions.
+const COLUMNS_NO_EDIT_SETS: [&str; 2] = ["deletedAt", "version"];
+
+fn refuse_columns_no_edit_sets(
+    table: &PgTableDescriptor,
+    data: &Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root {
+        return Ok(());
+    }
+    COLUMNS_NO_EDIT_SETS
+        .into_iter()
+        .filter(|name| data.contains_key(*name))
+        .find_map(|name| find_column(table, name))
+        .map_or(Ok(()), |column| Err(server_owned_refusal(table, column)))
+}
+
 impl RbacEngine {
     /// Holds the filters of `query` to what the caller may read, as
     /// [`Self::check_query_columns_permission_inner`] does, with the query itself saying whether
@@ -162,6 +267,7 @@ impl RbacEngine {
             props,
             held,
             is_read_pinned_to_caller,
+            false,
         )
     }
 
@@ -169,7 +275,8 @@ impl RbacEngine {
     /// surely as a select does, one guess at a time. So each column and relation `query` filters
     /// by is one the caller may read - a person's own contact details only in the caller's own
     /// rows, which is asked first - and never a secret, hashed, encrypted or shown-once column. A
-    /// filter that names columns inside itself is held as a filter on each of them.
+    /// filter that names columns inside itself is held as a filter on each of them. Groups hold
+    /// no groups (`is_in_a_group`): what a body nests deeper is refused here, and not followed.
     pub(super) fn check_query_columns_permission_inner(
         &self,
         table: &PgTableDescriptor,
@@ -177,6 +284,7 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
         is_read_pinned_to_caller: bool,
+        is_in_a_group: bool,
     ) -> Result<(), DbError> {
         if !is_read_pinned_to_caller {
             check_owner_only_filter(table, query)?;
@@ -191,8 +299,10 @@ impl RbacEngine {
                 is_read_pinned_to_caller,
             )
         };
-        let retired = sanitize_retired_query(table, query);
-        for (key, val) in &retired.query {
+        for (key, val) in query {
+            if is_of_retired_columns(table, key, val) {
+                continue;
+            }
             let composite = val
                 .as_object()
                 .and_then(|filter| Some((filter.get("_type")?.as_str()?, filter)));
@@ -203,6 +313,9 @@ impl RbacEngine {
                         check_filter_on(field, true)?;
                     }
                 }
+                Some(("FilterGroups", _)) if is_in_a_group => {
+                    return Err(DbError::BadData(NESTED_FILTER_GROUPS.to_string()));
+                }
                 Some(("FilterGroups", filter)) => {
                     let groups = filter.get("groups").and_then(Value::as_array);
                     for group in groups.into_iter().flatten().filter_map(Value::as_object) {
@@ -212,6 +325,7 @@ impl RbacEngine {
                             props,
                             held,
                             is_read_pinned_to_caller,
+                            true,
                         )?;
                     }
                 }
@@ -285,7 +399,7 @@ impl RbacEngine {
         if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
             return Err(owner_only_refusal(col.name, table));
         }
-        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(col)) {
+        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(table, col)) {
             return Err(self.deny(
                 props,
                 format!(
@@ -398,14 +512,13 @@ impl RbacEngine {
         is_read_pinned_to_caller: bool,
         depth: usize,
     ) -> Result<(), DbError> {
-        if depth > crate::query::where_clause::MAX_FILTER_RELATION_DEPTH {
-            return Err(DbError::BadData(format!(
-                "Filter relation nesting cannot exceed {} levels (at '{relation_name}').",
-                crate::query::where_clause::MAX_FILTER_RELATION_DEPTH
-            )));
+        if depth > MAX_FILTER_RELATION_DEPTH {
+            return Err(too_many_relations(relation_name));
         }
-        let retired = sanitize_retired_query(target, nested);
-        for (inner_key, inner_val) in &retired.query {
+        for (inner_key, inner_val) in nested {
+            if is_of_retired_columns(target, inner_key, inner_val) {
+                continue;
+            }
             if let Some(col) = find_column(target, inner_key) {
                 if let Some(refusal) =
                     kept_columns::kept_to_owners_column_refusal(target, col, props, held)
@@ -413,7 +526,7 @@ impl RbacEngine {
                     return Err(self.deny(props, refusal));
                 }
                 if is_unfilterable_secret_column(target, col)
-                    || (is_protected(col) && !asks_whether_filled_in(inner_val))
+                    || (is_protected(target, col) && !asks_whether_filled_in(inner_val))
                 {
                     return Err(self.deny(
                         props,
@@ -736,6 +849,9 @@ impl RbacEngine {
             if !held.reads_column(table, &perms) {
                 return Err(self.deny(props, column_select_refusal(col.name, &perms)));
             }
+            if let Some(refusal) = kept_from_credential(table, col, props) {
+                return Err(self.deny(props, refusal));
+            }
             plan.hold_to_readers(table, col, props, held);
         }
 
@@ -818,6 +934,9 @@ impl RbacEngine {
                 ));
             }
             pending_invitee_profiles::assert_may_read_through_relation(target, col.name, props)?;
+            if let Some(refusal) = kept_from_credential(target, col, props) {
+                return Err(self.deny(props, refusal));
+            }
             let is_readable = if is_held_to_its_own_read(col) {
                 self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
             } else if col.can_read_on_relation_query {
@@ -878,6 +997,9 @@ impl RbacEngine {
             let readers = match (relation, find_column(table, key)) {
                 (Some(rel), _) => effective_relation_permissions(table, rel, read),
                 (None, Some(col)) if !is_excluded_for_read_with_props(key, props) => {
+                    if kept_from_credential(table, col, props).is_some() {
+                        continue;
+                    }
                     effective_column_permissions(table, col, read)
                 }
                 _ => {
@@ -920,6 +1042,9 @@ impl RbacEngine {
             let Some(col) = find_column(target, key) else {
                 return find_relation(target, key).is_none();
             };
+            if kept_from_credential(target, col, props).is_some() {
+                return false;
+            }
             if is_held_to_its_own_read(col) {
                 return self.can_read_related_column(target, col, held, props, false);
             }
@@ -1000,7 +1125,7 @@ impl RbacEngine {
             if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
                 return Err(owner_only_sort_refusal(col.name, None));
             }
-            if is_protected(col) {
+            if is_protected(table, col) {
                 return Err(self.deny(
                     props,
                     format!(
@@ -1086,7 +1211,7 @@ impl RbacEngine {
                     Some((target, relation_path)),
                 ));
             }
-            if is_protected(col) {
+            if is_protected(target, col) {
                 return Err(self.deny(
                     props,
                     format!(
@@ -1491,7 +1616,7 @@ impl RbacEngine {
         props: &InteractionProps,
     ) -> Result<(), DbError> {
         if props.is_root || props.is_master_admin {
-            return Ok(());
+            return refuse_columns_no_edit_sets(table, raw_data, props);
         }
         for key in raw_data.keys() {
             if is_retired_column(table, key) {
@@ -1522,11 +1647,75 @@ impl RbacEngine {
         Ok(())
     }
 
+    /// What `written` names of `table` that the caller may write on fewer of its records than they
+    /// may change: whoever edits every runner, and is a Runbook Admin of one label, sets the keys
+    /// of the runners that carry it. Each goes by the grants and the blocks of its own update
+    /// permissions, as the table's records go by the table's. What the caller may write on no
+    /// record is refused as such, and left out.
+    pub(crate) fn fields_written_on_fewer_records(
+        table: &PgTableDescriptor,
+        written: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Vec<FieldWrittenOnFewer> {
+        if props.is_root || props.is_master_admin {
+            return Vec::new();
+        }
+        let op = DatabaseRequestType::Update;
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        let of_the_table = Self::own_record_scope_predicates(table, props, op, &held);
+        let reach_of = |name: &String| {
+            let (name, title, permissions) = if let Some(column) = find_column(table, name) {
+                let permissions = effective_column_permissions(table, column, op);
+                (column.name, column.title, permissions)
+            } else {
+                let list = find_relation(table, name)
+                    .filter(|relation| relation.relation_type == "many-to-many")?;
+                let permissions = effective_relation_permissions(table, list, op);
+                (list.property_name, list.title, permissions)
+            };
+            let wildcard = column_wildcard_for(table, op, &permissions);
+            if !held.is_granted_any(&permissions, wildcard) {
+                return None;
+            }
+            let by = (permissions.as_slice(), wildcard);
+            let mut reach = Self::record_scope_predicates_by(table, props, op, &held, by);
+            reach.retain(|condition| !of_the_table.contains(condition));
+            (!reach.is_empty()).then_some(FieldWrittenOnFewer {
+                name,
+                title: title.unwrap_or(name),
+                permissions,
+                reach,
+            })
+        };
+        written.keys().filter_map(reach_of).collect()
+    }
+
     /// Evaluates `UpdatePermission`:
     /// - Enforces `EditionPermissions` even for master admins (with SCIM tighten-only exception)
     /// - Refuses `ColumnsOnlyOneUptimeWrites` & computed columns with `400 BadData` (unlike Create!)
     /// - Checks Read-for-Write, column `update_permissions()`, `@OwnerOnlyColumn`, and record scope
+    /// - Keeps to the records on which the caller may write all of `raw_data`
+    ///   ([`Self::fields_written_on_fewer_records`])
     pub fn check_update_permission(
+        &self,
+        table: &PgTableDescriptor,
+        raw_query: &Map<String, Value>,
+        raw_data: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<RbacUpdateResult, DbError> {
+        let mut checked = self.check_update_columns(table, raw_query, raw_data, props)?;
+        for field in Self::fields_written_on_fewer_records(table, raw_data, props) {
+            for branch in &mut checked.branches {
+                branch.scope_predicates.extend(field.reach.iter().cloned());
+            }
+        }
+        Ok(checked)
+    }
+
+    /// [`Self::check_update_permission`], of the records the table's permissions reach: for an
+    /// update that hooks have added columns to, which is held beside it to the records its caller
+    /// may write what they sent on.
+    pub(crate) fn check_update_columns(
         &self,
         table: &PgTableDescriptor,
         raw_query: &Map<String, Value>,
@@ -1544,6 +1733,7 @@ impl RbacEngine {
         )?;
 
         if props.is_root || props.is_master_admin {
+            refuse_columns_no_edit_sets(table, raw_data, props)?;
             return Ok(RbacUpdateResult {
                 branches: query_res.branches,
                 data: raw_data.clone(),
@@ -1647,167 +1837,6 @@ impl RbacEngine {
                             col_name, table.singular_name
                         )));
                     }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Enforces secret/hash read, filter, and sort guards for non-root privileged callers
-    /// (`is_master_admin`, including the Master API Key). Even administrators and the Master API
-    /// Key may never select one-way secret/password hashes or server-only tokens whose `read` ACL
-    /// is empty, nor filter or sort by protected secret/hashed/encrypted/shown-once columns.
-    pub(super) fn check_privileged_read_guards(
-        &self,
-        table: &PgTableDescriptor,
-        raw_query: &Map<String, Value>,
-        raw_select: Option<&Map<String, Value>>,
-        raw_sort: Option<&Map<String, Value>>,
-        props: &InteractionProps,
-    ) -> Result<(), DbError> {
-        self.check_privileged_query_columns(table, raw_query, props)?;
-        if let Some(select) = raw_select {
-            self.check_privileged_select_columns(table, select, props)?;
-        }
-        if let Some(sort) = raw_sort {
-            self.check_privileged_sort_columns(table, sort, props)?;
-        }
-        Ok(())
-    }
-
-    fn check_privileged_query_columns(
-        &self,
-        table: &PgTableDescriptor,
-        query: &Map<String, Value>,
-        props: &InteractionProps,
-    ) -> Result<(), DbError> {
-        let retired = sanitize_retired_query(table, query);
-        for (key, val) in &retired.query {
-            let composite = val
-                .as_object()
-                .and_then(|filter| Some((filter.get("_type")?.as_str()?, filter)));
-            match composite {
-                Some(("MultiSearch", filter)) => {
-                    let fields = filter.get("fields").and_then(Value::as_array);
-                    for field in fields.into_iter().flatten().filter_map(Value::as_str) {
-                        self.check_privileged_filter_column(table, field, true, props)?;
-                    }
-                }
-                Some(("FilterGroups", filter)) => {
-                    let groups = filter.get("groups").and_then(Value::as_array);
-                    for group in groups.into_iter().flatten().filter_map(Value::as_object) {
-                        self.check_privileged_query_columns(table, group, props)?;
-                    }
-                }
-                Some(("OwnedBy", _)) => {}
-                Some(("LinkedTo", filter)) => {
-                    let relations = filter.get("relations").and_then(Value::as_object);
-                    for relation in relations.into_iter().flat_map(Map::keys) {
-                        if find_link_table_relation(table.table_name, relation).is_none() {
-                            self.check_privileged_filter_column(table, relation, true, props)?;
-                        }
-                    }
-                }
-                _ => {
-                    self.check_privileged_filter_column(
-                        table,
-                        key,
-                        !asks_whether_filled_in(val),
-                        props,
-                    )?;
-                    if let Some(target) = find_relation(table, key).and_then(target_table_of) {
-                        if composite.is_none() {
-                            if let Some(nested) = val.as_object() {
-                                self.check_privileged_query_columns(target, nested, props)?;
-                            } else if let Some(items) = val.as_array() {
-                                for item in items.iter().filter_map(Value::as_object) {
-                                    self.check_privileged_query_columns(target, item, props)?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn check_privileged_filter_column(
-        &self,
-        table: &PgTableDescriptor,
-        name: &str,
-        is_compared: bool,
-        props: &InteractionProps,
-    ) -> Result<(), DbError> {
-        let Some(col) = find_column(table, name) else {
-            return Ok(());
-        };
-        if is_never_selectable_by_api(table, col) {
-            return Err(self.deny(props, column_query_refusal(col.name, &[])));
-        }
-        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(col)) {
-            return Err(self.deny(
-                props,
-                format!(
-                    "Cannot query protected column '{}' on {}.",
-                    col.name, table.singular_name
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    fn check_privileged_select_columns(
-        &self,
-        table: &PgTableDescriptor,
-        select: &Map<String, Value>,
-        props: &InteractionProps,
-    ) -> Result<(), DbError> {
-        for (key, val) in select {
-            if !is_selected(val) || is_retired_column(table, key) {
-                continue;
-            }
-            if let Some(col) = find_column(table, key) {
-                if is_never_selectable_by_api(table, col) {
-                    return Err(self.deny(props, column_select_refusal(col.name, &[])));
-                }
-            } else if let Some(target) = find_relation(table, key).and_then(target_table_of) {
-                if let Some(nested) = val.as_object() {
-                    self.check_privileged_select_columns(target, nested, props)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn check_privileged_sort_columns(
-        &self,
-        table: &PgTableDescriptor,
-        sort: &Map<String, Value>,
-        props: &InteractionProps,
-    ) -> Result<(), DbError> {
-        for (key, order) in sort {
-            if is_retired_column(table, key) {
-                continue;
-            }
-            if let Some(col) = find_column(table, key) {
-                if is_never_selectable_by_api(table, col) {
-                    return Err(self.deny(props, column_sort_refusal(col.name, &[])));
-                }
-                if is_protected(col) {
-                    return Err(self.deny(
-                        props,
-                        format!(
-                            "Cannot sort by protected column '{}' on {}.",
-                            col.name, table.singular_name
-                        ),
-                    ));
-                }
-            } else if let Some(rel) = find_relation(table, key) {
-                if let (Some(target), Some(nested), "many-to-one") =
-                    (target_table_of(rel), order.as_object(), rel.relation_type)
-                {
-                    self.check_privileged_sort_columns(target, nested, props)?;
                 }
             }
         }

@@ -97,7 +97,7 @@ async fn find_cluster(
            WHERE "projectId" = $1::uuid
              AND LOWER("clusterIdentifier") = LOWER($2)
              AND "deletedAt" IS NULL
-           LIMIT 1"#,
+           ORDER BY "clusterIdentifier" = $2 DESC, "createdAt" ASC LIMIT 1"#,
     )
     .bind(project_id)
     .bind(name)

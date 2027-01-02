@@ -88,7 +88,7 @@ Om één template te schrijven dat werkt of de monitor nu gegroepeerd is of niet
 
 Een beschrijving en herstelnotities zijn Markdown: ze worden getoond op de pagina van het incident of de waarschuwing, in e-mail, en in de Slack- en Microsoft Teams-kanalen ervan. De waarden die een template erin zet, zijn wat het gemonitorde systeem stuurde - een body of header van een antwoord, een binnenkomend verzoek of e-mailbericht, de labels van een apparaat of een reeks -, dus elke waarde wordt als tekst geplaatst. Ze leest precies zoals ze werd verstuurd, waar het template haar ook zet, en een link, een afbeelding, een HTML-tag of een Slack-vermelding zoals `<!channel>` erin wordt als tekst getoond in plaats van iets te doen. Een los webadres in een waarde wordt wel een link, een die laat zien waar hij heen gaat. De Markdown die je in het template zelf schrijft, wordt weergegeven zoals je hem schreef.
 
-Een waarde mag elke grootte hebben - een antwoordbody of een log van vele megabytes - en de melding gaat er toch mee uit. Elk kanaal draagt wat het aankan, en een beschrijving die er te lang voor is wordt afgekapt, bij een regeleinde als dat er is, en eindigt met "… (truncated — see OneUptime for the full text)":
+Een waarde mag vele megabytes lang zijn - een antwoordbody of een log - en de melding gaat er toch mee uit. Wanneer veel incidenten en waarschuwingen met zulke waarden op hetzelfde moment worden geopend, kan een tekst er enkele weglaten, en dat staat dan aan het eind ervan. Elk kanaal draagt wat het aankan, en een beschrijving die er te lang voor is wordt afgekapt, bij een regeleinde als dat er is, en eindigt met "… (truncated — see OneUptime for the full text)":
 
 - **E-mail**: elke beschrijving, notitie of hoofdoorzaak draagt tot ongeveer 256 KB van de tekst van de e-mail, en de notitie aan het eind van een langere verwijst naar het incident of de waarschuwing. Een hele e-mail - de tekst en de schermafbeeldingen - blijft onder 3 MB, wat elke mailserver en Microsoft Graph accepteren: een schermafbeelding die niet naast de tekst past, wordt weggelaten, met een notitie op haar plek.
 - **De pagina van het incident of de waarschuwing** toont alles. Een beschrijving van meer dan 128 KB die lang zou duren om op te maken, wordt regel voor regel als platte tekst getoond.
@@ -194,7 +194,7 @@ De labels en de commando's zijn voor je team. Wat je template niet plaatst, voeg
 | Variabele | Wat ze bevat | Type |
 | --- | --- | --- |
 | `requestBody` | De body van het verzoek: een object als het JSON is. | `JSON` of `string` |
-| `requestHeaders` | De headers van het verzoek, op naam in kleine letters. | `Dictionary<string>` |
+| `requestHeaders` | De headers van het verzoek behalve `Cookie`, op naam in kleine letters. | `Dictionary<string>` |
 | `requestMethod` | De HTTP-methode, zoals `POST`. | `string` |
 | `incomingRequestReceivedAt` | Wanneer het verzoek werd ontvangen, als ISO 8601-tijdstempel. | `string` |
 

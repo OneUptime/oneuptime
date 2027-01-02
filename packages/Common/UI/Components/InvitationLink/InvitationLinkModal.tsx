@@ -1,10 +1,12 @@
 import ActionButtonSchema from "../ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "../Button/Button";
 import CopyTextButton from "../CopyTextButton/CopyTextButton";
+import { isUnexplainedErrorMessage } from "../ErrorMessage/ErrorExplanation";
+import ErrorLine from "../ErrorMessage/ErrorLine";
 import Modal from "../Modal/Modal";
 import { APP_API_URL } from "../../Config";
 import API from "../../Utils/API/API";
-import { Translator } from "../../Utils/TranslateTemplate";
+import { getSentenceLanguage, Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { INVITATION_LINK_COPY } from "./InvitationLinkCopy";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
@@ -187,12 +189,15 @@ export const getInvitationLinkRequest: (
   return { projectId: target.projectId, email: target.email };
 };
 
-// The link for a membership just created, or null when it cannot be read.
+/*
+ * The link for a membership just created, the answer that refused it, or null
+ * when it cannot be read.
+ */
 export const fetchInvitationLink: (
   target: InvitationLinkTarget,
-) => Promise<InvitationLink | null> = async (
+) => Promise<InvitationLink | HTTPErrorResponse | null> = async (
   target: InvitationLinkTarget,
-): Promise<InvitationLink | null> => {
+): Promise<InvitationLink | HTTPErrorResponse | null> => {
   try {
     const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
       await API.fetch<JSONObject>({
@@ -203,8 +208,8 @@ export const fetchInvitationLink: (
         data: getInvitationLinkRequest(target),
       });
 
-    if (!response.isSuccess()) {
-      return null;
+    if (response instanceof HTTPErrorResponse) {
+      return response;
     }
 
     const data: JSONObject = response.data as JSONObject;
@@ -222,6 +227,32 @@ export const fetchInvitationLink: (
   } catch {
     return null;
   }
+};
+
+/*
+ * Why there is no link, in the words of the answer that refused it: a master
+ * admin who did not confirm it's them is told to, not that the link could not
+ * be read. "" where the answer says nothing a reader can use - the server
+ * failed, or their language has no words for it - and the dialog says its own
+ * sentence.
+ */
+const getRefusalMessage: (
+  answer: InvitationLink | HTTPErrorResponse | null,
+  translator: Translator,
+) => string = (
+  answer: InvitationLink | HTTPErrorResponse | null,
+  translator: Translator,
+): string => {
+  if (!(answer instanceof HTTPErrorResponse)) {
+    return "";
+  }
+
+  const message: string = API.getFriendlyMessage(answer);
+
+  return isUnexplainedErrorMessage(message) ||
+    getSentenceLanguage(translator, message) !== translator.language
+    ? ""
+    : message;
 };
 
 export interface ComponentProps {
@@ -252,7 +283,11 @@ const InvitationLinkModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [invitation, setInvitation] = useState<InvitationLink | null>(null);
+  const [answer, setAnswer] = useState<
+    InvitationLink | HTTPErrorResponse | null
+  >(null);
+  const invitation: InvitationLink | null =
+    answer instanceof HTTPErrorResponse ? null : answer;
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const isEmailNotSent: boolean = Boolean(
     props.invitee || props.isEmailNotSent,
@@ -261,16 +296,17 @@ const InvitationLinkModal: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     let isCurrent: boolean = true;
 
-    const read: Promise<InvitationLink | null> = props.invitee
-      ? fetchInvitationLink(props.invitee)
-      : props.teamMemberId
-        ? fetchInvitationLink(props.teamMemberId)
-        : Promise.resolve(null);
+    const read: Promise<InvitationLink | HTTPErrorResponse | null> =
+      props.invitee
+        ? fetchInvitationLink(props.invitee)
+        : props.teamMemberId
+          ? fetchInvitationLink(props.teamMemberId)
+          : Promise.resolve(null);
 
     read
-      .then((loaded: InvitationLink | null): void => {
+      .then((loaded: InvitationLink | HTTPErrorResponse | null): void => {
         if (isCurrent) {
-          setInvitation(loaded);
+          setAnswer(loaded);
           setIsLoading(false);
         }
       })
@@ -327,20 +363,20 @@ const InvitationLinkModal: FunctionComponent<ComponentProps> = (
           />
         </div>
       ) : (
-        <p
-          className="text-sm text-gray-600 text-pretty"
-          data-testid="invitation-link-failed"
-        >
-          {/*
-           * Read by a membership, the invitation is there; by the
-           * server's email log, the person may be invited no more.
-           */}
-          {translator.translateText(
-            props.invitee
+        /*
+         * Read by a membership, the invitation is there; by the server's
+         * email log, the person may be invited no more.
+         */
+        <ErrorLine
+          message={
+            getRefusalMessage(answer, translator) ||
+            (props.invitee
               ? INVITATION_LINK_COPY.notSentFailed
-              : INVITATION_LINK_COPY.failed,
-          )}
-        </p>
+              : INVITATION_LINK_COPY.failed)
+          }
+          className="text-sm text-gray-600 text-pretty"
+          dataTestId="invitation-link-failed"
+        />
       )}
     </Modal>
   );

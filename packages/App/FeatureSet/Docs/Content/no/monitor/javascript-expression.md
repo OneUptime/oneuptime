@@ -63,7 +63,7 @@ JavaScript-uttrykk tilbys for monitorer av typen Website, API, Innkommende fores
 | Variabel | Beskrivelse | Type |
 | --- | --- | --- |
 | `requestBody` | Forespørselens brødtekst. | `string` eller `JSON` |
-| `requestHeaders` | Forespørselens hoder, med navn i små bokstaver. | `Dictionary<string>` |
+| `requestHeaders` | Forespørselens hoder unntatt `Cookie`, med navn i små bokstaver. | `Dictionary<string>` |
 
 ### Monitorer for SQL-spørringer
 

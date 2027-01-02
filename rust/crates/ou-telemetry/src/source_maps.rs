@@ -9,9 +9,9 @@
 //! caller to their `ExceptionItemV3` read scope) and what OneUptime AI and Code are told of an
 //! exception.
 
-use ou_config::EnvSource;
+use ou_config::{js_json, EnvSource};
 use ou_model_hooks::telemetry_source_map::{
-    inflate_source_map_brotli, MAX_SOURCE_MAP_SIZE_IN_BYTES,
+    hold_source_map_values, inflate_source_map_brotli, MAX_SOURCE_MAP_SIZE_IN_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -480,7 +480,9 @@ fn join_source_root(source_root: &str, source: &str) -> String {
 
 /// Parses a Source Map v3 JSON string (standard or indexed `sections` format).
 pub fn parse_source_map(bundle_path: &str, content: &str) -> Option<ParsedSourceMap> {
-    let root: Value = serde_json::from_str(content).ok()?;
+    // One that was stored before uploads were held to this.
+    hold_source_map_values(content).ok()?;
+    let root: Value = js_json::from_str(content).ok()?;
     let obj = root.as_object()?;
     if obj.get("version").and_then(Value::as_u64) != Some(3) {
         return None;
@@ -1275,6 +1277,9 @@ mod tests {
         assert!(!resolve_one(frame("main.abc123.js", 99, Some(5)), &maps)?.resolved);
         // A malformed map is none.
         assert!(parse_source_map("main.abc123.js", "{not json").is_none());
+        let mut beside_it = fixture_map();
+        beside_it["x"] = vec![0; 1_000_000].into();
+        assert!(parsed("main.abc123.js", &beside_it).is_err());
         assert!(!resolve_one(frame("main.abc123.js", 1, Some(46)), &[])?.resolved);
         assert!(resolve_frames_with_maps(&[], &maps).is_empty());
         Ok(())

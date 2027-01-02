@@ -1002,7 +1002,7 @@ async fn wave14_custom_channel_actions_who_is_told_and_incidents_api_pg() -> Tes
     ] {
         let _ = labels_of(&pool, src, std::slice::from_ref(&dummy_id)).await?;
         let _ = reached
-            .owners_of(&pool, src, std::slice::from_ref(&dummy_id))
+            .owners_of(&pool, s.project_id, src, std::slice::from_ref(&dummy_id))
             .await?;
     }
 

@@ -20,6 +20,7 @@ use ou_config::limits::MAX_GZIP_STREAMS;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_http_kit::trusting_process_roots;
 pub(super) use serde::Deserialize;
+use serde_json::{spells_raw_value_key, LONGEST_RAW_VALUE_KEY, RAW_VALUE_KEY};
 pub(super) use std::collections::HashMap;
 pub(super) use std::io::{self, Write as _};
 pub(super) use std::sync::OnceLock;
@@ -306,11 +307,12 @@ fn build_body_route_patterns() -> HashMap<String, Vec<CompiledBodyRoutePattern>>
         RequestBodyLimit::large(),
         false,
     );
+    // Its key is in its address, and anybody can send one: only a monitor's is read.
     add(
         INCOMING_REQUEST_PREFIXES,
         &["/incoming-request/*"],
         RequestBodyLimit::large(),
-        false,
+        true,
     );
     add(
         TELEMETRY_PREFIXES,
@@ -594,6 +596,9 @@ pub enum JsonElementLimit {
     Values,
     /// Objects, arrays, and strings exceeded `objects_arrays_and_strings`.
     ObjectsArraysAndStrings,
+    /// An object has [`RAW_VALUE_KEY`]. serde_json reads the text under it as JSON of its own,
+    /// whose values are not counted: none may.
+    UncountedValues,
 }
 
 /// Snapshot of counts recorded by `JsonElementTally`.
@@ -650,6 +655,8 @@ pub struct JsonElementTally {
     in_string: bool,
     backslashes: usize,
     in_literal: bool,
+    /// The last string as far as it is written, for as long as it can be [`RAW_VALUE_KEY`].
+    key: Option<Vec<u8>>,
 }
 
 impl JsonElementTally {
@@ -665,6 +672,7 @@ impl JsonElementTally {
             in_string: false,
             backslashes: 0,
             in_literal: false,
+            key: None,
         }
     }
 
@@ -704,7 +712,9 @@ impl JsonElementTally {
         let mut i = 0;
         while i < bytes.len() && self.is_json != IsJson::No {
             if self.in_string {
-                i = self.skip_string_bytes(bytes, i);
+                let end = self.skip_string_bytes(bytes, i);
+                self.keep_key(&bytes[i..end - usize::from(!self.in_string)]);
+                i = end;
                 continue;
             }
 
@@ -725,7 +735,26 @@ impl JsonElementTally {
         true
     }
 
+    /// Keeps `written`, which goes on with a string, for as long as that can be a key of
+    /// serde_json's own.
+    fn keep_key(&mut self, written: &[u8]) {
+        let Some(key) = &mut self.key else {
+            return;
+        };
+        let first = key.first().or(written.first());
+        let may_be_it = first.is_none_or(|first| matches!(first, b'$' | b'\\'));
+        if may_be_it && key.len() + written.len() <= LONGEST_RAW_VALUE_KEY {
+            key.extend_from_slice(written);
+        } else {
+            self.key = None;
+        }
+    }
+
     fn count_byte(&mut self, code: u8) -> bool {
+        if code == b':' && self.key.as_deref().is_some_and(spells_raw_value_key) {
+            self.passed = Some(JsonElementLimit::UncountedValues);
+            return false;
+        }
         if is_json_separator(code) {
             return true;
         }
@@ -745,6 +774,7 @@ impl JsonElementTally {
         if code == b'"' {
             self.in_string = true;
             self.backslashes = 0;
+            self.key = Some(Vec::new());
             return self.record_value(true);
         }
         if code == b'{' || code == b'[' {
@@ -931,6 +961,11 @@ fn too_many_json_values_message(passed: JsonElementLimit, limit: usize) -> Strin
     let what = match passed {
         JsonElementLimit::ObjectsArraysAndStrings => "JSON objects, arrays and strings",
         JsonElementLimit::Values => "JSON values (objects, arrays, strings and numbers)",
+        JsonElementLimit::UncountedValues => {
+            return format!(
+                "The request body has the key \"{RAW_VALUE_KEY}\", which OneUptime does not read, so this did not finish. Leave that key out, or give it another name, then send the request again."
+            );
+        }
     };
     let digits = limit.to_string();
     let mut grouped = String::new();
@@ -986,12 +1021,11 @@ pub fn count_json_values(
 
 /// The refusal of a body whose tally passed one of its ceilings: the one it passed.
 fn too_many_json_values(tally: &JsonElementTally) -> GzipBodyError {
-    let (passed, limit) = match tally.count().passed {
-        Some(JsonElementLimit::ObjectsArraysAndStrings) => (
-            JsonElementLimit::ObjectsArraysAndStrings,
-            tally.max_objects_arrays_and_strings,
-        ),
-        _ => (JsonElementLimit::Values, tally.max_values),
+    let passed = tally.count().passed.unwrap_or(JsonElementLimit::Values);
+    let limit = match passed {
+        JsonElementLimit::Values => tally.max_values,
+        JsonElementLimit::ObjectsArraysAndStrings => tally.max_objects_arrays_and_strings,
+        JsonElementLimit::UncountedValues => 0,
     };
     GzipBodyError::TooManyJsonValues { passed, limit }
 }
@@ -1346,6 +1380,22 @@ impl GzipRequestBody {
         Ok(unpacked.tally.count().memory(unpacked.length))
     }
 
+    /// Reads a body to its end and keeps nothing of it, for a request that is answered without it:
+    /// many senders read no answer before all of theirs is sent. Refused as [`Self::receive`]
+    /// refuses one past the limit, or cut off.
+    pub async fn read_past(&self, mut body: Body) -> Result<(), Response<Body>> {
+        let mut length: usize = 0;
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(|_| body_cut_off_response())?;
+            let chunk = frame.into_data().unwrap_or_default();
+            length = length.saturating_add(chunk.len());
+            if length > self.limit.bytes {
+                return Err(request_body_too_large_response(self.limit.bytes));
+            }
+        }
+        Ok(())
+    }
+
     /// [`Self::read_body`], with its values counted in `tally`.
     async fn read_counting(
         &self,
@@ -1384,17 +1434,28 @@ impl GzipRequestBody {
     /// than the chunk that passes the limit. Any body that can be JSON is counted, whatever its
     /// `Content-Type` says.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
-        let Some(packing) = Packing::of(req.headers()) else {
-            let is_json = says_json(req.headers());
-            let (parts, body) = req.into_parts();
-            let read = match self.read_body(body, is_json).await {
-                Ok(read) => read,
-                Err(refusal) => return refusal,
+        if Packing::of(req.headers()).is_some() {
+            return match self.unpacked(req).await {
+                Ok(unpacked) => next.run(unpacked).await,
+                Err(refusal) => refusal,
             };
-            let held = Request::from_parts(parts, Body::from(read));
-            return next.run(held).await;
+        }
+        let is_json = says_json(req.headers());
+        let (parts, body) = req.into_parts();
+        let read = match self.read_body(body, is_json).await {
+            Ok(read) => read,
+            Err(refusal) => return refusal,
         };
+        let held = Request::from_parts(parts, Body::from(read));
+        next.run(held).await
+    }
 
+    /// `req` with its body unpacked, and headers that say so. One whose headers do not say gzip or
+    /// deflate stays as it is. A refusal is the answer.
+    pub async fn unpacked(self, req: Request<Body>) -> Result<Request<Body>, Response<Body>> {
+        let Some(packing) = Packing::of(req.headers()) else {
+            return Ok(req);
+        };
         let (mut parts, body) = req.into_parts();
         let declared_len = parts
             .headers
@@ -1405,17 +1466,13 @@ impl GzipRequestBody {
 
         let writer = LimitedDecompressWriter::new(self.limit, is_json);
         let unpacker = Unpacker::new(packing, writer);
-        match self.unpack(body, declared_len, unpacker).await {
-            Ok(inflated) => {
-                parts.headers.remove(header::CONTENT_ENCODING);
-                parts
-                    .headers
-                    .insert(header::CONTENT_LENGTH, HeaderValue::from(inflated.len()));
-                let rebuilt = Request::from_parts(parts, Body::from(inflated));
-                next.run(rebuilt).await
-            }
-            Err(err) => err.into_response(),
-        }
+        let inflated = self.unpack(body, declared_len, unpacker).await;
+        let inflated = inflated.map_err(IntoResponse::into_response)?;
+        parts.headers.remove(header::CONTENT_ENCODING);
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(inflated.len()));
+        Ok(Request::from_parts(parts, Body::from(inflated)))
     }
 }
 
@@ -1481,6 +1538,53 @@ mod tests {
             (MAX_GZIP_STREAMS, Err(GzipBodyError::TooLarge { limit })),
         ] {
             assert_eq!(unpacked(&two, two.len(), first), expected);
+        }
+        Ok(())
+    }
+
+    /// serde_json reads the text under this key as JSON of its own, whose values nobody counted.
+    #[tokio::test]
+    async fn json_whose_values_cannot_be_counted_is_refused_however_it_comes() -> io::Result<()> {
+        const KEY: &str = "$serde_json::private::RawValue";
+        let limit = RequestBodyLimit::ordinary();
+        let is_counted = |json: &str, size: usize| {
+            let mut tally = JsonElementTally::new(limit);
+            json.as_bytes().chunks(size).all(|chunk| tally.add(chunk))
+        };
+        let escaped = |character: char| format!("\\u{:04x}", u32::from(character));
+        for key in [
+            KEY.to_string(),
+            KEY.replace('$', &escaped('$')),
+            KEY.replace('V', r"\u0056"),
+            KEY.chars().map(escaped).collect(),
+        ] {
+            for json in [
+                format!(r#"{{"{key}":"[1,2]"}}"#),
+                format!("[{{\"a\\\\\":1, \"{key}\" \n: \"[1,2]\"}}]"),
+            ] {
+                for size in 1..=json.len() {
+                    assert!(!is_counted(&json, size), "{json} in chunks of {size}");
+                }
+                assert!(count_json_values(json.as_bytes(), limit).is_err(), "{json}");
+                let packed = gzip(&json)?;
+                let guard = GzipRequestBody::new(limit);
+                assert!(guard.inflate_bytes(&packed, true).is_err(), "{json}");
+                let refusal = guard.read_body(Body::from(json), false).await.err();
+                let refusal = refusal.ok_or_else(|| io::Error::other("it is read"))?;
+                assert_eq!(refusal.status(), StatusCode::PAYLOAD_TOO_LARGE);
+                let said = refusal.into_body().collect().await;
+                let said = said.map_err(io::Error::other)?.to_bytes();
+                assert!(String::from_utf8_lossy(&said).contains(KEY), "{said:?}");
+            }
+            // The same words in a value, or in a longer key.
+            for json in [
+                format!(r#"{{"a":"{key}","b":["{key}" , 1],"c":"\"{key}\":1"}}"#),
+                format!(r#"{{"{key}s":1,"_{key}":2,"{}":3}}"#, &key[..key.len() - 6]),
+            ] {
+                for size in 1..=json.len() {
+                    assert!(is_counted(&json, size), "{json} in chunks of {size}");
+                }
+            }
         }
         Ok(())
     }

@@ -15,6 +15,7 @@ use super::who_left::is_out;
 use super::*;
 use chrono::{DateTime, Duration};
 use ou_db_pg::list_order::in_list_order;
+use ou_db_pg::project_sso_consents::end_links_into;
 use ou_db_pg::{announce_update, DeleteBy, StepFailure, StepsLeft};
 use ou_model_hooks::ScheduleRosterRefresherRelay;
 use std::collections::BTreeSet;
@@ -435,6 +436,14 @@ pub async fn leave_project(
         return report;
     }
     report.ran = true;
+    // The links that ask them to let the project's single sign-on sign them in, before the
+    // consents: one that is used at this moment leaves a consent, which goes next.
+    if let Err(err) = end_links_into(pool, person.project_id, person.user_id).await {
+        leaver.step_failed(
+            "could not end the links that confirm its single sign-on",
+            &err,
+        );
+    }
     for table in PERSONAL_ACCESS_TABLES {
         report.removed_access_rows += leaver.remove_own(table).await;
     }

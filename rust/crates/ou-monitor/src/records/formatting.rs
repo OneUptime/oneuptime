@@ -58,13 +58,14 @@ fn placeable(
     (map, words)
 }
 
-/// `template` rendered for what the record is `about`. `None` when its title would be blank,
-/// which is logged: no record opens without a title.
+/// `template` rendered for what the record is `about`, as much of it as there is `memory` for.
+/// `None` when its title would be blank, which is logged: no record opens without a title.
 pub(super) fn words_of_record(
     kind: RecordKind,
     opening: &Opening<'_>,
     template: &Map<String, Value>,
     about: &About<'_>,
+    memory: &mut TextMemory,
 ) -> Option<RecordWords> {
     let text = |key: &str| {
         template
@@ -72,7 +73,9 @@ pub(super) fn words_of_record(
             .and_then(Value::as_str)
             .unwrap_or_default()
     };
-    let markdown = |key: &str, map: &Json| render_markdown(Some(text(key)), map).text;
+    let markdown = |key: &str, map: &Json, memory: &mut TextMemory| {
+        memory.fill(|room| render_markdown_in(text(key), map, room))
+    };
     let texts = ["title", "description", "remediationNotes"].map(text);
     let (map, series) = match about {
         About::One(series) => placeable(opening, &texts, Some(series)),
@@ -81,9 +84,10 @@ pub(super) fn words_of_record(
     };
     let title = {
         let title_map = title_storage_map(&opening.monitor.monitor_type, &map);
-        series.in_title(&render_text(Some(text("title")), &title_map).text)
+        series.in_title(&memory.fill(|room| render_text_in(text("title"), &title_map, room)))
     };
     let title = kept_title(&title);
+    memory.keep(&[&title]);
     if js_trim(&title).is_empty() {
         let (monitor_id, noun) = (opening.monitor_id, kind.noun());
         let criteria_name = opening.criteria_name();
@@ -92,9 +96,9 @@ pub(super) fn words_of_record(
         );
         return None;
     }
-    let description = series.in_description(&markdown("description", &map));
+    let description = series.in_description(&markdown("description", &map, memory));
     let has_notes = !text("remediationNotes").is_empty();
-    let notes = has_notes.then(|| markdown("remediationNotes", &map));
+    let notes = has_notes.then(|| markdown("remediationNotes", &map, memory));
     drop(map);
     let rollup = match about {
         About::One(series) => {
@@ -122,18 +126,21 @@ pub(super) fn words_of_record(
     let (of_the_first, _) = placeable(opening, &texts, rollup.series.first());
     let criteria_name = opening.criteria.get("name").and_then(Value::as_str);
     let names = [criteria_name, opening.monitor.name.as_deref()];
-    Some(RecordWords {
+    let words = RecordWords {
         title: rollup.title(text("title"), &title, names),
         description: rollup.description(text("description"), &description, || {
-            markdown("description", &of_the_first)
+            markdown("description", &of_the_first, memory)
         }),
         notes: notes.map(|notes| {
             rollup.notes(text("remediationNotes"), &notes, || {
-                markdown("remediationNotes", &of_the_first)
+                markdown("remediationNotes", &of_the_first, memory)
             })
         }),
         root_cause: rollup.root_cause(opening.root_cause),
-    })
+    };
+    let notes = words.notes.as_deref().unwrap_or_default();
+    memory.keep(&[&words.title, &words.description, notes]);
+    Some(words)
 }
 
 pub(super) fn upsert_json_object_entry(entries: &mut Vec<(String, Json)>, key: String, val: Json) {

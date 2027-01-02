@@ -18,6 +18,7 @@ use crate::migrations_17x::postgres_simple::{
     insert_monitor_feed, is_minute_read_interval, stored_metric_monitors_mut,
 };
 use chrono::{DateTime, Utc};
+use ou_db_pg::whole_json;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_monitor_text::infrastructure::{InfrastructureType, INFRASTRUCTURE_TYPES, RESOURCE_ID};
 use serde_json::{json, Value};
@@ -324,7 +325,7 @@ pub(super) async fn add_missing_ids_to_monitor_steps(pool: &PgPool) -> Result<()
             for row in rows {
                 let id: Uuid = row.try_get("_id").map_err(error_text)?;
                 last = Some(id);
-                let before: Option<Value> = row.try_get("monitorSteps").map_err(error_text)?;
+                let before = whole_json(&row, "monitorSteps", table, id);
                 let Some(before) = before else {
                     continue;
                 };
@@ -495,7 +496,7 @@ pub(super) async fn fill_synthetic_monitor_browsers_and_screen_sizes(
             for row in rows {
                 let id: Uuid = row.try_get("_id").map_err(error_text)?;
                 last = Some(id);
-                let before: Option<Value> = row.try_get("monitorSteps").map_err(error_text)?;
+                let before = whole_json(&row, "monitorSteps", table, id);
                 let Some(before) = before else {
                     continue;
                 };
@@ -596,7 +597,7 @@ pub(super) async fn bind_infrastructure_monitor_steps(pool: &PgPool) -> Result<(
             last = Some(monitor_id);
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
             let monitor_type: Option<String> = row.try_get("monitorType").map_err(error_text)?;
-            let before: Option<Value> = row.try_get("monitorSteps").map_err(error_text)?;
+            let before = whole_json(&row, "monitorSteps", "Monitor", monitor_id);
             let (Some(project_id), Some(monitor_type), Some(before)) =
                 (project_id, monitor_type, before)
             else {
@@ -1007,7 +1008,7 @@ pub(super) async fn restore_namespace_metric_monitor_totals(pool: &PgPool) -> Re
             let id: Uuid = row.try_get("_id").map_err(error_text)?;
             last = Some(id);
             let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
-            let before: Option<Value> = row.try_get("monitorSteps").map_err(error_text)?;
+            let before = whole_json(&row, "monitorSteps", "Monitor", id);
             let (Some(project_id), Some(before)) = (project_id, before) else {
                 continue;
             };

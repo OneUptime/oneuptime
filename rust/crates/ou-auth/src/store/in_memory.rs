@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::server_sending::ServerEmailConfig;
+use crate::sso_consent::AskedConsent;
 use ou_config::EnvSource;
 use parking_lot::RwLock;
 use serde_json::json;
@@ -26,6 +27,16 @@ pub(super) struct BackupCodeRecord {
     pub(super) user_id: String,
     pub(super) code_hash: String,
     pub(super) used_at: Option<DateTime<Utc>>,
+}
+
+/// A consent to sign in through a project's provider: one that was given, or the link that asks
+/// for it.
+#[derive(Clone)]
+pub(super) struct ConsentRow {
+    /// What it is about. Once it is given, `asked_at` is when.
+    pub(super) asked: AskedConsent,
+    /// Whether it was given past the second step, once it is given.
+    pub(super) given: Option<bool>,
 }
 
 #[derive(Default)]
@@ -54,12 +65,14 @@ pub(super) struct MemState {
     /// Projects' names, by lowercase ID.
     pub(super) project_names: HashMap<String, String>,
     pub(super) sso_bindings: HashMap<(String, String), String>,
-    pub(super) sso_consents: HashSet<(String, String)>,
+    pub(super) sso_consents: Vec<ConsentRow>,
     pub(super) project_teams: HashMap<String, HashSet<String>>,
     pub(super) project_members: HashMap<String, HashSet<String>>,
     pub(super) project_seat_limits: HashMap<String, usize>,
     pub(super) is_billing_enabled: bool,
     pub(super) projects_managing_sign_in_with_sso: HashSet<String>,
+    /// Projects a master admin has blocked, by lowercase ID.
+    pub(super) blocked_projects: HashSet<String>,
     pub(super) resellers: HashMap<String, ResellerRecord>,
     pub(super) private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceDetails>,
     pub(super) private_users: HashMap<String, PrivateUserRecord>,
@@ -69,6 +82,8 @@ pub(super) struct MemState {
     pub(super) user_attributions: HashMap<String, SignUpAttribution>,
     pub(super) user_signup_profiles: HashMap<String, SignUpProfile>,
     pub(super) pending_email_changes: HashMap<String, String>,
+    /// The accounts whose address nobody has proved (`isEmailUnproved`).
+    pub(super) unproved_addresses: HashSet<String>,
     pub(super) email_verified_events: Vec<String>,
     pub(super) server_email_config: Option<ServerEmailConfig>,
     pub(super) environment: EnvSource,
@@ -81,19 +96,37 @@ pub(super) struct MemState {
     pub(super) is_webauthn_counter_miss: bool,
 }
 
-/// Saves `user` as a new account, with the visitor attribution its sign-up
-/// carried.
-pub(super) fn insert_account(
+/// Saves `user` as it is: nothing where another account has the address, which is unique in
+/// PostgreSQL.
+pub(super) fn save_account(
     state: &mut MemState,
     mut user: UserRecord,
-    attribution: Option<&SignUpAttribution>,
 ) -> Result<UserRecord, AuthError> {
     if state.is_account_store_down {
         let refusal = "The account could not be saved.".to_string();
         return Err(AuthError::ServiceUnavailable(refusal));
     }
     user.email = user.email.trim().to_ascii_lowercase();
+    let mut others = state.users.values().filter(|kept| kept.id != user.id);
+    if others.any(|kept| kept.email == user.email) {
+        let refusal = "Another account has this address.".to_string();
+        return Err(AuthError::BadData(refusal));
+    }
     state.users.insert(user.id.clone(), user.clone());
+    Ok(user)
+}
+
+/// Saves `user` as a new account, with the visitor attribution its sign-up
+/// carried.
+pub(super) fn insert_account(
+    state: &mut MemState,
+    user: UserRecord,
+    attribution: Option<&SignUpAttribution>,
+) -> Result<UserRecord, AuthError> {
+    let user = save_account(state, user)?;
+    if user.starts_with_unproved_address() {
+        state.unproved_addresses.insert(user.id.clone());
+    }
     if let Some(attr) = attribution.filter(|a| a.has_stored_values()) {
         state
             .user_attributions
@@ -143,10 +176,26 @@ pub(super) fn write_account(
     if read.password_hash != changed.password_hash {
         state.pending_email_changes.remove(&read.id);
     }
+    if changed.is_email_verified && !read.is_email_verified {
+        state.unproved_addresses.remove(&read.id);
+    }
+    if changed.enable_two_factor_auth && !read.enable_two_factor_auth {
+        state.end_consents_of(&read.id);
+    }
     if changed.is_email_verified && !(read.is_email_verified && read.email == changed.email) {
         state.email_verified_events.push(read.id.clone());
     }
     Ok(())
+}
+
+/// Removes what else than its password and its sessions opens the account `user_id`, but for the
+/// authenticator app `own_app`.
+pub(super) fn remove_other_ways_in(state: &mut MemState, user_id: &str, own_app: Option<&str>) {
+    state.webauthn.retain(|key| key.user_id != user_id);
+    state
+        .totp_authenticators
+        .retain(|app| app.user_id != user_id || Some(app.id.as_str()) == own_app);
+    state.backup_codes.retain(|code| code.user_id != user_id);
 }
 
 /// Thread-safe in-memory `IdentityStore` test implementation (production servers use
@@ -166,6 +215,17 @@ impl std::fmt::Debug for InMemoryIdentityStore {
             .field("sessions", &state.sessions.len())
             .field("invitations", &state.invitations.len())
             .finish_non_exhaustive()
+    }
+}
+
+impl MemState {
+    pub(super) fn is_blocked(&self, project_id: &str) -> bool {
+        let project = project_id.to_ascii_lowercase();
+        self.blocked_projects.contains(&project)
+    }
+
+    pub(super) fn end_consents_of(&mut self, user_id: &str) {
+        self.sso_consents.retain(|row| row.asked.user_id != user_id);
     }
 }
 
@@ -342,6 +402,17 @@ impl InMemoryIdentityStore {
             .write()
             .projects_managing_sign_in_with_sso
             .insert(project_id.to_ascii_lowercase());
+    }
+
+    /// Blocks `project_id` as a master admin does, or unblocks it.
+    pub fn set_project_blocked(&self, project_id: &str, is_blocked: bool) {
+        let project = project_id.to_ascii_lowercase();
+        let blocked = &mut self.inner.write().blocked_projects;
+        if is_blocked {
+            blocked.insert(project);
+        } else {
+            blocked.remove(&project);
+        }
     }
 
     /// Seeds a team invitation.

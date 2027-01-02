@@ -387,10 +387,12 @@ OneUptime svarer på en eksport så snart dataene står i kø, og dataene vises 
 | `413` | — | Forespørselen er større enn størrelsesgrensen. | Send mindre batcher. |
 | `415` | — | `Content-Encoding` støttes ikke. | Bruk `gzip`, `deflate` eller `zstd`, eller ingen komprimering. |
 | `422` | `PERMISSION_DENIED` | Nøkkelen er deaktivert, eller det er en nettlesernøkkel som brukes utenfor de tillatte origins. | Aktiver nøkkelen igjen, eller send med en servernøkkel. |
-| `429` | `RESOURCE_EXHAUSTED` | Nøkkelens **Grense for forespørsler per minutt** er nådd. | Ingenting først: Eksportører prøver igjen etter `Retry-After`-tiden. Hev grensen hvis det fortsetter. |
+| `429` | `RESOURCE_EXHAUSTED` | Nøkkelens **Grense for forespørsler per minutt** er nådd, eller prosjektet har sendt telemetri fra svært mange forskjellige tidligere dager på én gang. Svaret sier hva. | Ingenting først: Eksportører prøver igjen etter `Retry-After`-tiden. Hvis det fortsetter, hev grensen, eller send gammel telemetri i tidsrekkefølge. En collector som sender den i en annen rekkefølge, trenger `max_elapsed_time: 0` under `retry_on_failure`; ellers forkaster den det som blir avvist i noen minutter. |
 | `503` | `UNAVAILABLE` | OneUptime starter opp, eller inntakskøen er utilgjengelig. | Ingenting: OTLP-eksportører prøver selv på nytt ved `503`, etter `Retry-After`-tiden (5 sekunder). |
 
 `401`, `402`, `413`, `415` og `422` er permanente feil for OTLP-eksportører: Eksportøren forkaster batchen og logger feilen i stedet for å prøve igjen.
+
+En post som er større enn 64 MB når den er pakket ut, avvises med `413`. Målinger som er mer enn 400 dager gamle (`TELEMETRY_MAX_AGE_DAYS` på en selvhostet installasjon), utelates. Logger, spans og profiler som er like gamle, lagres med tidspunktet de kom frem, og det samme gjelder alt som er datert mer enn en dag frem i tid eller mer enn ti år tilbake: Diagrammer og monitorer regner det med til i dag. En logg, et span eller en profil beholder da tidspunktet den ble sendt med, i attributtet `oneuptime.original_time`. Send derfor en eldre historikk bare til en selvhostet installasjon, og hev innstillingen der først.
 
 ### Omstarter og oppgraderinger
 

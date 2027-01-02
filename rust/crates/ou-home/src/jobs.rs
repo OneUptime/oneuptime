@@ -185,17 +185,16 @@ pub fn spawn_home_background_jobs(
 mod tests {
     use super::*;
     use crate::server::HomeServerConfig;
-    use crate::test_support::joined;
+    use crate::test_support::{git_command, joined};
     use axum::{http::HeaderValue, routing::get, Json, Router};
     use ou_runtime::app_metrics::cron;
     use ou_runtime::{ShutdownController, StartupGate};
     use serde_json::json;
-    use std::process::Command;
     use tokio::net::TcpListener;
 
     /// Runs `git args` in `cwd` as a fixed author and returns its trimmed stdout.
     fn git(cwd: &std::path::Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
-        let out = Command::new("git")
+        let out = git_command()
             .current_dir(cwd)
             .args(args)
             .env("GIT_AUTHOR_NAME", "Ada")

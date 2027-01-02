@@ -16,7 +16,7 @@ use crate::criteria::words::compared::{
 use crate::criteria::words::explained::about_series;
 use crate::criteria::words::forecast::forecast_told;
 use crate::criteria::words::observed::{database, device, probes, profiles};
-use crate::criteria::words::quoted::quoted;
+use crate::criteria::words::quoted::{quoted, why_it_failed};
 use crate::criteria::words::waiting::{waiting, AwaitedWindow};
 use crate::criteria::{
     convert_to_number, filter_type, heartbeat_minutes, js_number, judged_on_the_check,
@@ -915,8 +915,8 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Eva
     match check_on {
         extra_check_on::NTP_IS_ONLINE | "Is Online" => {
             let cause = cause.or_else(|| text_at(response, "failureCause"));
-            let cause = cause.filter(|_| !is_answered);
-            with_detail(cmp_bool(check_on, is_online, ft), cause)
+            let cause = cause.filter(|_| !is_answered).map(why_it_failed);
+            with_detail(cmp_bool(check_on, is_online, ft), cause.as_deref())
         }
         // Matches `NtpMonitorCriteria.ts`: synchronization, stratum, offset, dispersion, and
         // response time are judged only when the NTP server answered (`isAnswered`).
@@ -927,8 +927,8 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Eva
             let sync = ntp
                 .and_then(|n| n.get("isSynchronized"))
                 .and_then(Value::as_bool);
-            let cause = cause.filter(|_| sync == Some(false));
-            with_detail(cmp_bool(check_on, sync, ft), cause)
+            let cause = cause.filter(|_| sync == Some(false)).map(why_it_failed);
+            with_detail(cmp_bool(check_on, sync, ft), cause.as_deref())
         }
         extra_check_on::NTP_STRATUM => {
             if !is_answered {

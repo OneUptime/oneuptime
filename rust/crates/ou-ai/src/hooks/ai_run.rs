@@ -19,7 +19,8 @@
 //! - `AIAgentTaskPullRequest`: a read, a count, an update and a delete reach only the pull requests
 //!   of runs the reader may read, and carrying no incident or alert they do not see
 //!   (`applyPrivacyFilters`); a person records a pull request only for a run they may read
-//!   (`checkCreateBeforeReferences`).
+//!   (`checkCreateBeforeReferences`), and only in a repository they may edit, under its own names
+//!   at its Git host.
 
 use async_trait::async_trait;
 use ou_db_pg::ai_run_privacy::{AiRunCondition, AiRunReader, CARRIED_KEYS};
@@ -32,6 +33,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::code_fix::on_its_way::{problems_of, FixesOnTheirWay};
+use crate::code_task::access::Access;
 use crate::code_task::context::carried_records;
 
 /// What someone signed in as no person is told who reads AI runs (`getAIRunPrivacyRaw`).
@@ -43,12 +45,18 @@ pub const AI_RUNS_ARE_PERSONAL_MESSAGE: &str =
 pub const PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE: &str =
     "AI run not found (or you do not have access to it).";
 
+/// What somebody is told who records a pull request in a repository they may not edit.
+pub const PULL_REQUEST_REPOSITORY_REFUSED_MESSAGE: &str = "OneUptime AI works on the pull requests recorded for it, so recording one takes permission to edit its repository - ask a Project Admin for it.";
+
 /// A request made by no one (`DatabaseCommonInteractionPropsUtil.assertCredentialsPresent`).
 const AUTHENTICATION_REQUIRED_MESSAGE: &str =
     "Authentication required. Please sign in to access this resource.";
 
 /// The key a pull request names the run that opened it by (`PULL_REQUEST_AI_RUN_KEY`).
 pub const PULL_REQUEST_AI_RUN_KEY: &str = "aiRunId";
+
+/// The key a pull request names its repository by.
+const PULL_REQUEST_REPOSITORY_KEY: &str = "codeRepositoryId";
 
 /// The key a step names its run by.
 const EVENT_AI_RUN_KEY: &str = "aiRunId";
@@ -476,6 +484,52 @@ impl ModelHooks for AiAgentTaskPullRequestHooks {
             ));
         }
         Ok(())
+    }
+
+    /// A recorded pull request is one OneUptime AI works on: it is kept up with, and its failing
+    /// checks are repaired. So recording one takes what asking AI to work in its repository takes,
+    /// whether or not it names a run, and it is looked for under the names its repository has at
+    /// its Git host, not under others that were sent. One that names no repository starts nothing.
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let (row, props) = (&create_by.data, &create_by.props);
+        if props.is_root {
+            return Ok(OnCreate::new(create_by));
+        }
+        let Some(repository_id) = id_in(row, PULL_REQUEST_REPOSITORY_KEY) else {
+            return Ok(OnCreate::new(create_by));
+        };
+        let refused =
+            || DbError::NotAuthorized(PULL_REQUEST_REPOSITORY_REFUSED_MESSAGE.to_string());
+        let project_id = id_in(row, "projectId").or_else(|| props.normalized_tenant_id());
+        let project_id = project_id.and_then(|id| Uuid::parse_str(&id).ok());
+        let (Some(project_id), Ok(repository_id)) = (project_id, Uuid::parse_str(&repository_id))
+        else {
+            return Err(refused());
+        };
+        let root = InteractionProps::root();
+        let access_of = |props| Access {
+            db: ctx.service,
+            props,
+            project_id,
+        };
+        if !access_of(props).can_ask(repository_id).await? {
+            return Err(refused());
+        }
+        let repository = access_of(&root)
+            .find_readable_repository(repository_id)
+            .await?
+            .unwrap_or_default();
+        for (column, name) in [
+            ("repoOrganizationName", repository.organization_name),
+            ("repoName", repository.repository_name),
+        ] {
+            create_by.data.insert(column.to_string(), json!(name));
+        }
+        Ok(OnCreate::new(create_by))
     }
 }
 

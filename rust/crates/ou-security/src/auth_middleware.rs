@@ -261,13 +261,15 @@ impl ClusterKeyAuthorization {
         None
     }
 
-    /// Returns a copy of `headers` with both cluster-key headers stripped.
-    pub fn without_cluster_key_headers(headers: &HeaderMap) -> HeaderMap {
+    /// Returns a copy of `headers` without what only OneUptime may read: both cluster-key
+    /// headers, and the cookies. A public address that a signed-in person opens in the browser
+    /// gets their session with it.
+    pub fn without_oneuptime_credentials(headers: &HeaderMap) -> HeaderMap {
         let prefixed = Self::prefixed_header_name();
         let mut out = HeaderMap::new();
         for (name, value) in headers {
             let lower = name.as_str().to_ascii_lowercase();
-            if lower != CLUSTER_KEY_HEADER && lower != prefixed {
+            if lower != CLUSTER_KEY_HEADER && lower != prefixed && *name != header::COOKIE {
                 out.append(name.clone(), value.clone());
             }
         }

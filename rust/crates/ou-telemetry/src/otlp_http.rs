@@ -38,9 +38,10 @@ pub(super) use crate::discovery::Batch;
 pub(super) use crate::drop_filter_drops::{self, DropFilterSignal};
 pub(super) use crate::entity_registry::extract_registry_entities;
 pub(super) use crate::exception::{
-    extract_exceptions_with_fingerprints_from_span, finish_log_exception, log_crash_signature,
-    mark_crash_repeat, read_log_exception_contents, scrub_changed_record,
-    symbolicate_log_exception, ExceptionContent, LogRecordReadings, OccurrenceFingerprints,
+    extract_exceptions_with_fingerprints_from_span, finish_log_exception,
+    is_reported_exception_event, log_crash_signature, mark_crash_repeat,
+    read_log_exception_contents, scrub_changed_record, symbolicate_log_exception, ExceptionContent,
+    LogRecordReadings, OccurrenceFingerprints,
 };
 pub(super) use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
@@ -89,7 +90,7 @@ pub(super) use crate::special_logs::{
 };
 pub(super) use crate::unpacked::{
     log_bytes, logs_bytes, metrics_bytes, profiles_bytes, shared_bytes, span_bytes, traces_bytes,
-    UnpackedTooLarge,
+    RowsBytes, UnpackedTooLarge,
 };
 pub(super) use crate::wal_writer::{WalBatchWriter, WalWriterError};
 pub(super) use axum::body::Body;
@@ -345,7 +346,7 @@ impl std::fmt::Debug for OtlpIngestService {
 pub struct IngestResultStats {
     /// Rows accepted into WAL for the primary signal table.
     pub accepted_rows: usize,
-    /// Rows dropped by drop filters or metric rules.
+    /// Rows dropped by drop filters or metric rules, and metric points left out for their time.
     pub dropped_rows: usize,
     /// Exception rows extracted and written.
     pub exception_rows: usize,
@@ -779,6 +780,19 @@ fn refused_records_response(
             });
             build_response(
                 StatusCode::SERVICE_UNAVAILABLE,
+                "application/json",
+                retry_hdr,
+                serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+        }
+        IngestProcessError::Wal(WalWriterError::TooManyPastDays(err)) => {
+            let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from(err.seconds))];
+            let payload = serde_json::json!({
+                "error": "too-many-past-days",
+                "message": err.to_string(),
+            });
+            build_response(
+                StatusCode::TOO_MANY_REQUESTS,
                 "application/json",
                 retry_hdr,
                 serde_json::to_vec(&payload).unwrap_or_default(),

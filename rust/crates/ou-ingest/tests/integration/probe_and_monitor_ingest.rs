@@ -2120,11 +2120,22 @@ async fn incoming_bearer_tokens_are_presented_as_node_reads_them() -> TestResult
     Ok(())
 }
 
+/// Registers an incoming request monitor whose project requires no secret.
+fn register_open_monitor(state: &MonitorIngestState, key: &str) {
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: format!("monitor-of-{key}"),
+        secret_key: key.to_string(),
+        require_secret: false,
+        project_secrets: Vec::new(),
+    });
+}
+
 /// As Node's HTTP reader hands them on: a value's bytes one by one, and the values of a repeated
 /// header joined, or the first of a header that it keeps one of.
 #[tokio::test]
 async fn incoming_request_headers_are_read_as_node_reads_them() -> TestResult {
     let (state, jobs) = MonitorIngestState::in_memory();
+    register_open_monitor(&state, "any-key");
     let app = monitor_ingest::router(state);
     let mut request = Request::builder()
         .method(Method::POST)
@@ -2165,6 +2176,40 @@ async fn incoming_request_headers_are_read_as_node_reads_them() -> TestResult {
     Ok(())
 }
 
+/// Whoever opens a heartbeat's address in the browser they use OneUptime in sends their session
+/// along, and what a monitor is sent is for its project to read.
+#[tokio::test]
+async fn a_senders_cookies_are_not_kept_with_their_request() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    register_open_monitor(&state, "any-key");
+    let app = monitor_ingest::router(state);
+    for (method, uri) in [
+        (Method::GET, "/incoming-request/any-key"),
+        (Method::HEAD, "/incoming-request/any-key"),
+        (
+            Method::POST,
+            "/incoming-request-ingest/incoming-request/any-key",
+        ),
+    ] {
+        let request = Request::builder()
+            .method(&method)
+            .uri(uri)
+            .header("authorization", "Basic c2VuZGVy")
+            .header("cookie", "theme=dark")
+            .header("Cookie", "user-token=a-session")
+            .body(Body::empty())?;
+        assert_eq!(send(&app, request).await?.0, StatusCode::OK, "{method}");
+        let job = jobs.snapshot().pop().ok_or("expected a job")?;
+        assert_eq!(
+            job.payload["data"]["requestHeaders"],
+            json!({ "authorization": "Basic c2VuZGVy" }),
+            "{method}"
+        );
+        jobs.clear();
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
     let (state, jobs) = MonitorIngestState::in_memory();
@@ -2176,19 +2221,16 @@ async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
     });
     let app = monitor_ingest::router(state.clone());
 
-    // A key no monitor has goes on to the worker, which decides.
+    // A request with a key no monitor has is answered as one that is taken,
+    // and dropped.
     let req = Request::builder()
         .method(Method::POST)
         .uri("/incoming-request/no-such-key")
         .header("content-type", "text/plain")
         .body(Body::from("not json {"))?;
-    assert_eq!(send(&app, req).await?.0, StatusCode::OK);
-    let job = jobs.snapshot().pop().ok_or("expected a job")?;
-    assert_eq!(job.payload["data"]["secretKey"], "no-such-key");
-    assert_eq!(job.payload["data"]["requestBody"], "not json {");
-    assert_eq!(job.payload["data"]["requestMethod"], "POST");
-    assert!(job.payload["data"].get("answeredVerification").is_none());
-    jobs.clear();
+    let (status, _, answer) = send(&app, req).await?;
+    assert_eq!((status, answer.as_slice()), (StatusCode::OK, &b"{}"[..]));
+    assert!(jobs.snapshot().is_empty());
 
     // Refused in Node's words: "not recognized" for a wrong secret or a
     // signature that was checked, "expired" when the only signatures are too
@@ -2720,6 +2762,49 @@ async fn inbound_emails_are_read_as_node_reads_them() -> TestResult {
     Ok(())
 }
 
+/// Each address that an email went to gets a job with the whole email, and one delivery takes no
+/// more of the queue than this.
+#[tokio::test]
+async fn an_email_is_queued_for_a_hundred_addresses_and_in_a_hundred_megabytes_at_most(
+) -> TestResult {
+    const MEGABYTE: usize = 1024 * 1024;
+    let (logged, _guard) = crate::logged::Logged::start();
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    state.set_inbound_email(
+        Some("in.example.com".to_string()),
+        Some("email-secret".to_string()),
+    );
+    let app = probe_ingest::router(state);
+    for (addresses, length, queued) in [
+        (3, 1, 3),
+        (1_000, 1, 100),
+        (10, 20 * MEGABYTE, 4),
+        (2, 45 * MEGABYTE, 2),
+    ] {
+        let to = (1..=addresses).map(|n| format!("ops-{n}@in.example.com"));
+        let email = json!({
+            "envelope": { "to": to.collect::<Vec<_>>() },
+            "text": "a".repeat(length),
+        });
+        let request = Request::post("/incoming-email/sendgrid/email-secret")
+            .header("content-type", "application/json")
+            .body(Body::from(email.to_string()))?;
+        let (status, _, _) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::OK);
+        let waiting = jobs.snapshot().into_iter();
+        let names: Vec<Value> = waiting
+            .map(|job| job.payload["data"]["customLocalPart"].clone())
+            .collect();
+        jobs.clear();
+        let first: Vec<String> = (1..=queued).map(|n| format!("ops-{n}")).collect();
+        assert_eq!(names, first, "{addresses} addresses, {length} characters");
+        let left_out = format!("the first {queued} of the {addresses} addresses");
+        let said = logged.with(&left_out).len();
+        assert_eq!(said, usize::from(queued < addresses), "{left_out}");
+    }
+    Ok(())
+}
+
 /// SendGrid hands an email's text on in the character set that it was written in, and says which
 /// that is.
 #[tokio::test]
@@ -2912,6 +2997,7 @@ async fn probe_queue_size_is_the_queue_backlog_and_503_when_it_cannot_be_read() 
 #[tokio::test]
 async fn incoming_request_bodies_are_read_as_node_reads_them() -> TestResult {
     let (state, jobs) = MonitorIngestState::in_memory();
+    register_open_monitor(&state, "any-key");
     let app = monitor_ingest::router(state);
     // (Content-Type, body, what the monitor gets): StartServer's JSON and
     // form parsers, WebhookRequestBody for text/plain and +json, else {}.
@@ -3751,7 +3837,6 @@ async fn server_monitor_ingest_verifies_secret_key_before_body_decode_or_queuein
         async fn find_incoming(
             &self,
             _secret_key: &str,
-            _place_untracked: bool,
         ) -> Result<
             Option<ou_ingest::monitor_ingest::IncomingMonitorAtEdge>,
             ou_ingest::monitor_ingest::LookupError,

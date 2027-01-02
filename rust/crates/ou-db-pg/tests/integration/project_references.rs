@@ -14,6 +14,7 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use ou_testkit::spellings_of_an_id;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -246,6 +247,242 @@ async fn a_label_of_another_project_is_answered_as_one_that_is_not_there() -> Te
     data.insert("projectId".to_string(), json!(PROJECT));
     service.create(incidents, data, &past_hooks, vec![]).await?;
     assert_eq!(count(&pool, written).await?, 2);
+    Ok(())
+}
+
+/// The record with the ID `id`, in every shape a write names one in.
+fn named_in_every_shape(id: &str) -> Vec<Value> {
+    let typed = json!({"_type": "ObjectID", "value": id});
+    let shapes = [
+        json!(id),
+        json!({ "_id": id }),
+        json!({ "id": id }),
+        json!({"_id": typed, "name": "Blue"}),
+        json!({"_id": "", "id": typed}),
+        typed,
+    ];
+    shapes.to_vec()
+}
+
+/// One of another project is refused however its ID is written, and one of the project is taken and
+/// stored as every other.
+#[tokio::test]
+async fn an_id_names_the_same_record_however_it_is_written() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let service = service_with(&pool, PgHookRegistry::new());
+    let incidents = table("Incident")?;
+    let owner = project_owner();
+    let incident = Uuid::parse_str(INCIDENT)?;
+    let not_ours = refused("incident", &format!("Labels \"{THEIR_LABEL}\""));
+    let not_ours_either = refused(
+        "incident",
+        &format!("Current Incident State \"{THEIR_STATE}\""),
+    );
+    let labels = "SELECT \"labelId\"::text FROM \"IncidentLabel\"";
+    let (labels_of, states_of) = (spellings_of_an_id(LABEL), spellings_of_an_id(STATE));
+    for (theirs, ours) in spellings_of_an_id(THEIR_LABEL).iter().zip(&labels_of) {
+        let theirs = named_in_every_shape(theirs).into_iter();
+        for (theirs, ours) in theirs.zip(named_in_every_shape(ours)) {
+            let created = service
+                .create(incidents, new_incident(json!([theirs])), &owner, vec![])
+                .await;
+            assert_refused(created, &not_ours)?;
+            let sent = row(json!({"labels": [theirs]}));
+            let updated = service
+                .update_one_by_id(incidents, incident, sent, None, &owner)
+                .await;
+            assert_refused(updated, &not_ours)?;
+
+            let sent = row(json!({"labels": [ours]}));
+            let updated = service
+                .update_one_by_id(incidents, incident, sent, None, &owner)
+                .await?;
+            assert_eq!(updated, 1, "{ours}");
+            let stored: Vec<String> = sqlx::query_scalar(labels).fetch_all(&pool).await?;
+            assert_eq!(stored, [LABEL], "{ours}");
+            sqlx::query("DELETE FROM \"IncidentLabel\"")
+                .execute(&pool)
+                .await?;
+        }
+    }
+    for (theirs, ours) in spellings_of_an_id(THEIR_STATE).iter().zip(&states_of) {
+        let theirs = named_in_every_shape(theirs).into_iter();
+        for (theirs, ours) in theirs.zip(named_in_every_shape(ours)) {
+            // An ID column takes an ID, and the relation over it a record too.
+            let is_id = |sent: &Value| sent.is_string() || sent.get("_type").is_some();
+            let column = if is_id(&theirs) {
+                "currentIncidentStateId"
+            } else {
+                "currentIncidentState"
+            };
+            let write = |state: &Value| {
+                let mut data = new_incident(json!([]));
+                data.remove("currentIncidentStateId");
+                data.insert(column.to_string(), state.clone());
+                service.create(incidents, data, &owner, vec![])
+            };
+            assert_refused(write(&theirs).await, &not_ours_either)?;
+            let created = write(&ours).await?;
+            assert_eq!(
+                created.record["currentIncidentStateId"],
+                json!(STATE),
+                "{ours}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An ID is its text, or its type and its value. One that holds a second ID would be one record to
+/// whatever checks the write, and another to the database.
+#[tokio::test]
+async fn an_id_that_holds_more_than_its_value_is_refused() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let service = service_with(&pool, PgHookRegistry::new());
+    let incidents = table("Incident")?;
+    let (owner, root) = (project_owner(), server_in(PROJECT));
+    let incident = Uuid::parse_str(INCIDENT)?;
+    let holding = |value: &str, key: &str, second: &str| json!({"_type": "ObjectID", "value": value, key: second});
+    for (value, second, label, their_label) in [
+        (STATE, THEIR_STATE, LABEL, THEIR_LABEL),
+        (THEIR_STATE, STATE, THEIR_LABEL, LABEL),
+        ("", THEIR_STATE, "", THEIR_LABEL),
+    ] {
+        for key in ["_id", "id"] {
+            for (field, sent, value) in [
+                ("currentIncidentStateId", holding(value, key, second), value),
+                ("currentIncidentState", holding(value, key, second), value),
+                (
+                    "currentIncidentState",
+                    json!({"_id": holding(value, key, second)}),
+                    value,
+                ),
+                ("labels", json!([holding(label, key, their_label)]), label),
+                (
+                    "labels",
+                    json!([LABEL, {"_id": holding(label, key, their_label)}]),
+                    label,
+                ),
+            ] {
+                let expected = format!(
+                    "Invalid ID for \"{field}\" in the data: the ObjectID \"{value}\", which holds more than its value. An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\", sent as text or as {{\"_type\": \"ObjectID\", \"value\": \"550e8400-e29b-41d4-a716-446655440000\"}}."
+                );
+                for caller in [&owner, &root] {
+                    let mut data = new_incident(json!([]));
+                    if field != "labels" {
+                        data.remove("currentIncidentStateId");
+                    }
+                    data.insert(field.to_string(), sent.clone());
+                    let created = service.create(incidents, data, caller, vec![]).await;
+                    assert_refused(created, &expected)?;
+                    let data = Map::from_iter([(field.to_string(), sent.clone())]);
+                    let updated = service
+                        .update_one_by_id(incidents, incident, data, None, caller)
+                        .await;
+                    assert_refused(updated, &expected)?;
+                }
+            }
+        }
+    }
+    let written = "SELECT (SELECT COUNT(*) FROM \"Incident\" WHERE \"currentIncidentStateId\" <> '66666666-6666-4666-8666-666666666666' OR title = 'Search is slow') + (SELECT COUNT(*) FROM \"IncidentLabel\")";
+    assert_eq!(count(&pool, written).await?, 0);
+    Ok(())
+}
+
+/// Whose schedule, policy, rule and team an on-call time log names is asked however their IDs are
+/// written.
+#[tokio::test]
+async fn an_on_call_time_log_names_only_the_projects_records() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let service = service_with(&pool, PgHookRegistry::new());
+    let logs = table("OnCallDutyPolicyTimeLog")?;
+    let (schedule, their_schedule) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, project) in [(schedule, PROJECT), (their_schedule, OTHER)] {
+        sqlx::query("INSERT INTO \"OnCallDutyPolicySchedule\" (_id, version, \"projectId\", name, slug) VALUES ($1, 1, $2, 'Weekdays', $1::text)")
+            .bind(id)
+            .bind(Uuid::parse_str(project)?)
+            .execute(&pool)
+            .await?;
+    }
+    let owner = project_owner();
+    let log = |column: &str, id: &str| {
+        row(json!({"userId": OWNER, "startsAt": "2026-12-01T00:00:00Z", column: id}))
+    };
+    for theirs in spellings_of_an_id(&their_schedule.to_string()) {
+        let data = log("onCallDutyPolicyScheduleId", &theirs);
+        let created = service.create(logs, data, &owner, vec![]).await;
+        let described = format!("On-Call Schedule \"{their_schedule}\"");
+        assert_refused(created, &refused("on-call time log", &described))?;
+    }
+    for theirs in spellings_of_an_id(THEIR_TEAM) {
+        let created = service
+            .create(logs, log("teamId", &theirs), &owner, vec![])
+            .await;
+        let described = format!("Team \"{THEIR_TEAM}\"");
+        assert_refused(created, &refused("on-call time log", &described))?;
+    }
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM \"OnCallDutyPolicyTimeLog\"").await?,
+        0
+    );
+    for ours in spellings_of_an_id(&schedule.to_string()) {
+        let data = log("onCallDutyPolicyScheduleId", &ours);
+        let created = service.create(logs, data, &owner, vec![]).await?;
+        assert_eq!(
+            created.record["onCallDutyPolicyScheduleId"],
+            json!(schedule)
+        );
+    }
+    Ok(())
+}
+
+/// A SCIM connection adds the people it is told of to the teams it names, which are its project's
+/// whoever saves it.
+#[tokio::test]
+async fn a_scim_connection_names_only_the_projects_teams() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let service = service_with(&pool, PgHookRegistry::new());
+    let connections = table("ProjectSCIM")?;
+    let mut owner = project_owner();
+    owner.is_enterprise_edition = true;
+    let root = server_in(PROJECT);
+    let naming = |team: &Value| {
+        row(json!({
+            "projectId": PROJECT, "name": Uuid::new_v4(), "bearerToken": Uuid::new_v4(), "teams": [team],
+        }))
+    };
+    let teams = "SELECT \"teamId\"::text FROM \"ProjectScimTeam\"";
+    let not_ours = refused("SCIM", &format!("Team \"{THEIR_TEAM}\""));
+    for caller in [&owner, &root] {
+        let created = service
+            .create(connections, naming(&json!(TEAM)), caller, vec![])
+            .await?;
+        let id = Uuid::parse_str(created.record["_id"].as_str().ok_or("no ID")?)?;
+        for theirs in spellings_of_an_id(THEIR_TEAM)
+            .iter()
+            .flat_map(|id| named_in_every_shape(id))
+        {
+            let created = service
+                .create(connections, naming(&theirs), caller, vec![])
+                .await;
+            assert_refused(created, &not_ours)?;
+            let changed = service
+                .update_one_by_id(
+                    connections,
+                    id,
+                    row(json!({ "teams": [theirs] })),
+                    None,
+                    caller,
+                )
+                .await;
+            assert_refused(changed, &not_ours)?;
+        }
+        let stored: Vec<String> = sqlx::query_scalar(teams).fetch_all(&pool).await?;
+        assert_eq!(stored, [TEAM]);
+        sqlx::query("DELETE FROM \"ProjectSCIM\"")
+            .execute(&pool)
+            .await?;
+    }
     Ok(())
 }
 

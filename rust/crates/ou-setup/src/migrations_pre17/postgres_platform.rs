@@ -24,7 +24,7 @@ use ou_db_pg::list_order::{
 };
 use ou_db_pg::metadata::LIST_ORDER_SPECS;
 use ou_db_pg::milestones::ActivationMilestone;
-use ou_db_pg::{backfill_incident_custom_field_variable_keys_on_pool, Slug};
+use ou_db_pg::{backfill_incident_custom_field_variable_keys_on_pool, whole_json, Slug};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -1239,7 +1239,7 @@ pub(super) async fn move_runbook_approvals_before_their_steps(pool: &PgPool) -> 
     let mut moved: u64 = 0;
     for row in rows {
         let id: Uuid = row.try_get("_id").map_err(error_text)?;
-        let before: Option<Value> = row.try_get("steps").map_err(error_text)?;
+        let before = whole_json(&row, "steps", "Runbook", id);
         let Some(before) = before else {
             continue;
         };

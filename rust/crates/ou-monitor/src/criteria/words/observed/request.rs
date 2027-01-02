@@ -3,7 +3,7 @@
 use super::*;
 use crate::criteria::words::expected::window_of;
 use crate::criteria::words::numbers::{hundredths, snippet};
-use crate::criteria::{date_at, js_string, minutes_between, truthy};
+use crate::criteria::{date_at, js_string, minutes_between, start_of_js_text, truthy};
 use crate::evidence_redaction::{redact_headers, redact_text, EVIDENCE_REDACTED};
 use ou_config::js::utf16_prefix;
 
@@ -90,9 +90,10 @@ pub(super) fn content(judged: Judged<'_>, of: &str) -> Option<EvaluationText> {
         }
         _ => {
             let body = judged.response.get(fields.1);
-            let body = body.filter(|body| truthy(Some(body))).map(js_string);
-            let body = body.unwrap_or_default();
-            let start = redact_text(utf16_prefix(&body, SAMPLED_BODY_CHARS));
+            let body = body.filter(|body| truthy(Some(body)));
+            let start = body.map(|body| start_of_js_text(body, SAMPLED_BODY_CHARS));
+            let start = start.unwrap_or_default();
+            let start = redact_text(utf16_prefix(&start, SAMPLED_BODY_CHARS));
             ("body", snippet(&start))
         }
     };

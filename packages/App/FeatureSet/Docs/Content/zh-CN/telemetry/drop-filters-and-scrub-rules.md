@@ -26,6 +26,7 @@ flowchart TB
 - **它们只作用于新记录。** 你创建或修改的规则适用于几秒钟后到达的记录。已经存储的记录不会改变。
 - **被丢弃的记录就没有了。** 任何搜索、图表、监视器或记录规则都看不到它，也不会从它生成异常。在 OneUptime Cloud 上，它也不会计费。
 - **每个列表按顺序运行。** 拖动列表中的行即可更改顺序。只有已启用的过滤器和规则才会运行。
+- **每个列表最多容纳 10,000 个已启用的过滤器或规则，合计 8 MB。** 超出时，OneUptime 会拒绝再保存或启用，直到你关闭或删除一些。
 
 日志丢弃过滤器和清理规则同样适用于来自 OpenTelemetry、Syslog、Fluent Bit 和 Fluentd 的日志。它们也适用于 OneUptime 保存的 [SNMP Trap](/docs/monitor/network-device-monitor) 日志。[日志管道](/docs/telemetry/log-pipelines) 介绍了它们之后的步骤。
 

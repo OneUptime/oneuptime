@@ -148,8 +148,8 @@ fn build_span_health_statement(
     stmt.push_sql(".SpanItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());
     append_start_time_window(&mut stmt, start, end);
-    append_trace_sample(&mut stmt, sample_percent);
     span_filter.append_to_statement(&mut stmt, "primaryEntityId");
+    append_trace_sample(&mut stmt, sample_percent);
     stmt.push_sql(" AND retentionDate >= now()) ");
 
     stmt.push_sql(

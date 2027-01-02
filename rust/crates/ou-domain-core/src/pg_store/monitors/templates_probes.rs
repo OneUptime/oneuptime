@@ -303,7 +303,7 @@ impl PgCoreStore {
             r#"SELECT "_id", "name", "description", "lastAlive", "canRunRunbooks",
                       "isGlobalRunner", "canRunCodeFixes", "takesCodeFixes", "agentVersion"
                FROM "Runner"
-               WHERE "isGlobalRunner" = TRUE AND "deletedAt" IS NULL
+               WHERE "isGlobalRunner" = TRUE AND "projectId" IS NULL AND "deletedAt" IS NULL
                ORDER BY "name" ASC"#,
         )
         .fetch_all(&self.pool)

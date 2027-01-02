@@ -57,8 +57,8 @@ pub(super) use crate::session_replay_scrub::{
     scrub_replay_events, NodeValue, ReplayFormFields, ReplayScrubRules,
 };
 pub(super) use crate::wire::{
-    capture_request_id, count_json, gunzip_bounded, header_str, hold_share,
-    json_refusal_with_retry_after, write_ch_rows, WireCodecError, NO_ROOM_RETRY_AFTER_SECONDS,
+    capture_request_id, gunzip_bounded, header_str, hold_share, json_refusal_with_retry_after,
+    write_ch_rows, WireCodecError, NO_ROOM_RETRY_AFTER_SECONDS,
 };
 pub(super) use axum::body::{Body, Bytes};
 pub(super) use axum::extract::{Path, State};
@@ -628,13 +628,13 @@ impl SessionReplayEnvelopeParser {
     }
 }
 
-/// What the events of a frame take once they are read. One that takes more than is read at once is
-/// refused.
+/// What the events of a frame take once they are read. Those of a frame that breaks off are counted
+/// too, as they are read until there. One that takes more than is read at once is refused.
 fn count_replay_events(payload: &[u8]) -> Result<usize, SessionReplayParseErr> {
     let mut events = Unpacked::decoded();
-    let counted = count_json(payload, &mut events);
+    let counted = events.json(payload);
     counted
-        .map(|_| events.bytes())
+        .map(|()| events.bytes())
         .map_err(|_| SessionReplayParseErr {
             error: SessionReplayEnvelopeError::SnapshotTooLarge,
             message: "The events of a frame take more than is read at once.".to_string(),
@@ -1435,17 +1435,18 @@ mod tests {
         Ok(())
     }
 
-    /// Its events are read whole, so what they take is counted before they are.
+    /// Its events are read whole, so what they take is counted before they are. Those of a frame
+    /// that breaks off are read as far as it goes.
     #[test]
     fn a_frame_whose_events_take_too_much_is_refused() -> Result<(), Box<dyn std::error::Error>> {
-        for (events, refused) in [
-            (2, None),
-            (
-                2_100_000,
-                Some(SessionReplayEnvelopeError::SnapshotTooLarge),
-            ),
+        let too_large = Some(SessionReplayEnvelopeError::SnapshotTooLarge);
+        for (events, end, refused) in [
+            (2, "]", None),
+            (2, "", None),
+            (2_100_000, "]", too_large),
+            (2_100_000, "", too_large),
         ] {
-            let events = format!("[{{}}{}]", ",{}".repeat(events - 1));
+            let events = format!("[{{}}{}{end}", ",{}".repeat(events - 1));
             assert!(events.len() < MAX_SESSION_REPLAY_DECOMPRESSED_BYTES);
             let mut packed = GzEncoder::new(Vec::new(), Compression::fast());
             packed.write_all(events.as_bytes())?;
@@ -1455,7 +1456,8 @@ mod tests {
                 "chunkIndex": 0, "payloadEncoding": "gzip", "payloadBytes": packed.len()
             });
             let parsed = SessionReplayEnvelopeParser::parse(&frame(header, &packed), "app-1");
-            assert_eq!(parsed.err().map(|err| err.error), refused);
+            let error = parsed.err().map(|err| err.error);
+            assert_eq!(error, refused, "{} bytes, then {end:?}", events.len());
         }
         Ok(())
     }

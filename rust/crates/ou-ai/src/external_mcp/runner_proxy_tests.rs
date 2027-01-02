@@ -117,6 +117,7 @@ fn make_client<'a>(
     ProxyClient {
         store,
         project_id,
+        ai_run_id: None,
         server_id: "srv-1".to_string(),
         server_is_enabled: Some(true),
         url: "http://10.0.0.5:8080/mcp".to_string(),
@@ -579,7 +580,8 @@ async fn covers_proxy_client_runner_checks_polling_timeouts_and_terminal_errors(
         10_000,
     )?;
     assert_eq!(payload["serverId"], json!("external-mcp-server"));
-    assert!(payload.get("stdio").is_some());
+    // The program is not kept in the job: the Runner is handed it as it picks the job up.
+    assert!(payload.get("stdio").is_none());
     cl_stdio.config.stdio = None;
     assert!(cl_stdio
         .build_request(ProxyOperation::Initialize, &JsJson::Null, 10_000)
@@ -810,6 +812,7 @@ async fn covers_proxy_client_connect_list_tools_pagination_call_tool_and_close()
     let mut client = ProxyClient {
         store: store.as_ref(),
         project_id,
+        ai_run_id: None,
         server_id: "srv-1".to_string(),
         server_is_enabled: Some(true),
         url: "http://10.0.0.5:3000/mcp".to_string(),
@@ -872,6 +875,7 @@ async fn covers_proxy_client_connect_list_tools_pagination_call_tool_and_close()
     let mut cl_bad = ProxyClient {
         store: &store_bad_hs,
         project_id,
+        ai_run_id: None,
         server_id: "s".to_string(),
         server_is_enabled: Some(true),
         url: String::new(),
@@ -914,6 +918,7 @@ async fn covers_proxy_client_connect_list_tools_pagination_call_tool_and_close()
     let mut cl_nt = ProxyClient {
         store: &store_no_tools,
         project_id,
+        ai_run_id: None,
         server_id: "s".to_string(),
         server_is_enabled: Some(true),
         url: String::new(),
@@ -963,6 +968,7 @@ async fn covers_proxy_client_connect_list_tools_pagination_call_tool_and_close()
     let mut cl_mnf = ProxyClient {
         store: &store_mnf,
         project_id,
+        ai_run_id: None,
         server_id: "s".to_string(),
         server_is_enabled: Some(true),
         url: String::new(),

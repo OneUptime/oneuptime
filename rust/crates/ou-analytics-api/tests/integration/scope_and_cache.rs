@@ -236,6 +236,11 @@ fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
     for spec in OWNED_THROUGH_REGISTRY {
         let found = owned_through_for_table(spec.table_name).ok_or("spec lookup failed")?;
         assert_eq!(found.fk_column, spec.fk_column);
+        // An ID is asked for before any other column is (see `StatementGenerator`'s
+        // `to_where_statement`), so a caller's filters are worked out on rows they may read.
+        let table = find_ch_table(spec.table_name).ok_or("no such table")?;
+        let owner = table.find_column(spec.fk_column).ok_or("no such column")?;
+        assert_eq!(owner.column_type, "Object ID", "{}", spec.table_name);
     }
     assert!(owned_through_for_table("AuditLogV2").is_none());
 
@@ -323,6 +328,20 @@ fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
         q3["primaryEntityId"],
         json!({"_type": "Includes", "value": [NO_RESOURCE_ID]})
     );
+
+    // Beside other conditions on the same column it comes first.
+    let begins = json!({"_type": "StartsWith", "value": "svc"});
+    let is_there = json!({"_type": "NotNull"});
+    for (asked, narrowed) in [
+        (begins.clone(), json!([begins])),
+        (json!([begins, is_there]), json!([begins, is_there])),
+    ] {
+        let mut query = Map::from_iter([("primaryEntityId".to_string(), asked)]);
+        s_sub.apply_to_query(&mut query, "primaryEntityId")?;
+        let mut conditions = vec![json!({"_type": "Includes", "value": ["svc-1", "svc-2"]})];
+        conditions.extend(narrowed.as_array().ok_or("no list")?.iter().cloned());
+        assert_eq!(query["primaryEntityId"], Value::Array(conditions));
+    }
 
     // Blocked-only scope
     let s_blocked = TelemetryReadScope {

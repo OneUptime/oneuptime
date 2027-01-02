@@ -91,7 +91,7 @@ Solange OneUptime noch Metriken speichert, die ein Projekt zuvor gesendet hat, w
 - **Native Histogramme** werden zu exponentiellen Histogrammen, und native Histogramme mit benutzerdefinierten Buckets werden zu Histogrammen.
 - **Exemplars verknüpfen mit Traces.** Ein Exemplar mit einem Label `trace_id` (oder `traceID`) verknüpft seinen Datenpunkt mit diesem Trace und Span: Klicken Sie im Diagramm der Metrik auf seinen Punkt, um den Trace oder seine Logs anzusehen. Sein Wert und seine übrigen Labels werden nicht übernommen, ebenso wenig ein Exemplar, dessen Datenpunkt in einer anderen Anfrage ankam.
 - **Nicht übernommen:** Staleness-Marker und andere NaN- oder unendliche Werte sowie die `_created`-Serien von Zählern. Sie zählen trotzdem als geschrieben, sodass der Sender keine fehlgeschlagenen Samples meldet.
-- **Abgewiesen:** Daten, die keine Version von remote write erlaubt, etwa eine Serie ohne Metriknamen oder ein Sample mit negativem Zeitstempel. Der Rest der Anfrage wird gespeichert, und der Sender erhält `400` mit dem, was abgewiesen wurde.
+- **Abgewiesen:** Daten, die keine Version von remote write erlaubt, etwa eine Serie ohne Metriknamen oder ein Sample mit negativem Zeitstempel, und Samples, die mehr als 400 Tage alt sind (`TELEMETRY_MAX_AGE_DAYS` auf einer selbst gehosteten Installation). Der Rest der Anfrage wird gespeichert, und der Sender erhält `400` mit dem, was abgewiesen wurde.
 
 ## Loki
 

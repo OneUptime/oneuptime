@@ -10,6 +10,7 @@
 use crate::error_text;
 use crate::migrations_18x::clickhouse::table_exists;
 use crate::migrations_18x::ClickHouseMigrationContext;
+use ou_db_pg::whole_json;
 use ou_markdown::FeedMarkdown;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -539,8 +540,7 @@ async fn reword_copy_table(
 
             let mut updates: BTreeMap<&str, (bool, Value)> = BTreeMap::new();
             let snapshot_val: Option<Value> = if spec.table == "SecurityCaseEvidence" {
-                row.try_get::<Option<Value>, _>("eventSnapshot")
-                    .map_err(error_text)?
+                whole_json(&row, "eventSnapshot", spec.table, id)
             } else {
                 None
             };
@@ -581,10 +581,7 @@ async fn reword_copy_table(
                         }
                     }
                     RewordKind::MatchedEvents => {
-                        if let Some(before) = row
-                            .try_get::<Option<Value>, _>(col.column)
-                            .map_err(error_text)?
-                        {
+                        if let Some(before) = whole_json(&row, col.column, spec.table, id) {
                             if let Some(next) = reword_matched_events(&before) {
                                 updates.insert(col.column, (true, next));
                             }

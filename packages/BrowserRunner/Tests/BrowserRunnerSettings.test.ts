@@ -71,6 +71,7 @@ describe("BrowserRunnerSettings", () => {
     expect(settings.httpProxyUrl).toBeNull();
     expect(settings.httpsProxyUrl).toBeNull();
     expect(settings.noProxy).toEqual([]);
+    expect(settings.kubernetesServiceHost).toBeNull();
   });
 
   test("reads the Node probe's synthetic settings, by their names and bounds", () => {

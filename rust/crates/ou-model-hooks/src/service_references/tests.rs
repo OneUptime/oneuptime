@@ -151,13 +151,21 @@ fn ids_are_read_and_refused_as_node_reads_them() {
         ))
     );
 
-    let team = "66666666-6666-4666-8666-666666666666";
-    let budget = data(json!({ "teamId": null, "team": { "_id": team }, "labelId": "nope" }));
-    assert_eq!(
-        budget_target(&budget, "teamId", "team"),
-        Some(team.to_string())
-    );
-    assert_eq!(budget_target(&budget, "labelId", "label"), None);
+    let team = "abcdef66-6666-4666-8666-666666666666";
+    for written in ou_testkit::spellings_of_an_id(team) {
+        let budget = data(json!({ "teamId": null, "team": { "_id": written } }));
+        assert_eq!(
+            budget_target(&budget, "teamId", "team"),
+            Ok(Some(team.to_string())),
+            "{written}"
+        );
+        assert_eq!(budget_target(&budget, "labelId", "label"), Ok(None));
+    }
+    let budget = data(json!({ "labelId": "nope" }));
+    assert!(matches!(
+        budget_target(&budget, "labelId", "label"),
+        Err(DbError::BadData(_))
+    ));
 }
 
 #[test]

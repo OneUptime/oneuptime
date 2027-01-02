@@ -2272,6 +2272,37 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
     fx.store.upsert_user(registered_member).await?;
 
     let uri = "/api/team-member/invitation-link";
+    // Whoever holds the link sets the account's first password and is signed in to it. So, as
+    // for a set-password link, it waits until the master admin confirmed it's them.
+    let refused = fx
+        .post(uri)
+        .bearer(&fx.master)
+        .json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
+        .send()
+        .await?;
+    refused.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Confirm it's you before you make this change, then try again.",
+    );
+    assert_eq!(
+        (
+            &refused.json["refusalCode"],
+            &refused.json["reauthenticationPurpose"]
+        ),
+        (&json!("reauthentication_required"), &json!("AdminChange"))
+    );
+    assert!(refused.json.get("link").is_none());
+    // The sign-in page somebody with a password is sent to is no secret.
+    let registered = fx
+        .post(uri)
+        .bearer(&fx.master)
+        .json(json!({ "teamMemberId": MEMBER_MEMBERSHIP }))
+        .send()
+        .await?;
+    registered.assert_ok();
+    assert_eq!(registered.json["link"], "http://localhost/accounts");
+
+    fx.confirm_master().await?;
     // Works for master admin even without a tenantid header (Admin Dashboard flow).
     let reply = fx
         .post(uri)

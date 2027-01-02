@@ -3,21 +3,24 @@
 //! project's records of its window as its type, items and filters ask, and posted in each of
 //! its channels - the channel found by its name, the bot joined to it - with a Notification
 //! Log per channel; its next send moves on its own clock, and `lastSentAt` only when a
-//! channel got it; one that cannot be sent as it is set up says so and stays moved on.
+//! channel got it; one that cannot be sent as it is set up says so and stays moved on. One job
+//! sends the summaries of every project: what ends one of them on a panic holds up none of the
+//! others.
 
-use crate::fixtures::{deps, run_job, TestResult};
+use crate::fixtures::{deps, run_job, TestResult, WriteHooks};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use ou_db_pg::{find_table, InteractionProps};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
+use ou_runtime::job_failures::heard;
 use ou_workers::execution::JobDeadline;
 use ou_workers::workspace_summary::{SummarySendError, SummarySender};
 use ou_workers::ExecutorDeps;
@@ -736,6 +739,78 @@ async fn a_summary_that_cannot_be_sent_says_why_and_stays_moved_on() -> TestResu
             }),
         ]
     );
+    Ok(())
+}
+
+/// The summary of another project was due at 23:00 in New York, and is next on the last day a date
+/// can hold. Its channel gets nothing, and the log that would say so ends on a panic.
+#[tokio::test]
+async fn a_summary_that_ends_on_a_panic_holds_up_no_other_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let other = Uuid::new_v4();
+    let hooks = Arc::new(WriteHooks {
+        panic_on_create: Some(("projectId", other.to_string())),
+        ..WriteHooks::default()
+    });
+    let (deps, _cache) = deps(&pool, vec![("WorkspaceNotificationLog", hooks)]);
+    let now = Utc::now();
+    let seeded = seed(&pool, now).await?;
+    let bot = json!({ "botUserId": "U_BOT" });
+    connect(&deps, seeded.project, "Slack", bot).await?;
+    let calls = Arc::new(Calls::default());
+    let slack_url = fake_slack(&calls).await?;
+    let summary = || Summary {
+        workspace: "Slack",
+        items: json!(["Total Count"]),
+        channels: json!(["ops"]),
+        filters: None,
+        team_name: None,
+    };
+    let due = now - Duration::minutes(1);
+    let ordinary = summary().insert(&pool, seeded.project, due).await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Other', $2, 1)"#,
+    )
+    .bind(other)
+    .bind(format!("other-{}", other.simple()))
+    .execute(&pool)
+    .await?;
+    let new_york: ou_tz::Tz = "America/New_York".parse()?;
+    let day = now.with_timezone(&new_york).date_naive() - Duration::days(1);
+    let late = NaiveTime::from_hms_opt(23, 0, 0).ok_or("no such time")?;
+    let first = new_york.moment_of(day.and_time(late));
+    let far_off = summary().insert(&pool, other, first).await?;
+    sqlx::query(
+        r#"UPDATE "WorkspaceNotificationSummary"
+           SET "timezone" = 'America/New_York', "recurringInterval" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(far_off)
+    .bind(json!({
+        "_type": "Recurring",
+        "value": { "intervalType": "Day", "intervalCount": (NaiveDate::MAX - day).num_days() }
+    }))
+    .execute(&pool)
+    .await?;
+    let deps = {
+        let posts = posts(&deps, &slack_url, None);
+        deps.with_workspace_bot_posts(posts)
+    };
+
+    let (ran, failed) = heard(run_job(&deps, JOB, JobDeadline::none())).await;
+    assert_eq!(ran?.records_processed, 1);
+    assert_eq!(calls.of("chat.postMessage").len(), 1);
+    let (last_sent, next) = sends(&pool, ordinary).await?;
+    assert!(last_sent.is_some_and(|at| at >= now), "a channel got it");
+    let tomorrow = (due + Duration::days(1)).timestamp_millis();
+    assert_eq!(next.map(|at| at.timestamp_millis()), Some(tomorrow));
+
+    // The other one's run says so, and it is due no more before the calendar ends.
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].count, 1);
+    assert!(failed[0].first_error.contains("no such sum"), "{failed:?}");
+    let (last_sent, next) = sends(&pool, far_off).await?;
+    assert_eq!((last_sent, next), (None, Some(ou_tz::latest())));
     Ok(())
 }
 

@@ -11,9 +11,11 @@ mod private_metrics;
 mod record_actors;
 mod rum_recordings;
 mod scrub_rule_keys;
+mod unproved_addresses;
 
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::data_check_health::refresh_every_check;
+use ou_db_pg::whole_json;
 use ou_domain_core::device_management;
 use ou_domain_platform::data_observability::watched_tables::stop_judging_tables_nobody_reads;
 use ou_domain_platform::security_data_hooks::slo_left_open;
@@ -26,9 +28,9 @@ use ou_setup::migrations_18x::scope_template_variables_passed_over;
 use ou_telemetry::named_logs::NamedLogFiler;
 use ou_workers::executors::former_monitor_logs;
 use ou_workers::ExecutorDeps;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sqlx::types::Json;
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, Row};
 use uuid::Uuid;
 
 /// The days an earlier build kept every security event sent to OneUptime, whatever its project
@@ -114,6 +116,7 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
                 tracing::info!(checks, "Data checks stand as their alerts do.");
             }))
         }
+        "Repair:AddressesNobodyProvedAreKnown" => Some(unproved_addresses::note(deps).await),
         "Repair:TablesNobodyReadsAreNotJudged" => Some(
             stop_judging_tables_nobody_reads(&deps.pool)
                 .await
@@ -244,16 +247,21 @@ async fn keep_security_events_as_long_as_their_project(deps: &ExecutorDeps) -> R
 /// names its application.
 async fn put_replay_page_paths_right(deps: &ExecutorDeps) -> Result<(), String> {
     let settings = SETTINGS_WITH_PAGE_PATHS.map(|column| format!(r#"'{column}', "{column}""#));
-    let applications: Vec<(Uuid, Json<Map<String, Value>>)> =
-        sqlx::query_as(AssertSqlSafe(format!(
-            r#"SELECT "_id", jsonb_build_object({}) FROM "RumApplication" WHERE "deletedAt" IS NULL"#,
-            settings.join(", ")
-        )))
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(|error| error.to_string())?;
+    let applications = sqlx::query(AssertSqlSafe(format!(
+        r#"SELECT "_id", jsonb_build_object({}) AS "settings" FROM "RumApplication"
+           WHERE "deletedAt" IS NULL"#,
+        settings.join(", ")
+    )))
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(|error| error.to_string())?;
     let mut put_right = 0;
-    for (application, Json(stored)) in applications {
+    for row in applications {
+        let application: Uuid = row.try_get("_id").map_err(|error| error.to_string())?;
+        let stored = whole_json(&row, "settings", "RUM application", application);
+        let Some(Value::Object(stored)) = stored else {
+            continue;
+        };
         let right = put_page_paths_right(&stored);
         if !right.unclear.is_empty() {
             tracing::warn!(

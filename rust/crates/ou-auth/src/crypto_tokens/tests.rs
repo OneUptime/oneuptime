@@ -80,6 +80,7 @@ fn password_hash_scrypt_legacy_rotation_and_anti_enumeration(
     assert!(PasswordHash::parse("scrypt$N=2097152,r=8,p=1$dead").is_none()); // > 2^20
     assert!(PasswordHash::parse("scrypt$N=16384,r=33,p=1$dead").is_none()); // r > 32
     assert!(PasswordHash::parse("scrypt$N=16384,r=8,p=17$dead").is_none()); // p > 16
+    assert!(PasswordHash::parse("scrypt$N=1048576,r=32,p=16$dead").is_none()); // 4 GiB
 
     // Direct verify & wrong password
     assert!(PasswordHash::verify(

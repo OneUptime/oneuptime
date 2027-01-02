@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Acceso completo a toda la plataforma, incluido este panel de administración.",
       "masterAdminSwitchOffDescription": "Acceso solo a los proyectos de los que este usuario es miembro.",
       "masterAdminGrantConfirmTitle": "¿Hacer administrador maestro a este usuario?",
-      "masterAdminGrantConfirmDescription": "Obtiene acceso completo a toda la plataforma: cada proyecto, cada usuario y este panel de administración, incluido hacer administradores maestros a otros.",
+      "masterAdminGrantConfirmDescription": "Obtiene acceso completo a toda la plataforma y se cierra su sesión en todas partes. Para volver a iniciar sesión, necesita una contraseña o el inicio de sesión único del propio servidor.",
       "masterAdminGrantConfirmButton": "Hacer administrador maestro",
       "masterAdminRevokeConfirmTitle": "¿Quitar el acceso de administrador maestro?",
       "masterAdminRevokeConfirmDescription": "Perderá el acceso a este panel de administración. Los proyectos de los que es miembro siguen igual.",
@@ -7699,5 +7699,6 @@
   "Delivery Report Callback URL": "URL de devolución de llamada de informes de entrega",
   "Delivery Report Secret": "Secreto de informes de entrega",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Introduce este punto de conexión HTTPS en tu suscripción al tema de AWS SNS para eventos de estado de entrega de SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Introduce este punto de conexión de webhook en tu suscripción de Azure Event Grid para informes de entrega de SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Introduce este punto de conexión de webhook en tu suscripción de Azure Event Grid para informes de entrega de SMS.",
+  "Not found.": "No encontrado."
 }

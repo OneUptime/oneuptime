@@ -14,7 +14,8 @@ use ou_crypto::{encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    RecordingAuditEmitter, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_core::cloud_connections::register_connection_and_credential_hooks;
 use ou_domain_core::infra_jobs::openstack_notices_send::run_send_project_notices;
@@ -39,9 +40,11 @@ struct Cloud {
     app: Router,
     people: Arc<InMemoryAuthResolver>,
     jwt: String,
+    owner: Uuid,
     project: Uuid,
     cloud: Uuid,
     service: Arc<PgService>,
+    audit: Arc<RecordingAuditEmitter>,
 }
 
 /// The session of somebody with one permission in the project.
@@ -138,7 +141,7 @@ impl Cloud {
             requires_sso: false,
         });
         let jwt = signed_in(&resolver, owner, project, "ProjectOwner")?;
-        let state = CoreDomainState::with_refusing_providers(
+        let mut state = CoreDomainState::with_refusing_providers(
             CoreDomainConfig {
                 encryption_secret: SECRET.to_string(),
                 ..CoreDomainConfig::default()
@@ -150,22 +153,27 @@ impl Cloud {
         );
         let mut hooks = PgHookRegistry::new();
         register_connection_and_credential_hooks(&mut hooks)?;
-        let service = PgService::new(
+        let audit = Arc::new(RecordingAuditEmitter::default());
+        let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 encryption_secret: SECRET.to_string(),
                 hooks,
+                audit_emitter: Some(audit.clone()),
                 ..PgServiceConfig::default()
             },
-        );
+        ));
+        state.records = Some(Arc::clone(&service));
         Ok(Self {
             pool: pool.clone(),
             app: build_router(Arc::new(state)),
             people: resolver,
             jwt,
+            owner,
             project,
             cloud,
-            service: Arc::new(service),
+            service,
+            audit,
         })
     }
 
@@ -315,6 +323,35 @@ async fn a_notice_s_webhook_is_kept_encrypted_and_told_once_an_operator_has_seen
     cloud
         .notice(json!({ "webhookUrl": "https://hooks.billing.invalid/another" }))
         .await?;
+    Ok(())
+}
+
+/// Turning a notice on, and off again, is in the audit log with who did it, as every other change
+/// of the notice is. A notice that was not turned on is not, and the log says nothing of where the
+/// notice goes.
+#[tokio::test]
+async fn who_turns_a_notice_on_and_off_is_in_the_audit_log() -> Res<()> {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let cloud = Cloud::new(&pool).await?;
+    let notice = cloud.notice(json!({ "webhookUrl": WEBHOOK })).await?;
+    let unseen = json!({ "previewToken": "of no preview" });
+    let (status, answer) = cloud.post(&format!("turn-on/{notice}"), unseen).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert!(cloud.audit.updates().is_empty());
+
+    cloud.turn_on(notice).await?;
+    let (status, answer) = cloud.post(&format!("turn-off/{notice}"), json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let told = cloud.audit.updates();
+    let switched: Vec<Value> = told.iter().map(|it| json!([it.before, it.after])).collect();
+    let (off, on) = (json!({ "isEnabled": false }), json!({ "isEnabled": true }));
+    assert_eq!(switched, [json!([off, on]), json!([on, off])]);
+    for it in &told {
+        assert_eq!(it.event.table_name, "OpenStackProjectNotice");
+        assert_eq!(it.event.record_id, notice.to_string());
+        assert_eq!(it.event.tenant_id, Some(cloud.project.to_string()));
+        assert_eq!(it.event.user_id, Some(cloud.owner.to_string()));
+    }
     Ok(())
 }
 

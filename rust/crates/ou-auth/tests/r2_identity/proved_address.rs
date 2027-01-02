@@ -19,13 +19,13 @@ use serde_json::json;
 use uuid::Uuid;
 
 /// What each account was signed up for with.
-fn chosen() -> String {
+pub fn chosen() -> String {
     ["Chosen", "At", "Sign", "Up", "31"].join("-")
 }
 
 /// The ways to sign in that say whose address it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
+pub enum Way {
     Google,
     Microsoft,
     TheServersSso,
@@ -33,7 +33,7 @@ enum Way {
     EmailedLink,
 }
 
-const WAYS: [Way; 5] = [
+pub const WAYS: [Way; 5] = [
     Way::Google,
     Way::Microsoft,
     Way::TheServersSso,
@@ -41,9 +41,18 @@ const WAYS: [Way; 5] = [
     Way::EmailedLink,
 ];
 
+/// Those that prove it for good. The own provider of a project does not: whoever signs up may have
+/// a project with one.
+pub const PROOFS: [Way; 4] = [
+    Way::Google,
+    Way::Microsoft,
+    Way::TheServersSso,
+    Way::EmailedLink,
+];
+
 impl Way {
     /// An address of `name`'s that this way can sign in.
-    fn address(self, name: &str) -> String {
+    pub fn address(self, name: &str) -> String {
         let host = match self {
             Self::Microsoft => "outlook.com",
             _ => "example.com",
@@ -53,15 +62,19 @@ impl Way {
 }
 
 /// A server on which people can sign in in each of these ways.
-struct Server {
+pub struct Server {
     providers: Providers,
-    idp: Idp,
+    pub idp: Idp,
     global: (SamlServiceProvider, String),
 }
 
 impl Server {
-    fn new() -> Fallible<Self> {
-        let providers = Providers::new()?;
+    pub fn new() -> Fallible<Self> {
+        Self::with(Providers::new()?)
+    }
+
+    /// The same of the server of `providers`, which may have accounts already.
+    pub fn with(providers: Providers) -> Fallible<Self> {
         let idp = Idp::new()?;
         providers.app.seed_project_saml(&idp, 100);
         let global = attached_global_provider(&providers.app, &idp);
@@ -72,7 +85,7 @@ impl Server {
         })
     }
 
-    fn app(&self) -> &App {
+    pub fn app(&self) -> &App {
         &self.providers.app
     }
 
@@ -84,7 +97,7 @@ impl Server {
     }
 
     /// Has a sign-in link sent to `email`, and gives its token.
-    async fn link(&self, email: &str) -> Fallible<String> {
+    pub async fn link(&self, email: &str) -> Fallible<String> {
         let token = Uuid::new_v4().to_string();
         let mut account = self.app().account(email).await?;
         account.magic_link_token = Some(hash_link_token(&token, SECRET));
@@ -93,15 +106,25 @@ impl Server {
         Ok(token)
     }
 
-    /// What signing in as `email` in this `way`, with `token` where it takes a link, answers.
     async fn sign_in(
         &self,
         way: Way,
         email: &str,
         token: &str,
     ) -> Fallible<(StatusCode, HeaderMap)> {
+        let (status, headers, _) = self.answer(way, email, token).await?;
+        Ok((status, headers))
+    }
+
+    /// What signing in as `email` in this `way`, with `token` where it takes a link, answers.
+    pub async fn answer(
+        &self,
+        way: Way,
+        email: &str,
+        token: &str,
+    ) -> Fallible<(StatusCode, HeaderMap, String)> {
         let app = self.app();
-        let (status, headers, _) = match way {
+        Ok(match way {
             Way::Google => self.providers.google_sign_in(email, json!({})).await?,
             Way::Microsoft => {
                 let started = start(app, "/api/identity/microsoft/sign-in").await?;
@@ -125,19 +148,18 @@ impl Server {
                 let answer = app.post(route, link).await?;
                 (answer.0, answer.1, answer.2.to_string())
             }
-        };
-        Ok((status, headers))
+        })
     }
 
     /// Whether `email` signs in with the password of its sign-up.
-    async fn takes_the_chosen_password(&self, email: &str) -> Fallible<bool> {
+    pub async fn takes_the_chosen_password(&self, email: &str) -> Fallible<bool> {
         let credentials = json!({ "data": { "email": email, "password": chosen() } });
         let login = self.app().post("/api/identity/login", credentials);
         Ok(login.await?.0 == StatusCode::OK)
     }
 }
 
-fn is_signed_in(headers: &HeaderMap) -> bool {
+pub fn is_signed_in(headers: &HeaderMap) -> bool {
     let mut cookies = set_cookies(headers).into_iter();
     cookies.any(|cookie| cookie.starts_with("user-token=") && !cookie.contains("1970"))
 }

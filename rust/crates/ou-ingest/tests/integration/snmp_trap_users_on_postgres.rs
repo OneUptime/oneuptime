@@ -380,6 +380,13 @@ async fn a_login_nothing_can_use_or_of_a_project_not_served_is_left_out() -> Tes
     for (number, columns) in unusable.into_iter().enumerate() {
         fleet.device(&format!("10.3.1.{number}"), columns).await?;
     }
+    // One whose row cannot be read keeps no other login from its probe.
+    sqlx::query(
+        r#"UPDATE "NetworkDevice" SET "snmpV3Auth" = '{"username": 1e400}'
+           WHERE "hostname" = '10.3.1.0'"#,
+    )
+    .execute(&fleet.pool)
+    .await?;
     // A device of another project that names this project's own probe: no API call saves one.
     let stranger = fleet.device("10.3.2.1", login("stranger")).await?;
     let other = insert_project(&fleet.pool).await?;

@@ -47,6 +47,8 @@ pub enum Limit {
     Project,
     Label(Uuid),
     Owned,
+    /// No grant, but a block of the permission on what carries the label.
+    BlockedOn(Uuid),
 }
 
 pub struct Platform {
@@ -405,6 +407,9 @@ impl Platform {
                         scope: Some(PermissionScope::Owned),
                         ..grant
                     },
+                    Limit::BlockedOn(label) => {
+                        UserPermission::block(*permission).with_labels([label.to_string()])
+                    }
                 }
             })
             .collect();

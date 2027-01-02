@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::android_log_sessions::{no_sessions, DeviceLogSessions};
-use crate::wire::{read_json, read_json_http, too_large_http};
+use crate::kubernetes_cost::CostIngestError;
+use crate::wire::{
+    open_past_days_http, read_json, read_json_http, too_large_http, too_many_past_days,
+};
 use host_collector::opamp::{
     describe_agent, exchange_with_host_collector, opamp_error_response, opamp_instance_uid_text,
     report_full_state_response, DesiredConfig, HostCollectorAgentState, INSTANCE_UID_MESSAGE,
@@ -198,7 +201,7 @@ pub(super) async fn pyroscope_ingest(
         };
 
         let raw_len = raw_profile.len() as u64;
-        let (profile, _) = unpack_pyroscope_upload(
+        let profile = unpack_pyroscope_upload(
             &raw_profile,
             MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
             budget_remaining,
@@ -280,14 +283,12 @@ pub(super) async fn pyroscope_push_ingest(
         // Handle raw gzipped PushRequest envelopes sent without HTTP Content-Encoding
         // (matching Node's `PyroscopeProfiles.translatePush`).
         if !is_json && is_gzip_magic(&decoded) {
-            let (inflated, env_spent) = decompress_pyroscope_if_needed(
+            decoded = decompress_pyroscope_if_needed(
                 &decoded,
                 MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-                budget_remaining,
+                &mut budget_remaining,
             )
             .map_err(map_pyroscope_decode_error)?;
-            budget_remaining = budget_remaining.saturating_sub(env_spent);
-            decoded = inflated;
         }
         let bytes = decoded.len();
         Ok(((decoded, budget_remaining), bytes))
@@ -314,10 +315,9 @@ pub(super) async fn pyroscope_push_ingest(
             match decompress_pyroscope_if_needed(
                 &raw_profile,
                 MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-                budget_remaining,
+                &mut budget_remaining,
             ) {
-                Ok((profile, spent)) => {
-                    budget_remaining = budget_remaining.saturating_sub(spent);
+                Ok(profile) => {
                     unpacked_bytes += profile.len();
                     let raw_len = raw_profile.len() as u64;
                     profiles.push(((svc_name, extra_labels, profile), raw_len));
@@ -613,6 +613,7 @@ pub(super) async fn change_events_ingest(
         ));
     }
 
+    open_past_days_http(&policy.project_id, "ChangeEventV1", &rows)?;
     write_rows_http(state.ingest_buffer.as_ref(), "ChangeEventV1", &rows).await?;
 
     Ok((
@@ -890,6 +891,7 @@ pub(super) async fn write_dbt_test_metric_rows(
     if rows.is_empty() {
         return Ok(());
     }
+    open_past_days_http(project_id, "MetricItemV3", rows)?;
     for chunk in rows.chunks(5_000) {
         write_own_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", chunk).await?;
     }
@@ -1009,6 +1011,7 @@ pub(super) async fn kubernetes_cost_ingest(
     });
     match stored.await {
         Ok(Ok(())) => Ok((StatusCode::OK, Json(json!({}))).into_response()),
+        Ok(Err(CostIngestError::TooManyPastDays(refusal))) => Err(too_many_past_days(&refusal)),
         Ok(Err(error)) => {
             tracing::warn!(%error, "a cluster's costs were not stored");
             Err(json_refusal_with_retry_after(
@@ -1385,6 +1388,7 @@ mod tests {
     };
     use async_trait::async_trait;
     use axum::http::HeaderValue;
+    use chrono::TimeDelta;
     use ou_cache::LocalCacheBackend;
     use ou_db_ch::WalConfig;
     use ou_telemetry::auth::{
@@ -1577,6 +1581,16 @@ mod tests {
                 .await
                 .is_ok()
         );
+        // The results of tests that ran on very many days are stored by turns.
+        let of_day = |day| json!({ "time": (Utc::now() - TimeDelta::days(day)).to_rfc3339() });
+        let history: Vec<Value> = (10..2_010).map(of_day).collect();
+        for (rows, expected) in [
+            (&history[..], None),
+            (&history[..1], Some(StatusCode::TOO_MANY_REQUESTS)),
+        ] {
+            let written = write_dbt_test_metric_rows(&state, "a history", rows).await;
+            assert_eq!(written.err().map(|answer| answer.status()), expected);
+        }
 
         // dbt without feed_store and missing project name -> 400
         let mut headers = HeaderMap::new();

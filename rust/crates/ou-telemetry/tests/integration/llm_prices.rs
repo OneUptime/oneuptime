@@ -73,6 +73,31 @@ fn a_models_name_finds_the_price_it_finds_on_node() -> TestResult {
     Ok(())
 }
 
+/// What a name is looked up by is as long as the name for each word a cloud writes before it, so a
+/// long name of nothing but such words came to gigabytes of names.
+#[test]
+fn a_name_longer_than_any_model_s_is_looked_up_by_nothing() {
+    let looked_up = |name: &str| LlmModelPriceService::normalized_candidates(name);
+    let bytes = |name: &str| looked_up(name).iter().map(String::len).sum::<usize>();
+    let of_clouds = |times: usize| format!("{}gpt-4o", "us.".repeat(times));
+
+    assert_eq!(bytes(&of_clouds(1_000)), 0);
+    assert_eq!(bytes(&of_clouds(2_000)), 0);
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd(&of_clouds(1_000), 1_000, 0, 0, 0, &[]),
+        None
+    );
+
+    // The space around a name is no part of it, and the longest name has its price.
+    let longest = format!("  {}gpt-4o  ", "x".repeat(505) + "/");
+    assert_eq!(longest.trim().len(), 512);
+    assert_eq!(looked_up(&longest), [longest.trim(), "gpt-4o"]);
+    assert!(LlmModelPriceService::find_price(&longest, &[]).is_some());
+    let longer = format!("{}gpt-4o", "x".repeat(506) + "/");
+    assert!(looked_up(&longer).is_empty());
+    assert_eq!(LlmModelPriceService::find_price(&longer, &[]), None);
+}
+
 /// Google's price page as it was on 2026-12-26: a prompt of 100,000 tokens, 40,000 of them from
 /// the cache, answered with 10,000 (#20433).
 #[test]

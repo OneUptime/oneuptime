@@ -485,6 +485,7 @@ pub fn build_single_rule_retrohunt_statement(query: &SingleRuleRetrohuntQuery<'_
         ChParamType::DateTime64,
         format_clickhouse_datetime64(end_time),
     );
+    push_event_filter(&mut windows, service_filter);
     windows.push_sql(" AND (");
     windows.append(rule_where);
     windows.push_sql(")");
@@ -495,8 +496,6 @@ pub fn build_single_rule_retrohunt_statement(query: &SingleRuleRetrohuntQuery<'_
         windows.append(&field_has_value(&counting.group_by_field));
         windows.push_sql(")");
     }
-
-    push_event_filter(&mut windows, service_filter);
     windows.push_sql(" GROUP BY __window, __group");
 
     let mut groups = Statement::from_sql(
@@ -568,13 +567,13 @@ pub fn build_uncounted_retrohunt_statement(
         ChParamType::DateTime64,
         format_clickhouse_datetime64(end_time),
     );
+    push_event_filter(&mut stmt, service_filter);
     stmt.push_sql(" AND (");
     stmt.append(rule_where);
     stmt.push_sql(") AND NOT (");
     stmt.append(&field_has_value(&counting.group_by_field));
     stmt.push_sql(")");
     append_kept_at(&mut stmt, kept_at);
-    push_event_filter(&mut stmt, service_filter);
     Some(stmt)
 }
 
@@ -1322,6 +1321,42 @@ mod tests {
                 distinct_count_field: "targetUser".to_string(),
             }
         ));
+    }
+
+    /// A rule may take long to work out on an event: on one of a service that its reader may not
+    /// read, it is not.
+    #[test]
+    fn a_rule_is_tried_on_the_events_that_one_may_read() -> Result<(), &'static str> {
+        let rule_where = Statement::from_sql("className = 'Authentication'");
+        let counting = DetectionRetrohuntCounting {
+            window_in_minutes: 5,
+            threshold: 2,
+            group_by_field: "principalIp".to_string(),
+            distinct_count_field: String::new(),
+        };
+        let service_filter = TelemetryServiceFilter {
+            service_ids: Some(vec!["s1".to_string()]),
+            ..TelemetryServiceFilter::default()
+        };
+        let query = SingleRuleRetrohuntQuery {
+            database: "oneuptime",
+            project_id: Uuid::nil(),
+            rule_where: &rule_where,
+            counting: &counting,
+            skipped: None,
+            service_filter: &service_filter,
+            start_time: dt("2026-05-01T00:00:00Z"),
+            end_time: dt("2026-05-02T00:00:00Z"),
+            max_groups: 10,
+            kept_at: None,
+        };
+        let uncounted = build_uncounted_retrohunt_statement(&query).ok_or("it counts by value")?;
+        for statement in [build_single_rule_retrohunt_statement(&query), uncounted] {
+            let (_, asked) = statement.sql.split_once(" AND time < ").ok_or("no time")?;
+            let (before, _) = asked.split_once("className").ok_or("no rule")?;
+            assert!(before.contains(" AND primaryEntityId IN "), "{asked}");
+        }
+        Ok(())
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! One check carries only so many data points. The series of a larger answer are judged a part at
 //! a time to begin with, and the check then carries those that something has to be done about.
 
+use super::step_memory::StepMemory;
 use super::TelemetryMonitorEvaluator;
 use crate::criteria::{
     standing_of_each_series, AsyncJudgeContext, JudgedMonitor, LeftOut, NotJudged, SeriesStanding,
@@ -16,6 +17,8 @@ use crate::criteria_types::{NotReturned, NOT_RETURNED};
 use crate::evaluator::EvaluationError;
 use crate::grouping::compute_series_fingerprint;
 use crate::infra_scoping::{non_empty_str, string_list};
+use crate::packed_series::packed;
+use crate::stored_check::has_more_than_is_kept;
 use chrono::{DateTime, Utc};
 use ou_analytics_api::promql_loki::{
     EvalSeries, LabelMap, LabelOrigins, PromEvalError, PromqlExpression, PromqlProblem,
@@ -34,7 +37,7 @@ const STEP_MS: i64 = 60_000;
 /// The most evaluations of one check. Those of a longer window are further apart.
 const MAX_EVALUATIONS: i64 = 60;
 /// The most data points one check carries: those of 12,000 series over five minutes, or of 1,000
-/// over an hour. Each is there twice, and takes about 800 bytes each time.
+/// over an hour.
 const MAX_POINTS: usize = 60_000;
 /// How long an answer may take: as long as the Prometheus API waits for one.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,6 +68,7 @@ impl TelemetryMonitorEvaluator {
         &self,
         of: &PromqlStep<'_>,
         (start, end): (DateTime<Utc>, DateTime<Utc>),
+        memory: &mut StepMemory,
     ) -> Result<Value, EvaluationError> {
         let written = non_empty_str(of.config.get("promQLQuery")).unwrap_or_default();
         let expression = expression_of(written)?;
@@ -74,6 +78,12 @@ impl TelemetryMonitorEvaluator {
             .promql
             .evaluate(of.project_id, &services, &expression, times);
         let answer = in_time(answer).await?;
+        let points = answer.series.iter().map(|series| series.samples.len());
+        let points = points.sum::<usize>().min(MAX_POINTS);
+        let labels = answer.series.iter().flat_map(|series| &series.labels);
+        let labels = labels.map(|(label, value)| (label.as_str(), value.as_str()));
+        let count = answer.series.len().min(MAX_POINTS);
+        memory.hold_answer((count, points), labels).await?;
 
         let answered = Answered {
             written,
@@ -186,13 +196,16 @@ struct Answered<'a> {
 impl Answered<'_> {
     /// The check that carries `series`.
     fn check_of(&self, series: &[NamedSeries<'_>]) -> Map<String, Value> {
-        let mut points = Vec::new();
-        let mut breakdown = Vec::with_capacity(series.len());
-        for one in series {
-            let own = one.points();
-            points.extend(own.iter().cloned());
-            breakdown.push(one.as_result(&own, self.origins));
-        }
+        let breakdown = series.iter().map(|one| packed(one.as_result(self.origins)));
+        let breakdown: Vec<Value> = breakdown.collect();
+        // Each series is judged by its own data points. All of them together are for who looks at
+        // the check, and nobody is shown all of one that has so many.
+        let shown: &[NamedSeries<'_>] = if has_more_than_is_kept(&breakdown) {
+            &[]
+        } else {
+            series
+        };
+        let points: Vec<Value> = shown.iter().flat_map(NamedSeries::points).collect();
         let written_down = json!({
             "queryConfigs": [{
                 "id": ALIAS,
@@ -310,9 +323,10 @@ impl NamedSeries<'_> {
         self.samples.iter().filter_map(point_of).collect()
     }
 
-    fn as_result(&self, points: &[Value], origins: &LabelOrigins) -> Value {
+    fn as_result(&self, origins: &LabelOrigins) -> Value {
         let made_of = origins.attributes_of(&self.labels);
-        let mut result = json!({ "data": points });
+        let data = ("data".to_string(), Value::Array(self.points()));
+        let mut result = Value::Object(Map::from_iter([data]));
         let last_ms = self.not_returned.last().copied();
         if let Some(last) = last_ms.and_then(DateTime::from_timestamp_millis) {
             result[NOT_RETURNED] = json!(NotReturned {

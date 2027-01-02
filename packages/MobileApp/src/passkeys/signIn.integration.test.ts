@@ -180,7 +180,10 @@ let responseBody: ((grant: Grant) => Record<string, unknown>) | undefined;
 function jwt(marker: string): string {
   return `${Buffer.from('{"alg":"HS256"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub: marker, exp: 4070908800 })).toString("base64url")}.fixture-signature`;
 }
-function tokens(marker: string): StoredTokens {
+// A session as its server hands it out.
+type IssuedTokens = Omit<StoredTokens, "serverUrl">;
+
+function tokens(marker: string): IssuedTokens {
   return {
     accessToken: jwt(marker),
     refreshToken: `${marker}-refresh`,
@@ -188,7 +191,12 @@ function tokens(marker: string): StoredTokens {
   };
 }
 
-function serializedUser(session: StoredTokens): Record<string, unknown> {
+// The same, as the app keeps it: with the server that issued it.
+function kept(marker: string, serverUrl: string = CLOUD_ORIGIN): StoredTokens {
+  return { ...tokens(marker), serverUrl };
+}
+
+function serializedUser(session: IssuedTokens): Record<string, unknown> {
   return {
     ...serializedPasskeyUser,
     _miscData: session,
@@ -382,7 +390,7 @@ test.each([CLOUD_ORIGIN, "https://Alerts.Acme.Internal:8443/"])(
   "completes the real native flow against %s with independently verified PKCE",
   async (server: string) => {
     await setServerUrl(server);
-    await storeTokens(tokens("previous-user"));
+    await storeTokens(kept("previous-user", server));
     await storeGlobalSsoToken(jwt("previous-global-sso"));
     await storeSsoToken("previous-project", jwt("previous-project-sso"));
     const progress: jest.Mock = jest.fn();
@@ -398,7 +406,9 @@ test.each([CLOUD_ORIGIN, "https://Alerts.Acme.Internal:8443/"])(
       name: "Passkey Tester",
       isMasterAdmin: false,
     });
-    expect(await getTokens()).toEqual(tokens("passkey"));
+    expect(await getTokens()).toEqual(
+      kept("passkey", new NodeURL(server).origin),
+    );
     expect(getCachedAccessToken()).toBe(tokens("passkey").accessToken);
     expect(progress.mock.calls).toEqual([
       ["preparing"],
@@ -502,11 +512,11 @@ test("an Android dismiss followed by a deep link still exchanges exactly once", 
     accessToken: tokens("passkey").accessToken,
   });
   expect(requests).toHaveLength(1);
-  expect(await getTokens()).toEqual(tokens("passkey"));
+  expect(await getTokens()).toEqual(kept("passkey"));
 });
 
 test("canceling on the browser account page returns without exchanging a code or changing the session", async () => {
-  await storeTokens(tokens("previous-user"));
+  await storeTokens(kept("previous-user"));
   browser = async (
     grant: Grant,
   ): Promise<WebBrowser.WebBrowserAuthSessionResult> => {
@@ -517,7 +527,7 @@ test("canceling on the browser account page returns without exchanging a code or
   };
   await expect(start(controller().signal)).resolves.toBeNull();
   expect(requests).toHaveLength(0);
-  expect(await getTokens()).toEqual(tokens("previous-user"));
+  expect(await getTokens()).toEqual(kept("previous-user"));
   expect(getCachedAccessToken()).toBe(tokens("previous-user").accessToken);
 });
 
@@ -639,7 +649,7 @@ test("canceling a pending passkey write cannot overwrite a newer real password l
   await expect(password).resolves.toMatchObject({
     accessToken: tokens("new-password").accessToken,
   });
-  expect(await getTokens()).toEqual(tokens("new-password"));
+  expect(await getTokens()).toEqual(kept("new-password"));
   expect(getCachedAccessToken()).toBe(tokens("new-password").accessToken);
 });
 
@@ -676,7 +686,7 @@ test("an already queued passkey cleanup cannot erase a subsequent real SSO login
     serverUrl: CLOUD_ORIGIN,
     serverHandsBackCodes: false,
   });
-  const session: StoredTokens = tokens("new-sso");
+  const session: IssuedTokens = tokens("new-sso");
   const ssoUrl: NodeURL = new NodeURL("oneuptime://sso-callback");
   for (const [key, value] of Object.entries(session)) {
     ssoUrl.searchParams.set(key, value);
@@ -692,7 +702,7 @@ test("an already queued passkey cleanup cannot erase a subsequent real SSO login
     status: "success",
     isGlobal: true,
   });
-  expect(await getTokens()).toEqual(session);
+  expect(await getTokens()).toEqual(kept("new-sso"));
   expect(getCachedAccessToken()).toBe(session.accessToken);
   expect(getCachedGlobalSsoToken()).toBe(jwt("new-global-sso"));
 });

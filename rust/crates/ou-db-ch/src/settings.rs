@@ -1,6 +1,7 @@
 //! ClickHouse `SETTINGS` clause builder and read-tier guardrails matching
 //! `packages/Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper.ts`.
 
+use crate::statement::quote_clickhouse_string;
 use ou_config::{ConfigWarning, EnvSource};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -241,7 +242,7 @@ impl SettingValue {
     fn format_sql(&self) -> String {
         match self {
             Self::Int(v) => v.to_string(),
-            Self::Str(s) => format!("'{}'", s.replace('\'', "")),
+            Self::Str(s) => quote_clickhouse_string(s),
         }
     }
 }

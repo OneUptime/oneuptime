@@ -75,6 +75,7 @@ mod network_device_ports;
 mod network_device_setup;
 pub mod network_device_stale;
 pub mod network_device_walk;
+mod packed_series;
 mod platform_filter_labels;
 mod platform_metric_units;
 pub mod probe_agreement;
@@ -91,6 +92,9 @@ pub mod probe_syslog_message;
 pub use ou_workers::receiving_coverage;
 pub mod receiving_heartbeat;
 pub mod records;
+mod requests_at_once;
+#[cfg(any(test, feature = "testkit"))]
+pub use requests_at_once::leave_no_room;
 pub mod retry_hints;
 mod root_cause;
 pub mod schedule;

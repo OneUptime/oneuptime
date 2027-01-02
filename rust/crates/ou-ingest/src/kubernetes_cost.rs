@@ -25,7 +25,9 @@ use ou_cache::redis_semaphore::SemaphoreError;
 use ou_db_ch::ClickHouseError;
 use ou_telemetry::auth::BudgetSignal;
 use ou_telemetry::inventory::heartbeat::{write_liveness, KUBERNETES_CLUSTER};
+use ou_telemetry::kept_times::{is_time_kept, say_left_out};
 use ou_telemetry::otlp_http::{ProjectPipelineConfig, SettingsUnreadableError};
+use ou_telemetry::past_days::{open_past_days, TooManyPastDays};
 use rows::{CostRow, Report};
 use serde_json::{Map, Value};
 use table::COST_TABLE;
@@ -41,6 +43,9 @@ pub(crate) enum CostIngestError {
     /// For how long its project keeps it could not be read.
     #[error(transparent)]
     Settings(#[from] SettingsUnreadableError),
+    /// Its windows are of more days long past than its project may send for now.
+    #[error(transparent)]
+    TooManyPastDays(#[from] TooManyPastDays),
     /// Another report of the cluster is being stored, or nobody can say whether one is.
     #[error("the cluster's lock was not given: {0}")]
     Lock(#[from] SemaphoreError),
@@ -73,11 +78,18 @@ pub(crate) async fn store_report(
     let retention = kubernetes_cost_retention(pool, project_id, &cluster.id, &project).await?;
 
     let read = report.get("allocations").and_then(Value::as_array);
-    let rows: Vec<CostRow> = read
+    // Costs are kept from their own time on, so those of a day to come would stay until then.
+    let (rows, left_out): (Vec<CostRow>, Vec<CostRow>) = read
         .into_iter()
         .flatten()
         .filter_map(CostRow::read)
-        .collect();
+        .partition(|row| is_time_kept(row.window.0, received_at));
+    say_left_out(project_id, "Kubernetes costs", left_out.len());
+    let days = rows.iter().flat_map(|row| {
+        let (begins, _) = row.window_text();
+        [(COST_TABLE, begins.clone()), (METRIC_TABLE, begins)]
+    });
+    open_past_days(project_id, days)?;
     let report = Report::read(project_id, cluster, report, retention, received_at);
     let stored = match &state.kubernetes_costs {
         Some(table) => table.store(&report, rows).await?,

@@ -8,6 +8,7 @@ use ou_ai::agentic::CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME;
 use tokio::net::TcpListener;
 
 use super::*;
+use crate::runner_calls::{connect_behind_a_runner, run_of_the_next_call};
 
 /// The call the scripted model asks for: `force` is no argument of the tool.
 const RESTART: Reply = Reply::Call(
@@ -337,5 +338,26 @@ async fn a_change_is_no_card_where_the_person_or_the_conversation_may_not_make_i
     assert_eq!(summary["refusal"], "TeamBlock");
 
     assert_eq!(server.calls(), Vec::<Value>::new());
+    Ok(())
+}
+
+/// What an answer asks of an MCP server through the project's Runner is kept as that answer's: who
+/// reads it is who reads the conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_through_a_runner_is_kept_as_the_answer_s_it_is_made_for() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let script = vec![
+        Reply::ListMcpTools,
+        Reply::Answer("kagent could not be reached."),
+    ];
+    let f = fixture(pool, ScriptedProjectLlm::new(script), None).await?;
+    connect_behind_a_runner(&f.pool, f.project).await?;
+
+    let question = json!({ "content": "What does kagent see?", "permissionMode": "ReadOnly" });
+    let asked = f.ask(question).await?;
+    assert_eq!(run_of_the_next_call(&f.pool).await?, Some(asked.run));
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+    let told = f.told();
+    assert!(told.contains("kagent did not answer."), "{told}");
     Ok(())
 }

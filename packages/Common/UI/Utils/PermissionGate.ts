@@ -26,6 +26,9 @@ import LabelAccess, {
   LabelGrant,
   LabelRuleRows,
 } from "../../Types/LabelAccess/LabelAccess";
+import RecordParts, {
+  RecordPartModel,
+} from "../../Types/LabelAccess/RecordParts";
 import KindsWithOwners, {
   OwnedKindModel,
 } from "../../Types/Database/AccessControl/KindsWithOwners";
@@ -1041,15 +1044,17 @@ export default class PermissionGate {
    * (AccessControlPermission.getColumnsKeptToLabels,
    * checkSortOnColumnsKeptToLabels): the column's read granted limited to
    * labels alone, and the model's read not kept to those labels already.
+   * Records with no labels of their own go by those of the records they
+   * name: a discovery scan's credentials by its probe's.
    * The labels it is read on, or null. A grant scoped to Owned beside the
    * column's labels leaves where it is read to the records' owners: null,
    * and the server keeps the last word.
    */
   public static getColumnKeptToLabels(
-    model: ColumnPermissionCheckableModel & LabelledGateModel,
+    model: ColumnPermissionCheckableModel & LabelledGateModel & RecordPartModel,
     column: string,
   ): ColumnKeptToLabelsOnClient | null {
-    if (User.isMasterAdmin() || !model.getAccessControlColumn?.()) {
+    if (User.isMasterAdmin()) {
       return null;
     }
 
@@ -1085,7 +1090,11 @@ export default class PermissionGate {
       },
     });
 
-    if (columnGrant.labelIds.length === 0 || columnGrant.ownedTeamIds) {
+    if (
+      columnGrant.labelIds.length === 0 ||
+      columnGrant.ownedTeamIds ||
+      !RecordParts.isNarrowedByLabels(model)
+    ) {
       return null;
     }
 

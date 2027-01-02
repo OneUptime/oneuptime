@@ -7,6 +7,7 @@
 //! use now, and while the project is neither blocked nor behind with paying.
 
 use super::*;
+use ou_db_pg::{one_of_many, StoredJson};
 use ou_domain_core::claim_set_aside::{
     claim_set_aside_statement, run_set_aside_rounds, ClaimRowSource, ClaimSetAside, SetAsideCounts,
     SET_ASIDE_FOR_MINUTES, SET_ASIDE_PER_CLAIM, SET_ASIDE_SPREAD_IN_MINUTES,
@@ -132,7 +133,7 @@ impl PgProbeWorkStore {
                  WHERE r."_id" = "due"."_id"
                  RETURNING r.*, "due"."dueAt"
                )
-               SELECT {row} AS "row", {beside} AS "beside"
+               SELECT r."_id", {row} AS "row", {beside} AS "beside"
                FROM "claimed" r
                ORDER BY r."dueAt" ASC NULLS FIRST"#
         );
@@ -147,7 +148,7 @@ impl PgProbeWorkStore {
             .await?;
         self.set_aside_unclaimable_planned(planned, probe, now)
             .await;
-        claimed.iter().map(row_and_beside).collect()
+        Ok(claimed.iter().filter_map(row_and_beside).collect())
     }
 
     /// Sets aside stepped-over unclaimable due rows and schedules unscheduled (`due IS NULL`) rows
@@ -246,8 +247,13 @@ impl PgProbeWorkStore {
     }
 }
 
-/// The two rows that a claim answers with; the second is null where there is none.
-pub(super) fn row_and_beside(claimed: &PgRow) -> Result<(Value, Value), sqlx::Error> {
-    let beside: Option<Value> = claimed.try_get("beside")?;
-    Ok((claimed.try_get("row")?, beside.unwrap_or(Value::Null)))
+/// The two rows that a claim answers with; the second is null where there is none. `None` when they
+/// cannot be read: what was claimed with them may be other projects', and goes to the probe.
+pub(super) fn row_and_beside(claimed: &PgRow) -> Option<(Value, Value)> {
+    let read = || {
+        let StoredJson(row) = claimed.try_get("row")?;
+        let beside: Option<StoredJson> = claimed.try_get("beside")?;
+        Ok((row, beside.map_or(Value::Null, |beside| beside.0)))
+    };
+    one_of_many("work of a probe", claimed.try_get("_id").ok(), read())
 }

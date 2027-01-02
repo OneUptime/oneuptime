@@ -1,13 +1,16 @@
 //! JSON schema validation, structured-output extraction, and repair prompts.
 
 use super::*;
+use ou_config::TextRoom;
 use ou_model_hooks::linear_pattern::{
     describe_pattern_problem_reason, linear_regexp, JsRegExp, LinearRefusal,
 };
+use ou_runtime::turns::WorkTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 // ============================================================================
 // 1. JSON Schema Structured Output Parsing, Validation & Extraction
@@ -22,6 +25,16 @@ pub struct JsonSchemaValidationError {
     /// Human-readable mismatch explanation.
     pub message: String,
 }
+
+/// The longest structured answer, in MB: as the model wrote it, and as it is kept, with its indents.
+/// A step asks for 16,384 tokens at most, and up to four times for the rest of an answer that was
+/// cut off: that is a few hundred KB. Read as JSON, it may take a hundred times as much in memory.
+const MAX_STRUCTURED_OUTPUT_MB: usize = 2;
+
+/// How long a thread works on one answer, to find its JSON and hold that against the schema. Most
+/// take less than a millisecond. One with many brackets that are never closed, or a schema that
+/// compares each value with many others, would take hours.
+const MAX_READING_TIME: Duration = Duration::from_secs(5);
 
 /// How JSON was extracted from an LLM's free-form response text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -419,8 +432,12 @@ pub(super) fn extract_markdown_fenced_blocks(text: &str) -> Vec<&str> {
 }
 
 /// Node's `extractBalancedJsonSnippets`: up to 16 bracket-balanced spans,
-/// each closed by the bracket that matches its opener.
-pub(super) fn extract_balanced_json_snippets(text: &str) -> Vec<&str> {
+/// each closed by the bracket that matches its opener, as far as they are
+/// found in `time`.
+pub(super) fn extract_balanced_json_snippets<'a>(
+    text: &'a str,
+    time: &mut WorkTime,
+) -> Vec<&'a str> {
     let bytes = text.as_bytes();
     let mut snippets = Vec::new();
     let mut cursor = 0usize;
@@ -433,6 +450,9 @@ pub(super) fn extract_balanced_json_snippets(text: &str) -> Vec<&str> {
                 continue;
             }
         };
+        if time.is_over() {
+            break;
+        }
         let mut in_string = false;
         let mut escaped = false;
         let mut end = None;
@@ -478,12 +498,12 @@ pub(super) fn extract_balanced_json_snippets(text: &str) -> Vec<&str> {
 /// empty: the whole answer, then fenced blocks, then embedded spans, each
 /// once. (Every candidate is already trimmed and not empty, so Node's
 /// re-trimming and empty check change nothing here.)
-pub(super) fn collect_json_candidates(trimmed: &str) -> Vec<JsonCandidate> {
+pub(super) fn collect_json_candidates(trimmed: &str, time: &mut WorkTime) -> Vec<JsonCandidate> {
     let mut seen = HashSet::new();
     let fenced = extract_markdown_fenced_blocks(trimmed)
         .into_iter()
         .map(|raw| (raw, JsonExtractionMethod::Fenced));
-    let embedded = extract_balanced_json_snippets(trimmed)
+    let embedded = extract_balanced_json_snippets(trimmed, time)
         .into_iter()
         .map(|raw| (raw, JsonExtractionMethod::Embedded));
     std::iter::once((trimmed, JsonExtractionMethod::Direct))
@@ -532,7 +552,17 @@ pub fn parse_and_validate_structured_output(
             validation_errors: Vec::new(),
         });
     }
-    let candidates = collect_json_candidates(trimmed);
+    let room = || TextRoom::of_megabytes(MAX_STRUCTURED_OUTPUT_MB);
+    let too_large = |_| {
+        let error = format!("AI response was too large; JSON matching the output schema may be at most {MAX_STRUCTURED_OUTPUT_MB} MB long, indents included. Ask for fewer values, or for less nesting.");
+        StructuredOutputFailure {
+            error,
+            validation_errors: Vec::new(),
+        }
+    };
+    room().take(trimmed.len()).map_err(too_large)?;
+    let mut time = WorkTime::up_to(MAX_READING_TIME);
+    let candidates = collect_json_candidates(trimmed, &mut time);
     let strict = candidates.iter().filter_map(|candidate| {
         serde_json::from_str::<Value>(&candidate.raw)
             .ok()
@@ -543,8 +573,10 @@ pub fn parse_and_validate_structured_output(
     });
     let mut first_failure: Option<Vec<JsonSchemaValidationError>> = None;
     for (value, method) in strict.chain(repaired) {
-        let errors = validate_against_json_schema(&value, schema);
+        let errors = validate_against_json_schema(&value, schema, &mut time);
         if errors.is_empty() {
+            // Each value has a line of its own, and deep inside lists its indents are most of it.
+            room().take_json(&value).map_err(too_large)?;
             return Ok(StructuredOutputMatch {
                 formatted_json: format!("{value:#}"),
                 value,
@@ -568,13 +600,24 @@ pub fn parse_and_validate_structured_output(
     })
 }
 
-/// Validates `value` against `schema`, collecting up to `MAX_VALIDATION_ERRORS`.
+/// Validates `value` against `schema`, collecting up to `MAX_VALIDATION_ERRORS`. A value that takes
+/// longer than `time` is none that matches.
 pub fn validate_against_json_schema(
     value: &Value,
     schema: &Value,
+    time: &mut WorkTime,
 ) -> Vec<JsonSchemaValidationError> {
     let mut errors = Vec::new();
-    validate_value_recursive(value, schema, "$", 0, &mut errors);
+    validate_value_recursive(value, schema, "$", 0, &mut errors, time);
+    if time.is_over() {
+        // What was found may be wrong, as parts were not looked at.
+        errors.clear();
+        push_validation_error(
+            &mut errors,
+            "$",
+            "could not be checked within the time a check may take; ask for fewer values, or use a simpler schema".to_string(),
+        );
+    }
     errors
 }
 
@@ -877,6 +920,7 @@ fn validate_container_value(
     path: &str,
     depth: usize,
     errors: &mut Vec<JsonSchemaValidationError>,
+    time: &mut WorkTime,
 ) {
     let number_of = |key: &str| obj.get(key).and_then(Value::as_f64);
     match value {
@@ -901,6 +945,9 @@ fn validate_container_value(
             }
             if obj.get("uniqueItems") == Some(&Value::Bool(true)) {
                 for (i, item) in items.iter().enumerate() {
+                    if time.is_over() {
+                        break;
+                    }
                     if let Some(offset) = items[i + 1..]
                         .iter()
                         .position(|later| json_deep_equal(item, later))
@@ -922,6 +969,7 @@ fn validate_container_value(
                             &format!("{path}[{i}]"),
                             depth + 1,
                             errors,
+                            time,
                         );
                     }
                 }
@@ -933,6 +981,7 @@ fn validate_container_value(
                             &format!("{path}[{i}]"),
                             depth + 1,
                             errors,
+                            time,
                         );
                     }
                 }
@@ -981,6 +1030,7 @@ fn validate_container_value(
                         &format!("{path}.{key}"),
                         depth + 1,
                         errors,
+                        time,
                     );
                 }
             }
@@ -1002,6 +1052,7 @@ fn validate_container_value(
                             &format!("{path}.{key}"),
                             depth + 1,
                             errors,
+                            time,
                         );
                     }
                 }
@@ -1020,8 +1071,9 @@ pub(super) fn validate_value_recursive(
     path: &str,
     depth: usize,
     errors: &mut Vec<JsonSchemaValidationError>,
+    time: &mut WorkTime,
 ) {
-    if errors.len() >= MAX_VALIDATION_ERRORS {
+    if errors.len() >= MAX_VALIDATION_ERRORS || time.is_over() {
         return;
     }
     if depth > MAX_VALIDATION_DEPTH {
@@ -1090,21 +1142,21 @@ pub(super) fn validate_value_recursive(
     match value {
         Value::String(_) | Value::Number(_) => validate_scalar_value(value, obj, path, errors),
         Value::Array(_) | Value::Object(_) => {
-            validate_container_value(value, obj, path, depth, errors);
+            validate_container_value(value, obj, path, depth, errors, time);
         }
         Value::Null | Value::Bool(_) => {}
     }
 
-    let branch_errors = |branch: &Value| {
-        let mut found = Vec::new();
-        validate_value_recursive(value, branch, path, depth + 1, &mut found);
-        found
-    };
     if let Some(Value::Array(all_of)) = obj.get("allOf") {
         for branch in all_of {
-            validate_value_recursive(value, branch, path, depth + 1, errors);
+            validate_value_recursive(value, branch, path, depth + 1, errors, time);
         }
     }
+    let mut branch_errors = |branch: &Value| {
+        let mut found = Vec::new();
+        validate_value_recursive(value, branch, path, depth + 1, &mut found, time);
+        found
+    };
     if let Some(Value::Array(any_of)) = obj.get("anyOf") {
         if !any_of.iter().any(|branch| branch_errors(branch).is_empty()) {
             push_validation_error(
@@ -1198,4 +1250,38 @@ pub fn build_structured_output_repair_prompt(
     format!(
         "Your previous response could not be accepted as valid structured JSON: {detail}\nReturn ONLY a single valid JSON value that strictly satisfies the required JSON Schema, with no markdown code fences or extra text.\n{schema:#}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn no_time() -> WorkTime {
+        WorkTime::up_to(Duration::ZERO)
+    }
+
+    #[test]
+    fn json_is_looked_for_while_there_is_time() {
+        let found = |mut time| extract_balanced_json_snippets("see [1] and [2]", &mut time);
+        assert_eq!(found(WorkTime::up_to(MAX_READING_TIME)), ["[1]", "[2]"]);
+        assert!(found(no_time()).is_empty());
+    }
+
+    #[test]
+    fn a_value_that_takes_too_long_to_check_does_not_match() {
+        let twice = json!([1, 1]);
+        let compared = Map::from_iter([("uniqueItems".to_string(), json!(true))]);
+        let schema = Value::Object(compared.clone());
+        let errors = validate_against_json_schema(&twice, &schema, &mut no_time());
+        let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["could not be checked within the time a check may take; ask for fewer values, or use a simpler schema"]
+        );
+        // The values of a long list are not all compared either.
+        let mut errors = Vec::new();
+        validate_container_value(&twice, &compared, "$", 0, &mut errors, &mut no_time());
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 }

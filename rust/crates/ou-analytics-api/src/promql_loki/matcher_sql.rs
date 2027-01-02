@@ -35,7 +35,7 @@ fn append_label_op(stmt: &mut Statement, label_value: &Statement, op: MatchOp, v
             });
             stmt.append(label_value);
             stmt.push_sql(", ");
-            stmt.push_text_param(&anchor_promql_regex(value), ParamOptions::plain());
+            stmt.push_regex_param(&anchor_promql_regex(value), ParamOptions::plain());
             stmt.push_sql(")");
         }
     }
@@ -125,7 +125,7 @@ fn append_over_attributes(
         stmt.append(passes);
     }
     stmt.push_sql(" AND match(k, ");
-    stmt.push_text_param(
+    stmt.push_regex_param(
         &keys_of_labels(std::iter::once(label)),
         ParamOptions::plain(),
     );
@@ -190,14 +190,16 @@ fn append_joined_matcher(stmt: &mut Statement, matcher: &CompiledMatcher, attrib
     }
 }
 
-/// Adds what `test` asks of the labels of a point to a statement's `WHERE`. `attributes` is the
-/// column its attributes are in.
+/// Adds what `test` asks of the labels of a point to a statement's `WHERE`, patterns last: those
+/// take the longest. `attributes` is the column its attributes are in.
 pub(in crate::promql_loki) fn append_label_matchers(
     stmt: &mut Statement,
     test: &SelectorTest,
     attributes: &str,
 ) {
-    for matcher in test.of_labels() {
+    let mut matchers: Vec<&CompiledMatcher> = test.of_labels().collect();
+    matchers.sort_by_key(|matcher| matcher.op.is_regex());
+    for matcher in matchers {
         let label = matcher.label.as_str();
         // A histogram's and a summary's points make these: no attribute holds them.
         if matches!(label, "le" | "quantile") || is_label_of_ignored_attribute(label) {
@@ -240,6 +242,11 @@ mod tests {
         Ok(sql)
     }
 
+    /// The regular expression `pattern` as ClickHouse is asked it.
+    fn regex(pattern: &str) -> String {
+        format!("if(match('', '{pattern}'), '{pattern}', '{pattern}')")
+    }
+
     #[test]
     fn a_label_one_attribute_makes_is_compared_as_it_is() -> TestResult {
         assert_eq!(
@@ -248,7 +255,10 @@ mod tests {
         );
         assert_eq!(
             asked("code", MatchOp::RegexNeq, "5..")?,
-            r" AND NOT match(attributes['code'], '(?s)\A(?:5..)\z')"
+            format!(
+                " AND NOT match(attributes['code'], {})",
+                regex(r"(?s)\A(?:5..)\z")
+            )
         );
         assert_eq!(
             asked("instance", MatchOp::Neq, "a")?,
@@ -268,16 +278,17 @@ mod tests {
 
     #[test]
     fn a_label_several_attributes_may_make_keeps_the_points_that_join_them() -> TestResult {
+        let keys = regex(r"(?s)\A(?:http[^a-zA-Z0-9]route)\z");
         let of = |test: &str| {
             format!(
-                "((k, v) -> v != ''{test} AND match(k, '(?s)\\A(?:http[^a-zA-Z0-9]route)\\z'), \
+                "((k, v) -> v != ''{test} AND match(k, {keys}), \
                  mapKeys(attributes), mapValues(attributes))"
             )
         };
         let several = format!("arrayCount{} > 1", of(""));
         let any = |test: &str| format!("arrayExists{}", of(test));
         let is_a = any(" AND v = '/a'");
-        let matches_a = any(r" AND match(v, '(?s)\A(?:/a|/b)\z')");
+        let matches_a = any(&format!(" AND match(v, {})", regex(r"(?s)\A(?:/a|/b)\z")));
         for (op, value, expected) in [
             (
                 MatchOp::Eq,
@@ -311,6 +322,28 @@ mod tests {
         ] {
             assert_eq!(asked("http_route", op, value)?, expected, "{op:?} {value}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn patterns_are_asked_after_what_a_label_is() -> TestResult {
+        let matcher = |name: &str, op, value: &str| LabelMatcher {
+            name: name.to_string(),
+            op,
+            value: value.to_string(),
+        };
+        let test = SelectorTest::of(&VectorSelector {
+            metric_name: Some("up".to_string()),
+            matchers: vec![
+                matcher("code", MatchOp::RegexNeq, "5.."),
+                matcher("zone", MatchOp::Eq, "a"),
+            ],
+            offset_ms: 0,
+        })?;
+        let mut stmt = Statement::new();
+        append_label_matchers(&mut stmt, &test, "attributes");
+        let place_of = |part: &str| stmt.sql.find(part).ok_or(format!("{part}: {}", stmt.sql));
+        assert!(place_of("] = ")? < place_of("match(")?);
         Ok(())
     }
 

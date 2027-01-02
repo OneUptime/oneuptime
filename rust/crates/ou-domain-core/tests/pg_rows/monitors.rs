@@ -1446,6 +1446,17 @@ async fn list_global_runners_and_open_series_alerts_without_resolved_state() -> 
     .bind(d_runner)
     .execute(&pool)
     .await?;
+    // One that has a project is that project's own, whatever it is marked as.
+    sqlx::query(
+        r#"INSERT INTO "Runner" (
+               "_id", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault",
+               "canRunRunbooks", "canRunCodeFixes", "canRunAiCommands", "version"
+           ) VALUES ($1, $2, 'Marked Runner', 'marked-r', 'k-mr', true, false, true, false, false, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
 
     let store = PgCoreStore::new(pool.clone());
     let globals = store.list_global_runners().await?;

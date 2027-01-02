@@ -10,7 +10,8 @@
 //! read now is refused with [`ScrubRulesUnreadableError`]: its telemetry is
 //! not stored without them, but sent or tried again. That is so for a project
 //! known to have some (#12550), and while nobody can say whether it has
-//! (#18869): what cannot be read is not an answer.
+//! (#18869): what cannot be read is not an answer. So is the telemetry of one
+//! that has more rules on than are read, until some of them are turned off.
 
 use crate::pipelines::{
     compared_scrub_rule_key, trim_js, ScrubActionType, ScrubFieldsTarget, ScrubPatternType,
@@ -25,6 +26,7 @@ use crate::telemetry_config::{
 use crate::ttl_cache::CacheClock;
 use async_trait::async_trait;
 use futures::FutureExt;
+use ou_db_pg::StoredJson;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -38,15 +40,14 @@ pub const MAX_SCRUB_RULE_KEYS: usize = 50;
 /// The longest key a rule names, in UTF-16 units (`MAX_SCRUB_RULE_KEY_LENGTH`).
 pub const MAX_SCRUB_RULE_KEY_LENGTH: usize = 256;
 
-/// A project's enabled rules, as `findBy` reads them: the list's order, two
-/// rules at one number the older first, then by id, at most `LIMIT_MAX`.
+/// What is read of a rule.
 ///
 /// A rule for one service comes with the name the service's telemetry comes
 /// under: the one the service has, or the one the database wrote on the rule
 /// when the service was deleted (`KeepScrubRulesOfDeletedServices`, #20395).
-fn rules_sql(table: &str) -> String {
+fn rule_columns(table: &str) -> String {
     format!(
-        r#"SELECT _id::text AS id, "name", "patternType" AS pattern_type, "customRegex" AS custom_regex, "scrubAction" AS scrub_action, "fieldsToScrub" AS fields_to_scrub, "sortOrder" AS sort_order, "serviceId"::text AS service_id, COALESCE("deletedServiceName", (SELECT s."telemetryServiceName" FROM "Service" s WHERE s."_id" = "{table}"."serviceId")) AS service_name, "attributeKeys" AS attribute_keys FROM "{table}" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL ORDER BY "sortOrder" ASC, "createdAt" ASC, _id ASC LIMIT 10000"#
+        r#"_id::text AS id, "name", "patternType" AS pattern_type, "customRegex" AS custom_regex, "scrubAction" AS scrub_action, "fieldsToScrub" AS fields_to_scrub, "sortOrder" AS sort_order, "serviceId"::text AS service_id, COALESCE("deletedServiceName", (SELECT s."telemetryServiceName" FROM "Service" s WHERE s."_id" = "{table}"."serviceId")) AS service_name, "attributeKeys" AS attribute_keys"#
     )
 }
 
@@ -89,7 +90,6 @@ impl Signal {
 /// One signal's rules: which projects have some, and each project's.
 struct SignalRules {
     signal: Signal,
-    rules_sql: Arc<str>,
     configured: ConfiguredProjects,
     cache: PipelineCache<Arc<ReadRules<Vec<ScrubRule>>>>,
 }
@@ -120,7 +120,6 @@ impl PgScrubRuleStore {
     ) -> Self {
         let rules = |signal: Signal| SignalRules {
             signal,
-            rules_sql: rules_sql(signal.kind().table()).into(),
             configured: ConfiguredProjects::new(
                 signal.kind(),
                 Arc::clone(&versions),
@@ -158,15 +157,20 @@ impl PgScrubRuleStore {
             return Ok(Vec::new());
         }
         let pool = self.pool.clone();
-        let sql = Arc::clone(&rules.rules_sql);
         let signal = rules.signal;
         let project = key.clone();
         let read = rules
             .cache
             .get_or_load(&key, move || {
-                async move { read_rules(&pool, &sql, signal, &project).await }.boxed()
+                async move { read_rules(&pool, signal, &project).await }.boxed()
             })
-            .await;
+            .await
+            .and_then(|found| match found.left_out {
+                0 => Ok(found),
+                left_out => Err(ConfigReadError::Unreadable(format!(
+                    "{left_out} more are on than are read"
+                ))),
+            });
         match read {
             Ok(found) => Ok(found.rules.clone()),
             // Known to have some, never read here: not stored without them.
@@ -205,7 +209,6 @@ impl ScrubRuleStore for PgScrubRuleStore {
 /// engine knows the pattern or the scope of scrubs nothing, and is left out.
 async fn read_rules(
     pool: &PgPool,
-    sql: &str,
     signal: Signal,
     project_id: &str,
 ) -> Result<Arc<ReadRules<Vec<ScrubRule>>>, ConfigReadError> {
@@ -213,9 +216,10 @@ async fn read_rules(
     let Ok(project) = Uuid::parse_str(project_id) else {
         return Ok(Arc::default());
     };
-    let found = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(project);
+    let list = &signal.kind().lists()[0];
+    let columns = rule_columns(list.table);
     let mut counted = RuleRows::default();
-    let rows = counted.read(found.fetch(pool)).await?;
+    let rows = counted.read(pool, project, list, &columns).await?;
     let mut rules = Vec::with_capacity(rows.len());
     for row in &rows {
         if let Some(rule) = scrub_rule(row, signal)? {
@@ -255,7 +259,9 @@ fn scrub_rule(row: &PgRow, signal: Signal) -> Result<Option<ScrubRule>, sqlx::Er
             .try_get::<Option<String>, _>("service_name")?
             .map(|name| same_text(&name)),
         attribute_keys: read_scrub_rule_keys(
-            row.try_get::<Option<Value>, _>("attribute_keys")?.as_ref(),
+            row.try_get::<Option<StoredJson>, _>("attribute_keys")?
+                .map(|keys| keys.0)
+                .as_ref(),
         ),
         // The rows come in the list's order, which a stable sort keeps.
         sort_order: row

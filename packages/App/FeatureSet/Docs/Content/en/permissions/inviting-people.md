@@ -146,6 +146,8 @@ On **Users**, open the person's row menu, **⋯**, and click **Remove from Proje
 
 If your role removes people only from some teams, such as the ones you own, **Remove from Project** is locked for someone who is also in a team you can't remove them from, and names the teams that keep them in the project, the ones you may see. Removing several people at once leaves them out, and says so.
 
+Where single sign-on or SCIM adds people to the project by itself, someone whose last team [blocks a permission](/docs/permissions/index#allow-and-block) can't leave it on their own, because they would come back without the block: someone who holds that permission, such as a Project Owner, has to take them off it.
+
 Removing someone takes them off every team of the project. They lose access at once, even while signed in, are taken off its on-call schedules and escalation rules, and stop getting its notifications. Their OneUptime account is not deleted, and you can invite them again. [Users, Teams & Permissions](/docs/permissions/index#users) lists everything that leaving a project takes with it.
 
 ## Other ways people join

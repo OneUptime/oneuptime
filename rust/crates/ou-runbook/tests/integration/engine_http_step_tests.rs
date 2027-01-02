@@ -10,6 +10,8 @@ use axum::{
     Router,
 };
 use chrono::Utc;
+#[cfg(target_os = "linux")]
+use ou_config::js_json;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_runbook::engine::MAX_STEP_OUTPUT_BYTES;
 use ou_runbook::{
@@ -419,6 +421,37 @@ async fn the_output_reads_as_node_writes_it() -> TestResult {
     Ok(())
 }
 
+/// The layout of an answer can take a thousand times the memory of the answer, each value behind
+/// two spaces for every list around it: 20 MB of these 40 KB, of which the output keeps 50 KB.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_answer_is_laid_out_no_further_than_its_output_needs() -> TestResult {
+    let (lists, zeros) = ("[".repeat(500), "0,".repeat(20_000));
+    let answer = format!("{lists}{zeros}0{}", "]".repeat(500));
+    let sent = answer.clone();
+    // What the first step takes, whatever it is answered, is not what is measured.
+    let (worker, port, server) = worker_for(answers()).await?;
+    let step = json!({ "url": format!("http://api.test:{port}/json") });
+    run_http_step(worker, step).await?;
+    server.abort();
+    let app = Router::new().route("/deep", get(move || async move { sent }));
+    let (worker, port, server) = worker_for(app).await?;
+    let step = json!({ "url": format!("http://api.test:{port}/deep") });
+    ou_testkit::forget_most_memory()?;
+    let before = ou_testkit::most_memory_kb()?;
+    let (status, _, step) = run_http_step(worker, step).await?;
+    let took = ou_testkit::most_memory_kb()? - before;
+    server.abort();
+    assert_eq!(status, RunbookExecutionStatus::Completed);
+    let output = step.output.unwrap_or_default();
+    let (head, body) = output.split_once("\nBody: ").ok_or("no body")?;
+    let laid_out = js_json::stringify_indented(&js_json::parse(&answer).ok_or("no JSON")?);
+    let kept = &laid_out[..MAX_STEP_OUTPUT_BYTES - head.len() - "\nBody: ".len()];
+    assert_eq!(body, format!("{kept}\n... [output truncated]"));
+    assert!(took < 20_000, "the step took {took} kB");
+    Ok(())
+}
+
 /// What the request `step` sends says of who asks, what it reads and what its body is: the lines
 /// of these headers as they come over the socket.
 async fn asked_as(mut step: Value) -> Result<Vec<String>, Box<dyn std::error::Error>> {
@@ -822,6 +855,47 @@ async fn run_http_step_with_variables(
     let done = engine.run_execution(execution.id, now).await?;
     let step = done.step_executions[0].clone();
     Ok((done.status, done.status_message, step))
+}
+
+/// A long secret that an answer holds again and again leaves so little of the answer once it is
+/// hidden that the place shows up to which the answer was read.
+#[tokio::test]
+async fn a_secret_at_the_cut_of_a_long_answer_is_hidden() -> TestResult {
+    let secret: String = (0..1_000).map(|n| format!("{n:05}")).collect();
+    let app = Router::new().route(
+        "/echo",
+        post(|body: String| async move { body.repeat(250) }),
+    );
+    let (worker, port, server) = worker_for(app).await?;
+    let (status, _, step) = run_http_step_with_variables(
+        worker,
+        json!({
+            "url": format!("http://api.test:{port}/echo"),
+            "method": "POST",
+            "body": "{{global.variables.LONG_KEY}}",
+        }),
+        vec![RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            runbook_id: None,
+            name: "LONG_KEY".to_string(),
+            is_secret: true,
+            value: None,
+            secret_value: Some(secret),
+            is_available_to_global_runners: false,
+            allow_all_project_runners: false,
+            runner_ids: Vec::new(),
+        }],
+    )
+    .await?;
+    server.abort();
+    assert_eq!(status, RunbookExecutionStatus::Completed, "{step:?}");
+    let output = step.output.unwrap_or_default();
+    let (_, body) = output.split_once("\nBody: ").ok_or("no body")?;
+    // 1 MiB of it holds the secret 209 times, and the beginning of one more.
+    let hidden = "[REDACTED]".repeat(209);
+    assert_eq!(body, format!("{hidden}\n... [output truncated]"));
+    Ok(())
 }
 
 #[tokio::test]

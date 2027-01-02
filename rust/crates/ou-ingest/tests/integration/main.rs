@@ -15,6 +15,7 @@ mod discovered_resource_rules_on_postgres;
 mod discovery_scan_reports;
 mod dsym_hooks;
 mod dsym_upload;
+mod histories_of_feeds;
 mod host_collector_config_hooks;
 mod host_collector_node_parity;
 mod host_collector_opamp_on_postgres;

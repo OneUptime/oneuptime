@@ -85,7 +85,7 @@ Reglas de las direcciones personalizadas:
 
 - De 3 a 64 caracteres: letras minúsculas, números, puntos (`.`), guiones (`-`) y guiones bajos (`_`), sin dos puntos seguidos. Debe empezar y terminar con una letra o un número. Las mayúsculas que escriba se pasan a minúsculas.
 - El dominio es siempre el dominio de correo entrante del servidor.
-- El nombre no puede estar ya en uso en otro monitor. Todos los proyectos del servidor comparten el dominio de correo entrante, así que el nombre debe ser único entre todos ellos.
+- El nombre no puede estar ya en uso en otro monitor ni haber sido usado antes por otro proyecto. Todos los proyectos del servidor comparten el dominio de correo entrante, así que el nombre debe ser único entre todos ellos.
 - Los nombres de la forma `monitor-{id}` y `workflow-{id}` están reservados para las direcciones generadas. Los nombres de buzón que pertenecen al propio dominio también están reservados: `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` y `webmaster`.
 
 Una dirección personalizada es una credencial igual que una generada: cualquiera que la conozca puede enviar correo que este monitor evalúa. Las direcciones generadas son prácticamente imposibles de adivinar, pero un nombre corto y obvio no lo es. Elija algo difícil de adivinar si eso le importa.

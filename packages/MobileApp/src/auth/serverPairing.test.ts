@@ -66,6 +66,34 @@ describe("serverPairing", () => {
     ).toBeNull();
   });
 
+  /*
+   * The app asks "Connect to server?" with the address as it is written: one that begins with a
+   * server the person knows must not lead to another.
+   */
+  test.each([
+    "https://oneuptime.com@ops.example.com",
+    "https://oneuptime.com:443@ops.example.com/",
+    "https://ops.example.com\\.oneuptime.com",
+  ])(
+    "rejects an address that reads as another server's: %s",
+    (address: string) => {
+      expect(normalizePairingServerUrl(address)).toBeNull();
+      expect(
+        parseServerPairingUrl(
+          `oneuptime://connect?server=${encodeURIComponent(address)}`,
+        ),
+      ).toBeNull();
+      expect(buildServerPairingUrl(address)).toBeNull();
+    },
+  );
+
+  // An at sign after the host is part of the path, and changes nothing.
+  test("keeps an address whose path has an at sign", () => {
+    expect(normalizePairingServerUrl("https://ops.example.com/@ops")).toBe(
+      "https://ops.example.com/@ops",
+    );
+  });
+
   test("round-trips through buildServerPairingUrl", () => {
     const uri: string | null = buildServerPairingUrl("https://status.acme.io/");
     expect(uri).toBe("oneuptime://connect?server=https%3A%2F%2Fstatus.acme.io");

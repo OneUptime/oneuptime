@@ -503,7 +503,7 @@ The other `list_` tools, of incidents, monitors and every other kind of record, 
 
 `get_` and `list_` tools take an optional `select` array of field names. By default every readable field comes back except the heavy ones (JSON, very long text and HTML columns), which must be asked for in `select`. A state, a status or a severity comes back with its name beside its ID: an incident's `currentIncidentState` as `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, its `incidentSeverity` with its `name`, an alert's state and severity the same way, and a monitor's `currentMonitorStatus` with whether it is operational or offline. So an agent can tell which incidents are still open, and how severe each one is, from `list_incidents` alone.
 
-Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`.
+Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`. A client connected as **Read only** never gets a secret key that only people who may change the record can read, such as these two: whoever has one can run the workflow, or send data for the monitor. To let a client read one, connect it again and choose **Read and write**.
 
 List tools page with `limit` (10 by default, 100 at most) and `skip`, and every list answer says exactly what it returned:
 

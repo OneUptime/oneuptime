@@ -88,7 +88,7 @@ For at skrive én skabelon, der virker, uanset om monitoren er grupperet eller e
 
 En beskrivelse og afhjælpningsnoter er Markdown: de vises på hændelsens eller advarslens side, i e-mail og i dens Slack- og Microsoft Teams-kanaler. De værdier, en skabelon indsætter der, er det, det overvågede system sendte - en svartekst eller -header, en indgående anmodning eller e-mail, labels for en enhed eller en serie -, så hver værdi indsættes som tekst. Den læses præcis, som den blev sendt, uanset hvor skabelonen sætter den, og et link, et billede, et HTML-tag eller en Slack-omtale som `<!channel>` i den vises som tekst i stedet for at virke. En bar webadresse i en værdi bliver stadig til et link, et der viser, hvor det fører hen. Den Markdown, du selv skriver i skabelonen, gengives, som du skrev den.
 
-En værdi kan have enhver størrelse - en svartekst eller en log på mange megabyte - og notifikationen går stadig ud med den. Hver kanal bærer det, den kan tage, og en beskrivelse, der er for lang til den, skæres af ved et linjeskift, hvis der er et, og slutter med "… (truncated — see OneUptime for the full text)":
+En værdi kan være mange megabyte lang - en svartekst eller en log - og notifikationen går stadig ud med den. Når mange hændelser og advarsler med sådanne værdier åbnes i samme øjeblik, kan en tekst udelade nogle af dem, og det står der så til sidst i den. Hver kanal bærer det, den kan tage, og en beskrivelse, der er for lang til den, skæres af ved et linjeskift, hvis der er et, og slutter med "… (truncated — see OneUptime for the full text)":
 
 - **E-mail**: hver beskrivelse, note eller grundårsag bærer op til cirka 256 KB af e-mailens tekst, og noten i slutningen af en længere tekst linker til hændelsen eller advarslen. En hel e-mail - teksten og skærmbillederne - holder sig under 3 MB, hvilket enhver mailserver og Microsoft Graph accepterer: et skærmbillede, der ikke kan være ved siden af teksten, udelades, med en note i stedet.
 - **Hændelsens eller advarslens side** viser det hele. En beskrivelse på over 128 KB, som ville tage lang tid at layoute, vises som ren tekst, linje for linje.
@@ -194,7 +194,7 @@ Seriens labels og kommandoerne er til dit team. Det, din skabelon ikke placerer,
 | Variabel | Hvad den indeholder | Type |
 | --- | --- | --- |
 | `requestBody` | Anmodningens body: et objekt, når det er JSON. | `JSON` eller `string` |
-| `requestHeaders` | Anmodningens headers, efter navn med små bogstaver. | `Dictionary<string>` |
+| `requestHeaders` | Anmodningens headers undtagen `Cookie`, efter navn med små bogstaver. | `Dictionary<string>` |
 | `requestMethod` | HTTP-metoden, som `POST`. | `string` |
 | `incomingRequestReceivedAt` | Hvornår anmodningen blev modtaget, som et ISO 8601-tidsstempel. | `string` |
 

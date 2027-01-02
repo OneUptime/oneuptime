@@ -3,7 +3,9 @@
 //! every record.
 
 use super::{METRIC_RESULTS, METRIC_SERIES, SERIES_LISTS};
+use crate::packed_series::{fingerprint_of, unpacked};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 
 /// The check as the record of `series` keeps it: of each list the entry of that series, of the
 /// data points its own, and which series of how many it is. `None` for a check that is not split
@@ -14,19 +16,21 @@ pub(super) fn check_of_series(check: &Value, series: &str) -> Option<Value> {
     let in_evaluation = SERIES_LISTS.iter().find_map(|name| list(name))?.len();
     let entry_of = |name: &str| {
         let mut entries = list(name).into_iter().flatten();
-        entries.find(|entry| entry.get("fingerprint").and_then(Value::as_str) == Some(series))
+        let entry = entries.find(|entry| fingerprint_of(entry) == Some(series));
+        entry.map(unpacked).map(Cow::into_owned)
     };
     let is_metric = list(METRIC_SERIES).is_some();
     // A series that no longer reports has no entry: nothing of the others is kept for it.
+    let of_metrics = entry_of(METRIC_SERIES);
     let own = |field: &str| {
-        let own = entry_of(METRIC_SERIES).and_then(|entry| entry.get(field));
+        let own = of_metrics.as_ref().and_then(|entry| entry.get(field));
         own.filter(|own| own.is_array()).cloned()
     };
     let mut kept = Map::new();
     for (key, value) in check {
         let value = match key.as_str() {
             name if SERIES_LISTS.contains(&name) && value.is_array() => {
-                Some(Value::Array(entry_of(name).into_iter().cloned().collect()))
+                Some(Value::Array(entry_of(name).into_iter().collect()))
             }
             METRIC_RESULTS if is_metric && value.is_array() => {
                 Some(own("aggregatedResults").unwrap_or_else(|| json!([])))

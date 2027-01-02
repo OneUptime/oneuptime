@@ -437,6 +437,7 @@ pub(super) fn append_log_events_where(
 ) {
     stmt.push_sql(" WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());
+    log_filter.append_to_statement(stmt, "primaryEntityId");
     stmt.push_sql(" AND retentionDate >= now() AND (");
     for (idx, w) in windows.iter().enumerate() {
         if idx > 0 {
@@ -462,7 +463,6 @@ pub(super) fn append_log_events_where(
     stmt.push_sql("] = '' AND hasAny(attributeKeys, ");
     stmt.push_text_array_param(&details_attrs, ParamOptions::plain());
     stmt.push_sql(")))");
-    log_filter.append_to_statement(stmt, "primaryEntityId");
 }
 
 pub(super) fn build_log_events_statement(

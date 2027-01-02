@@ -4,8 +4,10 @@ use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
 use crate::account_mail::{JobOf, SpentBackupCode};
 use crate::member_set_up::{accepted_invitations_on, verified_address_on};
+use crate::sso_consent::{AskedConsent, ConsentProvider, ProjectSsoConsent};
 use ou_db_pg::announce_update;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::project_sso_consents::end_consents_of;
 use ou_db_pg::settling_credentials::{is_settling, TOTP_SECRETS_MIGRATION};
 
 /// How many backup codes the account `$1` has left.
@@ -21,8 +23,9 @@ pub(super) const ACCEPTED_INVITATION_COLUMNS: [&str; 2] =
 // ============================================================================
 
 impl PgIdentityStore {
-    /// Writes a new password, ends the sessions of the old one and queues `told`: all of it, or
-    /// nothing. `false` when the registration token `spends` was spent before.
+    /// Writes a new password, ends the sessions of the old one and the consents to single sign-on,
+    /// and queues `told`: all of it, or nothing. `false` when the registration token `spends` was
+    /// spent before.
     async fn write_password(
         &self,
         (read, changed): (&UserRecord, &UserRecord),
@@ -62,7 +65,16 @@ impl PgIdentityStore {
             }
         }
         write_account(&mut write, read, changed).await?;
+        // The link proved the address too. Where nobody had, whoever chose the last password may
+        // have added more to sign in with. Two-factor authentication stays: a mailbox alone does
+        // not get past it.
+        if note_proved(&mut *write, user, false).await? {
+            remove_other_ways_in(&mut write, user, None).await?;
+        }
         let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], PASSWORD_RESET).await?;
+        end_consents_of(&mut *write, &[user])
+            .await
+            .map_err(failed)?;
         if let Some(job) = told {
             job.queue_on(&mut write).await.map_err(failed)?;
         }
@@ -292,6 +304,24 @@ impl IdentityStore for PgIdentityStore {
         write.commit().await.map_err(failed)
     }
 
+    async fn update_unproved_user(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+    ) -> Result<(), AuthError> {
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        write_account(&mut write, read, changed).await?;
+        sqlx::query(
+            r#"UPDATE "User" SET "isEmailUnproved" = true
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id_of(&read.id))
+        .execute(&mut *write)
+        .await
+        .map_err(failed)?;
+        write.commit().await.map_err(failed)
+    }
+
     async fn set_password_and_end_sessions(
         &self,
         read: &UserRecord,
@@ -323,6 +353,69 @@ impl IdentityStore for PgIdentityStore {
         .fetch_one(&self.pool)
         .await
         .map_err(failed)
+    }
+
+    async fn is_address_unproved(&self, user_id: &str) -> Result<bool, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "User"
+                   WHERE "_id" = $1 AND "isEmailUnproved" AND "deletedAt" IS NULL)"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    async fn note_address_proved(&self, user_id: &str) -> Result<(), AuthError> {
+        match id_of(user_id) {
+            Some(user) => note_proved(&self.pool, user, true).await.map(drop),
+            None => Ok(()),
+        }
+    }
+
+    async fn give_to_owner_of_address(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        own_app: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let Some(user) = id_of(&read.id) else {
+            return Ok(false);
+        };
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if !note_proved(&mut *write, user, true).await? {
+            return Ok(false);
+        }
+        write_account(&mut write, read, changed).await?;
+        remove_other_ways_in(&mut write, user, own_app.and_then(id_of)).await?;
+        let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], ADDRESS_PROVED).await?;
+        write.commit().await.map_err(failed)?;
+        self.end_sessions_everywhere(ended, None).await;
+        Ok(true)
+    }
+
+    async fn end_sign_ins_without_sso(&self, user_id: &str) -> Result<(), AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(());
+        };
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        sqlx::query(
+            r#"DELETE FROM "McpOAuthGrant"
+               WHERE "userId" = $1 AND ("ssoProviderType" IS NULL OR "ssoExpiresAt" IS NULL)"#,
+        )
+        .bind(user)
+        .execute(&mut *write)
+        .await
+        .map_err(failed)?;
+        let without_sso = r#""userId" = $1
+             AND ("additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false'"#;
+        let ended = end_sessions(&mut *write, without_sso, &[user], ADDRESS_PROVED).await?;
+        write.commit().await.map_err(failed)?;
+        self.end_sessions_everywhere(ended, None).await;
+        Ok(())
     }
 
     async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {
@@ -507,6 +600,7 @@ impl IdentityStore for PgIdentityStore {
                    "newUnverifiedTemporaryEmail" = NULL,
                    "newUnverifiedTemporaryEmailExpires" = NULL,
                    "isEmailVerified" = true,
+                   "isEmailUnproved" = NULL,
                    "updatedAt" = now()
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                  AND lower(trim("newUnverifiedTemporaryEmail")) = $2"#,
@@ -1146,6 +1240,20 @@ impl IdentityStore for PgIdentityStore {
         Ok(())
     }
 
+    async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError> {
+        let confirmed = sqlx::query(
+            r#"UPDATE "UserTotpAuth" SET "isVerified" = true, "twoFactorOtpUrl" = '',
+                 "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id_of(id))
+        .bind(id_of(user_id))
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(confirmed.rows_affected() == 1)
+    }
+
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
         let Some(user) = id_of(user_id) else {
             return Ok(());
@@ -1306,19 +1414,8 @@ impl IdentityStore for PgIdentityStore {
             .map_err(failed)
     }
 
-    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
-        let Some(project) = id_of(project_id) else {
-            return Ok(false);
-        };
-        let manages: Option<bool> = sqlx::query_scalar(
-            r#"SELECT COALESCE("manageSignInWithSso", false) AND COALESCE("requireSsoForLogin", false)
-               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(manages.unwrap_or(false))
+    async fn projects_manage_sign_in(&self, projects: &HashSet<String>) -> Result<bool, AuthError> {
+        self.pg_projects_manage_sign_in(projects).await
     }
 
     async fn find_user_sso_projects(
@@ -1326,44 +1423,7 @@ impl IdentityStore for PgIdentityStore {
         user_id: &str,
         limit: usize,
     ) -> Result<Vec<UserSsoProject>, AuthError> {
-        let Some(user) = id_of(user_id) else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query(
-            r#"SELECT DISTINCT p."_id", p."name"
-               FROM "TeamMember" tm
-               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
-               WHERE tm."userId" = $1
-                 AND tm."hasAcceptedInvitation" = true
-                 AND tm."deletedAt" IS NULL
-                 AND (
-                   EXISTS (
-                     SELECT 1 FROM "ProjectSSO" s
-                     WHERE s."projectId" = p."_id" AND s."isEnabled" = true AND s."deletedAt" IS NULL
-                   )
-                   OR EXISTS (
-                     SELECT 1 FROM "ProjectOIDC" o
-                     WHERE o."projectId" = p."_id" AND o."isEnabled" = true AND o."deletedAt" IS NULL
-                   )
-                 )
-               ORDER BY p."name" ASC
-               LIMIT $2"#,
-        )
-        .bind(user)
-        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let project_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_name = text(&row, "name").map_err(failed)?;
-            out.push(UserSsoProject {
-                project_id: project_id.to_string(),
-                project_name,
-            });
-        }
-        Ok(out)
+        self.pg_find_user_sso_projects(user_id, limit).await
     }
 
     async fn find_sign_up_invitation_details(
@@ -1573,11 +1633,25 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {
-        self.pg_find_saml_provider(id).await
+        self.pg_find_saml_provider(id, ProviderUse::SignIn).await
     }
 
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
-        self.pg_find_oidc_provider(id).await
+        self.pg_find_oidc_provider(id, ProviderUse::SignIn).await
+    }
+
+    async fn find_saml_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError> {
+        self.pg_find_saml_provider(id, ProviderUse::SignOut).await
+    }
+
+    async fn find_oidc_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError> {
+        self.pg_find_oidc_provider(id, ProviderUse::SignOut).await
     }
 
     async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError> {
@@ -1602,20 +1676,43 @@ impl IdentityStore for PgIdentityStore {
             .await
     }
 
-    async fn has_project_sso_consent(
+    async fn find_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<bool, AuthError> {
-        self.pg_has_project_sso_consent(project_id, user_id).await
+        provider: &ConsentProvider,
+    ) -> Result<Option<ProjectSsoConsent>, AuthError> {
+        self.pg_find_project_sso_consent(project_id, user_id, provider)
+            .await
     }
 
-    async fn grant_project_sso_consent(
+    async fn ask_project_sso_consent(&self, asked: &AskedConsent) -> Result<(), AuthError> {
+        self.pg_ask_project_sso_consent(asked).await
+    }
+
+    async fn find_asked_project_sso_consent(
+        &self,
+        token: &str,
+    ) -> Result<Option<AskedConsent>, AuthError> {
+        self.pg_find_asked_project_sso_consent(token).await
+    }
+
+    async fn give_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<(), AuthError> {
-        self.pg_grant_project_sso_consent(project_id, user_id).await
+        provider: &ConsentProvider,
+        is_second_step_passed: bool,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        self.pg_give_project_sso_consent(
+            project_id,
+            user_id,
+            provider,
+            is_second_step_passed,
+            spends,
+        )
+        .await
     }
 
     async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError> {

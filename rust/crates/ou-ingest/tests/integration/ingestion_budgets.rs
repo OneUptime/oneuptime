@@ -16,6 +16,7 @@ use ou_telemetry::auth::{
     IngestionBudgetGate,
 };
 use ou_telemetry::billable::estimate_row_bytes;
+use ou_telemetry::kept_times::keep_fixed_times;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -60,6 +61,7 @@ fn loki_push() -> String {
 
 #[tokio::test]
 async fn a_surface_of_one_signal_is_refused_for_good_once_the_day_is_used_up() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "p1", "a-key"));
     let gate = Arc::new(InMemoryBudgetGate::new());

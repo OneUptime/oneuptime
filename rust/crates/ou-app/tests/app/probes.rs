@@ -66,6 +66,7 @@ async fn each_batch_is_inserted_into_clickhouse_as_it_comes() -> TestResult {
         payload: b"{\"n\":1,\"s\":\"a\"}\n{\"n\":2,\"s\":\"b\"}\n".to_vec(),
     };
     let inserted = tokio::time::timeout(LIMIT, inserts.append(&batch)).await?;
+    let of_a_history = tokio::time::timeout(LIMIT, inserts.append_history(&batch)).await?;
     let count = format!("SELECT count() FROM {table}");
     let counted = tokio::time::timeout(LIMIT, client.execute(&count)).await?;
     // A table ClickHouse does not have refuses the batch, for the route to answer 503.
@@ -79,7 +80,8 @@ async fn each_batch_is_inserted_into_clickhouse_as_it_comes() -> TestResult {
     tokio::time::timeout(LIMIT, client.execute(&drop)).await??;
 
     inserted?;
-    assert_eq!(counted?.trim(), "2");
+    of_a_history?;
+    assert_eq!(counted?.trim(), "4");
     assert!(refused.is_err());
     // Nothing is held between requests.
     assert!(pending.is_empty());

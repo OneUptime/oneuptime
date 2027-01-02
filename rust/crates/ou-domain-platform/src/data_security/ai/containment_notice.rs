@@ -112,9 +112,11 @@ pub fn build_containment_notice_markdown(
 }
 
 /// Collects recipients: owners of the store (direct users + team members) and owners of its
-/// service (direct users + team members), deduplicated (`getRecipients`).
+/// service (direct users + team members), deduplicated (`getRecipients`). Both are of the
+/// project, in whose own rows they have their owners.
 async fn get_recipients(
     pool: &PgPool,
+    project_id: Uuid,
     data_store_id: Uuid,
     service_id: Option<Uuid>,
 ) -> Result<Vec<NoticeRecipient>, sqlx::Error> {
@@ -130,11 +132,13 @@ async fn get_recipients(
 
     let store_users: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "userId" FROM "DataStoreOwnerUser"
-           WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL AND "userId" IS NOT NULL
+           WHERE "dataStoreId" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL
+             AND "userId" IS NOT NULL
            LIMIT $2"#,
     )
     .bind(data_store_id)
     .bind(MAX_RECIPIENTS)
+    .bind(project_id)
     .fetch_all(pool)
     .await?;
     add(store_users);
@@ -143,13 +147,14 @@ async fn get_recipients(
         r#"SELECT DISTINCT tm."userId"
            FROM "DataStoreOwnerTeam" ot
            JOIN "TeamMember" tm ON tm."teamId" = ot."teamId"
-           WHERE ot."dataStoreId" = $1 AND ot."deletedAt" IS NULL
+           WHERE ot."dataStoreId" = $1 AND ot."projectId" = $3 AND ot."deletedAt" IS NULL
              AND tm."hasAcceptedInvitation" = true AND tm."deletedAt" IS NULL
              AND tm."userId" IS NOT NULL
            LIMIT $2"#,
     )
     .bind(data_store_id)
     .bind(MAX_RECIPIENTS)
+    .bind(project_id)
     .fetch_all(pool)
     .await?;
     add(store_team_users);
@@ -157,11 +162,13 @@ async fn get_recipients(
     if let Some(service_id) = service_id {
         let svc_users: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT "userId" FROM "ServiceOwnerUser"
-               WHERE "serviceId" = $1 AND "deletedAt" IS NULL AND "userId" IS NOT NULL
+               WHERE "serviceId" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL
+                 AND "userId" IS NOT NULL
                LIMIT $2"#,
         )
         .bind(service_id)
         .bind(MAX_RECIPIENTS)
+        .bind(project_id)
         .fetch_all(pool)
         .await?;
         add(svc_users);
@@ -170,13 +177,14 @@ async fn get_recipients(
             r#"SELECT DISTINCT tm."userId"
                FROM "ServiceOwnerTeam" ot
                JOIN "TeamMember" tm ON tm."teamId" = ot."teamId"
-               WHERE ot."serviceId" = $1 AND ot."deletedAt" IS NULL
+               WHERE ot."serviceId" = $1 AND ot."projectId" = $3 AND ot."deletedAt" IS NULL
                  AND tm."hasAcceptedInvitation" = true AND tm."deletedAt" IS NULL
                  AND tm."userId" IS NOT NULL
                LIMIT $2"#,
         )
         .bind(service_id)
         .bind(MAX_RECIPIENTS)
+        .bind(project_id)
         .fetch_all(pool)
         .await?;
         add(svc_team_users);
@@ -286,7 +294,7 @@ impl Notice for ChangeMadeWithoutAsking {
         let Some(change) = change else {
             return Ok(());
         };
-        let recipients = get_recipients(pool, store_id, change.service_id)
+        let recipients = get_recipients(pool, project_id, store_id, change.service_id)
             .await
             .map_err(failed)?;
 

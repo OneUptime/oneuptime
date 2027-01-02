@@ -151,6 +151,14 @@ describe("SyntheticMonitorWorkerTypes", () => {
           " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it.",
       },
     },
+    {
+      label: "the Kubernetes API server of the probe's cluster",
+      egressPolicy: {
+        allowPrivateNetworkAddresses: true,
+        privateNetworkHint: "",
+        kubernetesServiceHost: "10.96.0.1",
+      },
+    },
     { label: "left out", egressPolicy: undefined },
   ])(
     "accepts the egress policy: $label",
@@ -194,6 +202,14 @@ describe("SyntheticMonitorWorkerTypes", () => {
       egressPolicy: {
         allowPrivateNetworkAddresses: false,
         privateNetworkHint: "x".repeat(2_001),
+      },
+    },
+    {
+      label: "a Kubernetes API server that is not an address",
+      egressPolicy: {
+        allowPrivateNetworkAddresses: true,
+        privateNetworkHint: "",
+        kubernetesServiceHost: "kubernetes",
       },
     },
     { label: "not an object", egressPolicy: true },

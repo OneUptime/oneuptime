@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::statements::append_bound_watchlist;
 use super::*;
 
@@ -80,7 +82,8 @@ impl<'a> StatementGenerator<'a> {
     ) -> Result<Statement, ClickHouseError> {
         let project_scope = query.get("projectId").or(inherited_project);
         let mut stmt = Statement::new();
-        for (key, value) in query {
+        for (key, value) in self.in_turn(query) {
+            let value = value.as_ref();
             // A null filter is no filter. Node binds null as `\N`, which
             // ClickHouse reads as '' for a text column (so it matches the blank
             // rows) and refuses for a number or a date column.
@@ -100,7 +103,7 @@ impl<'a> StatementGenerator<'a> {
             }
 
             // 2. Synthetic scope & OR group keys
-            match key.as_str() {
+            match key {
                 QUERY_OR_GROUPS_KEY => {
                     self.append_or_groups(&mut stmt, value, table_alias, depth, project_scope)?;
                     continue;
@@ -136,6 +139,66 @@ impl<'a> StatementGenerator<'a> {
             self.append_column_predicate(&mut stmt, col, value, table_alias, project_scope)?;
         }
         Ok(stmt)
+    }
+
+    /// The conditions of `query`, each operator of a list and each key of a map by itself, in the
+    /// order a row is held to them.
+    ///
+    /// ClickHouse works a condition out on the rows that those before it leave. So the ones that
+    /// say what the caller may read come first, and no other is worked out on somebody else's row.
+    ///
+    /// What may take long on a single row comes last. For a value that is compared, ClickHouse asks
+    /// its indexes, and those say what the rows of every project in a part of the table hold. Had
+    /// such a search gone first, how long it took on the caller's own rows would tell whether that
+    /// part was read.
+    ///
+    /// Of either kind, the columns that are read fastest come first: a search of what a log says
+    /// before its attributes, which are several times as long.
+    fn in_turn<'q>(&self, query: &'q Map<String, Value>) -> Vec<(&'q str, Cow<'q, Value>)> {
+        let mut conditions = Vec::new();
+        for (key, value) in query {
+            let column = self.table.find_column(key);
+            let of_map = value
+                .as_object()
+                .filter(|_| column.is_some_and(is_map_column) && !is_query_operator(value));
+            let singles: Vec<Cow<'q, Value>> = match of_map {
+                Some(entries) => entries
+                    .iter()
+                    .flat_map(|(entry, value)| {
+                        let of_entry = move |one: &Value| {
+                            Value::Object(Map::from_iter([(entry.clone(), one.clone())]))
+                        };
+                        operators(value).iter().map(of_entry).map(Cow::Owned)
+                    })
+                    .collect(),
+                None => operators(value).iter().map(Cow::Borrowed).collect(),
+            };
+            for single in singles {
+                let asks = match of_map {
+                    Some(_) => single.as_object().and_then(|entry| entry.values().next()),
+                    None => Some(single.as_ref()),
+                };
+                let turn = (
+                    asks.is_some_and(may_take_long),
+                    weight_of(key, column),
+                    asks.is_some_and(searches_a_text),
+                );
+                conditions.push((turn, key.as_str(), single));
+            }
+        }
+        conditions.sort_by_key(|(turn, ..)| *turn);
+        conditions
+            .into_iter()
+            .map(|(_, key, single)| (key, single))
+            .collect()
+    }
+
+    /// Whether the condition `value` on `key` is one of those that come last
+    /// ([`Self::to_where_statement`]): on a list or on attributes, or one that may take long on a
+    /// single row.
+    pub(crate) fn is_read_slowly(&self, key: &str, value: &Value) -> bool {
+        weight_of(key, self.table.find_column(key)) > 3
+            || operators(value).iter().any(may_take_long)
     }
 
     fn append_or_groups(
@@ -195,24 +258,6 @@ impl<'a> StatementGenerator<'a> {
         table_alias: Option<&str>,
         project_scope: Option<&Value>,
     ) -> Result<(), ClickHouseError> {
-        // Array of query operators AND-ed onto one column
-        if let Some(arr) = value.as_array() {
-            if !arr.is_empty() && arr.iter().all(is_query_operator) {
-                for op in arr {
-                    // A MultiSearch searches the fields it names, whichever
-                    // column holds it: Node compiles each element as a filter
-                    // of its own (`toWhereStatement({ [key]: operator })`).
-                    match multi_search(op) {
-                        Some(search) => self.append_multi_search(stmt, search, table_alias)?,
-                        None => {
-                            self.append_column_predicate(stmt, col, op, table_alias, project_scope)?
-                        }
-                    }
-                }
-                return Ok(());
-            }
-        }
-
         // Map(String, String) filtering
         if is_map_column(col) {
             if is_query_operator(value) {
@@ -309,14 +354,19 @@ impl<'a> StatementGenerator<'a> {
 
         // Tagged QueryOperator dispatch
         if let (Some(kind), Some(obj)) = (query_operator_kind(value), value.as_object()) {
-            return self.append_operator_on_column(
-                stmt,
-                col,
-                kind,
-                obj,
-                table_alias,
-                project_scope,
-            );
+            let mut asked = Statement::new();
+            self.append_operator_on_column(&mut asked, col, kind, obj, table_alias, project_scope)?;
+            match asked.sql.strip_prefix(" AND ") {
+                Some(condition) if is_of_part_of_a_text(col, kind) => {
+                    asked.sql = condition.to_string();
+                    stmt.push_sql(" AND ");
+                    stmt.append(&not_by_index(&asked, table_alias));
+                }
+                _ => {
+                    stmt.append(&asked);
+                }
+            }
+            return Ok(());
         }
 
         // Bare scalar / ObjectID / DateTime equality
@@ -345,10 +395,8 @@ impl<'a> StatementGenerator<'a> {
             )),
             K::BoundWatchlist => {
                 validate_bound_watchlist(self.table.table_name, project_scope, obj)?;
-                let mut expr = Statement::new();
-                expr.push_column_ref(col.key, table_alias);
                 stmt.push_sql(" AND ");
-                append_bound_watchlist(stmt, &expr, obj, is_arr);
+                append_bound_watchlist(stmt, &text_of_row(col, table_alias), obj, is_arr);
                 Ok(())
             }
             K::EqualTo | K::EqualToOrNull | K::NotEqual | K::NotEqualOrNull => self
@@ -754,12 +802,7 @@ impl<'a> StatementGenerator<'a> {
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
         let raw_text = wire_value_to_string(raw_val)?;
-        let escaped = escape_ilike_pattern(&raw_text);
-        let pattern = match op_type {
-            "StartsWith" => format!("{escaped}%"),
-            "EndsWith" => format!("%{escaped}"),
-            _ => format!("%{escaped}%"),
-        };
+        let pattern = text_operator_pattern(op_type, &raw_text)?;
         let opts = if is_kept_out_of_plan(&raw_text) {
             ParamOptions::keep_out_of_plan()
         } else {
@@ -777,7 +820,7 @@ impl<'a> StatementGenerator<'a> {
             stmt.push_sql(")");
         } else if op_type == "NotContains" {
             stmt.push_sql(" AND (NOT (");
-            stmt.push_column_ref(col.key, table_alias);
+            stmt.append(&text_of_row(col, table_alias));
             stmt.push_sql(" ILIKE ");
             stmt.push_text_param(&pattern, opts);
             stmt.push_sql(") OR ");
@@ -785,7 +828,7 @@ impl<'a> StatementGenerator<'a> {
             stmt.push_sql(" IS NULL)");
         } else {
             stmt.push_sql(" AND ");
-            stmt.push_column_ref(col.key, table_alias);
+            stmt.append(&text_of_row(col, table_alias));
             stmt.push_sql(" ILIKE ");
             stmt.push_text_param(&pattern, opts);
         }
@@ -810,48 +853,24 @@ impl<'a> StatementGenerator<'a> {
                 "A wildcard filter cannot carry more than {MAX_WILDCARD_PATTERNS} patterns"
             )));
         }
-        let keep = any_kept_out_of_plan(&globs);
-        let patterns: Vec<String> = globs.iter().map(|g| glob_to_like_pattern(g)).collect();
-
+        let mut column = Statement::new();
+        column.push_column_ref(col.key, table_alias);
         if is_arr {
             stmt.push_sql(if negated {
                 " AND NOT arrayExists(x -> ("
             } else {
                 " AND arrayExists(x -> ("
             });
-            for (idx, pat) in patterns.iter().enumerate() {
-                if idx > 0 {
-                    stmt.push_sql(" OR ");
-                }
-                stmt.push_sql("x ILIKE ");
-                let opts = if keep || is_kept_out_of_plan(pat) {
-                    ParamOptions::keep_out_of_plan()
-                } else {
-                    ParamOptions::plain()
-                };
-                stmt.push_text_param(pat, opts);
-            }
+            append_is_like_any(stmt, &Statement::from_sql("x"), &globs)?;
             stmt.push_sql("), ");
-            stmt.push_column_ref(col.key, table_alias);
+            stmt.append(&column);
             stmt.push_sql(")");
         } else {
             stmt.push_sql(if negated { " AND (NOT (" } else { " AND (" });
-            for (idx, pat) in patterns.iter().enumerate() {
-                if idx > 0 {
-                    stmt.push_sql(" OR ");
-                }
-                stmt.push_column_ref(col.key, table_alias);
-                stmt.push_sql(" ILIKE ");
-                let opts = if keep || is_kept_out_of_plan(pat) {
-                    ParamOptions::keep_out_of_plan()
-                } else {
-                    ParamOptions::plain()
-                };
-                stmt.push_text_param(pat, opts);
-            }
+            append_is_like_any(stmt, &text_of_row(col, table_alias), &globs)?;
             if negated {
                 stmt.push_sql(") OR ");
-                stmt.push_column_ref(col.key, table_alias);
+                stmt.append(&column);
                 stmt.push_sql(" IS NULL)");
             } else {
                 stmt.push_sql(")");
@@ -876,6 +895,60 @@ impl<'a> StatementGenerator<'a> {
             append_single_map_entry(stmt, self.table.table_name, &key, map_entry, project_scope)?;
         }
         Ok(())
+    }
+}
+
+/// The conditions that `value` is a list of, or `value` itself: a list of operators is several
+/// conditions on one column or key, such as a range.
+fn operators(value: &Value) -> &[Value] {
+    match value.as_array() {
+        Some(list) if !list.is_empty() && list.iter().all(is_query_operator) => list,
+        _ => std::slice::from_ref(value),
+    }
+}
+
+/// Whether an operator looks for part of what the texts of `col` say, or for where they stand in a
+/// range: with either, a text is found a character at a time. A watchlist may hold both.
+fn is_of_part_of_a_text(col: &ChColumnDescriptor, kind: QueryOperatorKind) -> bool {
+    use QueryOperatorKind as K;
+    matches!(col.column_type, "Text" | "Object ID")
+        && matches!(
+            kind,
+            K::Search
+                | K::NotContains
+                | K::StartsWith
+                | K::EndsWith
+                | K::Wildcard
+                | K::NotWildcard
+                | K::GreaterThan
+                | K::GreaterThanOrEqual
+                | K::GreaterThanOrNull
+                | K::LessThan
+                | K::LessThanOrEqual
+                | K::LessThanOrNull
+                | K::InBetween
+                | K::BoundWatchlist
+        )
+}
+
+/// How much ClickHouse reads of a row to hold it to a condition on `key`, from little to much.
+/// What the caller may read is told by the project, then by an ID or an OR group.
+fn weight_of(key: &str, column: Option<&ChColumnDescriptor>) -> u8 {
+    let Some(column) = column else {
+        return match key {
+            QUERY_OR_GROUPS_KEY => 1,
+            // Two times.
+            "securityEventArrival" => 2,
+            _ => 4,
+        };
+    };
+    match column.column_type {
+        _ if column.is_tenant_id => 0,
+        "Object ID" => 1,
+        "Text" if !column.is_low_cardinality => 3,
+        _ if is_map_column(column) => 5,
+        _ if is_json_column(column) || holds_a_list(column) => 4,
+        _ => 2,
     }
 }
 
@@ -936,16 +1009,6 @@ fn append_single_map_entry(
     map_entry: &Value,
     project_scope: Option<&Value>,
 ) -> Result<(), ClickHouseError> {
-    // Array of operators AND-ed onto one attribute key
-    if let Some(arr) = map_entry.as_array() {
-        if !arr.is_empty() && arr.iter().all(is_query_operator) {
-            for op in arr {
-                append_single_map_entry(stmt, table_name, key, op, project_scope)?;
-            }
-            return Ok(());
-        }
-    }
-
     if let Some(obj) = map_entry.as_object() {
         if let Some(op_type) = obj.get("_type").and_then(Value::as_str) {
             if is_query_operator(map_entry) {
@@ -1051,12 +1114,7 @@ fn append_map_text_search(
     raw_val: &Value,
 ) -> Result<(), ClickHouseError> {
     let raw_text = wire_value_to_string(raw_val)?;
-    let escaped = escape_ilike_pattern(&raw_text);
-    let pattern = match op_type {
-        "StartsWith" => format!("{escaped}%"),
-        "EndsWith" => format!("%{escaped}"),
-        _ => format!("%{escaped}%"),
-    };
+    let pattern = text_operator_pattern(op_type, &raw_text)?;
     let opts = if is_kept_out_of_plan(&raw_text) {
         ParamOptions::keep_out_of_plan()
     } else {
@@ -1088,21 +1146,8 @@ fn append_map_wildcard(
             "A wildcard filter cannot carry more than {MAX_WILDCARD_PATTERNS} patterns"
         )));
     }
-    let keep = any_kept_out_of_plan(&globs);
-    let patterns: Vec<String> = globs.iter().map(|g| glob_to_like_pattern(g)).collect();
     let mut matches = Statement::from_sql("(");
-    for (idx, pat) in patterns.iter().enumerate() {
-        if idx > 0 {
-            matches.push_sql(" OR ");
-        }
-        matches.push_sql("v ILIKE ");
-        let opts = if keep || is_kept_out_of_plan(pat) {
-            ParamOptions::keep_out_of_plan()
-        } else {
-            ParamOptions::plain()
-        };
-        matches.push_text_param(pat, opts);
-    }
+    append_is_like_any(&mut matches, &Statement::from_sql("v"), &globs)?;
     matches.push_sql(")");
     stmt.push_sql(if negated { " AND NOT " } else { " AND " });
     stmt.append(&key.holds(&matches));

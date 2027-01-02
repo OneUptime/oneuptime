@@ -4,6 +4,7 @@
 
 use crate::server::{allow, Server, TestResult};
 use http::{Method, StatusCode};
+use ou_db_pg::presented_keys::key_hash;
 use ou_db_pg::{find_table, InteractionProps, UpdateBy};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -129,7 +130,22 @@ async fn a_monitor_is_given_an_address_that_mail_reaches_and_no_other_monitor_ha
         "{refused}"
     );
 
-    // An address that is taken away is free.
+    // One that another project gave up is still written down as its, as people go on writing to it.
+    let given_up = key_hash("Monitor", "incomingEmailCustomLocalPart", "night-shift");
+    sqlx::query(r#"INSERT INTO "ou_presented_keys" ("key_hash", "project_id") VALUES ($1, $2)"#)
+        .bind(given_up)
+        .bind(Uuid::new_v4())
+        .execute(&server.pool)
+        .await?;
+    let (refused, kept) = give(backups, json!("Night-Shift")).await?;
+    let refused = refused.unwrap_or_default();
+    assert!(
+        refused.contains("another project had it before. Choose another name, then try again."),
+        "{refused}"
+    );
+    assert_eq!(kept.as_deref(), Some("restores"));
+
+    // An address that is taken away is its project's.
     for nothing in [json!(""), Value::Null] {
         assert_eq!(give(other, nothing).await?, (None, None));
         assert_eq!(

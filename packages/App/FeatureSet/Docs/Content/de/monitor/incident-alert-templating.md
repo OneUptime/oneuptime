@@ -88,7 +88,7 @@ Um eine Vorlage zu schreiben, die funktioniert, ob der Monitor gruppiert ist ode
 
 Eine Beschreibung und Behebungs-Notizen sind Markdown: Sie erscheinen auf der Seite des Vorfalls oder der Warnung, in E-Mails und in ihren Slack- und Microsoft-Teams-Kanälen. Die Werte, die eine Vorlage dort einsetzt, sind das, was das überwachte System gesendet hat - ein Antworttext oder -header, eine eingehende Anfrage oder E-Mail, die Labels eines Geräts oder einer Serie -, deshalb wird jeder als Text eingesetzt. Er lautet genau so, wie er gesendet wurde, wo immer die Vorlage ihn einsetzt, und ein Link, ein Bild, ein HTML-Tag oder eine Slack-Erwähnung wie `<!channel>` darin erscheint als Text, statt zu wirken. Eine nackte Webadresse in einem Wert wird trotzdem zum Link, und zwar zu einem, der zeigt, wohin er führt. Das Markdown, das Sie selbst in die Vorlage schreiben, wird so dargestellt, wie Sie es geschrieben haben.
 
-Ein Wert kann beliebig groß sein - ein Antworttext oder ein Log von vielen Megabytes -, und die Benachrichtigung geht trotzdem mit ihm hinaus. Jeder Kanal trägt so viel, wie er aufnimmt, und eine Beschreibung, die für ihn zu lang ist, wird abgeschnitten, an einem Zeilenumbruch, wo es einen gibt, und endet mit „… (truncated — see OneUptime for the full text)“:
+Ein Wert kann viele Megabyte lang sein - ein Antworttext oder ein Log -, und die Benachrichtigung geht trotzdem mit ihm hinaus. Werden viele Vorfälle und Warnungen mit solchen Werten im selben Moment geöffnet, kann ein Text einige davon weglassen und sagt das dann an seinem Ende. Jeder Kanal trägt so viel, wie er aufnimmt, und eine Beschreibung, die für ihn zu lang ist, wird abgeschnitten, an einem Zeilenumbruch, wo es einen gibt, und endet mit „… (truncated — see OneUptime for the full text)“:
 
 - **E-Mail**: Jede Beschreibung, Notiz oder Ursache trägt bis zu etwa 256 KB Text der E-Mail, und der Hinweis am Ende einer längeren verlinkt auf den Vorfall oder die Warnung. Eine ganze E-Mail - ihr Text und ihre Screenshots - bleibt unter 3 MB, was jeder Mailserver und Microsoft Graph annehmen: Ein Screenshot, der neben dem Text keinen Platz hat, wird weggelassen, mit einem Hinweis an seiner Stelle.
 - **Die Seite des Vorfalls oder der Warnung** zeigt alles. Eine Beschreibung mit mehr als 128 KB, deren Darstellung lange dauern würde, erscheint als reiner Text, Zeile für Zeile.
@@ -194,7 +194,7 @@ Die Labels und die Befehle sind für Ihr Team bestimmt. Was Ihre Vorlage nicht e
 | Variable | Inhalt | Typ |
 | --- | --- | --- |
 | `requestBody` | Der Anfragetext: ein Objekt, wenn er JSON ist. | `JSON` oder `string` |
-| `requestHeaders` | Die Anfrageheader, nach Namen in Kleinbuchstaben. | `Dictionary<string>` |
+| `requestHeaders` | Die Anfrageheader außer `Cookie`, nach Namen in Kleinbuchstaben. | `Dictionary<string>` |
 | `requestMethod` | Die HTTP-Methode, etwa `POST`. | `string` |
 | `incomingRequestReceivedAt` | Wann die Anfrage empfangen wurde, als ISO-8601-Zeitstempel. | `string` |
 

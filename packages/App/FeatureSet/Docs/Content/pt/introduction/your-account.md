@@ -42,7 +42,7 @@ Clique na sua foto, no canto superior direito, e escolha **Perfil do usuário**.
 
 Clique em **Editar: Usuário** e mude o que precisar:
 
-- **E-mail**: o endereço com que você entra. Se você o mudar, o OneUptime envia um link para o novo endereço, e o seu endereço muda assim que você o abrir. Até lá, você entra com o atual, e **Cancelar alteração** interrompe a alteração. O endereço de um administrador principal muda na hora. Se o link expirar, **Enviar o link novamente** envia um novo. Sempre que o seu endereço muda, o OneUptime envia um e-mail para o endereço que você tinha.
+- **E-mail**: o endereço com que você entra. Se você o mudar, o OneUptime envia um link para o novo endereço, e o seu endereço muda assim que você o abrir em um navegador em que esteja conectado. Até lá, você entra com o atual, e **Cancelar alteração** interrompe a alteração. O endereço de um administrador principal muda na hora. Se o link expirar, **Enviar o link novamente** envia um novo. Sempre que o seu endereço muda, o OneUptime envia um e-mail para o endereço que você tinha.
 - **Nome completo**: o nome que sua equipe vê em todo o OneUptime.
 - **Fuso horário**: o fuso horário em que o painel mostra e lê os horários, e o dos horários nas notificações enviadas a você.
 - **Formato da hora**: **12 horas** (5:14 PM) ou **24 horas** (17:14), para todos os horários que o painel mostra, gráficos incluídos, e para os horários nas notificações enviadas a você. **Automático (do seu navegador)**, o padrão, segue o seu navegador no painel, e as notificações usam então 12 horas, exceto as duas que sempre escreveram seus horários no formato de 24 horas: o lembrete de um turno de plantão e a notificação de uma etapa de caso de segurança que deixou de se sustentar.
@@ -81,7 +81,7 @@ Uma nova senha desconecta todos os dispositivos da sua conta, e qualquer link de
 
 Toda página que define uma senha pede o mesmo: o cadastro, o link de redefinição de **Esqueceu a senha?**, esta página e **Definir senha** de um administrador do servidor. Uma senha definida antes desta regra continua funcionando até você trocá-la.
 
-Enquanto o endereço de uma conta nova não é confirmado, ninguém consegue entrar com a senha dela. Se você entrar antes de outra forma, por exemplo com Google, Microsoft, SSO ou um link de acesso, isso confirma seu endereço e remove a senha, porque outra pessoa pode tê-la escolhido. O OneUptime avisa você por e-mail quando isso acontece, e em **Esqueceu a senha?** você define uma nova.
+Enquanto o endereço de uma conta nova não é confirmado, ninguém consegue entrar com a senha dela. No navegador em que você se cadastrou, o link que o OneUptime envia por e-mail confirma o endereço na hora. Em qualquer outro navegador, a página pede a senha que você escolheu: digite-a ou clique em **Verificar sem senha**, que a remove. Se você entrar antes de outra forma, por exemplo com Google, Microsoft, SSO ou um link de acesso, isso confirma seu endereço e também remove a senha, porque outra pessoa pode tê-la escolhido. O OneUptime avisa você por e-mail quando isso acontece, e em **Esqueceu a senha?** você define uma nova. Em um servidor que não pode enviar e-mails, a senha funciona na hora. Lá ela é removida na primeira vez que você entra com Google, Microsoft ou o SSO do próprio servidor, e com ela as chaves de acesso, a autenticação de dois fatores e os clientes MCP conectados da conta. A conta também é desconectada em todos os outros lugares, e uma página avisa você. Entrar com o SSO próprio de um projeto não remove nada.
 
 ### Adicionar uma chave de acesso
 
@@ -110,7 +110,7 @@ O link funciona uma vez, por 15 minutos, e um link mais recente o substitui. Voc
 
 ### Ativar a autenticação de dois fatores
 
-A autenticação de dois fatores vale quando você entra com sua senha ou com um link enviado por e-mail. Ela só é ativada quando sua segunda etapa funciona, então nunca pede uma etapa que você não tem.
+A autenticação de dois fatores vale quando você entra com sua senha ou com um link enviado por e-mail. Ela só é ativada quando sua segunda etapa funciona, então nunca pede uma etapa que você não tem. No OneUptime Cloud, o login único também a pede, uma vez para cada provedor que faz o seu login.
 
 :::steps
 ### Escolher sua segunda etapa
@@ -144,12 +144,12 @@ Se você ainda não tem códigos de backup, o OneUptime os mostra então uma ún
 
 Em um servidor que exige login único, você entra apenas pelo provedor de identidade da sua organização, como Okta ou Microsoft Entra ID, e o OneUptime não define para você senha, chave de acesso nem autenticação de dois fatores. O **Perfil do usuário** então não tem a seção **Segurança**, e a **Visão geral** dele mostra seu provedor em **Login único**. Altere sua senha e sua segunda etapa no seu provedor de identidade. O que você configurou antes continua salvo: só volta a funcionar se o servidor deixar de exigir login único, a menos que um administrador do servidor o limpe, e você recebe um e-mail se isso acontecer. Os administradores principais mantêm suas próprias configurações de **Segurança**.
 
-O mesmo acontece quando todos os projetos de que você faz parte exigem login único e têm **Gerenciar o login com SSO** ligado. Sua senha ainda faz seu login no OneUptime, mas todos os projetos pedem SSO, então o OneUptime não define para você nenhuma nova senha, chave de acesso ou segunda etapa:
+O mesmo acontece quando todos os projetos de que você faz parte exigem login único e têm **Gerenciar o login com SSO** ligado. Uma senha que você já tem ainda faz seu login no OneUptime, mas todos os projetos pedem SSO, então o OneUptime não define para você nenhuma nova senha, chave de acesso ou segunda etapa:
 
 - **Um projeto que não faz isso**: assim que você é membro de um projeto, ou é convidado para um, que não exige SSO ou não tem **Gerenciar o login com SSO** ligado, sua seção **Segurança** volta. A **Visão geral** então mostra esses projetos em **Login único**, como o motivo de suas configurações serem suas. Sair desse projeto as tira de você de novo.
 - **Projetos com provedores diferentes**: se todos os seus projetos gerenciam o login, cada um com o próprio provedor de identidade, a **Visão geral** mostra cada provedor.
-- **Os administradores principais** sempre mantêm suas próprias configurações de **Segurança**.
-- **O que você configurou antes** continua salvo. Um administrador do servidor pode limpá-lo, e também um proprietário de todos os projetos de que você faz parte; você recebe um e-mail quando isso acontece.
+- **Os administradores principais** sempre mantêm suas próprias configurações de **Segurança**, com uma exceção: em um servidor que não pode enviar e-mails, se você se tornou administrador principal depois de se cadastrar, seu primeiro login com o SSO do próprio servidor remove o que você tinha configurado. Defina então uma nova senha: é com ela que você entra quando o provedor não funciona.
+- **O que você configurou antes** continua salvo, exceto em um servidor que não pode enviar e-mails: lá, seu primeiro login com o SSO do próprio servidor, Google ou Microsoft o remove, porque outra pessoa pode tê-lo configurado. Um administrador do servidor pode limpá-lo, e também um proprietário de todos os projetos de que você faz parte; você recebe um e-mail quando isso acontece.
 
 ### Confirmar que é você
 
@@ -165,7 +165,7 @@ A janela **Confirme que é você** pede sua senha e, enquanto a autenticação d
 
 Depois que você confirma, não é perguntado de novo por 10 minutos nesse navegador. Cinco tentativas erradas encerram a sessão desse navegador, mas nunca bloqueiam sua conta: entre novamente e tente outra vez. O OneUptime envia um e-mail quando isso acontece, e sempre que um código de backup confirma que é você.
 
-Em um servidor auto-hospedado, os administradores principais confirmam da mesma forma que são eles antes de alterar como outra pessoa entra, excluir a conta de outra pessoa, tornar alguém administrador principal, alterar os provedores de login único ou as configurações de e-mail do servidor, fazer com que pessoas sejam adicionadas às equipes sem convite, ou criar uma chave de API mestra ou reativá-la. A chave de API mestra não pode fazer essas alterações.
+Em um servidor auto-hospedado, os administradores principais confirmam da mesma forma que são eles antes de alterar como outra pessoa entra, excluir a conta de outra pessoa, tornar alguém administrador principal, alterar os provedores de login único ou as configurações de e-mail do servidor, fazer com que pessoas sejam adicionadas às equipes sem convite, obter o link de convite de alguém que ainda não tem senha, ou criar uma chave de API mestra ou reativá-la. A chave de API mestra não pode fazer essas alterações.
 
 Entrar novamente só conta quando seu provedor de identidade informa que você entrou depois que o OneUptime enviou você até ele. Se o provedor fizer você entrar com uma sessão que ele já tem, sem pedir sua senha, isso não confirma nada: saia primeiro do provedor e depois clique em **Entrar novamente**. Onde seu servidor permite entrar com um link enviado por e-mail, **Entrar de outra forma** faz isso no lugar. O que o OneUptime pede a cada provedor, e o que um administrador pode mudar quando entrar novamente não confirma nada:
 
@@ -224,7 +224,7 @@ Esse endereço já tem uma conta no OneUptime, então o cadastro não criou nem 
 :::
 
 :::details Meu endereço de e-mail não mudou
-O seu endereço só muda quando você abre o link que o OneUptime enviou para o novo endereço. O link funciona por 24 horas: depois que expira, o seu perfil avisa, e **Enviar o link novamente** envia um novo. Se outra conta já usa esse endereço, o e-mail enviado para lá diz isso, e o seu endereço continua como está.
+O seu endereço só muda quando você abre o link que o OneUptime enviou para o novo endereço, e somente em um navegador em que esteja conectado à sua conta. O link funciona por 24 horas: depois que expira, o seu perfil avisa, e **Enviar o link novamente** envia um novo. Se outra conta já usa esse endereço, o e-mail enviado para lá diz isso, e o seu endereço continua como está.
 :::
 
 :::details Recebi um e-mail dizendo que meu endereço de e-mail foi alterado
@@ -236,11 +236,11 @@ Quando alguém entra só com a sua senha, de um dispositivo ou de um país de on
 :::
 
 :::details Perdi meu app autenticador
-Na segunda etapa do login, escolha **Perdeu o acesso ao seu autenticador?** e digite um dos seus códigos de backup. Depois abra **Segurança → Autenticação de dois fatores** e adicione seu novo app. Sem códigos de backup, peça a um administrador da sua instalação do OneUptime para redefinir a autenticação de dois fatores da sua conta. Se você for o único, veja [Deixar um administrador mestre entrar de novo](/docs/self-hosted/hardening#deixar-um-administrador-mestre-entrar-de-novo).
+Na segunda etapa do login, escolha **Perdeu o acesso ao seu autenticador?** e digite um dos seus códigos de backup. Depois abra **Segurança → Autenticação de dois fatores** e adicione seu novo app. Sem códigos de backup, peça a um administrador da sua instalação do OneUptime para redefinir a autenticação de dois fatores da sua conta. Se você for o único, veja [Deixar um administrador mestre entrar de novo](/docs/self-hosted/hardening#deixar-um-administrador-mestre-entrar-de-novo). No OneUptime Cloud, escreva em vez disso para support@oneuptime.com ou, se o SSO gerencia o seu login, peça a um Proprietário do projeto para limpar as suas configurações de login.
 :::
 
 :::details O login pede que eu espere antes de tentar outro código
-Depois de cinco códigos errados seguidos, cada código seguinte espera antes de ser verificado: um minuto, depois dois, depois quatro, e assim por diante, até uma hora. O OneUptime conta os códigos errados da sua conta de onde quer que sejam digitados, envia um e-mail quando as esperas começam e recomeça a contagem quando você acerta um código. Espere e tente de novo, entre com uma chave de segurança ou escolha **Perdeu o acesso ao seu autenticador?** e digite um código de backup. Se não foi você quem digitou esses códigos, alguém sabe a sua senha ou consegue ler o seu e-mail, e o e-mail enviado pelo OneUptime diz qual dos dois. Se essa pessoa consegue ler o seu e-mail, primeiro altere a senha da sua conta de e-mail e remova qualquer encaminhamento que você não tenha configurado: uma nova senha do OneUptime, sozinha, não a impede de pedir outro link de acesso. Depois, redefina a sua senha com **Esqueceu a senha?** na página de login, o que encerra a espera e invalida qualquer link de acesso já enviado.
+Depois de cinco códigos errados seguidos, cada código seguinte espera antes de ser verificado: um minuto, depois dois, depois quatro, e assim por diante, até uma hora. O OneUptime conta os códigos errados da sua conta de onde quer que sejam digitados, envia um e-mail quando as esperas começam e recomeça a contagem quando você acerta um código. Espere e tente de novo, entre com uma chave de segurança ou escolha **Perdeu o acesso ao seu autenticador?** e digite um código de backup. Se não foi você quem digitou esses códigos, alguém sabe a sua senha, consegue ler o seu e-mail ou, no OneUptime Cloud, entrou como você pelo login único de um projeto, e o e-mail enviado pelo OneUptime diz qual dos três. Se essa pessoa consegue ler o seu e-mail, primeiro altere a senha da sua conta de e-mail e remova qualquer encaminhamento que você não tenha configurado: uma nova senha do OneUptime, sozinha, não a impede de pedir outro link de acesso. Depois, redefina a sua senha com **Esqueceu a senha?** na página de login, o que encerra a espera e invalida qualquer link de acesso já enviado. No OneUptime Cloud, nenhum projeto pode então fazer o seu login pelo login único dele até você confirmá-lo de novo pelo seu e-mail: se a pessoa veio por aí, avise também um administrador do projeto.
 :::
 
 :::details Os horários do painel estão uma hora errados

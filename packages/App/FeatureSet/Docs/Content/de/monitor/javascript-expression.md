@@ -63,7 +63,7 @@ JavaScript-Ausdrücke werden für Monitore der Typen Website, API, Eingehende An
 | Variable | Beschreibung | Typ |
 | --- | --- | --- |
 | `requestBody` | Der Anfragetext. | `string` oder `JSON` |
-| `requestHeaders` | Die Anfrage-Header, mit kleingeschriebenen Namen. | `Dictionary<string>` |
+| `requestHeaders` | Die Anfrage-Header außer `Cookie`, mit kleingeschriebenen Namen. | `Dictionary<string>` |
 
 ### SQL-Abfrage-Monitore
 

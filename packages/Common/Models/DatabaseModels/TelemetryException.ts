@@ -9,6 +9,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
@@ -283,10 +284,12 @@ export default class TelemetryException extends DatabaseBaseModel {
     /*
      * Readable through a relation, with the type: together they name the
      * exception an activity entry was merged into or out of
-     * (EXCEPTION_ACTIVITY_SELECT). Only the exception's own activity and its
-     * merged-into link join to it, both read by exactly the exception's readers.
+     * (EXCEPTION_ACTIVITY_SELECT). Only to those who may read that one: it
+     * may have moved since to a service whose exceptions the readers of this
+     * one do not read.
      */
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Exception Message",
     description: "Exception message that was thrown by the telemetry service",
     example: "NullPointerException: Cannot read property 'id' of null",
@@ -357,11 +360,11 @@ export default class TelemetryException extends DatabaseBaseModel {
     /*
      * Readable through a relation, with the message: together they name the
      * exception an activity entry was merged into or out of
-     * (EXCEPTION_ACTIVITY_SELECT). Only the exception's own activity and its
-     * merged-into link join to it, both read by exactly the exception's readers.
-     * Its stack trace and fingerprint stay off relations.
+     * (EXCEPTION_ACTIVITY_SELECT), to those who may read that one. Its stack
+     * trace and fingerprint stay off relations.
      */
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Exception Type",
     description:
       "Type of the exception that was thrown by the telemetry service",
@@ -990,6 +993,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "First Seen In Release",
     description:
       "The service version / release in which this exception was first observed",
@@ -1024,6 +1028,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Last Seen In Release",
     description:
       "The most recent service version / release in which this exception was observed",
@@ -1058,6 +1063,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Environment",
     description:
       "Deployment environment from deployment.environment resource attribute",
@@ -1361,6 +1367,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     example: "v1.4.0",
     serverOwned: ServerOwned.Shared,
   })

@@ -5,10 +5,11 @@
 //! again under another id, and one with only what the table asks for. That goes for the tables
 //! and columns of the migrations before it too, which an operator may have used for months.
 
-use ou_db_pg::testing::any_record;
+use ou_db_pg::testing::{any_record, store_record};
 use ou_db_pg::{run_schema_migrations, rust_schema_migrations, SqlMigration};
 use ou_schema_ir::find_pg_table;
 use ou_testkit::quote_pg_ident;
+use ou_wire::SERDE_JSON_KEY;
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
@@ -277,6 +278,102 @@ async fn empty_verified_authenticator_setup_urls_migration_clears_only_verified_
     Ok(())
 }
 
+/// What serves every project belongs to none. A row that is marked as such and has a project is
+/// that project's own: it loses the mark and stays with its project, whose monitors, devices and
+/// sites keep it, while those of another project lose it.
+#[tokio::test]
+async fn what_has_a_project_is_no_longer_marked_as_global() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::raw_sql(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           SELECT md5(name)::uuid, 1, name, name FROM unnest(ARRAY['bank', 'shop']) AS name;
+
+           INSERT INTO public."Probe" ("_id", "version", "projectId", "isGlobalProbe", "name", "slug",
+                                       "key", "probeVersion")
+           SELECT md5(name)::uuid, 1, md5(project)::uuid, is_marked, name, name, name, '1.0.0'
+           FROM (VALUES ('global', NULL, true), ('marked', 'shop', true), ('own', 'shop', false))
+             AS probe (name, project, is_marked);
+           INSERT INTO public."Runner" ("version", "projectId", "isGlobalRunner", "name", "slug", "key")
+           SELECT 1, "projectId", "isGlobalProbe", "name", "slug", "key" FROM public."Probe";
+           INSERT INTO public."AIAgent" ("version", "projectId", "isGlobalAIAgent", "name", "slug", "key",
+                                         "aiAgentVersion")
+           SELECT 1, "projectId", "isGlobalProbe", "name", "slug", "key", '1.0.0' FROM public."Probe";
+           INSERT INTO public."LlmProvider" ("version", "projectId", "isGlobalLlm", "name", "slug",
+                                             "llmType")
+           SELECT 1, "projectId", "isGlobalProbe", "name", "slug", 'OpenAI' FROM public."Probe";
+
+           INSERT INTO public."MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                                               "priority")
+           SELECT "_id", 1, "_id", 'Up', "slug", '#00ff00', 1 FROM public."Project";
+           INSERT INTO public."Monitor" ("_id", "version", "projectId", "currentMonitorStatusId", "name",
+                                         "slug", "monitorType")
+           SELECT "_id", 1, "_id", "_id", 'Website', "slug", 'Website' FROM public."Project";
+
+           -- Each project uses the probes that it could choose while the mark was all that counted.
+           CREATE TEMPORARY VIEW chosen AS
+           SELECT project."_id" AS project, probe."_id" AS probe,
+                  project."name" || '-' || probe."name" AS name
+           FROM public."Project" project JOIN public."Probe" probe
+             ON probe."isGlobalProbe" OR probe."projectId" = project."_id";
+           INSERT INTO public."MonitorProbe" ("version", "projectId", "monitorId", "probeId")
+           SELECT 1, project, project, probe FROM chosen;
+           INSERT INTO public."NetworkDevice" ("version", "projectId", "probeId", "name", "slug", "hostname")
+           SELECT 1, project, probe, name, name, name FROM chosen;
+           INSERT INTO public."NetworkSite" ("version", "projectId", "probeId", "name", "slug")
+           SELECT 1, project, probe, name, name FROM chosen;
+           DROP VIEW chosen;"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "GlobalRecordsHaveNoProject")
+        .ok_or("no such migration")?;
+    sqlx::raw_sql(AssertSqlSafe(migration.sql))
+        .execute(&pool)
+        .await?;
+
+    let names = |sql: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))
+                .fetch_all(&pool)
+                .await
+        }
+    };
+    for (table, mark) in [
+        ("Probe", "isGlobalProbe"),
+        ("Runner", "isGlobalRunner"),
+        ("AIAgent", "isGlobalAIAgent"),
+        ("LlmProvider", "isGlobalLlm"),
+    ] {
+        let global = format!(r#"SELECT "name" FROM public."{table}" WHERE "{mark}""#);
+        assert_eq!(names(global).await?, ["global"], "{table}");
+        let of_the_shop = format!(
+            r#"SELECT "name" FROM public."{table}" WHERE "projectId" = md5('shop')::uuid ORDER BY 1"#
+        );
+        assert_eq!(names(of_the_shop).await?, ["marked", "own"], "{table}");
+    }
+    let of_the_shop = ["shop: global", "shop: marked", "shop: own"];
+    for (table, of_the_bank) in [
+        ("MonitorProbe", vec!["bank: global"]),
+        ("NetworkDevice", vec!["bank: global", "bank: none"]),
+        ("NetworkSite", vec!["bank: global", "bank: none"]),
+    ] {
+        let used = format!(
+            r#"SELECT project."name" || ': ' || coalesce(probe."name", 'none')
+               FROM public."{table}" used
+               JOIN public."Project" project ON project."_id" = used."projectId"
+               LEFT JOIN public."Probe" probe ON probe."_id" = used."probeId"
+               ORDER BY 1"#
+        );
+        let expected = [of_the_bank, of_the_shop.to_vec()].concat();
+        assert_eq!(names(used).await?, expected, "{table}");
+    }
+    Ok(())
+}
+
 /// Everyone who was subscribed before the report was one more thing to choose goes on getting it,
 /// whatever they picked and whoever added them, as does everyone the release before this one adds
 /// while the two run side by side: it names neither column (#12474). Run again, the migration
@@ -361,6 +458,56 @@ async fn everyone_subscribed_before_goes_on_getting_the_reports() -> TestResult 
     Ok(())
 }
 
+/// JSON with the key that serde_json keeps for itself is read again after an update, wherever in it
+/// the key stands. A text that says the same stays as it is, and so does every other row.
+#[tokio::test]
+async fn json_with_the_key_that_serde_json_keeps_is_read_after_an_update() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let said = format!(r#""{SERDE_JSON_KEY}": 1"#);
+    let graph = |key: &str| {
+        let beside = json!({ key: 2, "a name that is longer than the key, which is": "first" });
+        json!({ "nodes": [{ key: "{}" }, beside], "note": said })
+    };
+    let (with_it, without) = (Uuid::from_u128(2), Uuid::from_u128(3));
+    sqlx::raw_sql(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           VALUES (lpad('1', 32, '0')::uuid, 1, 'Shop', 'shop')"#,
+    )
+    .execute(&pool)
+    .await?;
+    for (id, graph) in [(with_it, graph(SERDE_JSON_KEY)), (without, graph("key"))] {
+        sqlx::query(
+            r#"INSERT INTO public."Workflow" ("_id", "version", "projectId", "name", "slug", "graph")
+               VALUES ($1, 1, lpad('1', 32, '0')::uuid, 'Tills', $1::text, $2)"#,
+        )
+        .bind(id)
+        .bind(graph)
+        .execute(&pool)
+        .await?;
+    }
+    // The graph, and the change of the row that wrote it last.
+    let kept = |id: Uuid| {
+        let sql = r#"SELECT "graph", xmin::text FROM public."Workflow" WHERE "_id" = $1"#;
+        sqlx::query_as::<_, (Value, String)>(sql)
+            .bind(id)
+            .fetch_one(&pool)
+    };
+    assert!(kept(with_it).await.is_err());
+    let before = kept(without).await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "RenameReservedJsonKey")
+        .ok_or("no such migration")?;
+    sqlx::raw_sql(AssertSqlSafe(migration.sql))
+        .execute(&pool)
+        .await?;
+    let renamed = SERDE_JSON_KEY.trim_start_matches('$');
+    assert_eq!(kept(with_it).await?.0, graph(renamed));
+    assert_eq!(kept(without).await?, before);
+    Ok(())
+}
+
 /// What is measured stays measured around the clock until somebody sets service hours, and a holiday
 /// calendar that is deleted takes only itself from them (#1599). Run again, the migration changes
 /// nothing that was set since.
@@ -432,5 +579,240 @@ async fn service_hours_start_empty_and_outlive_their_holiday_calendar() -> TestR
         .await?;
     let without_calendar = (set.0, set.1, None);
     assert_eq!(kept().await?, [without_calendar.clone(), without_calendar]);
+    Ok(())
+}
+
+/// A monitor kept the cookies of the last request to its address, in the copy its project reads and
+/// in the one that the heartbeat check judges again. They go, and nothing else of a request does.
+#[tokio::test]
+async fn no_monitor_keeps_the_cookies_of_a_request_it_received_before() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let request = |headers: Value| {
+        json!({ "requestHeaders": headers, "requestBody": { "cookie": "a recipe" },
+            "incomingRequestReceivedAt": "2026-12-30T10:00:00.000Z" })
+    };
+    let (with_cookies, without) = (
+        request(json!({ "cookie": "user-token=a; theme=dark", "host": "shop.example.com" })),
+        request(json!({ "host": "shop.example.com" })),
+    );
+    let of_old = request(json!("none"));
+    let kept = [
+        [Some(&with_cookies), Some(&with_cookies)],
+        [Some(&with_cookies), Some(&Value::Null)],
+        [None, Some(&with_cookies)],
+        [Some(&without), Some(&of_old)],
+        [None, None],
+    ];
+    for (id, [for_readers, as_received]) in (1..).zip(kept) {
+        let id = Uuid::from_u128(id << 104);
+        // PostgreSQL asks for a monitor's project and status again when one transaction changes
+        // the monitor twice, as the migration does.
+        for kind in ["Project", "MonitorStatus", "Monitor"] {
+            let table = find_pg_table(kind).ok_or(kind)?;
+            let record = any_record(table, id, id, |column| !column.nullable);
+            store_record(&pool, kind, &record).await?;
+        }
+        sqlx::query(
+            r#"UPDATE public."Monitor" SET "incomingMonitorRequest" = $2,
+                 "incomingMonitorRequestAsReceived" = $3 WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(for_readers)
+        .bind(as_received)
+        .execute(&pool)
+        .await?;
+    }
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "ForgetCookiesOfReceivedRequests")
+        .ok_or("no such migration")?;
+    for time in ["once", "again"] {
+        sqlx::raw_sql(AssertSqlSafe(migration.sql.clone()))
+            .execute(&pool)
+            .await?;
+        let left: Vec<(Option<Value>, Option<Value>)> = sqlx::query_as(
+            r#"SELECT "incomingMonitorRequest", "incomingMonitorRequestAsReceived"
+               FROM public."Monitor" ORDER BY "_id""#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        let without = Some(without.clone());
+        assert_eq!(
+            left,
+            [
+                (without.clone(), without.clone()),
+                (without.clone(), Some(Value::Null)),
+                (None, without.clone()),
+                (without, Some(of_old.clone())),
+                (None, None),
+            ],
+            "{time}"
+        );
+    }
+    Ok(())
+}
+
+/// What a privacy rule hid before this release kept "Visible on Status Page" on. The migration
+/// switches it off, as making a record private does, and leaves what is public as it is: also one
+/// that somebody shows again before the migration runs once more.
+#[tokio::test]
+async fn what_a_privacy_rule_hid_before_has_no_mark_for_the_status_pages() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "HideWhatPrivacyRulesMadePrivate")
+        .ok_or("no such migration")?;
+    for table in ["Incident", "IncidentEpisode"] {
+        let described = find_pg_table(table).ok_or("no such table")?;
+        for (id, is_private, is_shown) in [
+            (1, json!(true), true),
+            (2, json!(true), false),
+            (3, json!(false), true),
+            (4, Value::Null, true),
+            (5, json!(false), false),
+        ] {
+            let id = Uuid::from_u128(id << 104);
+            let mut row = any_record(described, id, id, |column| !column.nullable);
+            row.insert("isPrivate".to_string(), is_private);
+            row.insert("isVisibleOnStatusPage".to_string(), json!(is_shown));
+            store_record(&pool, table, &row).await?;
+        }
+        let run = || sqlx::raw_sql(AssertSqlSafe(migration.sql.clone())).execute(&pool);
+        let shown = || {
+            sqlx::query_scalar::<_, bool>(AssertSqlSafe(format!(
+                r#"SELECT "isVisibleOnStatusPage" FROM public."{table}" ORDER BY "_id""#
+            )))
+            .fetch_all(&pool)
+        };
+        run().await?;
+        assert_eq!(shown().await?, [false, false, true, true, false], "{table}");
+
+        sqlx::query(AssertSqlSafe(format!(
+            r#"UPDATE public."{table}" SET "isPrivate" = FALSE, "isVisibleOnStatusPage" = TRUE
+               WHERE "_id" = $1"#
+        )))
+        .bind(Uuid::from_u128(1 << 104))
+        .execute(&pool)
+        .await?;
+        run().await?;
+        assert_eq!(shown().await?, [true, false, true, true, false], "{table}");
+    }
+    Ok(())
+}
+
+/// A permission of a team, an API key or a custom role whose labels are all deleted goes, as it does
+/// with the label since, instead of reaching the whole project; and so does one that nobody is given
+/// any more. One that keeps a label, and one that never had any, stay, as does one for what its holder
+/// owns, which labels do not limit. A custom role's permission has the scope Labels only with a label:
+/// with none left, it goes as well.
+#[tokio::test]
+async fn a_permission_goes_when_its_labels_are_gone_or_nobody_is_given_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let id = Uuid::from_u128;
+    let [project, holder, live, gone, long_gone] = [id(1), id(2), id(3), id(4), id(5)];
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Shop', 'shop');
+           INSERT INTO public."Label" ("_id", "version", "projectId", "name", "slug", "color", "deletedAt")
+           VALUES ('{live}', 1, '{project}', 'Tills', 'tills', '#000000', NULL),
+                  ('{gone}', 1, '{project}', 'Fax', 'fax', '#000000', now()),
+                  ('{long_gone}', 1, '{project}', 'Telex', 'telex', '#000000', '2026-01-01T00:00:00Z');
+           INSERT INTO public."Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{holder}', 1, '{project}', 'Shop floor', 'shop-floor');
+           INSERT INTO public."ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt", "apiKey")
+           VALUES ('{holder}', 1, '{project}', 'Tills', 'tills', now(), 'hashed');
+           INSERT INTO public."CustomRole" ("_id", "version", "projectId", "name", "slug", "permissionCount")
+           VALUES ('{holder}', 1, '{project}', 'Cashier', 'cashier', 7);"#
+    )))
+    .execute(&pool)
+    .await?;
+    let tables = [
+        ("TeamPermission", "teamId", "teamPermissionId"),
+        ("ApiKeyPermission", "apiKeyId", "apiKeyPermissionId"),
+        (
+            "CustomRolePermission",
+            "customRoleId",
+            "customRolePermissionId",
+        ),
+    ];
+    let permissions: [(&str, &[Uuid]); 7] = [
+        ("ReadAlert", &[gone]),
+        ("EditAlert", &[gone, long_gone]),
+        ("ReadMonitor", &[gone, live]),
+        ("EditMonitor", &[live]),
+        ("ReadIncident", &[]),
+        ("CustomerSupport", &[]),
+        ("ReadServiceTelemetryService", &[live]),
+    ];
+    for (table, holder_column, label_column) in tables {
+        for (permission, labels) in permissions {
+            let row: Uuid = sqlx::query_scalar(AssertSqlSafe(format!(
+                r#"INSERT INTO public."{table}" ("version", "projectId", "{holder_column}", "permission")
+                   VALUES (1, $1, $2, $3) RETURNING "_id""#
+            )))
+            .bind(project)
+            .bind(holder)
+            .bind(permission)
+            .fetch_one(&pool)
+            .await?;
+            sqlx::query(AssertSqlSafe(format!(
+                r#"INSERT INTO public."{table}Label" ("{label_column}", "labelId")
+                   SELECT $1, unnest($2::uuid[])"#
+            )))
+            .bind(row)
+            .bind(labels)
+            .execute(&pool)
+            .await?;
+        }
+    }
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        r#"UPDATE public."TeamPermission" SET "isBlockPermission" = "permission" = 'EditAlert';
+           INSERT INTO public."TeamPermission" ("version", "projectId", "teamId", "permission", "scope")
+           VALUES (1, '{project}', '{holder}', 'ReadHost', 'Labels'),
+                  (1, '{project}', '{holder}', 'DeleteHost', 'Owned');
+           INSERT INTO public."TeamPermissionLabel" ("teamPermissionId", "labelId")
+           SELECT "_id", '{gone}' FROM public."TeamPermission" WHERE "scope" = 'Owned';
+           INSERT INTO public."CustomRolePermission" ("version", "projectId", "customRoleId", "permission", "scope")
+           VALUES (1, '{project}', '{holder}', 'ReadHost', 'Labels'),
+                  (1, '{project}', '{holder}', 'DeleteHost', 'Owned');
+           INSERT INTO public."CustomRolePermissionLabel" ("customRolePermissionId", "labelId")
+           SELECT "_id", '{gone}' FROM public."CustomRolePermission" WHERE "scope" = 'Owned';"#
+    )))
+    .execute(&pool)
+    .await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "RemovePermissionsOfDeletedLabels")
+        .ok_or("no such migration")?;
+    for time in ["once", "again"] {
+        sqlx::raw_sql(AssertSqlSafe(migration.sql.clone()))
+            .execute(&pool)
+            .await?;
+        for (table, _, label_column) in tables {
+            let left: Vec<(String, i64)> = sqlx::query_as(AssertSqlSafe(format!(
+                r#"SELECT p."permission", (SELECT COUNT(*) FROM public."{table}Label" l
+                                           WHERE l."{label_column}" = p."_id")
+                   FROM public."{table}" p ORDER BY 1"#
+            )))
+            .fetch_all(&pool)
+            .await?;
+            let left: Vec<(&str, i64)> = left.iter().map(|(name, n)| (name.as_str(), *n)).collect();
+            let mut stay = vec![("EditMonitor", 1), ("ReadIncident", 0), ("ReadMonitor", 2)];
+            if table == "TeamPermission" {
+                stay.insert(1, ("ReadHost", 0));
+            }
+            if table != "ApiKeyPermission" {
+                stay.insert(0, ("DeleteHost", 1));
+            }
+            assert_eq!(left, stay, "{table}, {time}");
+        }
+        let counted: i32 =
+            sqlx::query_scalar(r#"SELECT "permissionCount" FROM public."CustomRole""#)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(counted, 4, "{time}");
+    }
     Ok(())
 }

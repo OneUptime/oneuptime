@@ -14,6 +14,9 @@ pub mod cookie_names {
     pub const USER_REFRESH_TOKEN: &str = "user-refresh-token";
     /// User sign-out cookie (`HttpOnly`, `SameSite=Strict`, `Path=/identity/logout`).
     pub const USER_SIGN_OUT: &str = "user-sign-out";
+    /// What the browser that signed up keeps of it until its address is verified: the sign-up's
+    /// resend token (`HttpOnly`, `SameSite=Strict`, `Path=/identity/verify-email`).
+    pub const USER_SIGN_UP: &str = "user-sign-up";
     /// Client-readable user ID cookie.
     pub const USER_ID: &str = "user-id";
     /// Client-readable user email cookie.
@@ -33,6 +36,8 @@ pub mod cookie_names {
 
     /// Path for the user sign-out cookie (`POST /identity/logout`).
     pub const SESSION_SIGN_OUT_PATH: &str = "/identity/logout";
+    /// Path for the user sign-up cookie (`POST /identity/verify-email`).
+    pub const VERIFY_EMAIL_PATH: &str = "/identity/verify-email";
     /// Path prefix for status page sign-out cookies.
     pub const STATUS_PAGE_SIGN_OUT_PATH_PREFIX: &str = "/status-page-identity-api/logout";
     /// Path for public dashboard private user cookies.

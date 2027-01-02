@@ -552,6 +552,7 @@ describe("verifyTotpAuth", () => {
       accessToken: "access-token-value",
       refreshToken: "refresh-token-value",
       refreshTokenExpiresAt: "2026-09-04T12:00:00.000Z",
+      serverUrl: SERVER_URL,
     });
   });
 
@@ -696,6 +697,7 @@ describe("verifyBackupCode", () => {
       accessToken: "access-token-value",
       refreshToken: "refresh-token-value",
       refreshTokenExpiresAt: "2026-09-04T12:00:00.000Z",
+      serverUrl: SERVER_URL,
     });
   });
 
@@ -788,6 +790,7 @@ describe("verifyTotpEnrolment", () => {
       accessToken: "access-token-value",
       refreshToken: "refresh-token-value",
       refreshTokenExpiresAt: "2026-09-04T12:00:00.000Z",
+      serverUrl: SERVER_URL,
     });
   });
 

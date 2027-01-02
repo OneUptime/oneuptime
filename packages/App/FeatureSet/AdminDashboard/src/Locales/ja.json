@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "この管理者ダッシュボードを含む、プラットフォーム全体へのフルアクセス。",
       "masterAdminSwitchOffDescription": "このユーザーがメンバーになっているプロジェクトにのみアクセスできます。",
       "masterAdminGrantConfirmTitle": "このユーザーをマスター管理者にしますか？",
-      "masterAdminGrantConfirmDescription": "プラットフォーム全体へのフルアクセスを得ます。すべてのプロジェクト、すべてのユーザー、この管理者ダッシュボードにアクセスでき、他の人をマスター管理者にすることもできます。",
+      "masterAdminGrantConfirmDescription": "プラットフォーム全体へのフルアクセスを得て、すべての場所でサインアウトされます。再びサインインするには、パスワードか、このサーバー自体のシングルサインオンが必要です。",
       "masterAdminGrantConfirmButton": "マスター管理者にする",
       "masterAdminRevokeConfirmTitle": "マスター管理者のアクセスを削除しますか？",
       "masterAdminRevokeConfirmDescription": "このユーザーはこの管理者ダッシュボードにアクセスできなくなります。メンバーになっているプロジェクトはそのままです。",
@@ -7699,5 +7699,6 @@
   "Delivery Report Callback URL": "配信レポートコールバック URL",
   "Delivery Report Secret": "配信レポートシークレット",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 配信ステータスイベントを受け取る AWS SNS トピックサブスクリプションにこの HTTPS エンドポイントを入力してください。",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。",
+  "Not found.": "見つかりません。"
 }

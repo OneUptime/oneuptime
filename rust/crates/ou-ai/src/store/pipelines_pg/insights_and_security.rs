@@ -703,6 +703,7 @@ impl PgAiPipelinesStore {
             r#"SELECT "_id", "name", "llmType", "modelName", "isDefault"
                FROM "LlmProvider"
                WHERE "isGlobalLlm" = true
+                 AND "projectId" IS NULL
                  AND "deletedAt" IS NULL
                ORDER BY "isDefault" DESC, "createdAt" DESC"#,
         )

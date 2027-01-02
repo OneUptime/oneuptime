@@ -1,3 +1,4 @@
+import { getHolidayCalendarLock } from "./HolidayCalendarLock";
 import {
   HolidayCalendarLinkHealth,
   getHolidayCalendarLinkHealth,
@@ -49,6 +50,10 @@ import React, {
  *     is never shown again), Working / Not working and why, when it was last
  *     read, and Read now, Change link and Remove link. Removing it forgets
  *     its holidays; those typed in stay.
+ *
+ * The buttons are locked, saying why, for somebody whose permission covers
+ * only some schedules: every team's can follow the calendar
+ * (HolidayCalendarLock).
  */
 
 export interface ComponentProps {
@@ -81,10 +86,13 @@ const HolidayCalendarLinkCard: FunctionComponent<ComponentProps> = (
   const [isRemoving, setIsRemoving] = useState<boolean>(false);
   const [removeError, setRemoveError] = useState<string>("");
 
-  const updateGate: PermissionGateResult = PermissionGate.check(
+  const updateLock: string | undefined = getHolidayCalendarLock(
     new HolidayCalendar(),
     ModelAction.Update,
   );
+  const updateGate: PermissionGateResult = updateLock
+    ? { isAllowed: false, disabledReason: updateLock }
+    : PermissionGate.check(new HolidayCalendar(), ModelAction.Update);
 
   const load: () => Promise<void> = async (): Promise<void> => {
     try {

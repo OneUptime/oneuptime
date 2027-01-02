@@ -7,6 +7,15 @@ use super::leaving_a_project_pg::{Person, Scene, Server, TestResult, SECRET};
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
+use ou_auth::oidc::SsrfGuardedOidcHttpFetcher;
+use ou_auth::passkeys::InMemoryChallengeStore;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::project_sso_confirmation::{
+    account_link, check_link, LinkKind, ProjectSsoConfirmationOutcome,
+};
+use ou_auth::router::{IdentityAppState, IdentityStore as _};
+use ou_auth::sso_consent::{AskedConsent, ProviderToConfirm, SAML};
+use ou_auth::{AuthConfig, HttpProtocol};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::Outage;
@@ -264,17 +273,6 @@ impl World {
         unchecked(&mut conn, false).await
     }
 
-    /// Makes `memberships` invitations that nobody has accepted yet.
-    async fn only_invited(&self, memberships: &[Uuid]) -> TestResult {
-        sqlx::query(
-            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "_id" = ANY($1)"#,
-        )
-        .bind(memberships)
-        .execute(&self.scene.pool)
-        .await?;
-        Ok(())
-    }
-
     /// Gives each of `people` everything somebody can have in the project.
     async fn give_everything(&self, people: &[&Person]) -> TestResult<Records> {
         let project = self.scene.project;
@@ -291,7 +289,7 @@ impl World {
 
 /// Puts a row in `table` holding `given` and, in every other column that must hold something,
 /// anything. Its connection checks no foreign key ([`unchecked`]): what it names need not exist.
-async fn put(conn: &mut PgConnection, table: &str, given: Value) -> TestResult<Uuid> {
+pub(super) async fn put(conn: &mut PgConnection, table: &str, given: Value) -> TestResult<Uuid> {
     let required: Vec<(String, String)> = sqlx::query_as(
         r#"SELECT column_name::text, data_type::text FROM information_schema.columns
            WHERE table_schema = 'public' AND table_name = $1 AND is_nullable = 'NO'"#,
@@ -446,6 +444,12 @@ impl Records {
                 rows.push(Map::from_iter([("sentAt".to_string(), json!(Utc::now()))]));
             } else if table == "UserOnCallCalendarFeed" {
                 rows[0].insert("isEnabled".to_string(), json!(true));
+            } else if table == "UserProjectSsoConsent" {
+                // The link that asks for one is a deleted row until it is answered.
+                rows.push(Map::from_iter([(
+                    "deletedAt".to_string(),
+                    json!(Utc::now()),
+                )]));
             }
             for mut row in rows {
                 row.extend(theirs.as_object().cloned().unwrap_or_default());
@@ -562,6 +566,76 @@ async fn leaving_and_being_removed_leave_the_same_behind() -> TestResult {
     }
     assert_eq!(rows_naming(&pool, stays.id).await?, had);
     assert_eq!(world.clean_up_later().await?, 0, "all of it is done");
+    Ok(())
+}
+
+/// Somebody who was removed does not let themselves back in with an email from before: the link
+/// that asks them to confirm the project's single sign-on is none any more.
+#[tokio::test]
+async fn a_link_from_before_somebody_left_confirms_nothing() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let owners = world.scene.team("ProjectOwner").await?;
+    let members = world.scene.team("ProjectMember").await?;
+    let (owner, _) = world.scene.person(false, &[owners]).await?;
+    let (stays, _) = world.scene.person(false, &[members]).await?;
+    let (removed, _) = world.scene.person(false, &[members]).await?;
+    let provider: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ProjectSSO" ("_id", "version", "projectId", "name", "description",
+               "isEnabled", "signOnURL", "issuerURL", "publicCertificate", "signatureMethod",
+               "digestMethod")
+           VALUES (gen_random_uuid(), 1, $1, 'Okta', 'For our staff', true,
+               'https://idp.example.com/sso', 'https://idp.example.com', 'CERT', 'RSA-SHA256',
+               'SHA256') RETURNING "_id""#,
+    )
+    .bind(world.scene.project)
+    .fetch_one(&pool)
+    .await?;
+    let mut server = AuthConfig::new("localhost", HttpProtocol::Http, SECRET);
+    server.is_billing_enabled = true;
+    let accounts = Arc::new(PgIdentityStore::new(pool.clone(), &server));
+    let sign_in = IdentityAppState::new(
+        server,
+        accounts.clone(),
+        Arc::new(InMemoryChallengeStore::new()),
+        Arc::new(SsrfGuardedOidcHttpFetcher::default()),
+    )?;
+    let (project, provider) = (world.scene.project.to_string(), provider.to_string());
+    let asks = accounts.find_saml_provider(&provider).await?;
+    let asks = ProviderToConfirm::from(&asks.ok_or("no provider")?).consent;
+    let address = (SAML, project.as_str(), provider.as_str());
+
+    let mut links = Vec::new();
+    for person in [&stays, &removed] {
+        let account = accounts.find_user_by_id(&person.id.to_string()).await?;
+        let account = account.ok_or("no account")?;
+        let asked = AskedConsent {
+            token: Uuid::new_v4().to_string(),
+            user_id: account.id.clone(),
+            project_id: project.clone(),
+            provider: asks.clone(),
+            asked_at: Utc::now(),
+        };
+        accounts.ask_project_sso_consent(&asked).await?;
+        let link = account_link(&sign_in, LinkKind::Mailbox, &asked, &account.email);
+        let (_, signature) = link.rsplit_once("&signature=").ok_or("no signature")?;
+        links.push((asked.token, signature.to_string()));
+        let checked = check_link(
+            &sign_in,
+            (LinkKind::Mailbox, &links[links.len() - 1].0, signature),
+            address,
+        )
+        .await?;
+        assert!(checked.is_ok(), "{checked:?}");
+    }
+    world.remove(&owner, removed.id).await?;
+    for ((token, signature), refused) in links
+        .iter()
+        .zip([None, Some(ProjectSsoConfirmationOutcome::InvalidLink)])
+    {
+        let checked = check_link(&sign_in, (LinkKind::Mailbox, token, signature), address).await?;
+        assert_eq!(checked.err(), refused);
+    }
     Ok(())
 }
 
@@ -769,7 +843,7 @@ async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_inv
     let members = world.scene.team("ProjectMember").await?;
     let (leaver, memberships) = world.scene.person(false, &[members]).await?;
     let (invited, invitations) = world.scene.person(false, &[members]).await?;
-    world.only_invited(&invitations).await?;
+    world.scene.only_invited(&invitations).await?;
 
     let mut conn = pool.acquire().await?;
     unchecked(&mut conn, true).await?;
@@ -858,9 +932,9 @@ async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_inv
 }
 
 /// Somebody who has not joined a project yet can be put on call there and own things. They keep all
-/// of it while an invitation to one of its teams still waits for them, however the others end:
-/// declined by them, taken back, or gone with the team. With the last one they are out, as whoever
-/// leaves is.
+/// of it while an invitation to one of its teams still waits for them, whether the others were taken
+/// back or went with their team. Once they decline one, which declines them all, they are out, as
+/// whoever leaves is.
 #[tokio::test]
 async fn somebody_invited_is_out_of_a_project_with_their_last_invitation() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -870,18 +944,16 @@ async fn somebody_invited_is_out_of_a_project_with_their_last_invitation() -> Te
         teams.push(world.scene.team(permission).await?);
     }
     let (invited, invitations) = world.scene.person(false, &teams).await?;
-    world.only_invited(&invitations).await?;
+    world.scene.only_invited(&invitations).await?;
     world.give_everything(&[&invited]).await?;
     let had = rows_naming(&pool, invited.id).await?;
 
-    world.leave(&invited, invitations[0]).await?;
-    assert_eq!(rows_naming(&pool, invited.id).await?, had, "declined");
     world.delete("TeamMember", invitations[1]).await?;
     assert_eq!(rows_naming(&pool, invited.id).await?, had, "taken back");
     world.delete("Team", teams[2]).await?;
     assert_eq!(rows_naming(&pool, invited.id).await?, had, "team deleted");
 
-    world.delete("TeamMember", invitations[3]).await?;
+    world.leave(&invited, invitations[0]).await?;
     assert_eq!(rows_naming(&pool, invited.id).await?, left_of_a_leaver());
     Ok(())
 }
@@ -897,7 +969,7 @@ async fn a_member_is_out_of_a_project_with_the_last_team_they_joined() -> TestRe
         teams.push(world.scene.team(permission).await?);
     }
     let (member, memberships) = world.scene.person(false, &teams).await?;
-    world.only_invited(&memberships[2..]).await?;
+    world.scene.only_invited(&memberships[2..]).await?;
     world.give_everything(&[&member]).await?;
     let had = rows_naming(&pool, member.id).await?;
 
@@ -944,7 +1016,7 @@ async fn of_the_last_two_members_a_team_has_to_keep_one_stays() -> TestResult {
         memberships.extend(theirs);
     }
     // Whoever is only invited is no member it can keep.
-    world.only_invited(&memberships[2..]).await?;
+    world.scene.only_invited(&memberships[2..]).await?;
     memberships_go_slowly(&pool).await?;
 
     let table = find_table("TeamMember").ok_or("no such table")?;
@@ -980,7 +1052,7 @@ async fn the_last_two_memberships_deleted_at_once_are_cleaned_up_after_once() ->
     ];
     let (member, memberships) = world.scene.person(false, &teams).await?;
     let (invited, invitations) = world.scene.person(false, &teams).await?;
-    world.only_invited(&invitations).await?;
+    world.scene.only_invited(&invitations).await?;
     world.give_everything(&[&member, &invited]).await?;
     world.share_a_calendar().await?;
     memberships_go_slowly(&pool).await?;

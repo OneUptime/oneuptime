@@ -287,7 +287,7 @@ Ret værdien til det, din afsender faktisk sender (`"status":"firing"`, `FAILED`
 | --------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Indgående anmodning | Om der er modtaget en anmodning inden for et tidsvindue | Det eneste tjek, der kan udløses, når intet kommer |
 | Anmodningsbrødtekst | Anmodningens brødtekst | Søgning efter en delstreng. Objekter som brødtekst sammenlignes som kompakt JSON |
-| Anmodningsheader | Navnene på anmodningens headere | Nøjagtig sammenligning med et helt headernavn, uden hensyn til store og små bogstaver |
+| Anmodningsheader | Navnene på anmodningens headere undtagen `Cookie` | Nøjagtig sammenligning med et helt headernavn, uden hensyn til store og små bogstaver |
 | Anmodningsheaderværdi | Værdierne af anmodningens headere | Nøjagtig sammenligning med en hel headerværdi, uden hensyn til store og små bogstaver |
 | JavaScript-udtryk | Ethvert udtryk over `requestBody` og `requestHeaders` | Den mest fleksible mulighed — se [JavaScript-udtryk](/docs/monitor/javascript-expression) |
 

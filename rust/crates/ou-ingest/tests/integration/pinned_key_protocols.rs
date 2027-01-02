@@ -19,6 +19,7 @@ use ou_telemetry::auth::{
     InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
     TelemetryIngestionSwitch,
 };
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_http::{InMemoryPipelineConfigProvider, OtlpIngestService};
 use ou_telemetry::pipelines::{
     InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
@@ -78,6 +79,7 @@ async fn kept(
     (pinned, named): Named<'_>,
     rules: Vec<ScrubRule>,
 ) -> TestResult<Vec<(String, Value)>> {
+    keep_fixed_times();
     let scrub_rules = InMemoryScrubRuleStore::new();
     scrub_rules.set_log_rules(PROJECT, rules);
     let dir = tempfile::tempdir()?;

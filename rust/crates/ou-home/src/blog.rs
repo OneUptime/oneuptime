@@ -17,8 +17,6 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-#[cfg(test)]
-use std::process::Command;
 use std::time::Duration;
 use tokio::process::Command as AsyncCommand;
 use unicode_normalization::UnicodeNormalization;
@@ -1536,6 +1534,7 @@ pub fn serialize_for_template<T: Serialize>(val: &T) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::git_command;
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::Write;
@@ -1850,11 +1849,11 @@ mod tests {
         let bare = git_dir.path().join("remote.git");
         let seed = git_dir.path().join("seed");
         let work = git_dir.path().join("work");
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["init", "--bare", &bare.to_string_lossy()])
             .status()?
             .success());
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["clone", &bare.to_string_lossy(), &seed.to_string_lossy()])
             .status()?
             .success());
@@ -1862,26 +1861,26 @@ mod tests {
             ("user.name", "Test User"),
             ("user.email", "test@example.com"),
         ] {
-            assert!(Command::new("git")
+            assert!(git_command()
                 .args(["-C", &seed.to_string_lossy(), "config", k, v])
                 .status()?
                 .success());
         }
         std::fs::create_dir_all(seed.join("posts/2026-10-01-a"))?;
         std::fs::write(seed.join("posts/2026-10-01-a/README.md"), "# A\nBody")?;
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["-C", &seed.to_string_lossy(), "add", "."])
             .status()?
             .success());
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["-C", &seed.to_string_lossy(), "commit", "-m", "init"])
             .status()?
             .success());
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["-C", &seed.to_string_lossy(), "push"])
             .status()?
             .success());
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["clone", &bare.to_string_lossy(), &work.to_string_lossy()])
             .status()?
             .success());
@@ -1889,15 +1888,15 @@ mod tests {
         // Push a second commit touching posts/2026-10-02-b/README.md
         std::fs::create_dir_all(seed.join("posts/2026-10-02-b"))?;
         std::fs::write(seed.join("posts/2026-10-02-b/README.md"), "# B\nNew post")?;
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["-C", &seed.to_string_lossy(), "add", "."])
             .status()?
             .success());
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["-C", &seed.to_string_lossy(), "commit", "-m", "add b"])
             .status()?
             .success());
-        assert!(Command::new("git")
+        assert!(git_command()
             .args(["-C", &seed.to_string_lossy(), "push"])
             .status()?
             .success());
@@ -2507,7 +2506,7 @@ mod tests {
     }
 
     fn git(cwd: &Path, args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
-        let out = Command::new("git")
+        let out = git_command()
             .current_dir(cwd)
             .args(args)
             .env("GIT_AUTHOR_NAME", "Ada")

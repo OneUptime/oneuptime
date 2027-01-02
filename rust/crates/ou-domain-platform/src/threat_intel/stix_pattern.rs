@@ -15,16 +15,19 @@
 //! kept as the range, written the one way.
 //!
 //! Anything else - `AND`, `FOLLOWEDBY`, qualifiers, negation, `LIKE`, `MATCHES`, `ISSUPERSET`,
-//! `ISSUBSET` of anything but an address, a range too broad to match, any other object path -
-//! makes the whole pattern unsupported: a partly read `AND` would match far more than its author
-//! meant, which for a detection feed is the dangerous direction.
+//! `ISSUBSET` of anything but an address, a range too broad to match, a value longer than
+//! [`MAX_VALUE_LENGTH`], any other object path - makes the whole pattern unsupported: a partly read
+//! `AND` would match far more than its author meant, which for a detection feed is the dangerous
+//! direction.
 
+use super::indicator_list::MAX_VALUE_LENGTH;
 use super::indicator_range::{read_indicator_range, RangeKind};
 use super::indicator_types::{
     DOMAIN_NAME, EMAIL_ADDRESS, FILE_HASH_MD5, FILE_HASH_SHA1, FILE_HASH_SHA256, IPV4_ADDRESS,
     IPV6_ADDRESS, URL,
 };
 use crate::security_data_hooks::network_address_block::{self, AddressFamily};
+use ou_security::log_parsers::js::js_len;
 use std::collections::HashSet;
 
 /// One value an indicator names (`ParsedIndicatorValue`): its type, and its value trimmed and in
@@ -361,7 +364,7 @@ fn comparison(text: &str) -> Option<ParsedIndicatorValue> {
     }
     let indicator_type = indicator_type_of(&object.to_lowercase(), path)?;
     let value = unescape_literal(raw_value).trim().to_lowercase();
-    if value.is_empty() {
+    if value.is_empty() || js_len(&value) > MAX_VALUE_LENGTH {
         return None;
     }
     let is_address = indicator_type == IPV4_ADDRESS || indicator_type == IPV6_ADDRESS;
@@ -459,6 +462,19 @@ mod tests {
             values("[ipv6-addr:value = '2001:DB8:0:0:0:0:0:7']"),
             one(IPV6_ADDRESS, "2001:db8::7")
         );
+    }
+
+    /// As in a list ([`MAX_VALUE_LENGTH`]).
+    #[test]
+    fn a_value_longer_than_an_indicator_is_makes_its_pattern_unsupported() {
+        let url = |length: usize| format!("http://evil.example/{}", "a".repeat(length - 20));
+        let longest = url(MAX_VALUE_LENGTH);
+        assert_eq!(
+            values(&format!("[url:value = '{longest}']")),
+            one(URL, &longest)
+        );
+        let longer = url(MAX_VALUE_LENGTH + 1);
+        assert_eq!(values(&format!("[url:value = '{longer}']")), None);
     }
 
     #[test]

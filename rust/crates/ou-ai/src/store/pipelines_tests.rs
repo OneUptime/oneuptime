@@ -411,7 +411,7 @@ async fn helpers_debug_redaction_and_default_trait_methods_are_covered() -> Test
     assert!(store.list_project_code_repositories("p1").await?.is_empty());
     assert!(store.get_code_repository("r1").await?.is_none());
     assert!(store
-        .find_recorded_pull_request("run1", "r1")
+        .find_recorded_pull_request("run1", "r1", None)
         .await?
         .is_none());
     assert!(store.project_github_installation_id("p1").await?.is_none());

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::http::{header, HeaderMap, StatusCode};
 use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
-use ou_auth::account_mail::{AccountSecurityEvent, BackupCodeUse};
+use ou_auth::account_mail::{AccountSecurityEvent, BackupCodeUse, SignInBegunWith};
 use ou_auth::crypto_tokens::{
     generate_backup_codes, generate_totp_code, generate_totp_secret, totp_code_step, totp_otp_url,
 };
@@ -20,7 +20,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const ADA: &str = "ada@example.com";
-const APP_CODE: &str = "/api/identity/verify-totp-auth";
+pub const APP_CODE: &str = "/api/identity/verify-totp-auth";
 const BACKUP_CODE: &str = "/api/identity/verify-backup-code";
 const WRONG_CODE: &str =
     "That code is not right. Enter the 6-digit code your authenticator app shows now.";
@@ -29,13 +29,34 @@ fn password() -> String {
     ["Correct", "Horse", "Battery", "1"].join("-")
 }
 
-fn now() -> Result<u64, std::num::TryFromIntError> {
+pub fn now() -> Result<u64, std::num::TryFromIntError> {
     u64::try_from(Utc::now().timestamp())
+}
+
+/// Adds an authenticator app to the account `user_id`, one that showed its
+/// first code when it `is_verified`: its secret.
+pub async fn sets_up_an_app(
+    app: &App,
+    user_id: &str,
+    is_verified: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let secret = generate_totp_secret();
+    app.store
+        .save_totp_authenticator(TotpAuthenticatorRecord {
+            id: Uuid::new_v4().to_string(),
+            user_id: user_id.to_string(),
+            name: "Phone".to_string(),
+            otp_url: totp_otp_url(&secret, ADA),
+            secret: secret.clone(),
+            is_verified,
+        })
+        .await?;
+    Ok(secret)
 }
 
 /// Ada, who signs in with an authenticator app: her account, and the app's
 /// secret. `change` is made to the account before it is saved.
-async fn ada_with_an_app(
+pub async fn ada_with_an_app(
     app: &App,
     change: impl FnOnce(&mut UserRecord),
 ) -> Result<(UserRecord, String), Box<dyn std::error::Error>> {
@@ -43,22 +64,12 @@ async fn ada_with_an_app(
     ada.enable_two_factor_auth = true;
     change(&mut ada);
     let ada = app.store.upsert_user(ada).await?;
-    let secret = generate_totp_secret();
-    app.store
-        .save_totp_authenticator(TotpAuthenticatorRecord {
-            id: Uuid::new_v4().to_string(),
-            user_id: ada.id.clone(),
-            name: "Phone".to_string(),
-            otp_url: totp_otp_url(&secret, ADA),
-            secret: secret.clone(),
-            is_verified: true,
-        })
-        .await?;
+    let secret = sets_up_an_app(app, &ada.id, true).await?;
     Ok((ada, secret))
 }
 
 /// A code the app of `secret` does not show around now.
-fn wrong_code(secret: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub fn wrong_code(secret: &str) -> Result<String, Box<dyn std::error::Error>> {
     let now = now()?;
     let wrong = (0..1_000)
         .map(|n| format!("{n:06}"))
@@ -66,7 +77,7 @@ fn wrong_code(secret: &str) -> Result<String, Box<dyn std::error::Error>> {
     Ok(wrong.ok_or("every code is right")?)
 }
 
-fn with_password(field: &str, code: &str) -> Value {
+pub fn with_password(field: &str, code: &str) -> Value {
     json!({ "data": { "email": ADA, "password": password(), field: code } })
 }
 
@@ -98,7 +109,7 @@ async fn wrong_codes_slow_the_account_down_and_its_owner_is_told() -> TestResult
         assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
         let waits_began = AccountSecurityEvent::WrongTwoFactorCodes {
             in_a_row: 5,
-            is_link_sign_in: false,
+            begun_with: SignInBegunWith::Password,
         };
         let expected = if nth == 5 { vec![waits_began] } else { vec![] };
         assert_eq!(told(&app).await?, expected, "{nth}");
@@ -197,7 +208,7 @@ async fn wrong_backup_codes_wait_too_and_a_new_password_ends_the_wait() -> TestR
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     let waits_began = AccountSecurityEvent::WrongTwoFactorCodes {
         in_a_row: 5,
-        is_link_sign_in: true,
+        begun_with: SignInBegunWith::EmailedLink,
     };
     assert_eq!(told(&app).await?, [waits_began]);
 

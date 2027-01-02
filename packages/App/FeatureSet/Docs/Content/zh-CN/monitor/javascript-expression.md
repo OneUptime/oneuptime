@@ -63,7 +63,7 @@ JavaScript 表达式适用于 Website、API、传入请求、传入邮件、SQL 
 | 变量 | 说明 | 类型 |
 | --- | --- | --- |
 | `requestBody` | 请求正文。 | `string` 或 `JSON` |
-| `requestHeaders` | 请求标头，名称为小写。 | `Dictionary<string>` |
+| `requestHeaders` | 除 `Cookie` 外的请求标头，名称为小写。 | `Dictionary<string>` |
 
 ### SQL 查询监视器
 

@@ -18,6 +18,7 @@ use ou_ingest::auth::{
 use ou_ingest::secondary::{MqttBroker, MqttPacket};
 use ou_ingest::wire::{hmac_sha1_hex, ProtoWriter};
 use ou_ingest::{compatible, secondary};
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use std::io::Write as _;
 use tokio::io::AsyncWriteExt as _;
@@ -442,6 +443,7 @@ fn missing(stored: &MemoryIngestBuffer) -> Vec<String> {
 
 #[tokio::test]
 async fn a_letter_that_is_no_utf8_costs_nothing_that_was_sent_with_it() -> TestResult {
+    keep_fixed_times();
     let mut ways = Vec::new();
     ways.extend(prometheus());
     ways.extend(loki());

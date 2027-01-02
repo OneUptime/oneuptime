@@ -435,6 +435,7 @@ async function signIn(lengths: SessionLengths | null): Promise<void> {
     accessToken: identity.accessToken,
     refreshToken: identity.refreshToken,
     refreshTokenExpiresAt: new Date(nowMs + 30 * DAY).toISOString(),
+    serverUrl: SERVER_URL,
   });
   await launch(nowMs);
 }

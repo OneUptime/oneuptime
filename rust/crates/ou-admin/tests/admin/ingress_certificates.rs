@@ -462,7 +462,7 @@ async fn an_uploaded_certificate_without_its_key_is_not_sent_and_a_deleted_or_sw
     assert_eq!(lines[0]["domain"], "kept.acme.com");
     assert_eq!(lines[0]["key"], uploaded_key("kept.acme.com", "a form"));
     assert_eq!(
-        logs.count("Not sending the uploaded certificate of the form domain keyless.acme.com to the ingress: its certificate or key is missing."),
+        logs.count("Not sending the uploaded certificate of the form domain keyless.acme.com to the ingress: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with."),
         1
     );
     assert_eq!(
@@ -809,8 +809,10 @@ async fn a_read_that_fails_before_the_first_line_is_an_error_answer_and_one_afte
     Ok(())
 }
 
+/// A key that cannot be decrypted costs its own domain its certificate, and no other one's. The
+/// primary host's certificate is read alone, and that read fails.
 #[tokio::test]
-async fn a_key_that_cannot_be_decrypted_fails_the_read() -> TestResult {
+async fn a_key_that_cannot_be_decrypted_costs_only_its_own_domain() -> TestResult {
     let logs = Logs::capture();
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let installation = Installation::new(pool).await?;
@@ -818,6 +820,7 @@ async fn a_key_that_cannot_be_decrypted_fails_the_read() -> TestResult {
     installation
         .lets_encrypt(PRIMARY_HOSTNAME, 0, Some(malformed.clone()))
         .await?;
+    installation.lets_encrypt("le.acme.com", 1, None).await?;
     installation
         .custom_domain(Row {
             certificate: Some("certificate".into()),
@@ -825,13 +828,43 @@ async fn a_key_that_cannot_be_decrypted_fails_the_read() -> TestResult {
             ..Row::new(CustomDomainKind::Dashboard, "dash.acme.com")
         })
         .await?;
+    installation
+        .uploaded(CustomDomainKind::Dashboard, "kept.acme.com", "a dashboard")
+        .await?;
     let route = route(&installation);
 
-    for set in ["primary-host", "custom-domains"] {
-        let answer = send(&route.router, ask(&json!({ "set": set }))?).await?;
-        assert_eq!(answer.status, 500, "{set}");
+    let answer = send(&route.router, ask(&json!({ "set": "custom-domains" }))?).await?;
+    assert_eq!(answer.status, 200);
+    let lines = lines_of(&answer.body)?;
+    assert_eq!(
+        lines[..2],
+        [
+            certificate_line(
+                "kept.acme.com",
+                uploaded_certificate("kept.acme.com", "a dashboard"),
+                uploaded_key("kept.acme.com", "a dashboard"),
+            ),
+            certificate_line(
+                "le.acme.com",
+                lets_encrypt_certificate("le.acme.com"),
+                lets_encrypt_key("le.acme.com"),
+            ),
+        ]
+    );
+    assert_eq!(lines.len(), 3);
+    for certificate in [
+        "uploaded certificate of the dashboard domain dash.acme.com",
+        "Let's Encrypt certificate of oneuptime.acme.com",
+    ] {
+        let said = format!(
+            "Not sending the {certificate} to the ingress: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with."
+        );
+        assert_eq!(logs.count(&said), 1, "{said}");
     }
-    assert_eq!(logs.count("Malformed UTF-8 data"), 2);
+
+    let answer = send(&route.router, ask(&json!({ "set": "primary-host" }))?).await?;
+    assert_eq!(answer.status, 500);
+    assert_eq!(logs.count("Malformed UTF-8 data"), 1);
     Ok(())
 }
 

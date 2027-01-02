@@ -4,8 +4,8 @@
 //!
 //! Params that do not fit are refused as the SDK refuses them. zod throws a `ZodError`, which
 //! has no numeric `code`, so the SDK answers JSON-RPC `-32603` (`InternalError`) with the
-//! error's message: zod's issue list, as `JSON.stringify(issues, null, 2)` writes it. Every
-//! issue is listed, in the order of the schema's fields.
+//! error's message: zod's issue list, as `JSON.stringify(issues, null, 2)` writes it. The first
+//! [`MAX_ISSUES`] are listed, in the order of the schema's fields.
 //!
 //! A request's `_meta` is not read here: the transport has refused any message whose `_meta`
 //! does not fit (`JSONRPCMessageSchema`) before a handler sees it.
@@ -170,6 +170,10 @@ const CALL_TOOL_PARAMS: Schema = Schema::Object(&[
 /// `PaginatedRequestParamsSchema`.
 const PAGINATED_PARAMS: Schema = Schema::Object(&[("cursor", optional!(&STRING))]);
 
+/// How many issues a refusal lists. zod lists all, and each takes a hundred times the room of the
+/// value that it is about.
+const MAX_ISSUES: usize = 100;
+
 /// Where in the request an issue is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PathSegment {
@@ -214,6 +218,9 @@ fn check(
     path: &mut Vec<PathSegment>,
     out: &mut Vec<Issue>,
 ) {
+    if out.len() >= MAX_ISSUES {
+        return;
+    }
     let mut invalid_type = |expected: &'static str| {
         out.push(Issue::InvalidType {
             expected,

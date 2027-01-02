@@ -30,14 +30,16 @@ import User from "./User";
  *     blocked from.
  *
  * A form that preselects a team or offers a role uses this to offer only
- * what the server would accept, so a default never ends in "You cannot
+ * what the server would accept, so a default does not end in "You cannot
  * grant ...". It covers grants that reach the whole project, the only kind
- * a default makes, and it is never looser than the server: what it says yes
- * to, the server accepts. A no only means the default is not offered - the
- * person can still pick the team or the role by hand, and the server
- * explains its own refusal. It splits the rows into allows and blocks as
- * the server does (HeldPermissionsUtil.isBlockRow: a row is a block only
- * when it says so).
+ * a default makes. A no only means the default is not offered - the person
+ * can still pick the team or the role by hand, and the server explains its
+ * own refusal. It knows a block by the permission it names: the server also
+ * refuses a role that a block on another permission takes a part of, such as
+ * ProjectMember for someone blocked from ReadProjectIncident, and says which
+ * block it is (ou-db-pg, access_lists.rs). It splits the rows into allows
+ * and blocks as the server does (HeldPermissionsUtil.isBlockRow: a row is a
+ * block only when it says so).
  *
  * canGrantTeamPermission weighs one of a team's own rows at the scope and
  * labels it has, as the server does when someone is added to the team: the
@@ -232,9 +234,10 @@ type CanGrantTeamPermissionFunction = (data: {
 
 /**
  * Whether someone holding `rows` may hand on one permission row of a team,
- * at the scope and labels the row has: the server's grant ceiling exactly
- * (TeamPermissionService.assertCanGrantPermission), where canGrantPermission
- * answers only for a grant to the whole project.
+ * at the scope and labels the row has: the server's grant ceiling
+ * (TeamPermissionService.assertCanGrantPermission), by the names of the
+ * permissions, where canGrantPermission answers only for a grant to the whole
+ * project.
  *
  *   - a project owner may hand on anything, unless something blocks their
  *     ProjectOwner;
@@ -483,9 +486,9 @@ export default class GrantablePermission {
    * limited to what someone owns, which give a key nothing - weighed as a
    * team's row is (canGrantTeamPermission). The server holds the give to
    * the ceiling of a key's own permissions
-   * (ApiKeyPermissionService.assertCallerCanGrantPermission), which is
-   * never stricter than the team one for such a row, so what this says yes
-   * to the server accepts.
+   * (ApiKeyPermissionService.assertCallerCanGrantPermission), which is the
+   * team one for such a row but for an owner: what one of them is blocked from
+   * is for no key either.
    */
   public static canCurrentUserGrantApiKeyRole(
     grants: Array<TeamPermissionGrant>,

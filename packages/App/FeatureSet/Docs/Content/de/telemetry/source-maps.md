@@ -109,7 +109,7 @@ done
 
 ## Grenzen
 
-Jede `.map`-Datei darf bis zu 50 MB groß sein, aber der Ingress begrenzt auch den **gesamten Anfrage-Body** auf 50 MB – laden Sie große Maps also einzeln hoch. Pro Anfrage werden bis zu 50 Dateien angenommen, und ein Release (Dienst + Version) kann insgesamt höchstens 1.000 Maps enthalten; ein Upload, der das überschreiten würde, wird mit einer Meldung abgelehnt, die die Grenze nennt. Ein Build, der mehr Maps erzeugt, als eine Anfrage annimmt, sendet einfach mehrere Anfragen – Uploads für dasselbe Release summieren sich.
+Jede `.map`-Datei darf bis zu 50 MB groß sein, aber der Ingress begrenzt auch den **gesamten Anfrage-Body** auf 50 MB – laden Sie große Maps also einzeln hoch. Eine Map darf außerdem höchstens 1.000.000 JSON-Werte enthalten, eine feste Grenze, die um ein Mehrfaches über dem Bedarf selbst eines sehr großen Bundles liegt; eine Map mit mehr Werten wird abgelehnt – teilen Sie den Code dann auf kleinere Bundles auf. Pro Anfrage werden bis zu 50 Dateien angenommen, und ein Release (Dienst + Version) kann insgesamt höchstens 1.000 Maps enthalten; ein Upload, der das überschreiten würde, wird mit einer Meldung abgelehnt, die die Grenze nennt. Ein Build, der mehr Maps erzeugt, als eine Anfrage annimmt, sendet einfach mehrere Anfragen – Uploads für dasselbe Release summieren sich.
 
 Selbst gehostete Installationen können diese Werte ändern. Alle fünf sind gewöhnliche Umgebungsvariablen, und das Helm-Chart stellt sie unter `sourceMaps` in `values.yaml` bereit:
 

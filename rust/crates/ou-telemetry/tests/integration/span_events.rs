@@ -5,6 +5,7 @@ use super::otlp_http_grpc::{send_h2_grpc, TestHarness};
 use chrono::{DateTime, Utc};
 use http::StatusCode;
 use ou_telemetry::auth::{TelemetryIngestionKeyType, HEADER_ONEUPTIME_TOKEN};
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_grpc::{encode_grpc_frame, spawn_otlp_grpc_server, GRPC_PATH_TRACES};
 use ou_telemetry::pipelines::{
     compile_scrub_rules, scrub_replay_number, ReplayReader, ScrubActionType, ScrubFieldsTarget,
@@ -55,6 +56,7 @@ async fn send(h: &TestHarness, spans: &Value) -> TestResult {
 /// zone for its own), and the attributes of events and links are flat, as the span's own are.
 #[tokio::test]
 async fn an_event_says_its_time_in_utc_and_its_attributes_are_flat() -> TestResult {
+    keep_fixed_times();
     let list = |values: Value| json!({ "arrayValue": { "values": values } });
     let map = |entries: Value| json!({ "kvlistValue": { "values": entries } });
     let attributes = json!([

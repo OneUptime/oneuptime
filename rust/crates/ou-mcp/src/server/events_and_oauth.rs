@@ -112,17 +112,7 @@ async fn authenticate_mcp_event_request(
                     "The access token is not bound to a project.",
                 )));
             }
-            if let Some(guard) = &state.project_event_guard {
-                if guard.is_project_blocked(&project_id).await {
-                    return Err(no_store_json(
-                        StatusCode::FORBIDDEN,
-                        json!({
-                            "error": "project_blocked",
-                            "error_description": "This project has been blocked."
-                        }),
-                    ));
-                }
-            }
+            refuse_blocked_project(state, &project_id).await?;
             if !holds_project_wide(&principal.permissions, required_permissions) {
                 return Err(no_store_json(
                     StatusCode::FORBIDDEN,
@@ -196,16 +186,8 @@ async fn authenticate_mcp_event_request(
                     }),
                 ));
             };
+            refuse_blocked_project(state, &project_id).await?;
             if let Some(guard) = &state.project_event_guard {
-                if guard.is_project_blocked(&project_id).await {
-                    return Err(no_store_json(
-                        StatusCode::FORBIDDEN,
-                        json!({
-                            "error": "project_blocked",
-                            "error_description": "This project has been blocked."
-                        }),
-                    ));
-                }
                 if let Some(reason) = guard.api_key_plan_cutoff_refusal(&project_id).await {
                     return Err(no_store_json(
                         StatusCode::PAYMENT_REQUIRED,
@@ -240,6 +222,33 @@ async fn authenticate_mcp_event_request(
                 ));
             }
             Ok(AuthenticatedEventContext { project_id })
+        }
+    }
+}
+
+/// Refuses a request about the events of a project that is blocked.
+async fn refuse_blocked_project(state: &McpState, project_id: &str) -> Result<(), Response> {
+    let Some(guard) = &state.project_event_guard else {
+        return Ok(());
+    };
+    match guard.is_project_blocked(project_id).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "project_blocked",
+                "error_description": "This project has been blocked."
+            }),
+        )),
+        Err(why) => {
+            ou_runtime::requests::failed_because(why);
+            Err(no_store_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "error": "server_error",
+                    "error_description": "Failed to read the project. Please try again."
+                }),
+            ))
         }
     }
 }
@@ -281,6 +290,21 @@ fn query_strings(query: &Map<String, Value>, key: &str) -> Vec<String> {
             .filter_map(|v| v.as_str().map(ToString::to_string))
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// Whether the caller who opened a stream of `project_id`'s events with `headers` may still read
+/// them: `None` when that could not be found out, or not before the next heartbeat.
+async fn may_still_read_events(
+    state: &McpState,
+    headers: &HeaderMap,
+    project_id: &str,
+) -> Option<bool> {
+    let asked = authenticate_mcp_event_request(state, headers, false);
+    match tokio::time::timeout(state.sse_heartbeat_interval, asked).await {
+        Ok(Ok(caller)) => Some(caller.project_id == project_id),
+        Ok(Err(refusal)) if !refusal.status().is_server_error() => Some(false),
+        Ok(Err(_)) | Err(_) => None,
     }
 }
 
@@ -385,6 +409,12 @@ pub(super) async fn mcp_events_sse_handler(
         subscription: McpSseSubscription,
         replayed_ids: HashSet<String>,
         heartbeat: tokio::time::Interval,
+        state: Arc<McpState>,
+        headers: HeaderMap,
+        project_id: String,
+        /// Whether its caller's access could be checked at the last heartbeat: the events wait
+        /// until it can be.
+        is_checked: bool,
     }
 
     let sse_stream = stream::unfold(
@@ -393,6 +423,10 @@ pub(super) async fn mcp_events_sse_handler(
             subscription,
             replayed_ids,
             heartbeat,
+            state,
+            headers,
+            project_id: auth.project_id,
+            is_checked: true,
         },
         |mut st| async move {
             if let Some(first_chunk) = st.pending_initial.take() {
@@ -400,17 +434,29 @@ pub(super) async fn mcp_events_sse_handler(
             }
             loop {
                 tokio::select! {
-                    maybe_event = st.subscription.recv() => {
+                    // The heartbeat first: what waited while nobody read the stream is told only
+                    // after the check that is due.
+                    biased;
+                    _ = st.heartbeat.tick() => {
+                        let may_read =
+                            may_still_read_events(&st.state, &st.headers, &st.project_id).await;
+                        if may_read == Some(false) {
+                            return None;
+                        }
+                        if may_read.is_none() && st.is_checked {
+                            tracing::warn!(project_id = %st.project_id, "MCP events: the access of a live stream's caller could not be checked, so the stream tells no event until it can be.");
+                        }
+                        st.is_checked = may_read.is_some();
+                        let comment = format_sse_comment(&format!("heartbeat {}", Utc::now().to_rfc3339()));
+                        return Some((Ok(Bytes::from(comment)), st));
+                    }
+                    maybe_event = st.subscription.recv(), if st.is_checked => {
                         let event = maybe_event?;
                         if st.replayed_ids.remove(&event.event_id) {
                             continue;
                         }
                         let frame = format_sse_event(&event);
                         return Some((Ok(Bytes::from(frame)), st));
-                    }
-                    _ = st.heartbeat.tick() => {
-                        let comment = format_sse_comment(&format!("heartbeat {}", Utc::now().to_rfc3339()));
-                        return Some((Ok(Bytes::from(comment)), st));
                     }
                 }
             }
@@ -692,15 +738,15 @@ pub(super) async fn oauth_register_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let body = match read_oauth_body(&headers, body).await {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Register, &headers, &extensions).await
     {
         return oauth_rate_limit_refusal(refusal);
     }
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     // `ClientMetadata.parseRegistrationRequest(req.body)`: the body itself, whatever it is.
     let registered = match ClientMetadata::parse_registration_request(&body) {
         Ok(metadata) => state.oauth.register_client(metadata, Utc::now()).await,
@@ -734,15 +780,15 @@ pub(super) async fn oauth_authorize_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let body = match read_oauth_body(&headers, body).await {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Authorize, &headers, &extensions).await
     {
         return authorize_rate_limit_refusal(refusal);
     }
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     start_authorization(&state, &OAuthParameters::from_value(body)).await
 }
 
@@ -827,9 +873,9 @@ pub(super) async fn oauth_consent_deny_post(
     consent_call(&state, ConsentCall::Deny, headers, extensions, query, body).await
 }
 
-/// A consent call through Node's chain (`OAuthRoutes`): the body read as the App reads it, the
-/// call counted and refused in the API's envelope (`rejectAsApiError`), then `UserMiddleware`
-/// and the endpoint (`ConsentEndpoint`).
+/// A consent call through Node's chain (`OAuthRoutes`): the call counted and refused in the API's
+/// envelope (`rejectAsApiError`), then the body read as the App reads it, `UserMiddleware` and
+/// the endpoint (`ConsentEndpoint`). Node read the body first, also of a caller over the limit.
 async fn consent_call(
     state: &McpState,
     call: ConsentCall,
@@ -838,16 +884,16 @@ async fn consent_call(
     query: Option<String>,
     body: Body,
 ) -> Response {
-    let body = match read_oauth_body(&headers, body).await {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
     let request_id = request_id_of(&headers);
     if let Err(refusal) =
         rate_limit(state, McpRateLimitBucket::Consent, &headers, &extensions).await
     {
         return with_retry_after(consent::rate_limit_refusal(refusal, &request_id), refusal);
     }
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     let query_params = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .into_owned()
         .collect();
@@ -860,15 +906,15 @@ pub(super) async fn oauth_token_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
+    if let Err(refusal) = rate_limit(&state, McpRateLimitBucket::Token, &headers, &extensions).await
+    {
+        return oauth_rate_limit_refusal(refusal);
+    }
     let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
     let now = Utc::now();
-    if let Err(refusal) = rate_limit(&state, McpRateLimitBucket::Token, &headers, &extensions).await
-    {
-        return oauth_rate_limit_refusal(refusal);
-    }
     let params = TokenEndpointParams::from_parameters(&OAuthParameters::from_value(body));
     let authorization = authorization_header(&headers);
     match state
@@ -887,15 +933,15 @@ pub(super) async fn oauth_revoke_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let body = match read_oauth_body(&headers, body).await {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Revoke, &headers, &extensions).await
     {
         return oauth_rate_limit_refusal(refusal);
     }
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     let params = RevocationParams::from_parameters(&OAuthParameters::from_value(body));
     let authorization = authorization_header(&headers);
     match state

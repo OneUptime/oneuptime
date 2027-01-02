@@ -9,6 +9,7 @@ use crate::state::{
     FormSecuritySettings, StoreResult, VisitorRequest, VisitorRequests,
 };
 use chrono::{DateTime, Utc};
+#[cfg(any(test, feature = "testkit"))]
 use ou_db_pg::Slug;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -20,6 +21,7 @@ pub(super) fn truncate_chars(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) fn slug_of(name: &str, fallback: &str) -> String {
     Slug::get_slug(
         if name.trim().is_empty() {
@@ -31,6 +33,7 @@ pub(super) fn slug_of(name: &str, fallback: &str) -> String {
     )
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     ou_crypto::sha256_hex(bytes)
 }

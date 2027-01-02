@@ -9,7 +9,7 @@ use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::js_json::{self, JsObject, JsValue};
 use serde_json::{json, Map, Value};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use uuid::Uuid;
 
 /// The monitor type whose requests these are (`MonitorType.IncomingRequest`).
@@ -84,35 +84,53 @@ fn text(data: &Value, key: &str) -> Option<String> {
 }
 
 /// The field a request is queued with for its body: the text it is, or the text of its JSON
-/// ([`REQUEST_BODY_TEXT`]).
-pub fn queued_body(body: &JsValue) -> (&'static str, String) {
+/// ([`REQUEST_BODY_TEXT`]), which is beside it.
+pub fn queued_body(body: JsValue) -> (&'static str, String, Option<Value>) {
     match body {
-        JsValue::String(text) => ("requestBody", text.clone()),
-        json => (REQUEST_BODY_TEXT, js_json::stringify(json)),
+        JsValue::String(text) => ("requestBody", text, None),
+        json => {
+            let text = js_json::stringify(&json);
+            (REQUEST_BODY_TEXT, text, Some(json.into()))
+        }
     }
 }
 
 /// A queued request as the JSON Node's servers keep of it in Valkey: its body among its fields,
-/// in the order it was sent.
-pub(crate) fn to_kept_text(request: &Value) -> Result<String, serde_json::Error> {
+/// in the order it was sent. Its body may be large, and is written once.
+pub(crate) fn to_kept_text(request: &Value) -> String {
     let Some(fields) = request.as_object() else {
-        return serde_json::to_string(request);
+        return request.to_string();
     };
-    let mut kept = Vec::with_capacity(fields.len());
+    let mut kept = String::from("{");
     for (name, value) in fields {
-        match value.as_str() {
-            Some(body) if name == REQUEST_BODY_TEXT => {
-                kept.push(format!(r#""requestBody":{body}"#));
-            }
-            _ if name == "requestBody" && fields.contains_key(REQUEST_BODY_TEXT) => {}
-            _ => kept.push(format!("{}:{value}", serde_json::to_string(name)?)),
+        let body = value.as_str().filter(|_| name == REQUEST_BODY_TEXT);
+        if name == "requestBody" && fields.contains_key(REQUEST_BODY_TEXT) {
+            continue;
         }
+        if kept.len() > 1 {
+            kept.push(',');
+        }
+        // A `String` takes whatever is written to it.
+        let _ = match body {
+            Some(body) => write!(kept, r#""requestBody":{body}"#),
+            None => write!(kept, "{}:{value}", Value::from(name.as_str())),
+        };
     }
-    Ok(format!("{{{}}}", kept.join(",")))
+    kept.push('}');
+    kept
+}
+
+/// Takes the cookies out of the headers of a request that may have come to a server of an earlier
+/// release, which kept them: they are the session of whoever opened the monitor's address in the
+/// browser they are signed in to OneUptime with.
+fn take_cookies_out(headers: &mut Value) {
+    if let Some(headers) = headers.as_object_mut() {
+        headers.retain(|name, _| !name.eq_ignore_ascii_case("cookie"));
+    }
 }
 
 /// The request kept as the JSON object `kept`, with its body's text ([`REQUEST_BODY_TEXT`]) in the
-/// order it has there; `None` when that is no JSON object.
+/// order it has there and without its cookies; `None` when that is no JSON object.
 pub(crate) fn from_kept_text(kept: &str) -> Option<Value> {
     let JsValue::Object(request) = js_json::parse(kept)? else {
         return None;
@@ -125,6 +143,7 @@ pub(crate) fn from_kept_text(kept: &str) -> Option<Value> {
     if let Some(body) = body {
         request.insert(REQUEST_BODY_TEXT.to_string(), Value::String(body));
     }
+    request.get_mut("requestHeaders").map(take_cookies_out);
     Some(Value::Object(request))
 }
 
@@ -132,17 +151,40 @@ impl IncomingRequestJobData {
     /// The request queued as `data`; one that names no monitor key is
     /// refused as Node refuses it ([`INVALID_SECRET_KEY_MESSAGE`]).
     pub fn read(data: &Value) -> Result<Self, &'static str> {
+        let body = data
+            .get(REQUEST_BODY_TEXT)
+            .and_then(Value::as_str)
+            .and_then(js_json::parse)
+            .or_else(|| data.get("requestBody").map(JsValue::from));
+        Self::with_body(data, body)
+    }
+
+    /// [`Self::read`], with the body taken out of `data`: it may be large, and is not kept twice.
+    pub(crate) fn take(data: &mut Value) -> Result<Self, &'static str> {
+        let fields = data.as_object_mut();
+        let (text, body) = fields.map_or((None, None), |fields| {
+            (
+                fields.remove(REQUEST_BODY_TEXT),
+                fields.remove("requestBody"),
+            )
+        });
+        let text = text.as_ref().and_then(Value::as_str);
+        let body = text
+            .and_then(js_json::parse)
+            .or_else(|| body.map(JsValue::from));
+        Self::with_body(data, body)
+    }
+
+    fn with_body(data: &Value, request_body: Option<JsValue>) -> Result<Self, &'static str> {
         let secret_key = text(data, "secretKey")
             .filter(|key| !key.is_empty())
             .ok_or(INVALID_SECRET_KEY_MESSAGE)?;
+        let mut request_headers = data.get("requestHeaders").cloned().unwrap_or(Value::Null);
+        take_cookies_out(&mut request_headers);
         Ok(Self {
             secret_key,
-            request_headers: data.get("requestHeaders").cloned().unwrap_or(Value::Null),
-            request_body: data
-                .get(REQUEST_BODY_TEXT)
-                .and_then(Value::as_str)
-                .and_then(js_json::parse)
-                .or_else(|| data.get("requestBody").map(JsValue::from)),
+            request_headers,
+            request_body,
             request_method: text(data, "requestMethod"),
             ingestion_timestamp: data.get("ingestionTimestamp").cloned(),
             received_via_probe_id: text(data, "receivedViaProbeId"),
@@ -237,20 +279,20 @@ impl IncomingMonitorRequest {
     /// The request as Node writes it, with `onlyCheckForIncomingRequestReceivedAt`
     /// false: a request that arrived, not a check of when one last did. A JSON body's text
     /// ([`REQUEST_BODY_TEXT`]) is beside it.
-    pub fn to_json(&self) -> Value {
+    pub fn into_json(self) -> Value {
         let mut request = Map::new();
         request.insert("projectId".to_string(), object_id_json(self.project_id));
         request.insert("monitorId".to_string(), object_id_json(self.monitor_id));
         request.insert(
             "requestHeaders".to_string(),
-            Value::Object(self.request_headers.clone()),
+            Value::Object(self.request_headers),
         );
-        if let Some(body) = &self.request_body {
+        if let Some(body) = self.request_body {
             if body.is_object_like() {
-                let text = Value::String(js_json::stringify(body));
+                let text = Value::String(js_json::stringify(&body));
                 request.insert(REQUEST_BODY_TEXT.to_string(), text);
             }
-            request.insert("requestBody".to_string(), body.clone().into());
+            request.insert("requestBody".to_string(), body.into());
         }
         request.insert(
             "incomingRequestReceivedAt".to_string(),
@@ -294,13 +336,14 @@ pub fn to_storable_json(value: &Value) -> Value {
 /// The key is found case-insensitively, and exactly the characters it
 /// matched are cut.
 pub fn redact_monitor_secret(payload: &Value, secret: &str) -> Value {
-    redact_monitor_secret_in_order(&payload.into(), secret).into()
+    redact_monitor_secret_in_order(payload.into(), secret).into()
 }
 
-/// [`redact_monitor_secret`], of a payload whose fields keep their order.
-pub(crate) fn redact_monitor_secret_in_order(payload: &JsValue, secret: &str) -> JsValue {
+/// [`redact_monitor_secret`], of a payload whose fields keep their order. A text without the key
+/// is not copied: it may be large.
+pub(crate) fn redact_monitor_secret_in_order(payload: JsValue, secret: &str) -> JsValue {
     if secret.encode_utf16().count() < MIN_SWEEPABLE_SECRET_LENGTH {
-        return payload.clone();
+        return payload;
     }
     let secret = lower_cased(secret);
     redact_texts(payload, &|text| {
@@ -309,37 +352,42 @@ pub(crate) fn redact_monitor_secret_in_order(payload: &JsValue, secret: &str) ->
 }
 
 /// `payload` with each text in it, the names of its fields too, as `redact` makes it, to the
-/// depth Node sweeps.
-pub(crate) fn redact_texts(payload: &JsValue, redact: &dyn Fn(&str) -> String) -> JsValue {
+/// depth Node sweeps. What `redact` answers nothing for stays as it is.
+pub(crate) fn redact_texts(payload: JsValue, redact: &dyn Fn(&str) -> Option<String>) -> JsValue {
     sweep(payload, redact, 0)
 }
 
-fn sweep(value: &JsValue, redact: &dyn Fn(&str) -> String, depth: usize) -> JsValue {
+fn sweep(value: JsValue, redact: &dyn Fn(&str) -> Option<String>, depth: usize) -> JsValue {
     if depth > MAX_DEPTH {
         return JsValue::Null;
     }
+    let redacted = |text: String| redact(&text).unwrap_or(text);
     match value {
-        JsValue::String(text) => JsValue::String(redact(text)),
+        JsValue::String(text) => JsValue::String(redacted(text)),
         JsValue::Array(items) => JsValue::Array(
             items
-                .iter()
+                .into_iter()
                 .map(|item| sweep(item, redact, depth + 1))
                 .collect(),
         ),
         JsValue::Object(fields) => {
             let mut swept = JsObject::new();
-            for (key, child) in fields.iter() {
-                swept.insert(redact(&key), sweep(child, redact, depth + 1));
+            for (key, child) in fields {
+                swept.insert(redacted(key), sweep(child, redact, depth + 1));
             }
             JsValue::Object(swept)
         }
-        other => other.clone(),
+        other => other,
     }
 }
 
-/// `text` with [`REDACTED`] in place of each secret in it, left to right. `secret_at` says how long
-/// the secret is that begins at a place, given the text before the place and the text from it on.
-pub(crate) fn mask_places(text: &str, secret_at: impl Fn(&str, &str) -> Option<usize>) -> String {
+/// `text` with [`REDACTED`] in place of each secret in it, left to right; `None` when it has none.
+/// `secret_at` says how long the secret is that begins at a place, given the text before the place
+/// and the text from it on.
+pub(crate) fn mask_places(
+    text: &str,
+    secret_at: impl Fn(&str, &str) -> Option<usize>,
+) -> Option<String> {
     let mut masked = String::new();
     let (mut copied, mut at) = (0, 0);
     while let Some(character) = text[at..].chars().next() {
@@ -352,8 +400,11 @@ pub(crate) fn mask_places(text: &str, secret_at: impl Fn(&str, &str) -> Option<u
             at += character.len_utf8();
         }
     }
+    if copied == 0 {
+        return None;
+    }
     masked.push_str(&text[copied..]);
-    masked
+    Some(masked)
 }
 
 /// `text` in lower case, character by character, for [`length_in_any_case`].
@@ -381,6 +432,18 @@ pub(crate) fn length_in_any_case(text: &str, secret: &[char]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_that_an_earlier_release_took_is_read_without_its_cookies(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let taken = json!({ "secretKey": "key",
+            "requestHeaders": { "cookie": "user-token=a", "Cookie": "b", "host": "shop.test" } });
+        let queued = IncomingRequestJobData::read(&taken)?.request_headers;
+        assert_eq!(queued, json!({ "host": "shop.test" }));
+        let kept = from_kept_text(&taken.to_string()).ok_or("a request")?;
+        assert_eq!(kept["requestHeaders"], queued);
+        Ok(())
+    }
 
     #[test]
     fn incoming_request_job_data_debug_redacts_secret_key() {

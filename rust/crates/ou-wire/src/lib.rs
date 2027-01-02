@@ -10,7 +10,7 @@
 //!   ([`file_content`])
 //! - What a filter by a record's owners, by what it is linked to, or of several groups says
 //!   ([`record_filters`])
-//! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
+//! - Stored JSON: made so that PostgreSQL takes it, and read back whatever it holds
 //!   ([`stored_json`])
 //! - The order a JSON text names an object's keys in ([`written_order`])
 //! - Rows as lines of JSON, and what one says without reading all of it ([`rows`])
@@ -60,8 +60,9 @@ pub use sanitize::{
     copy_safe_json_value, flatten_object, is_unsafe_path_segment, UNSAFE_PATH_SEGMENTS,
 };
 pub use stored_json::{
-    contains_nul, read_stored_json, read_stored_row, storable_json, storable_text, strip_nul,
-    strip_nul_json, with_signed_year, STORED_JSON_LEVELS,
+    contains_nul, has_serde_json_key, nests_deeper_than, read_stored_json, read_stored_row,
+    storable_json, storable_text, strip_nul, strip_nul_json, with_signed_year, SERDE_JSON_KEY,
+    STORED_JSON_LEVELS,
 };
 pub use written_order::{keys_as_written, order_as_written};
 

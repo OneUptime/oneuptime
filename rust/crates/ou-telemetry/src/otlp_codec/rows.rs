@@ -1,6 +1,8 @@
 //! ClickHouse V3 row models and OTLP conversion helpers.
 
 use super::*;
+use crate::kept_names::kept_name;
+use crate::kept_times::{is_point_left_out, kept_unix_nano, say_original_time};
 use ou_config::each_once;
 use ou_config::js::json_number;
 
@@ -909,11 +911,11 @@ pub fn extract_exemplar_ids(exemplars: &[OtlpExemplar]) -> (Option<String>, Opti
     for ex in exemplars {
         if !ex.trace_id.is_empty() {
             return (
-                Some(ex.trace_id.clone()),
+                Some(kept_name(&ex.trace_id).to_string()),
                 if ex.span_id.is_empty() {
                     None
                 } else {
-                    Some(ex.span_id.clone())
+                    Some(kept_name(&ex.span_id).to_string())
                 },
             );
         }
@@ -954,15 +956,15 @@ pub fn log_record_to_row(
 ) -> LogItemV3 {
     let (mut attributes, sent) = flatten_attributes_as_sent(resource, scope, &rec.attributes);
     merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
+    say_original_time(&mut attributes, rec.time_unix_nano, ctx.now);
     if !rec.event_name.is_empty() {
         attributes
             .entry("event.name".to_string())
             .or_insert_with(|| rec.event_name.clone());
     }
     let session_id = extract_session_id(&attributes);
-    let ts_nano = storable_unix_nano(rec.time_unix_nano)
-        .or_else(|| storable_unix_nano(rec.observed_time_unix_nano))
-        .unwrap_or_else(|| ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64);
+    let ts_nano = kept_unix_nano(rec.time_unix_nano, ctx.now)
+        .unwrap_or_else(|| point_time(rec.observed_time_unix_nano, ctx));
     let (severity_text, severity_number) =
         normalize_severity_text(&rec.severity_text, rec.severity_number);
 
@@ -983,12 +985,12 @@ pub fn log_record_to_row(
         trace_id: if rec.trace_id.is_empty() {
             None
         } else {
-            Some(rec.trace_id.clone())
+            Some(kept_name(&rec.trace_id).to_string())
         },
         span_id: if rec.span_id.is_empty() {
             None
         } else {
-            Some(rec.span_id.clone())
+            Some(kept_name(&rec.span_id).to_string())
         },
         session_id,
         body: rec
@@ -1011,6 +1013,7 @@ pub fn span_to_row(
 ) -> SpanItemV3 {
     let (mut attributes, mut sent) = flatten_attributes_as_sent(resource, scope, &sp.attributes);
     merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
+    say_original_time(&mut attributes, sp.start_time_unix_nano, ctx.now);
 
     // Parse & strip OneUptime's W3C `tracestate` member (`oneuptime=sid:...;p:...`):
     // links backend spans to the browser replay session, blanks synthetic browser parent
@@ -1033,13 +1036,26 @@ pub fn span_to_row(
     let effective_parent_span_id = if sp.parent_span_id.is_empty() || parent_is_synthetic {
         None
     } else {
-        Some(sp.parent_span_id.clone())
+        Some(kept_name(&sp.parent_span_id).to_string())
     };
     let is_root_span = effective_parent_span_id.is_none();
     let kind_str = span_kind_to_str(sp.kind);
     let is_entry_span = compute_is_entry_span(is_root_span, Some(kind_str));
     let start_time_unix_nano = point_time(sp.start_time_unix_nano, ctx);
-    let end_time_unix_nano = point_time(sp.end_time_unix_nano, ctx);
+    // A span that is stored as of its arrival took as long all the same, and each of its events
+    // happened as long after it began.
+    let is_moved = sp.start_time_unix_nano > 0 && start_time_unix_nano != sp.start_time_unix_nano;
+    let moved_with_span = |unix_nano: u64| {
+        if !is_moved {
+            return point_time(unix_nano, ctx);
+        }
+        let after = unix_nano.saturating_sub(sp.start_time_unix_nano);
+        let moved = start_time_unix_nano.checked_add(after);
+        moved
+            .and_then(storable_unix_nano)
+            .unwrap_or(start_time_unix_nano)
+    };
+    let end_time_unix_nano = moved_with_span(sp.end_time_unix_nano);
 
     let events: Vec<JsonValue> = sp
         .events
@@ -1047,7 +1063,7 @@ pub fn span_to_row(
         .map(|ev| {
             // The time as JSON says one, with its zone, and all its digits as text: a reader's
             // number would round them.
-            let unix_nano = point_time(ev.time_unix_nano, ctx);
+            let unix_nano = moved_with_span(ev.time_unix_nano);
             let time = utc_time(unix_nano, ctx.now);
             let (attributes, numbers) = flat_json_attributes(&ev.attributes);
             sent.numbers_of_events.push(numbers);
@@ -1070,8 +1086,8 @@ pub fn span_to_row(
             let (attributes, numbers) = flat_json_attributes(&lk.attributes);
             sent.numbers_of_links.push(numbers);
             serde_json::json!({
-                "traceId": lk.trace_id,
-                "spanId": lk.span_id,
+                "traceId": kept_name(&lk.trace_id),
+                "spanId": kept_name(&lk.span_id),
                 "attributes": attributes,
             })
         })
@@ -1088,8 +1104,8 @@ pub fn span_to_row(
         start_time_unix_nano,
         duration_unix_nano: end_time_unix_nano.saturating_sub(start_time_unix_nano),
         end_time_unix_nano,
-        trace_id: sp.trace_id.clone(),
-        span_id: sp.span_id.clone(),
+        trace_id: kept_name(&sp.trace_id).to_string(),
+        span_id: kept_name(&sp.span_id).to_string(),
         session_id,
         parent_span_id: effective_parent_span_id,
         trace_state: if parsed_ts.remaining_trace_state.is_empty() {
@@ -1133,12 +1149,17 @@ pub fn span_to_row(
     }
 }
 
-/// When a data point was read, a span began or ended, or an event of it happened, in nanoseconds:
-/// when it arrived, for one that does not say or lies past ClickHouse's `DateTime64(9)` ceiling
-/// (Node's `safeParseUnixNano`). Its other columns of that time say the same.
+/// When a data point was taken, a span began or ended, or an event of it happened, in nanoseconds:
+/// when it arrived, for one that does not say, or says a time that nothing is stored under
+/// ([`crate::kept_times`]). Its other columns of that time say the same.
 fn point_time(time_unix_nano: u64, ctx: &RowMaterializeContext) -> u64 {
-    storable_unix_nano(time_unix_nano)
+    kept_unix_nano(time_unix_nano, ctx.now)
         .unwrap_or_else(|| ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64)
+}
+
+/// When a data point was taken, as [`point_time`] says, or none if nothing is stored of it.
+fn stored_point_time(time_unix_nano: u64, ctx: &RowMaterializeContext) -> Option<u64> {
+    (!is_point_left_out(time_unix_nano, ctx.now)).then(|| point_time(time_unix_nano, ctx))
 }
 
 /// The rows of a metric's points, all at once.
@@ -1152,7 +1173,8 @@ pub fn metric_to_rows(
 }
 
 /// Converts the datapoints of an `OtlpMetric` into `MetricItemV3` rows, each when it is asked for,
-/// handling `FLAG_NO_RECORDED_VALUE` stale markers cleanly across all 5 point types.
+/// handling `FLAG_NO_RECORDED_VALUE` stale markers cleanly across all 5 point types. None is made of
+/// a point that is left out for its time ([`crate::kept_times::is_metric_left_out`]).
 pub(crate) fn metric_rows<'a>(
     metric: &'a OtlpMetric,
     resource: Option<&'a OtlpResource>,
@@ -1164,24 +1186,25 @@ pub(crate) fn metric_rows<'a>(
 
     match &metric.data {
         OtlpMetricData::Empty => Box::new(std::iter::empty()),
-        OtlpMetricData::Gauge(pts) => Box::new(pts.iter().map(move |dp| {
+        OtlpMetricData::Gauge(pts) => Box::new(pts.iter().filter_map(move |dp| {
+            let taken_at = stored_point_time(dp.time_unix_nano, ctx)?;
             let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
             let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
             merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
             let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
-            MetricItemV3 {
+            Some(MetricItemV3 {
                 id: Uuid::now_v7().to_string(),
                 created_at: created_at.clone(),
                 project_id: ctx.project_id.clone(),
                 primary_entity_id: ctx.primary_entity_id.clone(),
                 primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                name: metric.name.clone(),
+                name: kept_name(&metric.name).to_string(),
                 aggregation_temporality: None,
                 metric_point_type: Some("Gauge".to_string()),
-                time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                time: format_ch_datetime64(taken_at, ctx.now),
                 start_time: storable_unix_nano(dp.start_time_unix_nano)
                     .map(|ns| format_ch_datetime64(ns, ctx.now)),
-                time_unix_nano: point_time(dp.time_unix_nano, ctx),
+                time_unix_nano: taken_at,
                 start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
                 attributes: attrs,
                 monitor_step_id: String::new(),
@@ -1210,30 +1233,31 @@ pub(crate) fn metric_rows<'a>(
                 trace_id,
                 span_id,
                 retention_date: retention_date.clone(),
-            }
+            })
         })),
         OtlpMetricData::Sum {
             data_points,
             aggregation_temporality,
             is_monotonic,
-        } => Box::new(data_points.iter().map(move |dp| {
+        } => Box::new(data_points.iter().filter_map(move |dp| {
+            let taken_at = stored_point_time(dp.time_unix_nano, ctx)?;
             let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
             let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
             merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
             let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
-            MetricItemV3 {
+            Some(MetricItemV3 {
                 id: Uuid::now_v7().to_string(),
                 created_at: created_at.clone(),
                 project_id: ctx.project_id.clone(),
                 primary_entity_id: ctx.primary_entity_id.clone(),
                 primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                name: metric.name.clone(),
+                name: kept_name(&metric.name).to_string(),
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("Sum".to_string()),
-                time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                time: format_ch_datetime64(taken_at, ctx.now),
                 start_time: storable_unix_nano(dp.start_time_unix_nano)
                     .map(|ns| format_ch_datetime64(ns, ctx.now)),
-                time_unix_nano: point_time(dp.time_unix_nano, ctx),
+                time_unix_nano: taken_at,
                 start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
                 attributes: attrs,
                 monitor_step_id: String::new(),
@@ -1262,29 +1286,30 @@ pub(crate) fn metric_rows<'a>(
                 trace_id,
                 span_id,
                 retention_date: retention_date.clone(),
-            }
+            })
         })),
         OtlpMetricData::Histogram {
             data_points,
             aggregation_temporality,
-        } => Box::new(data_points.iter().map(move |dp| {
+        } => Box::new(data_points.iter().filter_map(move |dp| {
+            let taken_at = stored_point_time(dp.time_unix_nano, ctx)?;
             let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
             let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
             merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
             let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
-            MetricItemV3 {
+            Some(MetricItemV3 {
                 id: Uuid::now_v7().to_string(),
                 created_at: created_at.clone(),
                 project_id: ctx.project_id.clone(),
                 primary_entity_id: ctx.primary_entity_id.clone(),
                 primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                name: metric.name.clone(),
+                name: kept_name(&metric.name).to_string(),
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("Histogram".to_string()),
-                time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                time: format_ch_datetime64(taken_at, ctx.now),
                 start_time: storable_unix_nano(dp.start_time_unix_nano)
                     .map(|ns| format_ch_datetime64(ns, ctx.now)),
-                time_unix_nano: point_time(dp.time_unix_nano, ctx),
+                time_unix_nano: taken_at,
                 start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
                 attributes: attrs,
                 monitor_step_id: String::new(),
@@ -1318,29 +1343,30 @@ pub(crate) fn metric_rows<'a>(
                 trace_id,
                 span_id,
                 retention_date: retention_date.clone(),
-            }
+            })
         })),
         OtlpMetricData::ExponentialHistogram {
             data_points,
             aggregation_temporality,
-        } => Box::new(data_points.iter().map(move |dp| {
+        } => Box::new(data_points.iter().filter_map(move |dp| {
+            let taken_at = stored_point_time(dp.time_unix_nano, ctx)?;
             let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
             let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
             merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
             let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
-            MetricItemV3 {
+            Some(MetricItemV3 {
                 id: Uuid::now_v7().to_string(),
                 created_at: created_at.clone(),
                 project_id: ctx.project_id.clone(),
                 primary_entity_id: ctx.primary_entity_id.clone(),
                 primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                name: metric.name.clone(),
+                name: kept_name(&metric.name).to_string(),
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("ExponentialHistogram".to_string()),
-                time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                time: format_ch_datetime64(taken_at, ctx.now),
                 start_time: storable_unix_nano(dp.start_time_unix_nano)
                     .map(|ns| format_ch_datetime64(ns, ctx.now)),
-                time_unix_nano: point_time(dp.time_unix_nano, ctx),
+                time_unix_nano: taken_at,
                 start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
                 attributes: attrs,
                 monitor_step_id: String::new(),
@@ -1373,9 +1399,9 @@ pub(crate) fn metric_rows<'a>(
                 trace_id,
                 span_id,
                 retention_date: retention_date.clone(),
-            }
+            })
         })),
-        OtlpMetricData::Summary(pts) => Box::new(pts.iter().map(move |dp| {
+        OtlpMetricData::Summary(pts) => Box::new(pts.iter().filter_map(move |dp| {
             summary_metric_row(
                 dp,
                 metric,
@@ -1397,7 +1423,8 @@ fn summary_metric_row(
     ctx: &RowMaterializeContext,
     created_at: &str,
     retention_date: &str,
-) -> MetricItemV3 {
+) -> Option<MetricItemV3> {
+    let taken_at = stored_point_time(dp.time_unix_nano, ctx)?;
     let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
     let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
     merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
@@ -1419,19 +1446,19 @@ fn summary_metric_row(
         let all = each_once(all.map(f64::to_bits));
         quantiles = all.into_iter().map(f64::from_bits).collect();
     }
-    MetricItemV3 {
+    Some(MetricItemV3 {
         id: Uuid::now_v7().to_string(),
         created_at: created_at.to_string(),
         project_id: ctx.project_id.clone(),
         primary_entity_id: ctx.primary_entity_id.clone(),
         primary_entity_type: Some(ctx.primary_entity_type.clone()),
-        name: metric.name.clone(),
+        name: kept_name(&metric.name).to_string(),
         aggregation_temporality: None,
         metric_point_type: Some("Summary".to_string()),
-        time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+        time: format_ch_datetime64(taken_at, ctx.now),
         start_time: storable_unix_nano(dp.start_time_unix_nano)
             .map(|ns| format_ch_datetime64(ns, ctx.now)),
-        time_unix_nano: point_time(dp.time_unix_nano, ctx),
+        time_unix_nano: taken_at,
         start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
         attributes: attrs,
         monitor_step_id: String::new(),
@@ -1464,7 +1491,7 @@ fn summary_metric_row(
         trace_id: None,
         span_id: None,
         retention_date: retention_date.to_string(),
-    }
+    })
 }
 
 pub(crate) const PROFILE_STACK_FRAME_SEPARATOR: &str = "|";
@@ -1501,7 +1528,7 @@ fn is_empty_hex_id(value: &str) -> bool {
 
 fn non_empty_hex_id(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    (!is_empty_hex_id(trimmed)).then(|| trimmed.to_string())
+    (!is_empty_hex_id(trimmed)).then(|| kept_name(trimmed).to_string())
 }
 
 fn find_profile_correlation_id(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Option<String> {
@@ -1550,12 +1577,13 @@ pub fn profile_to_rows(
             }
         }
     }
+    say_original_time(&mut attributes, prof.time_unix_nano, ctx.now);
 
     // What does not say what it measures is no CPU time.
     let profile_type = prof
         .sample_type
         .as_ref()
-        .map(|vt| str_at(vt.type_strindex))
+        .map(|vt| kept_name(&str_at(vt.type_strindex)).to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
     let unit = prof
@@ -1573,7 +1601,7 @@ pub fn profile_to_rows(
     let profile_id = if prof.profile_id.is_empty() {
         Uuid::now_v7().simple().to_string()
     } else {
-        prof.profile_id.clone()
+        kept_name(&prof.profile_id).to_string()
     };
 
     let start_nano = point_time(prof.time_unix_nano, ctx);
@@ -1711,7 +1739,7 @@ pub fn profile_to_rows(
             .timestamps_unix_nano
             .first()
             .copied()
-            .and_then(storable_unix_nano)
+            .and_then(|unix_nano| kept_unix_nano(unix_nano, ctx.now))
             .unwrap_or(start_nano);
         // An OTLP v1development sample may carry multiple values (one per event/timestamp
         // for the same stack, e.g. off-CPU waits). Sum all non-negative values (#21761).

@@ -428,7 +428,7 @@ pub fn verify_saml_response_with_policy(
     let response = parse_xml_strict(saml_response_xml)?;
 
     // Rule 2: Root MUST be <Response> in SAML 2.0 protocol namespace.
-    if response.local_name != "Response" || response.namespace_uri != SAML_PROTOCOL_NS {
+    if response.local_name != "Response" || &*response.namespace_uri != SAML_PROTOCOL_NS {
         return Err(AuthError::BadData(
             "SAML Response must be a samlp:Response element in the urn:oasis:names:tc:SAML:2.0:protocol namespace"
                 .to_string(),
@@ -566,7 +566,7 @@ fn validate_signature_placements<'a>(
 ) -> Result<Vec<&'a XmlElement>, AuthError> {
     let mut all_sigs = Vec::new();
     response.find_all(
-        &|e| e.local_name == "Signature" && e.namespace_uri == XMLDSIG_NS,
+        &|e| e.local_name == "Signature" && &*e.namespace_uri == XMLDSIG_NS,
         &mut all_sigs,
     );
     if all_sigs.is_empty() {
@@ -607,8 +607,8 @@ fn validate_signature_placements<'a>(
         let mut forbidden_inside = Vec::new();
         sig.find_all(
             &|e| {
-                (e.namespace_uri == XMLDSIG_NS && e.local_name == "Object")
-                    || e.namespace_uri == SAML_PROTOCOL_NS
+                (&*e.namespace_uri == XMLDSIG_NS && e.local_name == "Object")
+                    || &*e.namespace_uri == SAML_PROTOCOL_NS
                     || is_saml_assertion_ns(&e.namespace_uri)
             },
             &mut forbidden_inside,
@@ -774,7 +774,7 @@ fn verify_covering_signature(
 fn assert_status_is_success(response: &XmlElement) -> Result<(), AuthError> {
     let mut statuses = Vec::new();
     response.find_all(
-        &|e| e.namespace_uri == SAML_PROTOCOL_NS && e.local_name == "Status",
+        &|e| &*e.namespace_uri == SAML_PROTOCOL_NS && e.local_name == "Status",
         &mut statuses,
     );
     let [status] = statuses.as_slice() else {
@@ -1494,7 +1494,7 @@ pub const PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE: &str = "Check your email.";
 /// Uniform hosted confirmation mobile error code.
 pub const PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR: &str = "sso_confirmation_required";
 /// Uniform hosted confirmation message.
-pub const PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE: &str = "If this address can sign in through this project's single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this project. Please do not forget to check spam.";
+pub const PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE: &str = "If this address can sign in through this project's single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this provider. Please do not forget to check spam.";
 /// Self-hosted refusal title (blocked or master admin).
 pub const PROJECT_SSO_SIGN_IN_REFUSED_TITLE: &str = "We could not sign you in with single sign-on.";
 /// Self-hosted refusal error code.

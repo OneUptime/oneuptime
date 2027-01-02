@@ -3,6 +3,7 @@
 //! `/login-with-magic-link` do.
 
 use crate::common::{sends_email, user, App, TestResult, PROJECT, SECRET, TEAM};
+use crate::verification_link::open;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -42,7 +43,7 @@ fn node_hash(token: &str) -> String {
 }
 
 /// The token of `mail`'s link to `page`, checking the link is Node's.
-fn token_of(mail: &AccountMail, page: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub fn token_of(mail: &AccountMail, page: &str) -> Result<String, Box<dyn std::error::Error>> {
     let link = mail.link.as_deref().ok_or("no link")?;
     let token = link
         .strip_prefix(&format!("{SERVER}/accounts/{page}/"))
@@ -296,12 +297,15 @@ async fn ask_for_address(
     Ok(token)
 }
 
+/// Opens the link of `token` in a browser that is signed in to the account `id`.
 async fn open_address_link(
     app: &App,
+    id: &str,
     token: &str,
 ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
-    let body = json!({ "data": { "token": token } });
-    let (status, _, body) = app.post("/api/identity/verify-email", body).await?;
+    let session = app.store.create_session(id, true, None, None).await?;
+    let kept = format!("user-refresh-token={}", session.refresh_token);
+    let (status, _, body) = open(app, token, json!({}), &[kept]).await?;
     Ok((status, body))
 }
 
@@ -312,7 +316,7 @@ async fn confirm_address(
     address: &str,
 ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
     let token = ask_for_address(app, id, address).await?;
-    open_address_link(app, &token).await
+    open_address_link(app, id, &token).await
 }
 
 /// Whoever still reads the mailbox an account left cannot take it with a link they asked for
@@ -423,7 +427,7 @@ async fn a_new_password_ends_a_change_of_address_that_waits() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let refused = open_address_link(&app, &link).await?;
+    let refused = open_address_link(&app, &ada.id, &link).await?;
     let invalid = message(VERIFICATION_LINK_INVALID_MESSAGE);
     assert_eq!(refused, (StatusCode::BAD_REQUEST, invalid));
     assert_eq!(app.account("ada@example.com").await?.id, ada.id);

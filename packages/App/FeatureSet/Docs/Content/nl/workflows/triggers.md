@@ -96,7 +96,7 @@ sequenceDiagram
 
 | Waarde                   | Wat erin zit                                                                                                          |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| **Aanvraagheaders**      | Elke header van het verzoek, op naam in kleine letters, zoals `content-type`.                                         |
+| **Aanvraagheaders**      | Elke header van het verzoek behalve `Cookie`, op naam in kleine letters, zoals `content-type`.                        |
 | **Queryparameters van het verzoek** | De queryparameters in de URL, op naam.                                                                                |
 | **Verzoeklichaam**         | De body die de aanroeper stuurde. Een JSON-body, verstuurd met `Content-Type: application/json` of een `+json`-type zoals de CloudEvents van Azure Event Grid, kun je veld voor veld lezen, net als JSON die als platte tekst wordt verstuurd, zoals Amazon SNS dat doet. Elke andere platte tekst is de tekst zelf. |
 

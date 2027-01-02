@@ -9,11 +9,12 @@
 //! down in it.
 
 use async_trait::async_trait;
-use axum::body::Body;
-use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::body::{Body, Bytes};
+use axum::http::{header::RETRY_AFTER, HeaderMap, Method, Request, StatusCode};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::interfaces::KeysInterface;
 use fred::types::Builder;
+use futures::stream;
 use http_body_util::BodyExt;
 use ou_cache::testing::each_server_cache;
 use ou_cache::{
@@ -53,6 +54,7 @@ use ou_security::{
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::convert::Infallible;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -168,7 +170,6 @@ impl MonitorKeyLookup for ScenarioKeys {
     async fn find_incoming(
         &self,
         _secret_key: &str,
-        _place_untracked: bool,
     ) -> Result<Option<IncomingMonitorAtEdge>, LookupError> {
         if self.case["notFound"] == true {
             return Ok(None);
@@ -456,6 +457,11 @@ async fn decides_on_a_request_at_the_endpoint_as_node_does() -> TestResult {
                 // The handshake is answered only for a request that counts.
                 let answered = json!({ "verification": "okta-challenge" });
                 assert_eq!(answer == answered, may_record_arrival, "{name}: {answer}");
+                if case["notFound"] == true {
+                    // Node's worker dropped it. Nothing is queued for it here.
+                    assert!(jobs.snapshot().is_empty(), "{name}");
+                    continue;
+                }
                 let job = jobs.snapshot().pop().ok_or("a job")?;
                 let data = &job.payload["data"];
                 let mut hashes: Vec<String> = strings(&case["presented"])
@@ -904,7 +910,7 @@ fn post(
     req.body(Body::from(body.to_string()))
 }
 
-/// An Okta handshake: its key is looked up whatever it is.
+/// An Okta handshake.
 fn okta(key: &str) -> Result<Request<Body>, axum::http::Error> {
     okta_from(key, "198.51.100.40", &[])
 }
@@ -969,24 +975,16 @@ async fn decides_on_incoming_requests_over_nodes_tables() -> TestResult {
     }));
     let app = monitor_ingest::router(state);
 
-    // A key nothing knows yet goes on to the worker, which decides.
-    let (status, _, _) = send(&app, post(&key, "198.51.100.30", &[], "{}")?).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(queued(&pool).await?.len(), 1);
-    // A handshake has its key looked up: the project requires a secret.
-    let (status, _, answer) = send(&app, okta(&key)?).await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        answer,
-        json!({ "error": INCOMING_REQUEST_SECRET_MISSING_MESSAGE })
-    );
-    // Known now, each request is decided here.
-    let (status, _, answer) = send(&app, post(&key, "198.51.100.30", &[], "{}")?).await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        answer,
-        json!({ "error": INCOMING_REQUEST_SECRET_MISSING_MESSAGE })
-    );
+    // The project requires a secret, of a handshake too.
+    for request in [okta(&key)?, post(&key, "198.51.100.30", &[], "{}")?] {
+        let (status, _, answer) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            answer,
+            json!({ "error": INCOMING_REQUEST_SECRET_MISSING_MESSAGE })
+        );
+    }
+    assert_eq!(queued(&pool).await?.len(), 0);
     let (status, _, _) = send(
         &app,
         post(
@@ -1056,8 +1054,7 @@ async fn decides_on_incoming_requests_over_nodes_tables() -> TestResult {
         assert_eq!(status == StatusCode::TOO_MANY_REQUESTS, refused, "{client}");
     }
 
-    // Without Valkey nothing is known or counted, as in Node: a key goes on
-    // to the worker unless the request is a handshake.
+    // Without Valkey nothing is counted, as in Node.
     let bare = MonitorIngestState::on_postgres(
         pool.clone(),
         secrets.clone(),
@@ -1067,8 +1064,6 @@ async fn decides_on_incoming_requests_over_nodes_tables() -> TestResult {
     );
     assert!(bare.wrong_secrets.is_none());
     let bare = monitor_ingest::router(bare);
-    let (status, _, _) = send(&bare, post(&key, "198.51.100.33", &[], "{}")?).await?;
-    assert_eq!(status, StatusCode::OK);
     for guess in 0..12 {
         let wrong = format!("bare-wrong-{guess}");
         let (status, _, _) = send(
@@ -1210,8 +1205,8 @@ async fn the_first_request_to_a_saved_monitor_is_refused_without_the_secret() ->
         .update_one_by_id(monitors, id, reset, None, &root)
         .await?;
     assert_eq!(answer_without_secret(&app, &next).await?, refused);
-    // The earlier address is no monitor's any more: the worker says what becomes of its requests,
-    // and of those to a monitor that was deleted.
+    // The earlier address is no monitor's any more. Its requests are taken and dropped, and so are
+    // those to a monitor that was deleted.
     let taken = (StatusCode::OK, json!({}));
     assert_eq!(answer_without_secret(&app, key).await?, taken);
     service.delete_one_by_id(monitors, id, false, &root).await?;
@@ -1339,13 +1334,6 @@ async fn incoming_request_endpoint_coalesces_and_advances_received_at() -> TestR
     coalesced.clock = node_now;
     let app = monitor_ingest::router(coalesced);
 
-    // Prime edge lookup with an Okta-free request or direct POST (with requireSecret=false,
-    // first POST may be untracked; second POST after known-key OR okta verification marks known;
-    // wait: remember the monitor's key in KnownKeys so may_record_arrival is true at the edge!).
-    let known =
-        ou_monitor::edge::KnownKeys::new(Arc::clone(&valkey) as Arc<dyn ou_cache::CacheBackend>);
-    known.remember(&[key.as_str()]).await;
-
     for body in [r#"{"seq":1}"#, r#"{"seq":2}"#] {
         let (status, _, answer) = send(&app, post(&key, "198.51.100.40", &[], body)?).await?;
         assert_eq!(status, StatusCode::OK);
@@ -1355,13 +1343,13 @@ async fn incoming_request_endpoint_coalesces_and_advances_received_at() -> TestR
     // Both requests wait in the order they came.
     let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
     let first = pending_store
-        .peek_oldest(&hash)
+        .peek_oldest(&hash, None)
         .await?
         .ok_or("first waiting request")?;
     assert_eq!(first.waiting, 2);
     assert_eq!(first.payload["requestBody"]["seq"], 1);
     let newest = pending_store
-        .peek_newest(&hash)
+        .peek_newest(&hash, None)
         .await?
         .ok_or("newest waiting request")?;
     assert_eq!(newest.payload["requestBody"]["seq"], 2);
@@ -1380,6 +1368,7 @@ async fn incoming_request_endpoint_coalesces_and_advances_received_at() -> TestR
     );
     assert_eq!(jobs_rows[0].0["jobName"], jobs::INCOMING_REQUEST_PENDING);
     assert_eq!(jobs_rows[0].0["data"]["secretKeyHash"], hash);
+    assert_eq!(jobs_rows[0].0["data"]["projectId"], json!(project));
     assert!(jobs_rows[0].0["data"].get("secretKey").is_none());
     assert!(jobs_rows[0].1.is_some());
 
@@ -1484,7 +1473,10 @@ async fn a_request_that_comes_while_valkey_is_away_waits_in_postgresql() -> Test
     }
 
     let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
-    let newest = kept.peek_newest(&hash).await?.ok_or("nothing waits")?;
+    let newest = kept
+        .peek_newest(&hash, None)
+        .await?
+        .ok_or("nothing waits")?;
     assert_eq!(newest.waiting, 2);
     assert_eq!(newest.payload["requestBody"]["seq"], 2);
     let queued: Vec<(Value,)> = sqlx::query_as(
@@ -1507,6 +1499,219 @@ async fn a_request_that_comes_while_valkey_is_away_waits_in_postgresql() -> Test
             (&own_job, &json!(r#"{"seq":3}"#))
         ]
     );
+    Ok(())
+}
+
+/// How many requests, lists of them and jobs for them are in the database.
+async fn all_kept(pool: &PgPool) -> Result<[i64; 3], sqlx::Error> {
+    let (requests, lists, jobs): (i64, i64, i64) = sqlx::query_as(
+        r#"SELECT (SELECT count(*) FROM "ou_incoming_requests"),
+                  (SELECT count(*) FROM "ou_incoming_request_lists"),
+                  (SELECT count(*) FROM "ou_jobs")"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok([requests, lists, jobs])
+}
+
+/// An endpoint that keeps the requests of monitors in lists, and what it reads.
+async fn endpoint_with_lists(
+    pool: &PgPool,
+) -> Result<(axum::Router, String, Uuid), Box<dyn Error + Send + Sync>> {
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let (secret, secrets) = key_secrets();
+    let project = seed_project(pool, false).await?;
+    let limits = PendingRequestLimits::default();
+    let state = MonitorIngestState::on_postgres(
+        pool.clone(),
+        secrets,
+        Some(Arc::new(LocalCacheBackend::new(10_000))),
+        &signing_key(),
+        ClientIpResolver::default(),
+    )
+    .with_pending_store(
+        IncomingRequestPendingStore::postgres(pool.clone(), limits),
+        true,
+        limits,
+    );
+    Ok((monitor_ingest::router(state), secret, project))
+}
+
+/// Anybody can send a request to the address of an incoming request monitor. One with a key that
+/// no monitor has is answered as one that is taken, and nothing is kept of it: else whoever sends
+/// enough of them fills the database.
+#[tokio::test]
+async fn nothing_is_kept_of_a_request_with_a_key_that_no_monitor_has() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (app, secret, project) = endpoint_with_lists(&pool).await?;
+    let taken = (StatusCode::OK, json!({}));
+    let (client, body) = ("198.51.100.50", r#"{"status":"down"}"#);
+    let digest = format!("sha256={}", "0".repeat(64));
+    let nobodys = Uuid::new_v4().to_string();
+    for key in [nobodys.as_str(), "not-a-key"] {
+        for headers in [
+            &[][..],
+            &[("x-oneuptime-secret", "a-guess")],
+            &[("x-hub-signature-256", digest.as_str())],
+        ] {
+            let (status, _, answer) = send(&app, post(key, client, headers, body)?).await?;
+            assert_eq!((status, answer), taken, "{key}: {headers:?}");
+        }
+        let (status, _, answer) = send(&app, okta(key)?).await?;
+        assert_eq!((status, answer), taken, "{key}");
+    }
+    assert_eq!(all_kept(&pool).await?, [0, 0, 0]);
+
+    // Nor is its body unpacked.
+    let no_gzip = post(&nobodys, client, &[("content-encoding", "gzip")], body)?;
+    let (status, _, answer) = send(&app, no_gzip).await?;
+    assert_eq!((status, answer), taken);
+
+    // A monitor's are kept, also those to one that was saved a moment ago, or is paused.
+    let column = "incomingRequestSecretKey";
+    for (monitors, is_paused) in [(1, false), (2, true)] {
+        let (monitor, key) =
+            seed_monitor(&pool, &secret, project, "Incoming Request", column).await?;
+        sqlx::query(r#"UPDATE "Monitor" SET "disableActiveMonitoring" = $2 WHERE "_id" = $1"#)
+            .bind(monitor)
+            .bind(is_paused)
+            .execute(&pool)
+            .await?;
+        let (status, _, answer) = send(&app, post(&key, client, &[], body)?).await?;
+        assert_eq!((status, answer), taken);
+        assert_eq!(all_kept(&pool).await?, [monitors; 3]);
+    }
+    Ok(())
+}
+
+const MIB: usize = 1024 * 1024;
+
+/// A request with a body of `mebibytes` of `filler` between `start` and `end`, which comes in
+/// chunks, as over a connection.
+fn large_request(
+    key: &str,
+    content_type: &str,
+    (start, filler, end): (&'static str, &'static [u8; MIB], &'static str),
+    mebibytes: usize,
+) -> Result<Request<Body>, axum::http::Error> {
+    let filler = vec![Bytes::from_static(filler); mebibytes];
+    let ends = [start, end].map(|end| vec![Bytes::from_static(end.as_bytes())]);
+    let [start, end] = ends;
+    let chunks = [start, filler, end].concat();
+    let chunks = chunks.into_iter().map(Ok::<_, Infallible>);
+    Request::builder()
+        .method(Method::POST)
+        .uri(format!("/incoming-request/{key}"))
+        .header("content-type", content_type)
+        .body(Body::from_stream(stream::iter(chunks)))
+}
+
+/// A large request is held as few times as it can be, and what has no monitor not at all.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_request_is_not_copied_over_and_over() -> TestResult {
+    const LARGE: usize = 40;
+    const TEXT: (&str, &[u8; MIB], &str) = ("", &[b'x'; MIB], "");
+    const JSON: (&str, &[u8; MIB], &str) = (r#"{"text":""#, &[b'x'; MIB], r#""}"#);
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (app, secret, project) = endpoint_with_lists(&pool).await?;
+    let column = "incomingRequestSecretKey";
+    let (_, key) = seed_monitor(&pool, &secret, project, "Incoming Request", column).await?;
+    let nobodys = Uuid::new_v4().to_string();
+    // What is made only once is made first.
+    for key in [&nobodys, &key] {
+        let request = large_request(key, "text/plain", TEXT, 1)?;
+        assert_eq!(send(&app, request).await?.0, StatusCode::OK);
+    }
+    for (key, content_type, body, copies) in [
+        (&nobodys, "text/plain", TEXT, 0),
+        (&key, "text/plain", TEXT, 4),
+        (&key, "application/json", JSON, 4),
+    ] {
+        ou_testkit::forget_most_memory()?;
+        let before = ou_testkit::most_memory_kb()?;
+        let request = large_request(key, content_type, body, LARGE)?;
+        let (status, _, answer) = send(&app, request).await?;
+        assert_eq!((status, answer), (StatusCode::OK, json!({})));
+        let grown = ou_testkit::most_memory_kb()? - before;
+        let most = (LARGE * copies + LARGE / 2) * 1024;
+        assert!(
+            grown < u64::try_from(most)?,
+            "{content_type}, {copies} copies: {grown} kB"
+        );
+    }
+    // Its second one was skipped: no more than 16 MB wait for a monitor, but for its oldest and its
+    // newest request.
+    assert_eq!(all_kept(&pool).await?, [2, 1, 1]);
+
+    // No request is larger than the documentation says, whoever it is for.
+    for key in [&nobodys, &key] {
+        let too_large = large_request(key, "text/plain", TEXT, 51)?;
+        let (status, _, _) = send(&app, too_large).await?;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(())
+}
+
+/// What is no text is several times as long once it is written as one. A large one is refused, and
+/// a text with a quote or a line break at every place is not.
+#[tokio::test]
+async fn a_large_body_that_is_no_text_is_refused() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: Uuid::new_v4().to_string(),
+        secret_key: "large-key".to_string(),
+        require_secret: false,
+        project_secrets: Vec::new(),
+    });
+    let app = monitor_ingest::router(state);
+    for (body, expected) in [
+        (&[1; MIB], StatusCode::PAYLOAD_TOO_LARGE),
+        (&[b'"'; MIB], StatusCode::OK),
+    ] {
+        let request = large_request("large-key", "text/plain", ("", body, ""), 17)?;
+        let (status, _, answer) = send(&app, request).await?;
+        assert_eq!(status, expected, "{answer}");
+    }
+    assert_eq!(jobs.snapshot().len(), 1);
+    Ok(())
+}
+
+/// The large requests that are read at the same time share the memory there is for them. One that
+/// finds none is to come again, and a small one does not wait.
+#[tokio::test(start_paused = true)]
+async fn a_large_request_waits_for_memory_and_a_small_one_does_not() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: Uuid::new_v4().to_string(),
+        secret_key: "large-key".to_string(),
+        require_secret: false,
+        project_secrets: Vec::new(),
+    });
+    let all_memory = state
+        .requests_at_once
+        .acquire(usize::MAX, None)
+        .await
+        .map_err(|error| error.to_string())?;
+    let app = monitor_ingest::router(state);
+    let text = ("", &[b'x'; MIB], "");
+    let large = || large_request("large-key", "text/plain", text, 3);
+    let (status, headers, _) = send(&app, large()?).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(headers[RETRY_AFTER], "5");
+    let small = large_request("large-key", "text/plain", text, 1)?;
+    assert_eq!(send(&app, small).await?.0, StatusCode::OK);
+    assert_eq!(jobs.snapshot().len(), 1);
+
+    drop(all_memory);
+    assert_eq!(send(&app, large()?).await?.0, StatusCode::OK);
+    assert_eq!(jobs.snapshot().len(), 2);
     Ok(())
 }
 
@@ -1650,7 +1855,10 @@ async fn a_request_that_is_kept_is_taken_while_no_job_can_be_queued() -> TestRes
             let answer = send(&app, post(&key, "198.51.100.51", &headers, body)?).await?;
             assert_eq!(answer.0, status, "{server:?}");
         }
-        let kept = waiting.peek_newest(&hash).await?.ok_or("the alert waits")?;
+        let kept = waiting
+            .peek_newest(&hash, None)
+            .await?
+            .ok_or("the alert waits")?;
         assert_eq!(kept.waiting, 1);
 
         // Nobody could check the signature of this one, so its job would refuse it.

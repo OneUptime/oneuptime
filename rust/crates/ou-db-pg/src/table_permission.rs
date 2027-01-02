@@ -279,6 +279,14 @@ pub fn column_who_may(operation: &str, permissions: &[&str]) -> String {
         }
         .to_string();
     }
+    format!(
+        "You need one of these permissions: {}.",
+        titles_of(permissions)
+    )
+}
+
+/// The titles of `permissions`, without those no admin can grant unless there are no others.
+fn titles_of(permissions: &[&str]) -> String {
     let named: Vec<&str> = permissions
         .iter()
         .copied()
@@ -293,7 +301,23 @@ pub fn column_who_may(operation: &str, permissions: &[&str]) -> String {
         .iter()
         .map(|perm| permission_display_title(perm))
         .collect();
-    format!("You need one of these permissions: {}.", titles.join(", "))
+    titles.join(", ")
+}
+
+/// Refusal of an update of one record that the caller may change, for a column or a list of it,
+/// called `title`, that they may write on other records only: they hold its `permissions` for
+/// those with some labels or owners, or are blocked from one for a label this record carries.
+pub(crate) fn written_on_others_refusal(
+    table: &PgTableDescriptor,
+    title: &str,
+    permissions: &[&str],
+) -> String {
+    format!(
+        "Your access lets you change the {title} of some {}, but not of this one. You need one of these permissions for this {}: {}.",
+        table.plural_name,
+        table.singular_name,
+        titles_of(permissions)
+    )
 }
 
 /// Refusal when a create or an update (`operation`) gives a value to a column the caller may
@@ -757,6 +781,10 @@ pub fn may_reach_record(
 /// model whose records carry labels, no block with labels either. Refused
 /// with `message`, which names `missing` (a permission's title) when there
 /// is no such grant. A master admin passes.
+///
+/// An update asks the same of reading the records, as a write reaches only
+/// what its caller may read ([`may_reach_record`]), and what the run answers
+/// tells of the records it changed.
 pub fn assert_may_change_every_record(
     model: &ModelPermissions,
     props: &InteractionProps,
@@ -767,6 +795,23 @@ pub fn assert_may_change_every_record(
     if props.is_master_admin {
         return Ok(());
     }
+    assert_reaches_every_record(model, props, op, message, missing)?;
+    if op == DatabaseRequestType::Create {
+        return Ok(());
+    }
+    let its_own = model.read.iter().find(|(name, _)| name.starts_with("Read"));
+    let missing = its_own.map(|&(_, title)| title);
+    assert_reaches_every_record(model, props, DatabaseRequestType::Read, message, missing)
+}
+
+/// What [`assert_may_change_every_record`] asks of one operation.
+fn assert_reaches_every_record(
+    model: &ModelPermissions,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+    message: &str,
+    missing: Option<&str>,
+) -> Result<(), DbError> {
     let held = held_of(props);
     let required = model.names(op);
     let wildcard = model.wildcard(op);
@@ -1483,7 +1528,10 @@ mod tests {
         );
 
         // The wildcard grants, unless a block with labels takes it away.
-        let wildcard = user(vec![allow("EditAllOperationalResources")]);
+        let wildcard = user(vec![
+            allow("EditAllOperationalResources"),
+            allow("ReadAllOperationalResources"),
+        ]);
         check(&wildcard, &MONITOR, None)?;
         let wildcard_blocked_for_l1 = user(vec![
             allow("EditAllOperationalResources"),
@@ -1493,6 +1541,48 @@ mod tests {
             refusal(check(&wildcard_blocked_for_l1, &MONITOR, None))?,
             "You may not do this. Edit All Operational Resources is in your team's permission block list for some labels."
         );
+
+        // An update reaches only what its caller may read, and so does one of every record: what it
+        // answers tells of the records it changed.
+        let edits = |mut rows: Vec<UserPermission>| {
+            rows.push(allow("EditNetworkDevice"));
+            user(rows)
+        };
+        let reads = || allow("ReadNetworkDevice");
+        for reads_fewer in [
+            Vec::new(),
+            vec![reads().with_labels([L1])],
+            vec![reads().with_scope(PermissionScope::Owned)],
+        ] {
+            assert_eq!(
+                refusal(check(&edits(reads_fewer), &NETWORK_DEVICE, Some("Edit Network Device")))?,
+                "You may not do this. Missing permission: Read Network Device, for all resources in the project."
+            );
+        }
+        for reads_all_but_l1 in [
+            edits(vec![
+                reads(),
+                UserPermission::block("ReadNetworkDevice").with_labels([L1]),
+            ]),
+            user(vec![
+                allow("NetworkMember"),
+                UserPermission::block("ReadNetworkDevice").with_labels([L1]),
+            ]),
+        ] {
+            assert_eq!(
+                refusal(check(&reads_all_but_l1, &NETWORK_DEVICE, None))?,
+                "You may not do this. Read Network Device is in your team's permission block list for some labels."
+            );
+        }
+        let reads_none = user(vec![
+            allow("NetworkMember"),
+            block("ReadNetworkDevice", Some("Ops")),
+        ]);
+        assert!(refusal(check(&reads_none, &NETWORK_DEVICE, None))?.contains("\"Ops\" team's"));
+        check(&edits(vec![reads()]), &NETWORK_DEVICE, None)?;
+        // A create makes records of its caller's own, and asks for no read.
+        let creates = user(vec![allow("CreateNetworkDevice")]);
+        assert_may_change_every_record(&NETWORK_DEVICE, &creates, CREATE, message, None)?;
 
         // ModelPermissions::for_table + permissions(op), past participles, nobody_may / read_for_write / column_who_may.
         let mon_tbl = crate::metadata::find_table("Monitor").ok_or("Monitor")?;

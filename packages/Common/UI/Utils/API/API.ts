@@ -107,6 +107,16 @@ const GATEWAY_DOWN_STATUSES: ReadonlyArray<number> = [
   503, 520, 521, 522, 523, 524, 530,
 ];
 
+/*
+ * A part of a path that is "." or "..", and a dot or a slash percent-encoded,
+ * however many times over: what a path is resolved by, and what no id and no
+ * name in a route of ours holds.
+ */
+const PATH_STEP: RegExp = /(?:^|\/)\.{1,2}(?:\/|$)|%(?:25)*2[ef]/i;
+
+// Where a route's text stops being its path: the query, or the fragment.
+const PATH_END: RegExp = /[?#]/;
+
 // Text with something in it: what a renewal's answer names its tokens with.
 function isUsableText(value: unknown): boolean {
   return typeof value === "string" && value.trim().length > 0;
@@ -134,6 +144,11 @@ class BaseAPI extends API {
    * requests (RequestsInFlight): a dashboard's auto-refresh waits for the
    * reads its last round sent before it sends the next (#12438). get, post
    * and the rest send through here, and so do ModelAPI and AnalyticsModelAPI.
+   *
+   * A request whose route would reach another one is not sent
+   * (reachesAnotherRoute). The id in it names no record, so it is answered
+   * as the server answers for a record that is not there, which every page
+   * has its own words for.
    */
   public static override async fetch<
     T extends
@@ -144,12 +159,32 @@ class BaseAPI extends API {
       | AnalyticsBaseModel
       | Array<AnalyticsBaseModel>,
   >(options: APIFetchOptions): Promise<HTTPResponse<T> | HTTPErrorResponse> {
+    if (BaseAPI.reachesAnotherRoute(options.url)) {
+      return new HTTPErrorResponse(404, { message: "Not found." }, {});
+    }
+
     const request: Promise<HTTPResponse<T> | HTTPErrorResponse> =
       super.fetch<T>(options);
 
     RequestsInFlight.add(request);
 
     return await request;
+  }
+
+  /*
+   * Whether a request's route leads somewhere else than where its page wrote
+   * it to. A page puts ids from its address into its routes, and a link can
+   * hold any text in their place. The browser, and the ingress behind it,
+   * resolve a path's steps before picking who answers it, and a "?" in the
+   * middle of it cuts off the rest - so such a text would send the request,
+   * with the person's session, to a route the link chose. Encoding the id
+   * would not help: the ingress decodes the path first.
+   */
+  private static reachesAnotherRoute(url: URL | undefined): boolean {
+    const route: string = url?.route?.toString() || "";
+    const path: string = route.split(PATH_END, 1)[0] || "";
+
+    return PATH_STEP.test(path) || route.lastIndexOf("/") > path.length;
   }
 
   /*

@@ -79,6 +79,13 @@ impl IngestBuffer for ClickHouseInserts {
         Ok(())
     }
 
+    async fn append_history(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        let (table, rows) = (&record.table, &record.payload);
+        self.client.insert_received_history(table, rows).await?;
+        self.announce(table, rows);
+        Ok(())
+    }
+
     /// Nothing waits: each batch is inserted as it is appended.
     async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
         Ok(Vec::new())

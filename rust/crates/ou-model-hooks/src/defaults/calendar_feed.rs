@@ -1,16 +1,17 @@
-//! `ScheduledMaintenanceCalendarFeed` create hooks
+//! `ScheduledMaintenanceCalendarFeed` hooks
 //! (`ScheduledMaintenanceCalendarFeedService`, `#16634`).
 //!
-//! Enforces a single scheduled-maintenance calendar link per project and mints
-//! server-owned `token`, `tokenHash`, `tokenHint`, and `rotatedAt` columns
-//! matching `Common/Server/Utils/OnCall/CalendarFeedToken.ts`.
+//! Enforces a single scheduled-maintenance calendar link per project, which only who may read
+//! every event it shows switches on, and mints server-owned `token`, `tokenHash`, `tokenHint`,
+//! and `rotatedAt` columns matching `Common/Server/Utils/OnCall/CalendarFeedToken.ts`.
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::Utc;
 use ou_db_pg::{
-    relation_id, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgRow,
+    find_table, relation_id, CreateBy, DbError, HookContext, InteractionProps, ModelHooks,
+    OnCreate, OnUpdate, PgRow, UpdateBy,
 };
 use rand::RngCore;
 use serde_json::{Map, Value};
@@ -20,6 +21,11 @@ use sha2::{Digest, Sha256};
 /// (`SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE`).
 pub const SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE: &str =
     "This project already has a calendar link for scheduled maintenance. Regenerate or turn on the existing one instead.";
+
+/// What switching the link on says to somebody who may not read every event it shows, as
+/// publishing and rotating it do (`ScheduledMaintenanceCalendarAPI`).
+const SCHEDULED_MAINTENANCE_CALENDAR_FEED_NOT_YOURS_MESSAGE: &str =
+    "You must be able to read every scheduled maintenance in the project to manage its calendar link.";
 
 const CALENDAR_FEED_TOKEN_LENGTH: usize = 43;
 const CALENDAR_FEED_TOKEN_HINT_LENGTH: usize = 4;
@@ -69,6 +75,24 @@ pub(super) fn apply_token_columns_on_create(data: &mut PgRow, trust_supplied_tok
     data.remove("previousTokenExpiresAt");
 }
 
+/// Refuses somebody who may not read every scheduled maintenance of the project, all of which its
+/// link shows to whoever has it.
+fn check_reads_every_event(ctx: HookContext<'_>, props: &InteractionProps) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let events = find_table("ScheduledMaintenance").ok_or_else(|| {
+        DbError::Database("ScheduledMaintenance table metadata missing".to_string())
+    })?;
+    match ctx.service.reads_every_record(events, props) {
+        Ok(true) => Ok(()),
+        // Somebody who may read none of them sees no more of them.
+        Ok(false) | Err(_) => Err(DbError::NotAuthorized(
+            SCHEDULED_MAINTENANCE_CALENDAR_FEED_NOT_YOURS_MESSAGE.to_string(),
+        )),
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct ScheduledMaintenanceCalendarFeedHooks;
 
@@ -79,6 +103,7 @@ impl ModelHooks for ScheduledMaintenanceCalendarFeedHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        check_reads_every_event(ctx, &create_by.props)?;
         let Some(project_id) = create_by
             .data
             .get("projectId")
@@ -109,6 +134,19 @@ impl ModelHooks for ScheduledMaintenanceCalendarFeedHooks {
         apply_token_columns_on_create(&mut create_by.data, create_by.props.is_root);
 
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        // Switching it off is open to whoever may change it.
+        let is_enabled = update_by.data.get("isEnabled");
+        if is_enabled.is_some_and(|is_enabled| *is_enabled != Value::Bool(false)) {
+            check_reads_every_event(ctx, &update_by.props)?;
+        }
+        Ok(OnUpdate::new(update_by))
     }
 }
 

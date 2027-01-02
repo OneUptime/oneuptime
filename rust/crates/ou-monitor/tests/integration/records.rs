@@ -1704,6 +1704,50 @@ async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResu
     Ok(())
 }
 
+/// What is held for the texts of a record while it is written (`text_memory`) is what they take
+/// then: eleven times their length.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_incident_with_long_texts_is_written_within_the_memory_held_for_them() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let node = Node::load()?;
+    seed_project(&pool, &node, node.scenario("offline-opens")?).await?;
+    let (monitor_id, online) = (node.monitor_id()?, node.id("online")?);
+    seed_monitor(&pool, &node, monitor_id, "Shop", node.steps(), online).await?;
+    let records = records_on(&pool, &StandIns::new(&pool), &EnvSource::new())?;
+    let text = "{{responseBody}}".repeat(32);
+    let criteria = json!({
+        "id": "long",
+        "createIncidents": true,
+        "incidents": [{ "title": "Long", "description": text, "remediationNotes": text }],
+    });
+    let opening = Opening {
+        monitor: &node.identity()?,
+        monitor_id,
+        project_id: node.project_id()?,
+        criteria: criteria.as_object().ok_or("a criteria")?,
+        root_cause: "",
+        check: &json!({ "responseBody": "x".repeat(500_000) }),
+        resources: &MonitorRecordResources::for_evaluation(None),
+    };
+    let none = DependencySuppression::default();
+    let before = ou_testkit::most_memory_kb()?;
+    let opened = records.open_for_criteria(RecordKind::Incident, opening, &[], &none);
+    assert_eq!(opened.await.len(), 1);
+    let grown = ou_testkit::most_memory_kb()? - before;
+    let written: i32 = sqlx::query_scalar(
+        r#"SELECT length("description") + length("remediationNotes") FROM "Incident""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(written, 2 * 32 * 500_000);
+    let times = grown * 1024 / u64::try_from(written)?;
+    assert!(times < 11, "{times} times: {grown} kB");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_resolve_another_evaluation_won_is_left_as_node_leaves_it() -> TestResult {
     ou_testkit::trace_everything();

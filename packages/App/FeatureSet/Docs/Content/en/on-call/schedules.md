@@ -124,6 +124,8 @@ Public holidays are kept once, in a holiday calendar, instead of as an override 
 
 Rather than typing the holidays in, a calendar can follow a public holiday calendar: under **Calendar Link** on its page, click **Add link** and paste that calendar's iCal (.ics) link. OneUptime reads it at once and every day after that, and keeps its all-day events as holidays, so next year's are there without anyone typing them in. The link is stored encrypted and never shown again: the card shows the site it is read from, when it was last read, and what went wrong if a read failed.
 
+A calendar is shared by the whole project: any team's schedules can follow it. So creating, editing or deleting one, or a holiday in it, takes an on-call schedule permission [scoped to all resources in the project](/docs/permissions/index#scope-how-far-an-allow-permission-reaches). If your role is limited to what you own or to some labels, the buttons are locked and say why; you still see every calendar and can pick one for a layer of your own schedules.
+
 On each holiday, from the start of the day to its end on the schedule's clock, nobody in the layer is on call:
 
 - The layers below it take over, as they do outside its active hours. With no layer below, nobody is paged.

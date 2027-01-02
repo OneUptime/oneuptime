@@ -32,6 +32,7 @@ use ou_db_ch::{
     ClickHouseInsertSettings, ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
 };
 use ou_model_hooks::js;
+use ou_telemetry::kept_names::kept_name;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
@@ -368,7 +369,7 @@ pub fn to_series_points(
             cloud_account_id: row.to_string(),
             account_id: record.account_id.trim().to_string(),
             day: record.day.clone(),
-            service: record.service.clone(),
+            service: kept_name(&record.service).to_string(),
             region: record.region.clone(),
             resource_id: if record.is_service_total {
                 String::new()
@@ -911,6 +912,27 @@ mod tests {
         assert_eq!(points[0].amount, 10.0);
         assert_eq!(points[0].currency, "USD");
         assert_eq!(points[0].cloud_account_id, row.to_string());
+    }
+
+    /// Google's bill is read from a table of the customer's own.
+    #[test]
+    fn the_name_of_a_service_is_kept_up_to_512_characters_long() {
+        let rows: HashMap<String, Uuid> = [("123".to_string(), Uuid::nil())].into();
+        let record = |service: String| CostRecord {
+            account_id: "123".to_string(),
+            day: "2026-12-01".to_string(),
+            service,
+            amount: 5.0,
+            ..CostRecord::default()
+        };
+        let (points, _) = to_series_points(&rows, &[record("é".repeat(512))]);
+        assert_eq!(points[0].service, "é".repeat(512));
+        // Its figures are of one series, which is what is stored and read back.
+        let long = [513, 100_000].map(|length| record("é".repeat(length)));
+        let (points, _) = to_series_points(&rows, &long);
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].service, "é".repeat(512));
+        assert_eq!(points[0].amount, 10.0);
     }
 
     #[test]

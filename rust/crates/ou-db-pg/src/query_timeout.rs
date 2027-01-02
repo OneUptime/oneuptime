@@ -12,7 +12,7 @@
 
 use parking_lot::Mutex;
 use sqlx::pool::PoolConnection;
-use sqlx::{PgConnection, PgPool, Postgres};
+use sqlx::{Executor as _, PgConnection, PgPool, Postgres};
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
@@ -425,8 +425,10 @@ impl CancelOnTimeoutPool {
     }
 }
 
+/// Sends `command` as it is, not as a prepared statement: PostgreSQL then lets go of the last
+/// statement that was prepared to run once (`kept_statements`).
 async fn run_command(conn: &mut PgConnection, command: &'static str) -> Result<(), sqlx::Error> {
-    sqlx::query(command).execute(conn).await.map(|_| ())
+    conn.execute(command).await.map(|_| ())
 }
 
 /// An explicit PostgreSQL transaction whose statements are each bounded by

@@ -181,6 +181,42 @@ pub fn missing_capability_for_step(
     None
 }
 
+/// A list of a Synthetic step, whose script runs for each name in it, and the names a probe knows.
+type RunsIn = (&'static str, &'static [&'static str]);
+const BROWSERS: RunsIn = ("browserTypes", &["Chromium", "Firefox"]);
+const SCREEN_SIZES: RunsIn = ("screenSizeTypes", &["Desktop", "Mobile", "Tablet"]);
+
+/// The names in a step's list that a probe knows, each once and in the list's order. Of a list
+/// without any it is the first that a probe knows, as a probe runs it.
+fn named_once(step: &Value, (list, known): RunsIn) -> Vec<&'static str> {
+    let list = step.get(list).and_then(Value::as_array);
+    let mut named = Vec::new();
+    for name in list.into_iter().flatten().filter_map(Value::as_str) {
+        let name = known.iter().copied().find(|known| *known == name);
+        named.extend(name.filter(|name| !named.contains(name)));
+    }
+    if named.is_empty() {
+        named.extend(known.first());
+    }
+    named
+}
+
+/// Has the lists of a step name each browser and screen size once. They are stored as somebody
+/// wrote them, and a probe of 19.1.0 or older runs the script for each pair of their names, also
+/// for one that it has run already.
+fn name_each_once(step: &mut Value) {
+    let step = match step.get_mut("value") {
+        Some(step) => step,
+        None => step,
+    };
+    for runs_in in [BROWSERS, SCREEN_SIZES] {
+        let once = json!(named_once(step, runs_in));
+        if let Some(names) = step.get_mut(runs_in.0).filter(|names| !names.is_null()) {
+            *names = once;
+        }
+    }
+}
+
 /// Builds the synthetic `ProbeMonitorResponse` for a step withheld from an older probe
 /// (`ProbeStepGate.buildStepNotRun`).
 pub fn build_step_not_run(
@@ -205,28 +241,8 @@ pub fn build_step_not_run(
     if let Some(obj) = response.as_object_mut() {
         match monitor_type {
             Some("Synthetic Monitor") => {
-                let browsers: Vec<String> = step_value
-                    .get("browserTypes")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| vec!["Chromium".to_string()]);
-                let screens: Vec<String> = step_value
-                    .get("screenSizeTypes")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| vec!["Desktop".to_string()]);
+                let browsers = named_once(step_value, BROWSERS);
+                let screens = named_once(step_value, SCREEN_SIZES);
 
                 let mut synthetic = Vec::with_capacity(browsers.len() * screens.len());
                 for browser in &browsers {
@@ -268,6 +284,7 @@ pub fn build_step_not_run(
 /// Filters out steps that `request_body.probeCapabilities` cannot run and generates
 /// synthetic `WithheldStepReport`s for each withheld step
 /// (`ProbeStepGate.keepStepsFromProbesTooOld`). `release` is the one this OneUptime runs.
+/// The steps that are left name each browser and screen size once.
 pub fn keep_steps_from_probes_too_old(
     items: Vec<Value>,
     probe_id: &str,
@@ -303,13 +320,12 @@ pub fn keep_steps_from_probes_too_old(
         }
 
         let mut kept_steps = Vec::with_capacity(steps.len());
-        let mut any_withheld = false;
-        for step in steps {
+        for mut step in steps {
+            name_each_once(&mut step);
             let step_val = step.get("value").unwrap_or(&step);
             if let Some(capability) =
                 missing_capability_for_step(step_val, monitor_type.as_deref(), &caps)
             {
-                any_withheld = true;
                 let step_id = stored_id(step_val.get("id")).unwrap_or_default();
                 let response = build_step_not_run(
                     monitor_type.as_deref(),
@@ -332,17 +348,15 @@ pub fn keep_steps_from_probes_too_old(
             }
         }
 
-        if any_withheld {
-            if kept_steps.is_empty() {
-                // No runnable steps remain for this probe — withhold the whole item.
-                continue;
-            }
-            if let Some(arr) = item
-                .pointer_mut("/monitorSteps/value/monitorStepsInstanceArray")
-                .and_then(Value::as_array_mut)
-            {
-                *arr = kept_steps;
-            }
+        if kept_steps.is_empty() {
+            // No runnable steps remain for this probe — withhold the whole item.
+            continue;
+        }
+        if let Some(arr) = item
+            .pointer_mut("/monitorSteps/value/monitorStepsInstanceArray")
+            .and_then(Value::as_array_mut)
+        {
+            *arr = kept_steps;
         }
         handed_out.push(item);
     }
@@ -508,6 +522,104 @@ mod tests {
         }
         let asks = withheld("Port", json!(true), json!([probe_capability::LDAP_ANSWER]));
         assert_eq!((asks.items.len(), asks.withheld_reports.len()), (1, 0));
+    }
+
+    /// A project writes both lists, and the server made a result for each name of a browser with
+    /// each name of a screen size: some thousand of each were more than its memory holds.
+    #[test]
+    fn a_synthetic_step_that_did_not_run_has_one_result_for_each_browser_and_screen_size() {
+        let results = |browsers: Value, screens: Value| -> Vec<[String; 2]> {
+            let step = json!({
+                "id": "s",
+                "browserTypes": browsers,
+                "screenSizeTypes": screens,
+                "totpSecrets": { "Mfa": { "secret": "x" } },
+            });
+            let item = json!({
+                "_id": "m-1",
+                "projectId": "p-1",
+                "monitorType": "Synthetic Monitor",
+                "monitorSteps": { "value": { "monitorStepsInstanceArray": [{ "value": step }] } }
+            });
+            let gated = keep_steps_from_probes_too_old(
+                vec![item],
+                "probe-1",
+                &json!({}),
+                ItemForProbeKind::Monitor,
+                None,
+                Utc::now(),
+            );
+            let results = &gated.withheld_reports[0].response["syntheticMonitorResponse"];
+            let of = |result: &Value, key: &str| result[key].as_str().unwrap_or("none").to_string();
+            let each = results.as_array().into_iter().flatten();
+            each.map(|result| ["browserType", "screenSizeType"].map(|key| of(result, key)))
+                .collect()
+        };
+        let named = results(
+            json!(["Firefox", "Chromium", "Netscape"].repeat(40)),
+            json!(["Tablet", "Desktop", "Mobile", "Watch"].repeat(40)),
+        );
+        assert_eq!(named.len(), 6);
+        let expected = ["Firefox", "Chromium"].map(|browser| {
+            ["Tablet", "Desktop", "Mobile"].map(|screen| [browser, screen].map(str::to_string))
+        });
+        assert_eq!(named, expected.concat());
+        // A probe runs a script that names none it knows in Chromium on a desktop.
+        for none in [Value::Null, json!([]), json!(["Netscape", 1])] {
+            assert_eq!(results(none.clone(), none), [["Chromium", "Desktop"]]);
+        }
+    }
+
+    /// A probe of 19.1.0 runs the script for each pair of the names in the two lists, and one
+    /// from before the Rust probe also for names that it does not know. What is stored names a
+    /// browser as often as somebody wrote it.
+    #[test]
+    fn a_probe_is_handed_each_browser_and_screen_size_of_a_step_once() {
+        let handed = |step: &Value, kind: ItemForProbeKind, capabilities: &[&str]| {
+            let item = json!({
+                "_id": "m-1",
+                "projectId": "p-1",
+                "monitorType": "Synthetic Monitor",
+                "monitorSteps": { "value": { "monitorStepsInstanceArray": [step] } }
+            });
+            let asked = json!({ "probeCapabilities": capabilities });
+            let now = Utc::now();
+            let gated =
+                keep_steps_from_probes_too_old(vec![item], "probe-1", &asked, kind, None, now);
+            assert!(gated.withheld_reports.is_empty());
+            gated.items[0]["monitorSteps"]["value"]["monitorStepsInstanceArray"][0].clone()
+        };
+        let browsers = ["Firefox", "Chromium", "Netscape"].repeat(40);
+        let screens = ["Tablet", "Desktop", "Mobile", "Watch"].repeat(40);
+        let stored = json!({
+            "id": "s",
+            "customCode": "return 1;",
+            "browserTypes": browsers,
+            "screenSizeTypes": screens,
+        });
+        let once = json!({
+            "id": "s",
+            "customCode": "return 1;",
+            "browserTypes": ["Firefox", "Chromium"],
+            "screenSizeTypes": ["Tablet", "Desktop", "Mobile"],
+        });
+        for kind in [ItemForProbeKind::Monitor, ItemForProbeKind::MonitorTest] {
+            for capabilities in [&[][..], &[probe_capability::TOTP_CODES]] {
+                assert_eq!(handed(&stored, kind, capabilities), once);
+                let in_its_envelope = json!({ "_type": "MonitorStep", "value": stored });
+                assert_eq!(handed(&in_its_envelope, kind, capabilities)["value"], once);
+            }
+        }
+        // A probe from before the Rust probe runs the script for each letter of a text.
+        let none_named =
+            json!({ "id": "s", "browserTypes": "Firefox".repeat(40), "screenSizeTypes": [] });
+        let as_a_probe_runs_it =
+            json!({ "id": "s", "browserTypes": ["Chromium"], "screenSizeTypes": ["Desktop"] });
+        let without = json!({ "id": "s", "customCode": "return 1;", "browserTypes": null });
+        for (step, expected) in [(&none_named, &as_a_probe_runs_it), (&without, &without)] {
+            let step = handed(step, ItemForProbeKind::MonitorTest, &[]);
+            assert_eq!(step, *expected);
+        }
     }
 
     /// In the Dashboard's own words, which it shows in the reader's language (issue #18152).

@@ -859,9 +859,16 @@ describe("getAiLogDetail", () => {
         entry({ kind: IncidentAlertAiLogKind.Command, command: "uptime" }),
       ),
     ).toEqual({ text: "uptime", isOwnWords: false, isCommand: true });
+  });
+
+  test("a command the caller's role may not read says so, in the page's own words", () => {
     expect(
       getAiLogDetail(entry({ kind: IncidentAlertAiLogKind.Command })),
-    ).toBeNull();
+    ).toEqual({
+      text: "Command not shown to your role",
+      isOwnWords: true,
+      isCommand: false,
+    });
   });
 });
 

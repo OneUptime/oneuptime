@@ -124,6 +124,8 @@ Os feriados são guardados uma única vez, em um calendário de feriados, em vez
 
 Em vez de digitar os feriados, um calendário pode seguir um calendário público de feriados: em **Link do calendário**, na página dele, clique em **Adicionar link** e cole o link iCal (.ics) desse calendário. O OneUptime o lê na hora e depois todos os dias, e mantém os eventos de dia inteiro dele como feriados, então os do próximo ano já estão lá sem ninguém precisar digitá-los. O link é armazenado criptografado e nunca mais é mostrado: o cartão mostra o site de onde ele é lido, quando foi lido pela última vez e o que deu errado se uma leitura falhou.
 
+Um calendário é compartilhado por todo o projeto: as escalas de qualquer equipe podem segui-lo. Por isso, criar, editar ou excluir um calendário, ou um feriado dele, exige uma permissão de escalas de plantão [com escopo em todos os recursos do projeto](/docs/permissions/index#escopo-até-onde-vai-uma-permissão-concedida). Se a sua função é limitada ao que você possui ou a alguns rótulos, os botões ficam bloqueados e dizem por quê; você ainda vê todos os calendários e pode escolher um para uma camada das suas próprias escalas.
+
 Em cada feriado, do início do dia até o fim dele no relógio da escala, ninguém da camada fica de plantão:
 
 - As camadas abaixo dela assumem, como fazem fora do horário ativo dela. Sem nenhuma camada abaixo, ninguém é acionado.

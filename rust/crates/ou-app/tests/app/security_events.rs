@@ -320,7 +320,7 @@ async fn events_an_earlier_build_kept_for_30_days_stay_as_long_as_their_project_
         return Ok(());
     };
     let pool = services.db.connect().await?;
-    let (year, quarter, default, forever) = (
+    let (year, quarter, default, longest) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -336,7 +336,7 @@ async fn events_an_earlier_build_kept_for_30_days_stay_as_long_as_their_project_
         ),
         (quarter, Some(90), None),
         (default, Some(15), None),
-        (forever, Some(100_000), None),
+        (longest, Some(100_000), None),
     ] {
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "defaultTelemetryRetentionInDays", "telemetryRetentionConfig")
@@ -365,6 +365,13 @@ async fn events_an_earlier_build_kept_for_30_days_stay_as_long_as_their_project_
     clickhouse
         .insert_json_each_row_bytes("SecurityEventItemV1Local", events.as_bytes())
         .await?;
+    // What one of them keeps of each type cannot be read: it keeps its 15 days.
+    sqlx::query(
+        r#"UPDATE "Project" SET "telemetryRetentionConfig" = '{"securityEvents": 1e400}' WHERE "_id" = $1"#,
+    )
+    .bind(default)
+    .execute(&pool)
+    .await?;
 
     let env = services.env(&[]);
     let runner = AppDomainDataMigrationRunner::new(
@@ -394,7 +401,7 @@ async fn events_an_earlier_build_kept_for_30_days_stay_as_long_as_their_project_
     .await?;
     assert_eq!(
         kept,
-        [(quarter, 90), (year, 365), (forever, 20_000)].map(|(project, days)| {
+        [(quarter, 90), (year, 365), (longest, 3_650)].map(|(project, days)| {
             json!({ "projectId": project.to_string(), "filed": "Service", "days": days })
         })
     );
@@ -406,7 +413,7 @@ async fn events_an_earlier_build_kept_for_30_days_stay_as_long_as_their_project_
         1,
     )
     .await?;
-    assert!(parts[0]["days"].as_u64() > Some(19_000), "{parts:?}");
+    assert!(parts[0]["days"].as_u64() > Some(3_600), "{parts:?}");
     pool.close().await;
     Ok(())
 }

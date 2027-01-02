@@ -41,6 +41,7 @@ async fn the_record_lists_the_stores_with_personal_data_the_reader_may_read_with
         Uuid::new_v4(),
         Uuid::new_v4(),
     );
+    let (elsewhere, their_team, dora) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let (checkout, search, team, ada, bob, carol) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -117,6 +118,31 @@ async fn the_record_lists_the_stores_with_personal_data_the_reader_may_read_with
             &format!(
                 r#"INSERT INTO "DataStoreOwnerTeam" ("version", "projectId", "teamId", "dataStoreId")
                    VALUES (1, '{{project}}', '{team}', '{orders}')"#
+            ),
+            // Dora is none, by the rows of another project than the store's.
+            &format!(
+                r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+                   VALUES ('{dora}', 1, 'dora@example.com', 'Dora', '{dora}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+                   VALUES ('{elsewhere}', 1, 'Elsewhere', 'elsewhere')"#
+            ),
+            &format!(
+                r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+                   VALUES ('{their_team}', 1, '{elsewhere}', 'Theirs', 'theirs')"#
+            ),
+            &format!(
+                r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+                   VALUES (1, '{elsewhere}', '{their_team}', '{dora}', true)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreOwnerUser" ("version", "projectId", "userId", "dataStoreId")
+                   VALUES (1, '{elsewhere}', '{dora}', '{orders}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreOwnerTeam" ("version", "projectId", "teamId", "dataStoreId")
+                   VALUES (1, '{elsewhere}', '{their_team}', '{orders}')"#
             ),
         ])
         .await?;

@@ -12,6 +12,11 @@ use ou_db_pg::{
     SqlxPgExecutor, UpdateBy,
 };
 use ou_setup::migrations_17x::DomainDataMigrationRunner;
+use ou_telemetry::otlp_http::PipelineConfigProvider;
+use ou_telemetry::pipeline_config::PgPipelineConfigProvider;
+use ou_telemetry::telemetry_config::TelemetryConfigVersions;
+use ou_telemetry::ttl_cache::ManualClock;
+use ou_telemetry::BudgetSignal;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -70,8 +75,10 @@ impl Rules {
     async fn create(&self, table: &str, fields: Value) -> TestResult<Answer> {
         let mut row = row(fields);
         row.insert("projectId".to_string(), json!(self.project.to_string()));
-        row.insert("name".to_string(), json!("A rule"));
         let table = find_table(table).ok_or("the table")?;
+        if table.find_column("name").is_some() {
+            row.insert("name".to_string(), json!("A rule"));
+        }
         let created = self
             .service
             .create(table, row, &self.props, Vec::new())
@@ -99,6 +106,65 @@ impl Rules {
         }
     }
 
+    /// Adds `copies` of a saved rule, as they were there before saves were held to a limit.
+    async fn copy(&self, table: &str, id: &str, copies: i64) -> TestResult {
+        let copy = format!(
+            r#"INSERT INTO "{table}"
+               SELECT (jsonb_populate_record(rule, jsonb_build_object('_id', gen_random_uuid()))).*
+               FROM "{table}" AS rule, generate_series(1, $2) WHERE rule."_id" = $1"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(copy))
+            .bind(Uuid::parse_str(id)?)
+            .bind(copies)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// As [`copy`](Self::copy), for each of so many new services.
+    async fn copy_for_services(&self, rule: &str, services: i32, copies: i32) -> TestResult {
+        sqlx::query(
+            r#"WITH added AS (INSERT INTO "Service" ("projectId", "name", "slug", "version")
+                              SELECT $1, 's' || n, 's' || n, 1 FROM generate_series(1, $3) AS n
+                              RETURNING "_id")
+               INSERT INTO "MetricPipelineRule"
+               SELECT (jsonb_populate_record(rule, jsonb_build_object('_id', gen_random_uuid(), 'serviceId', added."_id"))).*
+               FROM "MetricPipelineRule" AS rule, added, generate_series(1, $4) WHERE rule."_id" = $2"#,
+        )
+        .bind(self.project)
+        .bind(Uuid::parse_str(rule)?)
+        .bind(services)
+        .bind(copies)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The metric rules that the project's metrics go through as they arrive.
+    async fn metric_rules_used(&self) -> TestResult<Vec<String>> {
+        let clock = ManualClock::new();
+        let versions = Arc::new(TelemetryConfigVersions::new(None, None, clock.clone()));
+        let config = PgPipelineConfigProvider::new(self.pool.clone(), versions, clock)
+            .get_project_config(&self.project.to_string(), BudgetSignal::Metrics)
+            .await?;
+        let rules = config.metric_rules.iter();
+        Ok(rules.map(|rule| rule.id.clone()).collect())
+    }
+
+    async fn add_service(&self, name: &str) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $3)"#,
+        )
+        .bind(id)
+        .bind(self.project)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
     /// A column of a saved row, as PostgreSQL has it.
     async fn saved(&self, table: &str, id: &str, column: &str) -> TestResult<Value> {
         let read = format!(r#"SELECT to_jsonb("{column}") FROM "{table}" WHERE "_id" = $1"#);
@@ -112,6 +178,251 @@ impl Rules {
 
 fn row(value: Value) -> PgRow {
     value.as_object().cloned().unwrap_or_default()
+}
+
+/// A rule of each list that ingest reads for a project, with what the list's rules are called.
+fn of_each_list() -> [(&'static str, Value, &'static str); 8] {
+    let filter = json!({ "filterQuery": "name = 'a'", "action": "drop" });
+    let scrub = json!({ "patternType": "email", "scrubAction": "redact", "fieldsToScrub": "both" });
+    let price = json!({
+        "modelPrefix": "a-model", "inputPricePerMillionTokensInUSD": 1,
+        "outputPricePerMillionTokensInUSD": 1,
+    });
+    let for_all = "metric pipeline rules that apply to every service";
+    [
+        ("LogPipeline", json!({}), "log pipelines of a project"),
+        ("TracePipeline", json!({}), "trace pipelines of a project"),
+        (
+            "LogDropFilter",
+            filter.clone(),
+            "log drop filters of a project",
+        ),
+        ("TraceDropFilter", filter, "trace drop filters of a project"),
+        (
+            "LogScrubRule",
+            scrub.clone(),
+            "log scrub rules of a project",
+        ),
+        (
+            "TraceScrubRule",
+            with(&scrub, json!({ "fieldsToScrub": "all" })),
+            "trace scrub rules of a project",
+        ),
+        ("LlmModelPrice", price, "LLM model prices of a project"),
+        ("MetricPipelineRule", json!({ "ruleType": "Drop" }), for_all),
+    ]
+}
+
+/// `fields` with `more`.
+fn with(fields: &Value, more: Value) -> Value {
+    let mut fields = row(fields.clone());
+    fields.extend(row(more));
+    Value::Object(fields)
+}
+
+#[tokio::test]
+async fn no_more_rules_of_a_list_can_be_on_than_are_read() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    for (table, fields, what) in of_each_list() {
+        let first = rules.create(table, fields.clone()).await??;
+        rules.copy(table, &first, 9_998).await?;
+        // Two at once, and room for one.
+        let (one, other) = tokio::join!(
+            rules.create(table, fields.clone()),
+            rules.create(table, fields.clone())
+        );
+        let refused = Err(format!(
+            "At most 10,000 {what} can be on. Turn off or delete one first."
+        ));
+        let (one, other) = (one?, other?);
+        assert_ne!(one.is_ok(), other.is_ok(), "{table}: {one:?}, {other:?}");
+        assert!([one, other].contains(&refused), "{table}");
+
+        // One that is off can be there, and is not turned on.
+        let off = with(&fields, json!({ "isEnabled": false }));
+        let off = rules.create(table, off).await??;
+        let on = json!({ "isEnabled": true });
+        assert_eq!(rules.update(table, &off, on.clone()).await?, refused);
+        // Those that are on can be changed, and one that is turned off leaves room.
+        let description = json!({ "description": "Why it is there" });
+        rules.update(table, &first, description).await??;
+        let changed = json!({ "isEnabled": false });
+        rules.update(table, &first, changed).await??;
+        rules.update(table, &off, on).await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_service_can_have_its_first_metric_rules_whatever_others_have() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    let table = "MetricPipelineRule";
+    let [many, few] = [
+        rules.add_service("many").await?,
+        rules.add_service("few").await?,
+    ];
+    let of = |service: Uuid| json!({ "ruleType": "Drop", "serviceId": service.to_string() });
+    let first = rules.create(table, of(many)).await??;
+    rules.copy(table, &first, 5_098).await?;
+    rules.create(table, of(many)).await??;
+    let refused = Err(
+        "At most 5,000 metric pipeline rules for single services can be on beyond the first 100, or 80\u{a0}KB, of each. Turn off or delete one first."
+            .to_string(),
+    );
+    assert_eq!(rules.create(table, of(many)).await?, refused);
+
+    let of_few = rules.create(table, of(few)).await??;
+    rules.copy(table, &of_few, 98).await?;
+    let hundredth = rules.create(table, of(few)).await??;
+    assert_eq!(rules.create(table, of(few)).await?, refused);
+    // Those for every service have room of their own.
+    rules.create(table, json!({ "ruleType": "Drop" })).await??;
+
+    // One that is moved is one more of the service it is moved to.
+    let [to_many, to_few] = [many, few].map(|service| json!({ "serviceId": service.to_string() }));
+    assert_eq!(rules.update(table, &hundredth, to_many).await?, refused);
+    rules.update(table, &first, to_few).await??;
+    assert_eq!(rules.metric_rules_used().await?.len(), 5_201);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_metric_rule_that_would_put_another_services_out_of_use_is_refused() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    let table = "MetricPipelineRule";
+    let [one, payments] = [
+        rules.add_service("one").await?,
+        rules.add_service("payments").await?,
+    ];
+    // Ten services with a thousand each, from before that was refused.
+    let drop = json!({ "ruleType": "Drop", "serviceId": one.to_string() });
+    let first = rules.create(table, drop).await??;
+    rules.copy(table, &first, 999).await?;
+    rules.copy_for_services(&first, 9, 1_000).await?;
+
+    let refused = Err(
+        "At most 10,000 metric pipeline rules for single services can be on. Turn off or delete one first."
+            .to_string(),
+    );
+    let redact = json!({
+        "ruleType": "RedactAttribute", "addAttributeKey": "user.email",
+        "serviceId": payments.to_string(),
+    });
+    assert_eq!(rules.create(table, redact.clone()).await?, refused);
+    let [on, off] = [true, false].map(|is_on| json!({ "isEnabled": is_on }));
+    let redact = rules.create(table, with(&redact, off.clone())).await??;
+    assert_eq!(rules.update(table, &redact, on.clone()).await?, refused);
+
+    // Those that are on can be changed, and one that is turned off leaves room for one that is
+    // used then. It does not get its place back from that one, though it was there before.
+    let description = json!({ "description": "Why it is there" });
+    rules.update(table, &first, description).await??;
+    rules.update(table, &first, off).await??;
+    rules.update(table, &redact, on.clone()).await??;
+    assert_eq!(rules.update(table, &first, on).await?, refused);
+    let used = rules.metric_rules_used().await?;
+    assert_eq!((used.len(), used.contains(&redact)), (10_000, true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_metric_rules_of_all_services_have_no_more_text_than_is_read() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    let table = "MetricPipelineRule";
+    let mut services = Vec::new();
+    for name in ["long", "other", "another"] {
+        services.push(rules.add_service(name).await?.to_string());
+    }
+    let filters = |kb: usize| json!([{ "checkOn": "Metric Name", "conditionType": "Equal To", "value": "a".repeat(kb << 10) }]);
+    let of = |service: usize, kb: usize| json!({ "ruleType": "Drop", "serviceId": services[service], "filters": filters(kb) });
+    let refused = |most: &str| {
+        Err(format!(
+            "At most {most}. Make this one shorter, or turn off or delete others first."
+        ))
+    };
+    let of_later = refused("4\u{a0}MB of metric pipeline rules for single services can be on beyond the first 100, or 80\u{a0}KB, of each");
+
+    // A long rule leaves the other services room for short ones.
+    rules.create(table, of(0, 3 << 10)).await??;
+    assert_eq!(rules.create(table, of(1, 2 << 10)).await?, of_later);
+    let short = rules.create(table, of(1, 60)).await??;
+    let longer = json!({ "filters": filters(2 << 10) });
+    assert_eq!(rules.update(table, &short, longer).await?, of_later);
+
+    // Nor do the short ones take its place.
+    rules.copy_for_services(&short, 83, 1).await?;
+    let of_all = refused("8\u{a0}MB of metric pipeline rules for single services can be on");
+    assert_eq!(rules.create(table, of(2, 60)).await?, of_all);
+    rules.create(table, of(2, 1)).await??;
+    assert_eq!(rules.metric_rules_used().await?.len(), 86);
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_more_text_of_a_list_can_be_on_than_is_read() -> TestResult {
+    let Some(rules) = Rules::start().await? else {
+        return Ok(());
+    };
+    for (pipelines, column, processors, what) in [
+        (
+            "LogPipeline",
+            "logPipelineId",
+            "LogPipelineProcessor",
+            "log",
+        ),
+        (
+            "TracePipeline",
+            "tracePipelineId",
+            "TracePipelineProcessor",
+            "trace",
+        ),
+    ] {
+        let pipeline = rules.create(pipelines, json!({})).await??;
+        let settings = |mb: usize| json!({ "sourceKey": "a".repeat(mb << 20), "targetKey": "b" });
+        let named = json!({ "processorType": "AttributeRemapper", column: pipeline });
+        let of = |mb: usize| with(&named, json!({ "configuration": settings(mb) }));
+        let refused = Err(format!(
+            "At most 8\u{a0}MB of {what} pipeline processors of a project can be on. Make this one shorter, or turn off or delete others first."
+        ));
+        let long = rules.create(processors, of(6)).await??;
+        let short = rules.create(processors, of(1)).await??;
+        assert_eq!(rules.create(processors, of(1)).await?, refused);
+        let longer = json!({ "configuration": settings(2) });
+        assert_eq!(
+            rules.update(processors, &short, longer.clone()).await?,
+            refused
+        );
+
+        // A list that had more before can be changed to anything that has no more.
+        let before = format!(r#"UPDATE "{processors}" SET configuration = $1 WHERE "_id" = $2"#);
+        sqlx::query(sqlx::AssertSqlSafe(before))
+            .bind(settings(12))
+            .bind(Uuid::parse_str(&long)?)
+            .execute(&rules.pool)
+            .await?;
+        rules
+            .update(processors, &short, json!({ "sortOrder": 7 }))
+            .await??;
+        assert_eq!(
+            rules.update(processors, &short, longer.clone()).await?,
+            refused
+        );
+        let shorter = json!({ "configuration": settings(9) });
+        rules.update(processors, &long, shorter).await??;
+        rules
+            .update(processors, &long, json!({ "isEnabled": false }))
+            .await??;
+        rules.update(processors, &short, longer).await??;
+    }
+    Ok(())
 }
 
 #[tokio::test]

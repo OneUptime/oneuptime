@@ -139,18 +139,34 @@ async fn are_all_found(
 
 impl Reach {
     /// Of an incident that is being declared, whose monitors and status pages all have to be the
-    /// project's.
+    /// project's, and whose monitors are ones the caller could declare it with: those they may
+    /// read, for whoever may read some. One they may not read and one that is none are answered
+    /// alike. A status page they may not read is counted ([`Audience::of`]).
     pub(super) async fn of_draft(
         pool: &PgPool,
+        service: &PgService,
         project_id: Uuid,
+        props: &InteractionProps,
         draft: &IncidentDraft,
     ) -> Result<Self, DbError> {
         let monitors = r#"SELECT COUNT(*) FROM "Monitor"
             WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL"#;
-        if !are_all_found(pool, monitors, &draft.monitor_ids, project_id).await? {
-            return Err(DbError::BadData(
+        let monitors_not_found = || {
+            DbError::BadData(
                 "One or more of these monitors were not found in this project.".to_owned(),
-            ));
+            )
+        };
+        if !are_all_found(pool, monitors, &draft.monitor_ids, project_id).await? {
+            return Err(monitors_not_found());
+        }
+        let incidents = find_table("Incident").ok_or_else(table_missing)?;
+        let named = Map::from_iter([("monitors".to_owned(), json!(draft.monitor_ids))]);
+        match service
+            .check_named_records_of(incidents, &named, props)
+            .await
+        {
+            Err(DbError::BadData(_)) => return Err(monitors_not_found()),
+            checked => checked?,
         }
         let pages = r#"SELECT COUNT(*) FROM "StatusPage"
             WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL"#;

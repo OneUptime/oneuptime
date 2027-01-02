@@ -70,10 +70,16 @@ pub fn canonical_id(id: &str) -> Option<String> {
 }
 
 /// `String(value).trim().toLowerCase()` of an id, or `None` when that is empty
-/// (`MonitorStepRetryHints.idOf`).
+/// (`MonitorStepRetryHints.idOf`) or longer than any id: a text of any length may stand there.
 pub fn id_of(value: Option<&Value>) -> Option<String> {
-    let id = object_id(value)?.trim().to_lowercase();
-    (!id.is_empty()).then_some(id)
+    let id = match value? {
+        Value::Object(wrapper) => wrapper.get("value")?,
+        id => id,
+    };
+    let id = id.as_str()?.trim();
+    (1..=MAX_ID_LENGTH)
+        .contains(&id.len())
+        .then(|| id.to_ascii_lowercase())
 }
 
 /// An array's items, or none when `value` is not an array.
@@ -184,6 +190,15 @@ mod tests {
         assert_eq!(object_id(None), None);
         assert_eq!(id_of(Some(&json!(" AbC "))).as_deref(), Some("abc"));
         assert_eq!(id_of(Some(&json!("  "))), None);
+    }
+
+    #[test]
+    fn a_text_too_long_for_an_id_is_none() {
+        let id = "a".repeat(MAX_ID_LENGTH);
+        let with_blanks = json!(format!("  {id}\n"));
+        assert_eq!(id_of(Some(&with_blanks)).as_deref(), Some(id.as_str()));
+        assert_eq!(id_of(Some(&json!(format!("{id}a")))), None);
+        assert_eq!(id_of(Some(&json!(" ".repeat(1024 * 1024)))), None);
     }
 
     #[test]

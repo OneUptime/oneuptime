@@ -86,12 +86,12 @@ struct FakeStripeState {
 }
 
 #[derive(Debug, Default)]
-struct FakeStripe {
+pub(super) struct FakeStripe {
     state: Mutex<FakeStripeState>,
 }
 
 impl FakeStripe {
-    fn new(has_payment_methods: bool) -> Arc<Self> {
+    pub(super) fn new(has_payment_methods: bool) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(FakeStripeState {
                 has_payment_methods,
@@ -279,8 +279,19 @@ impl BillingProvider for FakeStripe {
     async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
         Ok(Vec::new())
     }
-    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
-        Err(BillingError::NotEnabled)
+    async fn get_invoice(&self, customer_id: &str, id: &str) -> Result<Invoice, BillingError> {
+        Ok(Invoice {
+            id: id.to_string(),
+            amount: 100,
+            currency_code: "usd".to_string(),
+            subscription_id: None,
+            status: "open".to_string(),
+            downloadable_link: String::new(),
+            customer_id: customer_id.to_string(),
+            invoice_date: Utc::now(),
+            invoice_number: None,
+            payment_intent_id: None,
+        })
     }
     async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
         Ok(())
@@ -293,7 +304,7 @@ impl BillingProvider for FakeStripe {
     }
 }
 
-fn test_plans() -> SubscriptionPlans {
+pub(super) fn test_plans() -> SubscriptionPlans {
     SubscriptionPlans::from_env([
         (
             "SUBSCRIPTION_PLAN_FREE",

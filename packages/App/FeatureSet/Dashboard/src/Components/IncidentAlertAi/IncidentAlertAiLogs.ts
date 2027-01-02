@@ -120,6 +120,14 @@ export const AI_LOGS_HIDDEN_KIND_NOTES: Partial<
 };
 
 /*
+ * In place of a command the caller may not read, while their role reads
+ * others: one that holds on a label reads what ran where that label is.
+ */
+export const AI_LOGS_COMMAND_NOT_SHOWN: string = translationKey(
+  "Command not shown to your role",
+);
+
+/*
  * The rows below are the page's normalised reading of the route's body:
  * every field the contract leaves optional is null here when it is missing
  * or unreadable.
@@ -543,7 +551,7 @@ export function getAiLogDetail(entry: AiLogsEntry): AiLogDetail | null {
     case IncidentAlertAiLogKind.FixTask:
       return ownWords(describeFixTaskType(entry.codeFixTaskType));
     case IncidentAlertAiLogKind.Command:
-      return serverText(entry.command);
+      return serverText(entry.command) || ownWords(AI_LOGS_COMMAND_NOT_SHOWN);
     default:
       return null;
   }

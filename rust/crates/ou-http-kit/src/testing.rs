@@ -15,7 +15,7 @@ use reqwest::ClientBuilder;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::ffi::OsString;
 use std::fmt;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -79,7 +79,8 @@ impl TestCa {
 
 /// An address of this machine whose port never answers, as that of a machine that is down: the
 /// queue of its listener is full, and Linux drops what more people send. It is another one than
-/// 127.0.0.1, so a server there can have the same port.
+/// 127.0.0.1, so a server there can have the same port: the first after it where nobody has the
+/// port yet, as another test may by chance.
 #[derive(Debug)]
 pub struct SilentAddress {
     address: SocketAddr,
@@ -89,9 +90,15 @@ pub struct SilentAddress {
 impl SilentAddress {
     /// The one with this port.
     pub async fn on(port: u16) -> std::io::Result<Self> {
-        let socket = TcpSocket::new_v4()?;
-        socket.bind(SocketAddr::from(([127, 0, 0, 2], port)))?;
-        let listener = socket.listen(0)?;
+        let mut last = 2;
+        let listener = loop {
+            let socket = TcpSocket::new_v4()?;
+            match socket.bind(SocketAddr::from(([127, 0, 0, last], port))) {
+                Ok(()) => break socket.listen(0)?,
+                Err(error) if error.kind() == ErrorKind::AddrInUse && last < 20 => last += 1,
+                Err(error) => return Err(error),
+            }
+        };
         let address = listener.local_addr()?;
         let queued = TcpStream::connect(address).await?;
         Ok(Self {

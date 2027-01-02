@@ -28,6 +28,7 @@ use ou_network_events::syslog::message::parse_syslog_message;
 use ou_security::request_body::BodyRefusal;
 use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::RpmRateLimiter;
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -654,6 +655,7 @@ async fn an_aws_accounts_streamed_logs_are_of_the_resources_they_come_from() -> 
 /// refused whole.
 #[tokio::test]
 async fn a_broken_record_costs_a_delivery_none_of_its_others() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-secret"));
     let app = secondary::router(state);
@@ -879,6 +881,7 @@ async fn a_google_cloud_projects_streamed_logs_are_of_the_resources_they_come_fr
 
 #[tokio::test]
 async fn cloud_streams_firehose_pubsub_and_vercel() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, oidc) = TelemetryState::in_memory();
     store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-secret"));
     store.upsert_cloud_stream(CloudStreamConnection::gcp(
@@ -1114,6 +1117,7 @@ async fn cloud_streams_firehose_pubsub_and_vercel() -> TestResult {
 
 #[tokio::test]
 async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     let srv_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     store.upsert_key(TelemetryKeyPolicy::server(srv_id, "proj-1", "srv-secret"));
@@ -1783,6 +1787,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
 
 #[tokio::test]
 async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResult {
+    keep_fixed_times();
     let (state, store, buf, _, oidc) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server(
         "k-e1",
@@ -3786,6 +3791,7 @@ fn post(uri: &str) -> axum::http::request::Builder {
 
 #[tokio::test]
 async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned() -> TestResult {
+    keep_fixed_times();
     let (mut state, store, buffer, _, oidc) = TelemetryState::in_memory();
     let key_id = "bbbbbbbb-1111-4111-8111-111111111111";
     store.upsert_key(TelemetryKeyPolicy::server(key_id, "proj-c", "srv-c"));
@@ -4097,6 +4103,7 @@ async fn syslog_lines_in_any_language_are_logged() -> TestResult {
 async fn syslog_is_read_from_json_as_the_guide_sends_it() -> TestResult {
     const GUIDE: &str =
         include_str!("../../../../../packages/App/FeatureSet/Docs/Content/en/telemetry/syslog.md");
+    keep_fixed_times();
     let (_, guide) = GUIDE.split_once("```json\n").ok_or("the guide's body")?;
     let (guide, _) = guide.split_once("\n```").ok_or("its end")?;
     let messages = serde_json::from_str::<Value>(guide)?["messages"].take();

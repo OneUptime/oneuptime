@@ -11,7 +11,7 @@ use super::sources::{compare, items_of, sources};
 
 /// The functions and constants that hold such a statement and encrypt nothing: the file, the name,
 /// and why that is right.
-const LISTED: [(&str, &str, &str); 8] = [
+const LISTED: [(&str, &str, &str); 9] = [
     (
         "../ee/Rust/ou-ee/src/restore_runner.rs",
         "write_backup_setting",
@@ -21,6 +21,11 @@ const LISTED: [(&str, &str, &str); 8] = [
         "crates/ou-ai/src/auto_remediation/command_tools/test_round.rs",
         "runner",
         "is built for tests alone",
+    ),
+    (
+        "crates/ou-auth/src/pg_store/identity_store.rs",
+        "confirm_totp_authenticator",
+        "clears twoFactorOtpUrl to an empty string once the app is confirmed, which is no secret",
     ),
     (
         "crates/ou-domain-core/src/pg_store/users/account_changes.rs",

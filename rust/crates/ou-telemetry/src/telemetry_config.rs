@@ -30,6 +30,7 @@ use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_db_pg::written_rows::{RowsWritten, WrittenRowsListener};
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
+use ou_runtime::requests::spawn;
 use parking_lot::Mutex;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -177,9 +178,6 @@ pub enum ConfigReadError {
     /// It cannot be read now.
     #[error("{0}")]
     Unreadable(String),
-    /// It is more than is read, until somebody makes it less.
-    #[error("{0}")]
-    TooLarge(String),
 }
 
 impl From<sqlx::Error> for ConfigReadError {
@@ -655,8 +653,7 @@ impl ProjectSet {
             }
             if state.load.is_none() {
                 // Read again in the background; what was read is answered meanwhile.
-                let load = self.start(&mut state, None);
-                ou_runtime::requests::spawn(load);
+                drop(self.start(&mut state, None));
             }
         }
         Ok(cached.value)
@@ -712,6 +709,9 @@ impl ProjectSet {
             version,
             future: future.clone(),
         });
+        // To its end, also when whoever asked for it leaves: nobody else would move it on, and it
+        // would keep its connection to PostgreSQL.
+        spawn(future.clone());
         future
     }
 }
@@ -1051,6 +1051,8 @@ impl<T: Clone + Send + Sync + 'static> PipelineCache<T> {
                     future: future.clone(),
                 },
             );
+            // To its end, as in `ProjectSet::start`.
+            spawn(future.clone());
         }
         future
     }
@@ -1312,20 +1314,20 @@ impl FailedLoads {
     }
 
     /// A batch that came in at `surface` ("OTLP logs") is ingested without
-    /// its project's `what` ("log pipelines").
-    pub fn without(&self, surface: &str, what: &str, project_id: &str, err: &ConfigReadError) {
+    /// `left_out` of its project's `what` ("log pipelines") that are on, the
+    /// newest: they are more than is read.
+    pub fn without(&self, surface: &str, what: &str, project_id: &str, left_out: usize) {
         let Some(not_logged) = self.due(surface, what, "without") else {
             return;
         };
         let since = if not_logged > 0 {
-            format!(" ({not_logged} more batches went without their {what} since the last report)")
+            format!(" ({not_logged} more batches went without some of their {what} since the last report)")
         } else {
             String::new()
         };
-        let message = format!(
-            "{surface}: could not load the {what} of project {project_id}; this batch is ingested without them{since}"
+        tracing::error!(
+            "{surface}: project {project_id} has more {what} on than are read; this batch is ingested without the {left_out} newest{since}"
         );
-        tracing::error!(error = %err, "{message}");
     }
 
     /// A batch is not stored while its project's `what` cannot be had, and is

@@ -244,39 +244,34 @@ fn extract_html_title(html: &str) -> Option<String> {
     Some(html[after_open..after_open + end_rel].to_string())
 }
 
+/// The text of a page: each of its tags, and each script and style with what is in it, is a
+/// space. It goes over the page once, whatever is in it: an end that is nowhere in the rest of
+/// the page is not looked for again.
 fn strip_html_tags(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut blocks = [("<script", Some("</script>")), ("<style", Some("</style>"))];
     let mut cleaned = String::with_capacity(html.len());
-    let mut i = 0;
-    let bytes = html.as_bytes();
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            let rest_lower = html[i..].to_ascii_lowercase();
-            if rest_lower.starts_with("<script") {
-                if let Some(end) = rest_lower.find("</script>") {
-                    cleaned.push(' ');
-                    i += end + 9;
-                    continue;
+    let mut rest = 0;
+    while let Some(tag) = html[rest..].find('<').map(|at| rest + at) {
+        cleaned.push_str(&html[rest..tag]);
+        let end_of = |end: &str| lower[tag..].find(end).map(|at| tag + at + end.len());
+        let mut end = None;
+        for (start, block_end) in &mut blocks {
+            if lower[tag..].starts_with(*start) {
+                end = block_end.and_then(end_of);
+                if end.is_none() {
+                    *block_end = None;
                 }
-            } else if rest_lower.starts_with("<style") {
-                if let Some(end) = rest_lower.find("</style>") {
-                    cleaned.push(' ');
-                    i += end + 8;
-                    continue;
-                }
-            }
-            if let Some(close) = html[i..].find('>') {
-                cleaned.push(' ');
-                i += close + 1;
-                continue;
             }
         }
-        if let Some(ch) = html[i..].chars().next() {
-            cleaned.push(ch);
-            i += ch.len_utf8();
-        } else {
+        let Some(end) = end.or_else(|| end_of(">")) else {
+            rest = tag;
             break;
-        }
+        };
+        cleaned.push(' ');
+        rest = end;
     }
+    cleaned.push_str(&html[rest..]);
     cleaned
 }
 
@@ -346,6 +341,7 @@ pub fn redact_answer(text: &str, secrets: &[String]) -> String {
             while p < ob.len() && is_jwt_part_char(ob[p]) {
                 p += 1;
             }
+            let seg1_end = p;
             let seg1_rest = p - (k + 3);
             if seg1_rest >= 4 && p < ob.len() && ob[p] == b'.' {
                 p += 1;
@@ -366,6 +362,10 @@ pub fn redact_answer(text: &str, secrets: &[String]) -> String {
                     }
                 }
             }
+            // No token starts further on in this part either: it would end where this one does.
+            jwt_redacted.push_str(&out[k..seg1_end]);
+            k = seg1_end;
+            continue;
         }
         if let Some(ch) = out[k..].chars().next() {
             jwt_redacted.push(ch);
@@ -1239,6 +1239,16 @@ mod tests {
         assert!(!redacted.contains("eyJhbGciOiJSUzI1NiJ9"), "{redacted}");
         assert!(!redacted.contains("my-secret-pass"), "{redacted}");
         assert!(redacted.contains("Bearer ****"), "{redacted}");
+
+        // A part that no token starts in is left as it is, and a token after it is found.
+        for (text, shown) in [
+            (format!("eyJeyJabc.de {jwt}"), "eyJeyJabc.de ****"),
+            (format!("eyJabc.{jwt}"), "eyJabc.****"),
+            (format!("eyJé{jwt}eyJ"), "eyJé****"),
+            (format!("eyJ{jwt}.eyJ"), "****.eyJ"),
+        ] {
+            assert_eq!(redact_answer(&text, &[]), shown);
+        }
     }
 
     #[test]
@@ -1250,6 +1260,29 @@ mod tests {
             "502 Bad & Gateway"
         );
         assert_eq!(read_body_text("first line\nsecond line"), "first line");
+
+        // A page without a title is read as its text: without its tags, scripts and styles. What
+        // does not end is no script, no style and no tag.
+        for (page, text) in [
+            (
+                "<html><Style>a > b { }</STYLE>\n<h1>Down</h1>for &lt;1 hour</html>",
+                "Down for <1 hour",
+            ),
+            (
+                "<html>Down<script>if (1 < 2) { }</script> for<style>p { }</style> an hour",
+                "Down for an hour",
+            ),
+            (
+                "<html><script>let a;<style>p { }</style><p>Nedè</p>nå<script>b",
+                "let a; Nedè nå b",
+            ),
+            (
+                "<html>Down <b>for</b> an hour <i <b",
+                "Down for an hour <i <b",
+            ),
+        ] {
+            assert_eq!(read_body_text(page), text);
+        }
     }
 
     #[test]

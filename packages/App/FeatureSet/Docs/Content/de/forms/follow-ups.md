@@ -17,7 +17,7 @@ Ist die **Nachverfolgung** eingeschaltet, können die Personen, die ein Formular
 
 ## Auf der Seite des Datensatzes antworten
 
-Ein Datensatz, den eine Einreichung erstellt hat, zeigt eine Karte **Nachverfolgung**: das Formular, über das er kam, die Personen, die folgen, und die Unterhaltung. Zum Antworten brauchen Sie die Berechtigung, den Datensatz zu bearbeiten.
+Ein Datensatz, den eine Einreichung erstellt hat, zeigt eine Karte **Nachverfolgung**: das Formular, über das er kam, die Personen, die folgen, und die Unterhaltung. Um die Karte zu sehen, brauchen Sie die Berechtigung, die privaten Notizen des Datensatzes zu lesen, und zum Antworten außerdem die Berechtigung, den Datensatz zu bearbeiten.
 
 - **Antwort senden** schickt Ihre Antwort per E-Mail an alle, die folgen, und speichert sie als Ihre private Notiz zum Datensatz.
 - **Person hinzufügen** schickt jemandem einen eigenen Link; **Entfernen** lässt dessen Link nicht mehr funktionieren.

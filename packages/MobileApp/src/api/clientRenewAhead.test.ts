@@ -384,6 +384,7 @@ async function signIn(
     accessToken: server.accessToken,
     refreshToken: server.refreshToken,
     refreshTokenExpiresAt: new Date(atMs + 30 * DAY).toISOString(),
+    serverUrl: SERVER_URL,
   });
 }
 
@@ -427,6 +428,7 @@ beforeEach(async () => {
     accessToken: server.accessToken,
     refreshToken: server.refreshToken,
     refreshTokenExpiresAt: new Date(T0 + 30 * DAY).toISOString(),
+    serverUrl: SERVER_URL,
   });
 
   // Spied afresh each test: the restoreAllMocks below puts the real one back.
@@ -562,6 +564,7 @@ describe("a touch on a session about to run out, or run out", () => {
       accessToken: "not-a-jwt",
       refreshToken: "refresh-at-sign-in",
       refreshTokenExpiresAt: new Date(T0 + 30 * DAY).toISOString(),
+      serverUrl: SERVER_URL,
     });
 
     await touch(T0 + MINUTE);
@@ -1288,6 +1291,7 @@ describe("a renewal that lands after the tokens changed", () => {
       accessToken: signToken(nowMs, TOKEN_LIFETIME_MS, nowMs, OTHER_SESSION_ID),
       refreshToken: "refresh-of-the-newer-sign-in",
       refreshTokenExpiresAt: new Date(nowMs + 30 * DAY).toISOString(),
+      serverUrl: SERVER_URL,
     };
     await storeTokens(newer);
 
@@ -1403,6 +1407,7 @@ describe("what the renewal stores", () => {
       refreshTokenExpiresAt: new Date(
         T0 + TOKEN_LIFETIME_MS - MINUTE + 30 * DAY,
       ).toISOString(),
+      serverUrl: SERVER_URL,
     });
   });
 });

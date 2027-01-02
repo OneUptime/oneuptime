@@ -6,6 +6,7 @@
 
 use crate::otlp_codec::{MetricItemV3, SpanItemV3};
 use crate::span_repair::OPENSTACK_PART_ATTRIBUTES;
+use crate::unpacked::texts_bytes;
 use ou_config::js::trim as js_trim;
 use ou_databases::endpoint::{instance_name as database_instance_name, CallerContext};
 use ou_databases::resolver::{
@@ -23,6 +24,7 @@ use ou_message_queues::resolver::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
 
 /// Canonical OTel-aligned entity type vocabulary matching `Common/Types/Telemetry/EntityType.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -246,6 +248,40 @@ fn is_scrubbed_or_loopback(value: &str) -> bool {
         )
 }
 
+/// The answers to what a request's rows ask, which are often the same. A row is let go once it is
+/// stored, and these last as long as the request: they are no more than so many, and their texts no
+/// longer than so much. Past that an answer is worked out for each row, and is the same.
+#[derive(Debug)]
+struct Answers<Question, Answer> {
+    known: HashMap<Question, Answer>,
+    bytes: usize,
+}
+
+impl<Question: Eq + Hash, Answer: Clone> Answers<Question, Answer> {
+    const MAX_ANSWERS: usize = 10_000;
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+    fn new() -> Self {
+        Self {
+            known: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    fn to(&self, question: &Question) -> Option<Answer> {
+        self.known.get(question).cloned()
+    }
+
+    /// Remembers the `answer` to a `question` whose texts come to `bytes`.
+    fn remember(&mut self, question: Question, bytes: usize, answer: Answer) {
+        let bytes = self.bytes.saturating_add(bytes);
+        if self.known.len() < Self::MAX_ANSWERS && bytes <= Self::MAX_BYTES {
+            self.bytes = bytes;
+            self.known.insert(question, answer);
+        }
+    }
+}
+
 // ============================================================================
 // 1. DatabaseCallEntityKeys
 // ============================================================================
@@ -302,17 +338,15 @@ fn database_memo_key(
 #[derive(Debug)]
 pub struct DatabaseCallEntityKeys {
     project_id: String,
-    memo: HashMap<Vec<Option<String>>, Option<String>>,
+    memo: Answers<Vec<Option<String>>, Option<String>>,
 }
 
 impl DatabaseCallEntityKeys {
-    const MAX_MEMO: usize = 10_000;
-
     /// Creates a per-request resolver for `project_id`.
     pub fn new(project_id: impl Into<String>) -> Self {
         Self {
             project_id: project_id.into(),
-            memo: HashMap::new(),
+            memo: Answers::new(),
         }
     }
 
@@ -329,8 +363,8 @@ impl DatabaseCallEntityKeys {
         }
         let caller = database_caller(attrs);
         let memo_key = database_memo_key(attrs, &caller);
-        if let Some(cached) = self.memo.get(&memo_key) {
-            return cached.clone();
+        if let Some(known) = self.memo.to(&memo_key) {
+            return known;
         }
         let attribute = |key: &str| attrs.get(key).cloned();
         let key = database_call_target(&attribute, &caller).map(|target| {
@@ -341,9 +375,8 @@ impl DatabaseCallEntityKeys {
                 target.endpoint.kubernetes_cluster_name.as_deref(),
             )
         });
-        if self.memo.len() < Self::MAX_MEMO {
-            self.memo.insert(memo_key, key.clone());
-        }
+        let bytes = texts_bytes(memo_key.iter().flatten().map(String::as_str));
+        self.memo.remember(memo_key, bytes, key.clone());
         key
     }
 
@@ -391,7 +424,7 @@ impl DatabaseCallEntityKeys {
 #[derive(Debug)]
 pub struct MessagingEntityKeys {
     project_id: String,
-    memo: HashMap<MessagingMemoKey, Option<String>>,
+    memo: Answers<MessagingMemoKey, Option<String>>,
 }
 
 /// What a row's key was resolved from: whether it is a metric, its kind or metric name, and
@@ -399,14 +432,11 @@ pub struct MessagingEntityKeys {
 type MessagingMemoKey = (bool, String, Vec<Option<String>>);
 
 impl MessagingEntityKeys {
-    /// `MESSAGING_ENTITY_KEY_MAX_MEMO_ENTRIES`.
-    const MAX_MEMO: usize = 10_000;
-
     /// Creates a new messaging resolver for `project_id`.
     pub fn new(project_id: impl Into<String>) -> Self {
         Self {
             project_id: project_id.into(),
-            memo: HashMap::new(),
+            memo: Answers::new(),
         }
     }
 
@@ -451,8 +481,8 @@ impl MessagingEntityKeys {
             .map(|key| attrs.get(*key).cloned())
             .collect();
         let memo_key = (false, kind.unwrap_or_default().to_string(), read);
-        if let Some(cached) = self.memo.get(&memo_key) {
-            return cached.clone();
+        if let Some(known) = self.memo.to(&memo_key) {
+            return known;
         }
         let get = |key: &str| attrs.get(key).cloned();
         let key = self.to_entity_key(resolve_messaging_span(&get, kind));
@@ -476,8 +506,8 @@ impl MessagingEntityKeys {
             .map(Some)
             .collect();
         let memo_key = (true, name.clone(), read);
-        if let Some(cached) = self.memo.get(&memo_key) {
-            return cached.clone();
+        if let Some(known) = self.memo.to(&memo_key) {
+            return known;
         }
         let get = |key: &str| attrs.get(key).cloned();
         let key = self.to_entity_key(resolve_messaging_metric_datapoint(&name, &get));
@@ -486,9 +516,9 @@ impl MessagingEntityKeys {
     }
 
     fn remember(&mut self, memo_key: MessagingMemoKey, key: Option<String>) {
-        if self.memo.len() < Self::MAX_MEMO {
-            self.memo.insert(memo_key, key);
-        }
+        let (_, name, read) = &memo_key;
+        let bytes = texts_bytes(read.iter().flatten().chain([name]).map(String::as_str));
+        self.memo.remember(memo_key, bytes, key);
     }
 
     /// `toEntityKey`: the key of the canonical identity, only when that identity builds an
@@ -554,17 +584,15 @@ fn non_empty_attr<'a>(attrs: &'a BTreeMap<String, String>, key: &str) -> Option<
 #[derive(Debug)]
 pub struct OpenStackTraceEntityKeys {
     project_id: String,
-    memo: HashMap<(String, String, String), String>,
+    memo: Answers<(String, String, String), String>,
 }
 
 impl OpenStackTraceEntityKeys {
-    const MAX_MEMO: usize = 10_000;
-
     /// Creates a new OpenStack span extractor for `project_id`.
     pub fn new(project_id: impl Into<String>) -> Self {
         Self {
             project_id: project_id.into(),
-            memo: HashMap::new(),
+            memo: Answers::new(),
         }
     }
 
@@ -580,16 +608,13 @@ impl OpenStackTraceEntityKeys {
             if let Some(id) = non_empty_attr(&span.attributes, attr_key) {
                 if !is_scrubbed_or_loopback(id) {
                     let memo_key = (cloud_name.clone(), kind.to_string(), id.to_string());
-                    let key = if let Some(cached) = self.memo.get(&memo_key) {
-                        cached.clone()
-                    } else {
+                    let key = self.memo.to(&memo_key).unwrap_or_else(|| {
                         let computed =
                             key_for_openstack_resource(&self.project_id, &cloud_name, kind, id);
-                        if self.memo.len() < Self::MAX_MEMO {
-                            self.memo.insert(memo_key, computed.clone());
-                        }
+                        let bytes = texts_bytes([cloud_name.as_str(), kind, id]);
+                        self.memo.remember(memo_key, bytes, computed.clone());
                         computed
-                    };
+                    });
                     if !span.entity_keys.contains(&key) && !to_add.contains(&key) {
                         to_add.push(key);
                     }

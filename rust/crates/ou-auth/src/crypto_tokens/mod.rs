@@ -167,7 +167,8 @@ impl PasswordHash {
         ou_crypto::generate_password_salt()
     }
 
-    /// Parses a stored scrypt hash with strict parameter ceilings (`N <= 2^20`, `r <= 32`, `p <= 16`).
+    /// Parses a stored scrypt hash with strict parameter ceilings (`N <= 2^20`, `r <= 32`, `p <= 16`,
+    /// and no more than eight times the work of a hash written today).
     pub fn parse(stored: &str) -> Option<ou_crypto::ParsedScryptHash> {
         ou_crypto::parse_scrypt_hash(stored)
     }

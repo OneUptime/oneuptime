@@ -88,7 +88,7 @@ Para escrever um modelo que funcione com o monitor agrupado ou não, use as vari
 
 Uma descrição e notas de remediação são Markdown: elas aparecem na página do incidente ou do alerta, no e-mail e nos canais do Slack e do Microsoft Teams. Os valores que um modelo coloca ali são o que o sistema monitorado enviou - um corpo ou cabeçalho de resposta, uma requisição ou um e-mail recebido, os rótulos de um dispositivo ou de uma série -, então cada um é colocado como texto. Ele é lido exatamente como foi enviado, onde quer que o modelo o coloque, e um link, uma imagem, uma tag HTML ou uma menção do Slack como `<!channel>` dentro dele aparece como texto em vez de agir. Um endereço web solto em um valor ainda vira um link, que mostra para onde leva. O Markdown que você escreve no próprio modelo é renderizado como você o escreveu.
 
-Um valor pode ter qualquer tamanho - um corpo de resposta ou um log de muitos megabytes - e a notificação ainda sai com ele. Cada canal transporta o que aceita, e uma descrição longa demais para ele é cortada, em uma quebra de linha quando houver, terminando com "… (truncated — see OneUptime for the full text)":
+Um valor pode ter muitos megabytes - um corpo de resposta ou um log - e a notificação ainda sai com ele. Quando muitos incidentes e alertas com valores assim são abertos no mesmo momento, um texto pode deixar alguns de fora, e diz isso no final. Cada canal transporta o que aceita, e uma descrição longa demais para ele é cortada, em uma quebra de linha quando houver, terminando com "… (truncated — see OneUptime for the full text)":
 
 - **E-mail**: cada descrição, nota ou causa raiz transporta até cerca de 256 KB do texto do e-mail, e a nota no fim de um texto mais longo leva ao incidente ou ao alerta. Um e-mail inteiro - o texto e as capturas de tela - fica abaixo de 3 MB, o que todo servidor de e-mail e o Microsoft Graph aceitam: uma captura de tela que não cabe ao lado do texto é deixada de fora, com uma nota no lugar.
 - **A página do incidente ou do alerta** mostra tudo. Uma descrição com mais de 128 KB que demoraria para ser diagramada é exibida como texto simples, linha por linha.
@@ -194,7 +194,7 @@ Os rótulos e os comandos são para a sua equipe. O que o seu modelo não coloca
 | Variável | O que contém | Tipo |
 | --- | --- | --- |
 | `requestBody` | O corpo da requisição: um objeto quando é JSON. | `JSON` ou `string` |
-| `requestHeaders` | Os cabeçalhos da requisição, pelo nome em minúsculas. | `Dictionary<string>` |
+| `requestHeaders` | Os cabeçalhos da requisição, exceto `Cookie`, pelo nome em minúsculas. | `Dictionary<string>` |
 | `requestMethod` | O método HTTP, como `POST`. | `string` |
 | `incomingRequestReceivedAt` | Quando a requisição foi recebida, como um carimbo de data/hora ISO 8601. | `string` |
 

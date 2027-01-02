@@ -7,7 +7,7 @@
 //!   it works on is off, carries the incidents its request names, and a code fix is numbered.
 //! - `AIAgentTaskPullRequest`: a pull request is shown, changed or deleted only for people who may
 //!   see the run that opened it and every incident it carries; a person records one only for a run
-//!   they may read.
+//!   they may read, and only in a repository they may edit.
 
 use axum::body::Body;
 use axum::Router;
@@ -15,7 +15,10 @@ use chrono::Utc;
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_ai::code_task::CODE_TASK_TRY_AGAIN_FIX_ON_ITS_WAY_MESSAGE;
-use ou_ai::hooks::{AI_RUNS_ARE_PERSONAL_MESSAGE, PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE};
+use ou_ai::hooks::{
+    AI_RUNS_ARE_PERSONAL_MESSAGE, PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE,
+    PULL_REQUEST_REPOSITORY_REFUSED_MESSAGE,
+};
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_db_pg::server_products::ServerProductsSource;
@@ -646,6 +649,110 @@ async fn an_ai_pull_request_is_shown_changed_or_deleted_only_for_those_who_may_s
         w.public_incident,
         w.owners_chat,
         w.admin,
+    );
+    Ok(())
+}
+
+/// OneUptime AI works on the pull requests recorded for it, so recording one takes what asking AI
+/// to work in its repository takes: permission to edit the repository. Somebody who may only read
+/// it records none there, also not for a run they may read, or naming the repository by its
+/// relation. Whoever records one, a server admin too, it is kept under the names its repository has
+/// at its Git host, whatever names were sent. One that names no repository is a record alone.
+#[tokio::test]
+async fn an_ai_pull_request_is_recorded_only_in_a_repository_its_creator_may_edit() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let api = api_on(&pool)?;
+    let rows = Rows { pool: &pool };
+    let w = world(&rows).await?;
+    let repository = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+               "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
+           VALUES ($1, 1, $2, 'web', $1::text, 'GitHub', 'acme', 'web', 'main')"#,
+    )
+    .bind(repository)
+    .bind(w.project)
+    .execute(&pool)
+    .await?;
+    let person = async |permissions: &[&str]| -> TestResult<String> {
+        let person = rows.person(false).await?;
+        for permission in permissions {
+            rows.member(w.project, person, permission).await?;
+        }
+        rows.signed_in(person, false).await
+    };
+    let reader = person(&["CreateProjectAIAgentTask", "ReadCodeRepository"]).await?;
+    let editor = person(&[
+        "CreateProjectAIAgentTask",
+        "ReadCodeRepository",
+        "EditCodeRepository",
+    ])
+    .await?;
+    let admin = rows.person(true).await?;
+    let admin = rows.signed_in(admin, true).await?;
+
+    let by_id = json!({ "codeRepositoryId": repository });
+    let by_relation = json!({ "codeRepository": { "_id": repository } });
+    let for_a_run = json!({ "codeRepositoryId": repository, "aiRunId": w.fix });
+    for (token, names, is_recorded) in [
+        (&reader, &by_id, false),
+        (&reader, &by_relation, false),
+        (&reader, &for_a_run, false),
+        (&reader, &json!({}), true),
+        (&editor, &by_id, true),
+        (&editor, &by_relation, true),
+        (&editor, &for_a_run, true),
+        (&admin, &by_id, true),
+    ] {
+        let mut pull_request = json!({
+            "projectId": w.project, "title": "Fix the login", "pullRequestState": "open",
+            "pullRequestNumber": 7, "headRefName": "a-colleagues-branch",
+            "pullRequestUrl": "https://github.com/acme/web/pull/7",
+            "repoOrganizationName": "acme-labs", "repoName": "payroll",
+        });
+        for (name, value) in names.as_object().into_iter().flatten() {
+            pull_request[name] = value.clone();
+        }
+        let (status, body) = ask(
+            &api,
+            Method::POST,
+            "/api/ai-agent-task-pull-request",
+            token,
+            Some(w.project),
+            json!({ "data": pull_request }),
+        )
+        .await?;
+        if is_recorded {
+            assert_eq!(status, StatusCode::OK, "{names}: {body}");
+        } else {
+            assert_eq!(
+                (status, body["error"].clone()),
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!(PULL_REQUEST_REPOSITORY_REFUSED_MESSAGE)
+                ),
+                "{names}"
+            );
+        }
+    }
+    let stored: Vec<(Option<Uuid>, String, String)> = sqlx::query_as(
+        r#"SELECT "codeRepositoryId", "repoOrganizationName", "repoName"
+             FROM "AIAgentTaskPullRequest"
+            WHERE "title" = 'Fix the login' ORDER BY "createdAt""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let alone = (None, "acme-labs".to_string(), "payroll".to_string());
+    let of_web = (Some(repository), "acme".to_string(), "web".to_string());
+    assert_eq!(
+        stored,
+        [
+            alone,
+            of_web.clone(),
+            of_web.clone(),
+            of_web.clone(),
+            of_web
+        ]
     );
     Ok(())
 }

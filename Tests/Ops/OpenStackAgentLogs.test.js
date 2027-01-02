@@ -183,7 +183,7 @@ describe("the files profile, which reads Kolla-Ansible's", () => {
     expect(service.read_only).toBe(true);
     expect(service.cap_drop).toEqual(["ALL"]);
     expect(service.cap_add).toEqual(["DAC_READ_SEARCH"]);
-    expect(service.security_opt).toContain("no-new-privileges:true");
+    expect(service.security_opt).toContain("no-new-privileges=true");
 
     const logs = service.volumes.find((volume) => {
       return volume.includes(":/var/log/kolla");

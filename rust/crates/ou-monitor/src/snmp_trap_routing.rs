@@ -7,13 +7,16 @@ use crate::criteria::stored_id;
 use crate::device_names::DeviceNames;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
+use crate::monitor_sweep::{cut_where_steps_are_large, next_page_size};
 use crate::probe_store::{active_project_sql, active_statuses};
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use ou_db_ch::change_events::change_event_attr::ORIGINAL_TIME;
 use ou_db_ch::{quote_clickhouse_in_list, quote_clickhouse_string, ClickHouseClient};
 use ou_network_events::device_vendor::device_vendor_text;
 use ou_network_events::mark_network_event;
 use ou_network_events::snmp_trap::{snmp_trap_event_attributes, snmp_trap_interface_index};
 use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
+use ou_telemetry::kept_times::is_time_of_probe_kept;
 use ou_telemetry::named_logs::{named_log_retention_date, NamedLogFiler};
 use ou_telemetry::otlp_codec::{
     format_ch_datetime, format_ch_datetime64, LogItemV3, ScalarEntityKeys, SentAttributes,
@@ -801,11 +804,15 @@ pub fn build_snmp_trap_log_row(
     );
 
     // The row's time is when the probe received the trap; its retention counts from now.
-    let received_at = trap
-        .get("receivedAt")
-        .and_then(Value::as_str)
-        .and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok())
-        .map_or(now, |at| at.with_timezone(&Utc));
+    let sent = trap.get("receivedAt").and_then(Value::as_str);
+    let sent = sent.and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok());
+    let sent = sent.map(|at| at.with_timezone(&Utc));
+    let kept = sent.filter(|at| is_time_of_probe_kept(*at, now));
+    if let Some(sent) = sent.filter(|_| kept.is_none()) {
+        let sent = sent.to_rfc3339_opts(SecondsFormat::Millis, true);
+        attrs.insert(ORIGINAL_TIME.to_string(), Value::String(sent));
+    }
+    let received_at = kept.unwrap_or(now);
     let time_unix_nano =
         u64::try_from(received_at.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
     let attributes: BTreeMap<String, String> = attrs
@@ -1176,29 +1183,51 @@ pub(crate) async fn find_steps_of_device(
     device_id: Uuid,
 ) -> Result<Vec<(Uuid, Option<String>)>, sqlx::Error> {
     let mut found = Vec::new();
-    for (monitor_id, steps) in find_monitors_of_device(pool, project_id, device_id).await? {
-        let of_device = steps_naming(&steps, device_id).into_iter();
-        found.extend(of_device.map(|step| (monitor_id, stored_id(step.get("id")))));
-    }
+    read_steps_of_device(pool, project_id, device_id, |monitor_id, step| {
+        found.push((monitor_id, stored_id(step.get("id"))));
+    })
+    .await?;
     Ok(found)
 }
 
-/// The `Network Device` monitors that watch a device, each with its steps.
-pub(crate) async fn find_monitors_of_device(
+/// Has `read` look at the steps that name a device, each with its monitor, of the `Network Device`
+/// monitors that watch it. Steps may be large, so only those of a few monitors are there at a time.
+pub(crate) async fn read_steps_of_device(
     pool: &PgPool,
     project_id: Uuid,
     device_id: Uuid,
-) -> Result<Vec<(Uuid, Value)>, sqlx::Error> {
+    mut read: impl FnMut(Uuid, &Value),
+) -> Result<(), sqlx::Error> {
+    const MONITORS_AT_A_TIME: i64 = 100;
     let monitor_ids = find_monitors_for_network_device(pool, project_id, device_id).await?;
     if monitor_ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    sqlx::query_as(
-        r#"SELECT "_id", COALESCE("monitorSteps", 'null') FROM "Monitor" WHERE "_id" = ANY($1)"#,
-    )
-    .bind(&monitor_ids)
-    .fetch_all(pool)
-    .await
+    let sql = cut_where_steps_are_large(
+        r#"SELECT "_id", "monitorSteps" FROM "Monitor"
+           WHERE "_id" = ANY($1) AND ($2::uuid IS NULL OR "_id" > $2)
+           ORDER BY "_id" LIMIT $3"#,
+    );
+    let (mut after_id, mut page_size) = (None::<Uuid>, Some(MONITORS_AT_A_TIME));
+    while let Some(size) = page_size {
+        let monitors = sqlx::query(AssertSqlSafe(sql.as_str()))
+            .bind(&monitor_ids)
+            .bind(after_id)
+            .bind(size)
+            .fetch_all(pool)
+            .await?;
+        page_size = next_page_size(&monitors, size, MONITORS_AT_A_TIME)?;
+        for monitor in &monitors {
+            let id: Uuid = monitor.try_get("_id")?;
+            after_id = Some(id);
+            let steps: Option<Value> = monitor.try_get("monitorSteps")?;
+            let steps = steps.unwrap_or(Value::Null);
+            for step in steps_naming(&steps, device_id) {
+                read(id, step);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Those of a monitor's `steps` that watch the device `device_id`.
@@ -1246,7 +1275,7 @@ async fn find_monitors_for_network_device(
     // Fallback scan for legacy monitors referencing `networkDeviceId` in `monitorSteps`.
     let dev_str = device_id.to_string();
     let rows = sqlx::query(
-        r#"SELECT "_id", "monitorSteps" FROM "Monitor"
+        r#"SELECT "_id" FROM "Monitor"
            WHERE "projectId" = $1
              AND "monitorType" = 'Network Device'
              AND "deletedAt" IS NULL
@@ -1375,11 +1404,12 @@ mod tests {
         let probe_id = Uuid::new_v4();
         let device = core_switch(project_id);
         let now = Utc::now();
+        let received_at = now - chrono::Duration::seconds(5);
         let trap = json!({
             "sourceIpAddress": "10.0.0.1",
             "trapOid": "1.3.6.1.6.3.1.1.5.3",
             "snmpVersion": "2c",
-            "receivedAt": "2026-12-17T10:00:00.000Z",
+            "receivedAt": received_at.to_rfc3339(),
             "varbinds": [{ "oid": "1.3.6.1.2.1.2.2.1.1.3", "value": "3" }],
             "interfaceName": "Gi1/0/3"
         });
@@ -1415,7 +1445,8 @@ mod tests {
             Some("SNMP trap 1.3.6.1.6.3.1.1.5.3 (linkDown) received from 10.0.0.1")
         );
         // The row's time is when the probe received the trap.
-        assert_eq!(row.time, "2026-12-17 10:00:00.000000");
+        let received = received_at.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+        assert_eq!(row.time, received);
     }
 
     #[test]
@@ -1472,6 +1503,25 @@ mod tests {
             row.body.as_deref(),
             Some("SNMP trap 1.3.6.1.4.1.9.9.41.2.0.1 received from 10.0.0.9")
         );
+    }
+
+    #[test]
+    fn a_trap_of_a_probe_whose_clock_is_more_than_a_week_off_is_of_when_it_arrived() {
+        let now = Utc::now();
+        for (days, is_kept) in [(-8, false), (-6, true), (0, true), (2, false)] {
+            let received_at = now + chrono::Duration::days(days);
+            let trap = json!({
+                "sourceIpAddress": "10.0.0.1",
+                "receivedAt": received_at.to_rfc3339(),
+            });
+            let row = build_snmp_trap_log_row(Uuid::new_v4(), Uuid::new_v4(), None, &trap, now);
+            let time = if is_kept { received_at } else { now };
+            let stored = i64::try_from(row.time_unix_nano).ok();
+            assert_eq!(stored, time.timestamp_nanos_opt(), "{days}");
+            let sent = received_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            let original = (!is_kept).then_some(sent.as_str());
+            assert_eq!(text(&row, ORIGINAL_TIME), original, "{days}");
+        }
     }
 
     #[test]

@@ -33,7 +33,8 @@ pub(super) fn read_events(
 
 /// Reads `json` whole. `serde_json` stops by itself at 128 levels, some 60 elements of a page.
 fn read_json(json: &[u8]) -> Result<Value, serde_json::Error> {
-    let mut json = serde_json::Deserializer::from_slice(json);
+    let json = serde_json::with_ordinary_keys(json);
+    let mut json = serde_json::Deserializer::from_slice(&json);
     json.disable_recursion_limit();
     let value = Value::deserialize(&mut json)?;
     json.end()?;

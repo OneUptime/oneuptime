@@ -336,8 +336,9 @@ pub const WRONG_PROBE_REGISTRATION_KEYS_MESSAGE: &str = "This address has sent t
 /// (`MAX_RECENT_FAILURE_CACHE_SIZE`).
 const MAX_RECENT_FAILURES: usize = 10_000;
 
-/// The longest text read as an id (`MAX_ID_LENGTH`), in UTF-16 units as JavaScript counts.
-const MAX_ID_LENGTH: usize = 64;
+/// The longest text read as an id (`MAX_ID_LENGTH`), in UTF-16 units as JavaScript counts: a UUID
+/// has 36, and a few more in the other spellings PostgreSQL reads.
+pub const MAX_ID_LENGTH: usize = 64;
 
 /// The kind of key a component presents (`ComponentKeyKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

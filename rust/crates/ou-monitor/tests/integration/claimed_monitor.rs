@@ -3,11 +3,13 @@
 //! the values Node's own code gave for each row, run with ts-node).
 
 use ou_monitor::claimed_monitor::{
-    derive_probe_monitor_steps, monitor_for_probe, read_test_steps, strip_criteria_for_probe,
-    ClaimedMonitorRow,
+    make_probe_monitor_steps, monitor_for_probe, read_test_steps, strip_criteria_for_probe,
+    ClaimedMonitorRow, HintsFrom,
 };
+use ou_runtime::turns::SharedTime;
 use serde_json::{json, Value};
 use std::error::Error;
+use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -22,6 +24,12 @@ fn row_of(case: &Value) -> ClaimedMonitorRow {
         monitoring_interval: row["monitoringInterval"].as_str().map(ToString::to_string),
         monitor_steps: Some(row["monitorSteps"].clone()),
     }
+}
+
+/// What a claim keeps of a monitor's `stored` steps for its probes, if they are steps.
+fn kept_steps(stored: &Value, monitor_type: Option<&str>) -> Option<Value> {
+    let mut steps = stored.clone();
+    make_probe_monitor_steps(&mut steps, monitor_type, HintsFrom::Criteria).then_some(steps)
 }
 
 /// Node gives a monitor whose steps it cannot read one new step with a new
@@ -68,7 +76,7 @@ fn keeps_the_probe_steps_node_keeps() -> TestResult {
         let name = case["name"].as_str().unwrap_or_default();
         let row = row_of(case);
         let stored = &case["row"]["monitorSteps"];
-        let derived = derive_probe_monitor_steps(stored, row.monitor_type.as_deref());
+        let derived = kept_steps(stored, row.monitor_type.as_deref());
         let expected = &case["derivedProbeMonitorSteps"];
         assert_eq!(derived.as_ref().unwrap_or(&Value::Null), expected, "{name}");
 
@@ -284,8 +292,8 @@ fn hints_are_made_of_the_values_criteria_mean() -> TestResult {
             "{hint}"
         );
         assert_eq!(
-            derive_probe_monitor_steps(&steps(written.clone()), Some(monitor_type)),
-            derive_probe_monitor_steps(&steps(value.clone()), Some(monitor_type)),
+            kept_steps(&steps(written.clone()), Some(monitor_type)),
+            kept_steps(&steps(value.clone()), Some(monitor_type)),
             "{written}"
         );
         // A monitor test's probe is handed its criteria.
@@ -298,11 +306,60 @@ fn hints_are_made_of_the_values_criteria_mean() -> TestResult {
     Ok(())
 }
 
+/// A website is judged by each of four hundred status codes. What its criteria say is read once
+/// for all of them, however long it is.
+#[test]
+fn hints_take_a_time_in_line_with_the_length_of_the_steps() -> TestResult {
+    let steps = |count: usize, default_status: &str, code: &str| {
+        let criteria = |filter_type: &str, status: &str| {
+            json!({"_type": "MonitorCriteriaInstance", "value": {
+                "filterCondition": "Any",
+                "filters": [{
+                    "checkOn": "Response Status Code", "filterType": filter_type, "value": code,
+                }],
+                "changeMonitorStatus": true, "monitorStatusId": status,
+            }})
+        };
+        let criteria = json!([
+            criteria("Equal To", "online"),
+            criteria("Not Equal To", "offline")
+        ]);
+        let step = json!({"_type": "MonitorStep", "value": {
+            "id": "a", "requestType": "GET",
+            "monitorCriteria": {"_type": "MonitorCriteria", "value": {
+                "monitorCriteriaInstanceArray": criteria,
+            }},
+        }});
+        json!({"_type": "MonitorSteps", "value": {
+            "defaultMonitorStatusId": default_status,
+            "monitorStepsInstanceArray": vec![step; count],
+        }})
+    };
+    let hints = |steps: &Value| {
+        let derived = kept_steps(steps, Some("Website"));
+        derived.map(|steps| steps["value"]["monitorStepsInstanceArray"].clone())
+    };
+    let (kilobyte, megabyte) = (1024, 1024 * 1024);
+    let long_status = steps(100, &"a".repeat(megabyte), "404");
+    let long_code = steps(1, "online", &("0".repeat(256 * kilobyte) + "404"));
+    for (what, long, short) in [
+        ("a long status", long_status, steps(100, "", "404")),
+        ("a long code", long_code, steps(1, "online", "404")),
+    ] {
+        let time = SharedTime::of(Duration::from_secs(1));
+        let of_long = time.work(|_| hints(&long));
+        assert!(time.left() > Duration::ZERO, "{what}");
+        assert!(of_long.is_some());
+        assert_eq!(of_long, hints(&short), "{what}");
+    }
+    Ok(())
+}
+
 #[test]
 fn derives_nothing_from_what_is_not_steps() {
-    assert!(derive_probe_monitor_steps(&json!({"value": 1}), Some("Port")).is_none());
-    assert!(derive_probe_monitor_steps(&json!({"value": {}}), Some("Port")).is_none());
-    assert!(derive_probe_monitor_steps(&json!(null), Some("Port")).is_none());
+    assert!(kept_steps(&json!({"value": 1}), Some("Port")).is_none());
+    assert!(kept_steps(&json!({"value": {}}), Some("Port")).is_none());
+    assert!(kept_steps(&json!(null), Some("Port")).is_none());
 }
 
 const NODE_TEST_ANSWERS: &str = include_str!("../fixtures/node_monitor_tests.json");
@@ -368,7 +425,7 @@ fn keeps_the_retry_hints_a_website_step_already_holds() -> TestResult {
             ]
         }
     });
-    let derived = derive_probe_monitor_steps(&stored, Some("Website")).ok_or("not derived")?;
+    let derived = kept_steps(&stored, Some("Website")).ok_or("not derived")?;
     let steps = &derived["value"]["monitorStepsInstanceArray"];
     assert_eq!(
         steps[0]["value"]["healthyErrorStatusCodes"],

@@ -109,7 +109,7 @@ done
 
 ## Limiti
 
-Ogni file `.map` può arrivare a 50 MB, ma l'ingress limita a 50 MB anche l'**intero corpo della richiesta**, quindi caricate le map grandi una per richiesta. Sono accettati fino a 50 file per richiesta, e una release (servizio + versione) può contenere al massimo 1000 map in totale; un caricamento che supererebbe questo numero viene rifiutato con un messaggio che indica il limite. Una build che produce più map di quante ne accetti una richiesta invia semplicemente più richieste: i caricamenti per la stessa release si sommano.
+Ogni file `.map` può arrivare a 50 MB, ma l'ingress limita a 50 MB anche l'**intero corpo della richiesta**, quindi caricate le map grandi una per richiesta. Una map può inoltre contenere al massimo 1.000.000 di valori JSON, un limite fisso diverse volte superiore a quanto serve anche a un bundle molto grande; una map che ne contiene di più viene rifiutata, quindi suddividete il codice in bundle più piccoli. Sono accettati fino a 50 file per richiesta, e una release (servizio + versione) può contenere al massimo 1000 map in totale; un caricamento che supererebbe questo numero viene rifiutato con un messaggio che indica il limite. Una build che produce più map di quante ne accetti una richiesta invia semplicemente più richieste: i caricamenti per la stessa release si sommano.
 
 Le installazioni autonome possono cambiare questi valori. Tutti e cinque sono normali variabili d'ambiente, e il chart Helm li espone sotto `sourceMaps` in `values.yaml`:
 

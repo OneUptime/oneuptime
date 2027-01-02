@@ -291,7 +291,7 @@ impl EngineTools {
         mcp: Option<McpRunToolkit>,
     ) -> Self {
         let inner = readers.tools_of_run(activity.run_id, reach, Arc::clone(&run_shared));
-        let mcp = mcp.map(|mcp| mcp.sharing(Some(&run_shared)));
+        let mcp = mcp.map(|mcp| mcp.sharing(Some(&run_shared)).for_ai_run(activity.run_id));
         Self {
             activity,
             inner,

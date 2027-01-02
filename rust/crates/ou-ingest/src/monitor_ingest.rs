@@ -17,14 +17,14 @@ use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::ct_eq_bytes;
 use crate::wire::SentHeaders;
 use crate::wire::{
-    capture_request_id, header_str, hmac_sha256_hex, json_error_with_retry_after, json_refusal,
-    json_refusal_with_retry_after, read_body_within, sha256_hex, unpack_http_body,
-    wrong_key_client, BodyReadRefusal, ClientPeer, WireCodecError,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, declared_body_length, header_str, hmac_sha256_hex, is_sent_plain,
+    json_error_with_retry_after, json_refusal, json_refusal_with_retry_after, read_body_within,
+    sha256_hex, unpack_http_body, wrong_key_client, BodyReadRefusal, ClientPeer, WireCodecError,
+    NO_ROOM_RETRY_AFTER_SECONDS, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
-use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::body::{to_bytes, Body, Bytes};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -55,15 +55,21 @@ use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
-use ou_security::http_guards::count_json_values;
-use ou_security::request_body::read_webhook_body;
+use ou_runtime::turns::out_of_the_way;
+use ou_security::http_guards::{count_json_values, GzipRequestBody};
+use ou_security::request_body::{read_webhook_body, BodyRefusal};
 #[cfg(any(test, feature = "testkit"))]
 use ou_security::InMemoryRateLimitStore;
 use ou_security::{
     count_rate_limit_refusal, count_rate_limit_unavailable, get_ipv6_network_rate_limit,
-    seconds_until_window_end, window_index_for, CacheRateLimitStore, ClientIpResolver,
-    ClusterKeyAuthorization, DistinctRefusal, RateLimitClient, RateLimitGranularity,
-    RateLimitStore, RequestBodyLimit, RATE_LIMIT_TTL_MULTIPLIER,
+    request_body_too_large_response, seconds_until_window_end, window_index_for,
+    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, DistinctRefusal,
+    RateLimitClient, RateLimitGranularity, RateLimitStore, RequestBodyLimit,
+    RATE_LIMIT_TTL_MULTIPLIER,
+};
+use ou_telemetry::decode_budget::{
+    DecodeByteLease, TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
+    DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES,
 };
 use parking_lot::Mutex;
 #[cfg(any(test, feature = "testkit"))]
@@ -90,6 +96,9 @@ pub const MAX_VERIFICATION_TOKEN_LEN: usize = 512;
 pub const MAX_VERIFICATION_ORIGIN_LEN: usize = 253;
 /// Redacted sentinel for masked third-party webhook signature headers.
 pub const REDACTED_VALUE: &str = "[REDACTED]";
+/// An incoming request that takes no more memory than this to read waits for no other: a
+/// heartbeat, or an alert of another tool.
+const READ_AT_ONCE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Node's answer to a key check whose key names no Server monitor of an
 /// active project (`ExceptionMessages.MonitorNotFound`).
@@ -99,6 +108,10 @@ pub const MONITOR_NOT_FOUND_MESSAGE: &str = "Monitor not found.";
 /// (`INCOMING_REQUEST_NOT_QUEUED_MESSAGE`).
 pub const INCOMING_REQUEST_NOT_QUEUED_MESSAGE: &str =
     "This request could not be queued for its monitor. Send it again.";
+
+/// The refusal of an incoming request with a body that comes to twice what is taken once it is
+/// written as text: what is no text, such as a packed file, mostly becomes longer.
+pub const INCOMING_REQUEST_NOT_TEXT_MESSAGE: &str = "The body of this request is not text, or not in the character set that its Content-Type names, and it is too large to be kept as it is. Check its Content-Type, or send less at once.";
 
 /// Node's refusal when a monitor whose project requires a secret gets a
 /// request that presents none (INCOMING_REQUEST_SECRET_MISSING_MESSAGE).
@@ -213,13 +226,11 @@ pub type LookupError = Box<dyn std::error::Error + Send + Sync>;
 /// Where the endpoint finds monitors by the keys requests present.
 #[async_trait]
 pub trait MonitorKeyLookup: Send + Sync + fmt::Debug {
-    /// The Incoming Request monitor of `secret_key`, as the endpoint may
-    /// place it (`findMonitorAtEdge`): any key when `place_untracked`, else
-    /// only one known to be a real monitor's.
+    /// The Incoming Request monitor of `secret_key` (`findMonitorAtEdge`);
+    /// `None` when there is none.
     async fn find_incoming(
         &self,
         secret_key: &str,
-        place_untracked: bool,
     ) -> Result<Option<IncomingMonitorAtEdge>, LookupError>;
 
     /// The values of the monitor's project's secrets, to check signatures
@@ -299,7 +310,6 @@ impl MonitorKeyLookup for MemoryMonitorKeys {
     async fn find_incoming(
         &self,
         secret_key: &str,
-        _place_untracked: bool,
     ) -> Result<Option<IncomingMonitorAtEdge>, LookupError> {
         let found =
             self.incoming_where(|m| ct_eq_bytes(m.secret_key.as_bytes(), secret_key.as_bytes()));
@@ -402,9 +412,8 @@ impl MonitorKeyLookup for PgMonitorKeys {
     async fn find_incoming(
         &self,
         secret_key: &str,
-        place_untracked: bool,
     ) -> Result<Option<IncomingMonitorAtEdge>, LookupError> {
-        let Some(found) = self.edge.find_incoming(secret_key, place_untracked).await? else {
+        let Some(found) = self.edge.find_incoming(secret_key).await? else {
             return Ok(None);
         };
         let policy = self.edge.policy(found.project_id).await?;
@@ -658,6 +667,8 @@ pub struct MonitorIngestState {
     pub coalesce_enabled: bool,
     /// Per-monitor waiting-request caps (`INCOMING_REQUEST_MAX_PENDING_*`).
     pub pending_limits: PendingRequestLimits,
+    /// The memory for the large incoming requests that are read at the same time.
+    pub requests_at_once: TelemetryDecodeByteBudget,
     /// The monitors registered in memory, when those are what it finds.
     #[cfg(any(test, feature = "testkit"))]
     memory: Option<Arc<MemoryMonitorKeys>>,
@@ -689,6 +700,9 @@ impl MonitorIngestState {
             received_at_store: None,
             coalesce_enabled: false,
             pending_limits: PendingRequestLimits::default(),
+            requests_at_once: TelemetryDecodeByteBudget::new(
+                DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES,
+            ),
             #[cfg(any(test, feature = "testkit"))]
             memory: None,
         }
@@ -1010,22 +1024,23 @@ async fn ingest_server_monitor_response(
 /// Result of sanitizing incoming request headers before queueing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SanitizedIncomingHeaders {
-    /// Headers safe to store/queue (cluster key & `X-OneUptime-Secret` removed;
+    /// Headers safe to store/queue (cluster key, cookies & `X-OneUptime-Secret` removed;
     /// third-party signatures masked with `[REDACTED]`).
     pub safe_headers: HashMap<String, String>,
     /// Deduplicated SHA-256 hex digests of presented `X-OneUptime-Secret` / Bearer secrets.
     pub presented_secret_hashes: Vec<String>,
 }
 
-/// Strips cluster-key headers, `X-OneUptime-Secret`, and `X-OneUptime-Signature`,
+/// Strips cluster-key headers, `Cookie`, `X-OneUptime-Secret`, and `X-OneUptime-Signature`,
 /// replaces presented secrets with SHA-256 hex hashes, and masks third-party
 /// webhook signatures (`X-Hub-Signature*`, `X-Slack-Signature`, `Stripe-Signature`).
 pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeaders {
     let mut safe_headers = HashMap::new();
     let mut presented_hashes = Vec::new();
     let mut seen_hashes = HashSet::new();
-    // The key OneUptime's services use among themselves never gets into a monitor's payload.
-    let headers = ClusterKeyAuthorization::without_cluster_key_headers(headers);
+    // Neither the key OneUptime's services use among themselves nor the session of whoever opens
+    // the address in a browser gets into a monitor's payload.
+    let headers = ClusterKeyAuthorization::without_oneuptime_credentials(headers);
 
     for (lower, value) in header_texts(&headers) {
         // Hash X-OneUptime-Secret (and comma-joined proxy duplicates) and strip header
@@ -1353,55 +1368,145 @@ fn recognize_cloudevents(headers: &HeaderMap) -> Option<VerificationAnswer> {
 // 4. IncomingRequestIngest Handler (`POST|GET|OPTIONS /incoming-request/{secretkey}`)
 // ============================================================================
 
+/// A request for a monitor, as the endpoint read it.
+struct SentRequest {
+    headers: HeaderMap,
+    /// As it came, for its signatures, but unpacked.
+    body: Bytes,
+    /// The field its body is queued in, and the body's text.
+    queued: (&'static str, String),
+    /// The body, where that is JSON.
+    json: Option<Value>,
+    /// What it takes of the memory for large requests, until it is answered.
+    _room: Option<DecodeByteLease>,
+}
+
+/// How long `text` is within JSON.
+fn length_in_json(text: &str) -> usize {
+    let length_of = |byte: u8| match byte {
+        b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+        0x00..=0x1f => 6,
+        _ => 1,
+    };
+    text.bytes().map(length_of).sum()
+}
+
+/// Reads a request for a monitor of the project once there is memory for it.
+async fn read_request(
+    budget: &TelemetryDecodeByteBudget,
+    project_id: Option<&str>,
+    request: Request,
+) -> Result<SentRequest, Response> {
+    let limit = RequestBodyLimit::large();
+    let guard = GzipRequestBody::new(limit);
+    let (request, memory) = guard.receive(request).await?;
+    let mut room = None;
+    if memory > READ_AT_ONCE_BYTES {
+        // Its text is held four times while it is kept: as it is, as what is kept of it, and twice
+        // by the connection to PostgreSQL. To read it takes no more.
+        let bytes = memory.saturating_mul(2);
+        let timeout = Some(DEFAULT_DECODE_BUDGET_TIMEOUT);
+        let waited = budget.acquire_of(project_id, bytes, timeout).await;
+        room = Some(waited.map_err(|no_room| {
+            json_refusal_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                no_room.to_string(),
+                NO_ROOM_RETRY_AFTER_SECONDS,
+            )
+        })?);
+    }
+    let (mut parts, body) = guard.unpacked(request).await?.into_parts();
+    let Ok(SentHeaders(headers)) = SentHeaders::from_request_parts(&mut parts, &()).await;
+    let unreadable = |error: String| json_refusal(StatusCode::BAD_REQUEST, error);
+    let mut body = to_bytes(body, LARGE_BODY_LIMIT)
+        .await
+        .map_err(|error| unreadable(error.to_string()))?;
+    if !is_sent_plain(&headers) {
+        let most = LARGE_BODY_LIMIT;
+        let unpacked = unpack_http_body(&headers, &body, most, most, false).await;
+        body = Bytes::from(unpacked.map_err(|error| match error {
+            WireCodecError::TooLarge { .. } => request_body_too_large_response(most),
+            error => unreadable(error.to_string()),
+        })?);
+    }
+    let read = || -> Result<_, BodyRefusal> {
+        let (field, text, json) = queued_body(read_webhook_body(&headers, &body, limit)?);
+        let length = match &json {
+            Some(_) => text.len(),
+            None => length_in_json(&text),
+        };
+        Ok((length, (field, text), json))
+    };
+    let (length, queued, json) = out_of_the_way(body.len(), read)
+        .await
+        .map_err(BodyRefusal::into_response)?;
+    if length > 2 * LARGE_BODY_LIMIT {
+        return Err(json_refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            INCOMING_REQUEST_NOT_TEXT_MESSAGE,
+        ));
+    }
+    Ok(SentRequest {
+        headers,
+        body,
+        queued,
+        json,
+        _room: room,
+    })
+}
+
 async fn handle_incoming_request(
     State(state): State<MonitorIngestState>,
-    method: Method,
     Path(secret_key): Path<String>,
     Query(query): Query<HashMap<String, String>>,
     ClientPeer(peer): ClientPeer,
-    SentHeaders(headers): SentHeaders,
-    body: Bytes,
-) -> Response {
+    request: Request,
+) -> Result<Response, Response> {
     let received_at = (state.clock)();
+    let method = request.method().clone();
     let trimmed_key = secret_key.trim();
     if trimmed_key.is_empty() {
-        return json_refusal(StatusCode::BAD_REQUEST, "Invalid Secret Key");
+        return Err(json_refusal(StatusCode::BAD_REQUEST, "Invalid Secret Key"));
+    }
+    let declared = declared_body_length(request.headers());
+    if declared.is_some_and(|length| length > LARGE_BODY_LIMIT as u64) {
+        return Err(request_body_too_large_response(LARGE_BODY_LIMIT));
     }
 
-    let (max_wire, max_decoded) = (LARGE_BODY_LIMIT, LARGE_BODY_LIMIT);
-    let decoded = match unpack_http_body(&headers, &body, max_wire, max_decoded, false).await {
-        Ok(b) => b,
-        Err(WireCodecError::TooLarge { max_bytes }) => {
-            return json_refusal(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("Incoming request body exceeds {max_bytes} bytes."),
-            )
-        }
-        Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
+    // Anybody can send a request here, so the key in its address is looked up before its body is
+    // read. Nothing is kept of a request with a key that no monitor has, and its answer does not
+    // tell that there is none.
+    let Some(monitor) = state.keys.find_incoming(trimmed_key).await.transpose() else {
+        GzipRequestBody::new(RequestBodyLimit::large())
+            .read_past(request.into_body())
+            .await?;
+        return Ok((StatusCode::OK, Json(json!({}))).into_response());
     };
-
-    let sent = match read_webhook_body(&headers, &decoded, RequestBodyLimit::large()) {
-        Ok(sent) => sent,
-        Err(refusal) => return refusal.into_response(),
-    };
-    let (body_field, body_text) = queued_body(&sent);
-    let raw_empty = decoded.is_empty();
+    let project_id = monitor.as_ref().ok().map(|found| found.project_id.clone());
+    let sent = read_request(&state.requests_at_once, project_id.as_deref(), request).await?;
+    let SentRequest {
+        headers,
+        body,
+        queued: (body_field, body_text),
+        json,
+        _room,
+    } = sent;
     let sanitized = sanitize_incoming_headers(&headers);
-
+    let json = json.unwrap_or_default();
     let verification =
-        recognize_webhook_verification(&method, &headers, &query, &sent.into(), raw_empty);
+        recognize_webhook_verification(&method, &headers, &query, &json, body.is_empty());
+    drop(json);
 
     // A project that requires a secret refuses a request without one here,
-    // before anything about it is recorded; a request the endpoint cannot
-    // place goes on, and the worker decides.
+    // before anything about it is recorded; a request whose monitor could not
+    // be looked up goes on, and the worker decides.
     let client = wrong_key_client(&headers, peer, &state.client_ip);
     let edge = EdgeRequest {
-        secret_key: trimmed_key,
+        monitor,
         presented: &sanitized.presented_secret_hashes,
-        place_untracked: verification.is_some(),
         client: client.as_deref(),
         headers: &headers,
-        body: &decoded,
+        body: &body,
         now_seconds: received_at.timestamp(),
     };
     let decision = match decide_at_edge(&state, edge).await {
@@ -1409,16 +1514,17 @@ async fn handle_incoming_request(
         Err(EdgeRefusal::TooManyWrongSecrets {
             retry_after_seconds,
         }) => {
-            return json_refusal_with_retry_after(
+            return Err(json_refusal_with_retry_after(
                 StatusCode::TOO_MANY_REQUESTS,
                 WRONG_INCOMING_REQUEST_SECRETS_MESSAGE,
                 retry_after_seconds,
-            )
+            ))
         }
         Err(EdgeRefusal::NotAuthenticated(message)) => {
-            return json_refusal(StatusCode::UNAUTHORIZED, message)
+            return Err(json_refusal(StatusCode::UNAUTHORIZED, message))
         }
     };
+    drop(body);
 
     // A handshake is answered only for a monitor's key, once its project's
     // requirement lets it through.
@@ -1453,7 +1559,7 @@ async fn handle_incoming_request(
             "ingestionTimestamp": received_at.to_rfc3339_opts(SecondsFormat::Millis, true),
             "presentedSecretHashes": all_hashes,
         });
-        data[body_field] = json!(body_text);
+        data[body_field] = Value::String(body_text);
         if let Some(probe_id) = &probe_id {
             data["receivedViaProbeId"] = json!(probe_id);
         }
@@ -1465,16 +1571,17 @@ async fn handle_incoming_request(
             data["answeredVerification"] = json!(answer.provider.as_str());
         }
 
-        if !is_taken(&state, trimmed_key, data, &decision).await {
+        let project = project_id.and_then(|id| id.parse().ok());
+        if !is_taken(&state, trimmed_key, project, data, &decision).await {
             // Its sender is asked to send it again, and may have signed it once for all (#17511).
             if let Some(remembered) = &decision.remembered_signature {
                 state.keys.forget_accepted(remembered).await;
             }
-            return json_refusal_with_retry_after(
+            return Err(json_refusal_with_retry_after(
                 StatusCode::SERVICE_UNAVAILABLE,
                 INCOMING_REQUEST_NOT_QUEUED_MESSAGE,
                 MONITOR_INGEST_RETRY_AFTER_SECS,
-            );
+            ));
         }
 
         // Record arrival at the edge (best effort — never fails the request) so
@@ -1490,10 +1597,10 @@ async fn handle_incoming_request(
     }
 
     if let Some(answer) = answered {
-        return answer.into_response();
+        return Ok(answer.into_response());
     }
 
-    (StatusCode::OK, Json(json!({}))).into_response()
+    Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
 /// Keeps a request with the others that wait for its monitor and queues the one job for them, or
@@ -1501,6 +1608,7 @@ async fn handle_incoming_request(
 async fn is_taken(
     state: &MonitorIngestState,
     secret_key: &str,
+    project: Option<Uuid>,
     data: Value,
     decision: &EdgeDecision,
 ) -> bool {
@@ -1520,7 +1628,7 @@ async fn is_taken(
                     );
                 }
                 let hash = IncomingRequestPendingStore::get_secret_key_hash(secret_key);
-                let job = incoming_request_pending_job(&hash, Duration::ZERO);
+                let job = incoming_request_pending_job(&hash, project, Duration::ZERO);
                 let Err(error) = state.job_enqueuer.enqueue(&job).await else {
                     return true;
                 };
@@ -1574,11 +1682,10 @@ pub enum EdgeRefusal {
 
 /// A request as the endpoint decides on it.
 struct EdgeRequest<'a> {
-    secret_key: &'a str,
+    /// Its monitor, or why that could not be looked up.
+    monitor: Result<IncomingMonitorAtEdge, LookupError>,
     /// The SHA-256 of each secret it presents.
     presented: &'a [String],
-    /// Whether its key is looked up whatever it is: a handshake's.
-    place_untracked: bool,
     /// Its client, when that is a public address.
     client: Option<&'a str>,
     headers: &'a HeaderMap,
@@ -1629,8 +1736,8 @@ fn could_not_decide(error: &LookupError, signatures: &[PresentedSignature]) -> E
 }
 
 /// The project's decision on the request, at the endpoint
-/// (`IncomingRequestSecretGate.decideAtEdge`): a request it cannot place
-/// in a project goes on undecided, one its project's requirement refuses
+/// (`IncomingRequestSecretGate.decideAtEdge`): a request whose monitor could
+/// not be looked up goes on undecided, one its project's requirement refuses
 /// is refused, and a client that sent the monitor too many different wrong
 /// secrets is refused until its window ends.
 async fn decide_at_edge(
@@ -1638,14 +1745,8 @@ async fn decide_at_edge(
     request: EdgeRequest<'_>,
 ) -> Result<EdgeDecision, EdgeRefusal> {
     let signatures = read_presented_signatures(|name| joined_header(request.headers, name));
-    let place_untracked = request.place_untracked || !signatures.is_empty();
-    let monitor = match state
-        .keys
-        .find_incoming(request.secret_key, place_untracked)
-        .await
-    {
-        Ok(Some(monitor)) => monitor,
-        Ok(None) => return Ok(EdgeDecision::default()),
+    let monitor = match request.monitor {
+        Ok(monitor) => monitor,
         Err(error) => return Ok(could_not_decide(&error, &signatures)),
     };
     let policy = &monitor.policy;

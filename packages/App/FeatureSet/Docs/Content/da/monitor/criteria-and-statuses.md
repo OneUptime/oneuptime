@@ -61,6 +61,8 @@ Fra to filtre og opefter vises **Matchbetingelse** under dem: **Alle** betyder, 
 
 Filtre, der måler hver kontrol, som **Er online**, **Svarstatuskode** og **Svartid (i ms)**, tilbyder **Evaluér disse kriterier over en periode**. Det vurderer et vindue af nylige kontroller i stedet for kun den seneste og starter på de seneste 5 minutter med **Alle værdier**, som først matcher, når hver kontrol i vinduet har matchet. Vinduet kan være op til 24 timer langt og tælle kontrollerne, som [Bedømme et vindue af kontroller](#bedømme-et-vindue-af-kontroller) forklarer. Se [Evaluering over en periode](/docs/monitor/website-monitor#evaluering-over-en-periode).
 
+En monitor kan have op til 500 kriterier med tilsammen op til 1.000 filtre, og et filters værdi kan være op til 10.000 tegn lang. I en monitor med flere trin gælder det for hvert trin. Del en større op i flere monitorer.
+
 ### Handlinger
 
 Hver handling er en kontakt under **Handlinger**:

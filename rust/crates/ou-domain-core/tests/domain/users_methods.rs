@@ -6,7 +6,7 @@ use crate::channel_verification::{live_row, row, CODE, OTHER_ROW, ROW};
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_db_pg::enterprise_features::{COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE};
-use ou_db_pg::UserPermission;
+use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_core::users::CHANNEL_NOT_FOUND_MESSAGE;
 use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
 use ou_domain_core::users::{mint_telegram_verification_token, telegram_token_issued_at_ms};
@@ -16,6 +16,7 @@ use ou_domain_core::{
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 const API_KEY: &str = "6d000000-0000-4000-8000-0000000000a1";
 
@@ -963,6 +964,114 @@ async fn a_key_that_allows_nothing_is_reset_by_anyone_who_may_change_keys() -> T
     fx.make_member_rows(vec![UserPermission::allow("EditProjectApiKey")]);
     fx.post(&format!("/api/api-key/{API_KEY}/reset-key"))
         .by_member()
+        .send()
+        .await?
+        .assert_ok();
+    Ok(())
+}
+
+/// A key is in no team, so a block does not follow whoever takes it: a key that does what a block
+/// keeps somebody from is not theirs to reset, a Project Owner's neither. A block on what the key
+/// does not do keeps it from nobody.
+#[tokio::test]
+async fn a_key_that_does_what_somebody_is_blocked_from_is_not_theirs_to_reset() -> TestResult {
+    let fx = Fixture::new()?;
+    let before = a_key_of_the_project(&fx).await?;
+    fx.store
+        .insert_api_key_allow(API_KEY, PROJECT, "ProjectMember", &[PAYMENTS]);
+    let reset = format!("/api/api-key/{API_KEY}/reset-key");
+    let member = |block: UserPermission| {
+        vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::allow("EditProjectApiKey"),
+            block,
+        ]
+    };
+    let owner = |block: UserPermission| vec![UserPermission::allow("ProjectOwner"), block];
+    let incidents = || UserPermission::block("ReadProjectIncident");
+    let refused = format!(
+        "{} A block on Read Incident takes part of Project Member away from you.",
+        take_refused("Project Member")
+    );
+    // A Project Owner is not sent to ask one: they take the block off, and learn whose it is.
+    let refused_to_an_owner = "You can't reset the API key \"Deploys\": it has Project Member, and your own access doesn't include that permission at the same or a broader scope. Resetting a key hands you everything it can do. The \"Support\" team's block on Read Incident takes part of Project Member away from you. You are a Project Owner, so you can take that block off first.";
+    for (rows, refused) in [
+        (member(incidents()), refused.as_str()),
+        (
+            member(incidents().with_labels([PAYMENTS])),
+            refused.as_str(),
+        ),
+        (
+            owner(incidents().with_team(Uuid::new_v4().to_string(), Some("Support"))),
+            refused_to_an_owner,
+        ),
+    ] {
+        fx.make_member_rows(rows);
+        fx.post(&reset)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
+    }
+    let unchanged = fx
+        .store
+        .get_api_key(API_KEY)
+        .await?
+        .ok_or("the key is gone")?;
+    assert_eq!(unchanged.key_hash, before.key_hash);
+
+    for rows in [
+        member(incidents().with_labels([SEARCH])),
+        member(UserPermission::block("DeleteProject")),
+        owner(UserPermission::block("DeleteProject")),
+    ] {
+        fx.make_member_rows(rows);
+        fx.post(&reset).by_member().send().await?.assert_ok();
+    }
+    Ok(())
+}
+
+/// A key that resets itself holds all it takes, its own blocks included: they take nothing from
+/// what the same key holds afterwards.
+#[tokio::test]
+async fn a_key_with_a_block_of_its_own_makes_itself_over() -> TestResult {
+    const SECRET: &str = "6d000000-0000-4000-8000-0000000000d1";
+    let fx = Fixture::new()?;
+    a_key_of_the_project(&fx).await?;
+    let holds = |permissions: &[&str]| UserTenantAccessPermission {
+        permissions: permissions
+            .iter()
+            .map(|permission| UserPermission::allow(*permission))
+            .chain([UserPermission::block("ReadProjectIncident").with_labels([PAYMENTS])])
+            .collect(),
+        is_sso_sign_in_awaited: false,
+    };
+    let allows = ["ProjectMember", "EditProjectApiKey", "ReadProjectIncident"];
+    for permission in allows {
+        fx.store
+            .insert_api_key_allow(API_KEY, PROJECT, permission, &[]);
+    }
+    let sign_in = |key: &str| -> TestResult {
+        let holds = holds(&allows);
+        fx.resolver.add_project_api_key(
+            Uuid::parse_str(SECRET)?,
+            PROJECT,
+            key,
+            "Deploys",
+            holds,
+            false,
+        );
+        Ok(())
+    };
+    let reset = format!("/api/api-key/{API_KEY}/reset-key");
+
+    // Another key with the same permissions and block may not take it.
+    sign_in(API_KEY_ID)?;
+    let refused = fx.post(&reset).header("apikey", SECRET).send().await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    sign_in(API_KEY)?;
+    fx.post(&reset)
+        .header("apikey", SECRET)
         .send()
         .await?
         .assert_ok();

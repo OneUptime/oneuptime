@@ -472,6 +472,13 @@ async fn declare_incident_evidence_file_and_ai_decision_edge_branches_pg_and_inm
     .await?;
     assert!(mem_decl.0.get("incidentId").is_some());
     // Duplicate declare refused!
+    let mut declared = mem_state
+        .store
+        .get_security_case(&project_id.to_string(), &mem_case_id)
+        .await?
+        .ok_or("the case")?;
+    declared.declared_incident_id = Some(Uuid::new_v4().to_string());
+    mem_state.store.upsert_security_case(declared).await?;
     assert!(matches!(
         security_case_declare_incident(
             State(Arc::clone(&mem_state)),

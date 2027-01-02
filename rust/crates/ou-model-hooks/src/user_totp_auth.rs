@@ -17,6 +17,7 @@
 //!   reauthentication (`OwnSignIn`) whenever any deleted row is verified.
 
 use crate::account_writes::assert_may_change_local_sign_in;
+use crate::common::{read_too, reads};
 use crate::deps::HookCache;
 use crate::js;
 use async_trait::async_trait;
@@ -673,18 +674,9 @@ impl ModelHooks for UserTotpAuthHooks {
         let mut added_is_verified = false;
         if let Some(select) = find_by.select.as_mut() {
             select.remove("twoFactorSecret");
-            let asks_for_otp_url = select
-                .get("twoFactorOtpUrl")
-                .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
-            if asks_for_otp_url {
-                if !select.contains_key("userId") {
-                    select.insert("userId".to_string(), Value::Bool(true));
-                    added_user_id = true;
-                }
-                if !select.contains_key("isVerified") {
-                    select.insert("isVerified".to_string(), Value::Bool(true));
-                    added_is_verified = true;
-                }
+            if reads(select, "twoFactorOtpUrl") {
+                added_user_id = read_too(select, "userId");
+                added_is_verified = read_too(select, "isVerified");
             }
         }
 
@@ -719,10 +711,11 @@ impl ModelHooks for UserTotpAuthHooks {
         for row in &mut rows {
             row.remove("twoFactorSecret");
 
+            // An app that does not say is held to be confirmed.
             let is_verified = row
                 .get("isVerified")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(true);
             let row_user_id = row.get("userId").and_then(Value::as_str);
             let is_owner = match (caller_user_id, row_user_id) {
                 (Some(caller), Some(owner)) => caller.eq_ignore_ascii_case(owner),

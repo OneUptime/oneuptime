@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { clearTokens, getTokens, type StoredTokens } from "../storage/keychain";
+import { setServerUrl } from "../storage/serverUrl";
 import {
   clearAllSsoTokens,
   getCachedGlobalSsoToken,
@@ -214,6 +215,7 @@ beforeEach(async () => {
   await clearAllSsoTokens();
   await clearTokens();
   await clearPendingSsoHandOff();
+  await setServerUrl(SERVER_URL);
 
   /*
    * A callback is taken only for the sign-in the app started (#9989). Most
@@ -262,6 +264,8 @@ describe("A Global SSO callback", () => {
     expect(stored!.accessToken).toBe("access-token-abc");
     expect(stored!.refreshToken).toBe("refresh-token-def");
     expect(stored!.refreshTokenExpiresAt).toBe("2026-12-31T23:59:59.000Z");
+    // Of the server the sign-in started on: they are sent to no other.
+    expect(stored!.serverUrl).toBe(SERVER_URL);
   });
 
   test("persists the global SSO token", async () => {
@@ -869,6 +873,40 @@ describe("A one-time code, from a server that hands back codes", () => {
     expect(Object.keys(await getSsoTokens())).toEqual(["project-42"]);
   });
 
+  test("what it brings is the session of the server that redeemed it", async () => {
+    const request: SsoHandOffRequest = await startWithHandOff();
+
+    exchange().mockResolvedValue(redeemed());
+
+    await completeSsoLoginFromUrl(
+      buildCallbackUrl({ code: CODE, state: request.state }),
+    );
+
+    expect(await getTokens()).toEqual({
+      ...redeemed().tokens,
+      serverUrl: SERVER_URL,
+    });
+  });
+
+  test("for a server the app has left meanwhile is not redeemed, and the person is told", async () => {
+    const request: SsoHandOffRequest = await startWithHandOff();
+
+    exchange().mockResolvedValue(redeemed());
+    await setServerUrl("https://oneuptime.other.example");
+
+    const outcome: CompleteSsoLoginOutcome = await completeSsoLoginFromUrl(
+      buildCallbackUrl({ code: CODE, state: request.state }),
+    );
+
+    expect(outcome).toEqual({
+      status: "error",
+      message:
+        "Your server changed during sign-in. Please try again on the selected server.",
+    });
+    expect(exchange()).not.toHaveBeenCalled();
+    await expectNothingStored();
+  });
+
   test("ends the sign-in: the same code is not redeemed twice", async () => {
     const request: SsoHandOffRequest = await startWithHandOff();
 
@@ -1008,6 +1046,128 @@ describe("A one-time code, from a server that hands back codes", () => {
     });
     expect(await rawStorageValue(HAND_OFF_STORAGE_KEY)).toBeNull();
   });
+});
+
+/*
+ * The app posts a code to the server it signs in to. A code another server made would hand that
+ * server's sign-in to whoever runs this one, so the link names the server that made it.
+ */
+describe("A one-time code and the server that made it", () => {
+  async function answeredBy(data: {
+    appSignsInTo: string;
+    linkNames?: string;
+  }): Promise<CompleteSsoLoginOutcome> {
+    await setServerUrl(data.appSignsInTo);
+
+    const request: SsoHandOffRequest = await startSsoHandOff({
+      serverUrl: data.appSignsInTo,
+      serverHandsBackCodes: true,
+    });
+
+    exchange().mockResolvedValue(redeemed());
+
+    return completeSsoLoginFromUrl(
+      buildCallbackUrl({
+        code: CODE,
+        state: request.state,
+        ...(data.linkNames === undefined
+          ? {}
+          : { serverOrigin: data.linkNames }),
+      }),
+    );
+  }
+
+  test.each([
+    ["the same address", SERVER_URL, SERVER_URL],
+    [
+      "the same address in capitals, with its port",
+      "https://OneUptime.Example.com:443",
+      SERVER_URL,
+    ],
+    ["the same address, under a path", `${SERVER_URL}/oneuptime`, SERVER_URL],
+    [
+      "a server that takes itself for http, behind a proxy with its certificate",
+      SERVER_URL,
+      "http://oneuptime.example.com",
+    ],
+    [
+      "such a server on another port",
+      "https://oneuptime.example.com:8443",
+      "http://oneuptime.example.com:8443",
+    ],
+    ["a server on plain http", "http://10.0.0.5:3000", "http://10.0.0.5:3000"],
+    ["a server that does not name itself", SERVER_URL, undefined],
+  ])(
+    "is redeemed: %s",
+    async (_what: string, appSignsInTo: string, linkNames?: string) => {
+      const outcome: CompleteSsoLoginOutcome = await answeredBy({
+        appSignsInTo,
+        linkNames,
+      });
+
+      expect(outcome.status).toBe("success");
+      expect(exchange()).toHaveBeenCalledTimes(1);
+      expect(exchange().mock.calls[0]![0]).toMatchObject({
+        serverUrl: appSignsInTo,
+        code: CODE,
+      });
+    },
+  );
+
+  test.each([
+    ["another server", SERVER_URL, "https://oneuptime.com"],
+    [
+      "the same host on another port",
+      SERVER_URL,
+      "https://oneuptime.example.com:8443",
+    ],
+    // Others on the network could read the code on its way.
+    [
+      "a server on https, for an app that signs in over http",
+      "http://oneuptime.example.com",
+      SERVER_URL,
+    ],
+  ])(
+    "is sent nowhere, and both addresses are named: %s",
+    async (_what: string, appSignsInTo: string, linkNames: string) => {
+      const outcome: CompleteSsoLoginOutcome = await answeredBy({
+        appSignsInTo,
+        linkNames,
+      });
+
+      expect(outcome).toEqual({
+        status: "error",
+        message: `This sign-in is for ${linkNames}, but this app signs in to ${appSignsInTo}. Tap Change Server on the sign-in screen, enter ${linkNames}, then sign in again.`,
+      });
+      expect(exchange()).not.toHaveBeenCalled();
+      await expectNothingStored();
+      expect(await rawStorageValue(HAND_OFF_STORAGE_KEY)).toBeNull();
+    },
+  );
+
+  test.each([
+    ["nothing", ""],
+    ["no address", "oneuptime.example.com"],
+    [
+      "an address that only begins as this server's",
+      `${SERVER_URL}@oneuptime.com`,
+    ],
+  ])(
+    "is sent nowhere when the link names %s",
+    async (_what: string, linkNames: string) => {
+      const outcome: CompleteSsoLoginOutcome = await answeredBy({
+        appSignsInTo: SERVER_URL,
+        linkNames,
+      });
+
+      expect(outcome).toEqual({
+        status: "error",
+        message: UNVERIFIED_SSO_CALLBACK_MESSAGE,
+      });
+      expect(exchange()).not.toHaveBeenCalled();
+      await expectNothingStored();
+    },
+  );
 });
 
 describe("The session on the link, from a server from before #9989", () => {

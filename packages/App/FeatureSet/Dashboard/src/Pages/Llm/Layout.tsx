@@ -3,6 +3,9 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import LlmNavTabs, { LlmTabKey } from "../../Components/AI/LlmNavTabs";
+import RulesLeftOutNotice, {
+  RuleList,
+} from "../../Components/Telemetry/RulesLeftOut/RulesLeftOutNotice";
 import Page from "Common/UI/Components/Page/Page";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -39,6 +42,10 @@ export const getActiveLlmTab: (path: string) => LlmTabKey = (
   return "conversations";
 };
 
+const PRICES: ReadonlyArray<RuleList> = [
+  { table: "LlmModelPrice", title: "Custom LLM Pricing" },
+];
+
 const LlmLayout: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const path: string = Navigation.getRoutePath(RouteUtil.getRoutes());
 
@@ -61,6 +68,11 @@ const LlmLayout: FunctionComponent<PageComponentProps> = (): ReactElement => {
       breadcrumbLinks={getLlmBreadcrumbs(path)}
       headerRight={<LlmNavTabs active={getActiveLlmTab(path)} />}
     >
+      {getActiveLlmTab(path) === "pricing" ? (
+        <RulesLeftOutNotice lists={PRICES} className="mb-5" />
+      ) : (
+        <></>
+      )}
       <Outlet />
     </Page>
   );

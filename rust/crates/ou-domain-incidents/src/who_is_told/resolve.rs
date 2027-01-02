@@ -324,7 +324,7 @@ impl<'a> OwnedBy<'a> {
                     user_ids: vec![creator.to_string()],
                     team_ids: Vec::new(),
                 },
-                _ => owners.owners_of(pool, *source, ids).await?,
+                _ => owners.owners_of(pool, project, *source, ids).await?,
             };
             inherited.insert(*source, theirs);
         }

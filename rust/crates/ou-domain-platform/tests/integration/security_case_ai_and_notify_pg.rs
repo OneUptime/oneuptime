@@ -1547,6 +1547,149 @@ async fn ai_response_actions_approve_and_decline_cover_take_case_step_done_rule_
     Ok(())
 }
 
+/// What OneUptime AI asks is answered on its own case: through any other case, of the same project
+/// or of another, its id finds nothing and no row changes.
+#[tokio::test]
+async fn what_ai_asked_on_a_case_is_answered_through_that_case_alone() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (router, _service) = build_live_router(&pool).await?;
+    let (ours, our_status, _, _, _, our_priority) = seed_project(&pool, "Ours").await?;
+    let (theirs, their_status, _, _, _, their_priority) = seed_project(&pool, "Theirs").await?;
+    let our_case = insert_case(&pool, ours, our_status, our_priority, "SEC-1", "Ours").await?;
+    let our_second_case =
+        insert_case(&pool, ours, our_status, our_priority, "SEC-2", "Ours too").await?;
+    let their_case = insert_case(
+        &pool,
+        theirs,
+        their_status,
+        their_priority,
+        "SEC-1",
+        "Theirs",
+    )
+    .await?;
+    let member = async |project: Uuid, role: &str| -> TestResult<String> {
+        let team = seed_team_with_permissions(&pool, project, role, &[(role, false)]).await?;
+        let email = format!("{role}@{project}.test");
+        let user = seed_member(&pool, project, team, role, &email, "UTC", None).await?;
+        Ok(user.to_string())
+    };
+    let (our_owner, our_viewer) = (
+        member(ours, "ProjectOwner").await?,
+        member(ours, "Viewer").await?,
+    );
+    let their_owner = member(theirs, "ProjectOwner").await?;
+    let (ours_id, theirs_id) = (ours.to_string(), theirs.to_string());
+    let our_owner = common::user_headers(&our_owner, &ours_id);
+    let our_viewer = common::member_headers(&our_viewer, &ours_id, "Viewer");
+    let their_owner = common::user_headers(&their_owner, &theirs_id);
+
+    let their_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" (
+               "_id", "projectId", "name", "sigmaRuleYaml",
+               "isEnabled", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'SSH Rule', 'title: SSH Rule', TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(their_rule)
+    .bind(theirs)
+    .execute(&pool)
+    .await?;
+    let ask = async |project: Uuid, case: Uuid, kind: &str, status: &str| -> TestResult<Uuid> {
+        let action = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "SecurityCaseAiAction" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId", "securityCaseId",
+                   "kind", "status", "reason", "stepKey", "detectionRuleId", "evidence", "askedAt"
+               ) VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'SettingAsks', 'isolate-host', $6,
+                         '{"step":{"ruleText":"Isolate the host"},
+                           "entity":{"type":"IP Address","value":"203.0.113.55"}}'::jsonb, NOW())"#,
+        )
+        .bind(action)
+        .bind(project)
+        .bind(case)
+        .bind(kind)
+        .bind(status)
+        .bind((kind == "OfferRuleException").then_some(their_rule))
+        .execute(&pool)
+        .await?;
+        Ok(action)
+    };
+    let taking_theirs = ask(theirs, their_case, "TakeCase", "Asked").await?;
+    let removed = ask(theirs, their_case, "TakeCase", "Asked").await?;
+    sqlx::query(r#"UPDATE "SecurityCaseAiAction" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(removed)
+        .execute(&pool)
+        .await?;
+    let taking_our_second = ask(ours, our_second_case, "TakeCase", "Asked").await?;
+    let asked = [
+        ("to take their case", taking_theirs),
+        (
+            "to mark their step done",
+            ask(theirs, their_case, "MarkStepDone", "Asked").await?,
+        ),
+        (
+            "for an exception to their rule",
+            ask(theirs, their_case, "OfferRuleException", "Asked").await?,
+        ),
+        (
+            "and was told no by them",
+            ask(theirs, their_case, "MarkStepDone", "Declined").await?,
+        ),
+        ("them and was removed", removed),
+        ("to take our second case", taking_our_second),
+    ];
+
+    // Every row an answer may write, of both projects.
+    let stored = async || -> TestResult<Vec<Value>> {
+        let mut rows = Vec::new();
+        for table in [
+            "SecurityCase",
+            "SecurityCaseAiAction",
+            "SecurityCaseFeed",
+            "SecurityCaseTask",
+            "DetectionRuleException",
+        ] {
+            let of_table = format!(r#"SELECT to_jsonb(r) FROM "{table}" r ORDER BY r."_id""#);
+            let of_table = sqlx::query_scalar(sqlx::AssertSqlSafe(of_table));
+            rows.extend(of_table.fetch_all(&pool).await?);
+        }
+        Ok(rows)
+    };
+    let answer = async |headers: &[(&str, &str)], case: Uuid, action: Uuid, answer: &str| {
+        let path = format!("/api/security-case/{case}/ai-response/actions/{action}/{answer}");
+        common::send(&router, Method::POST, &path, headers, None).await
+    };
+    let before = stored().await?;
+    for (what, action) in asked {
+        for decision in ["approve", "decline"] {
+            let refused = answer(&our_owner, our_case, action, decision).await?;
+            let said = refused.text()?;
+            assert_eq!(
+                refused.status,
+                StatusCode::NOT_FOUND,
+                "{decision} what asked {what}: {said}"
+            );
+            assert!(said.contains(ACTION_NOT_FOUND_MESSAGE), "{said}");
+            // Nor does a viewer answer anything, or anybody through a case they do not see.
+            let refused = answer(&our_viewer, our_case, action, decision).await?;
+            assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+            let refused = answer(&our_owner, their_case, action, decision).await?;
+            assert_eq!(refused.status, StatusCode::NOT_FOUND);
+            assert_eq!(stored().await?, before, "{decision} what asked {what}");
+        }
+    }
+
+    // On the case each was asked on, it is there to answer.
+    for (headers, case, action) in [
+        (&their_owner, their_case, taking_theirs),
+        (&our_owner, our_second_case, taking_our_second),
+    ] {
+        let approved = answer(headers, case, action, "approve").await?;
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.text()?);
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------
 // 5. SecurityCases:SendNotification remaining 5 gaps (StepRegressed, aiHoldEnded,
 //    Approval email evidence, Slack & Teams DM buttons + WorkspaceLiveMessage,

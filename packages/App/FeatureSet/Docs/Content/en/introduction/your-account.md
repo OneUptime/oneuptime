@@ -42,7 +42,7 @@ Click your picture at the top right and choose **User Profile**. The **Overview*
 
 Click **Edit User** and change what you need:
 
-- **Email**: the address you sign in with. If you change it, OneUptime emails a link to the new address, and your address changes once you open it. Until then you sign in with your current one, and **Cancel Change** stops the change. A master admin's own address changes at once. If the link expires, **Send Link Again** sends a new one. Whenever your address changes, OneUptime emails the address you had.
+- **Email**: the address you sign in with. If you change it, OneUptime emails a link to the new address, and your address changes once you open it in a browser where you are signed in. Until then you sign in with your current one, and **Cancel Change** stops the change. A master admin's own address changes at once. If the link expires, **Send Link Again** sends a new one. Whenever your address changes, OneUptime emails the address you had.
 - **Full Name**: the name your team sees across OneUptime.
 - **Timezone**: the time zone the dashboard shows and reads times in, and the one used for the times in notifications sent to you.
 - **Time Format**: **12-hour** (5:14 PM) or **24-hour** (17:14), for every time the dashboard shows, its charts included, and for the times in notifications sent to you. **Automatic (from your browser)**, the default, follows your browser in the dashboard, and notifications are then 12-hour, but for the two that always wrote their times on a 24-hour clock: an on-call shift's reminder, and a security case's step that stopped holding.
@@ -81,7 +81,7 @@ A new password signs every device out of your account, and any password reset li
 
 Every page that sets a password asks the same: signing up, the reset link from **Forgot password?**, this page, and a server admin's **Set Password**. A password you set before this rule keeps working until you change it.
 
-Until the address of a new account is confirmed, nobody can sign in with its password. If you sign in another way first, such as with Google, Microsoft, SSO or a sign-in link, that confirms your address and removes the password, because somebody else could have chosen it. OneUptime emails you when it does, and **Forgot password?** sets a new one.
+Until the address of a new account is confirmed, nobody can sign in with its password. In the browser you signed up in, the link OneUptime emails you confirms it at once. In any other browser, the page asks for the password you chose: enter it, or click **Verify Without Password**, which removes it. If you sign in another way first, such as with Google, Microsoft, SSO or a sign-in link, that confirms your address and removes the password too, because somebody else could have chosen it. OneUptime emails you when it does, and **Forgot password?** sets a new one. On a server that cannot send email, the password works at once. There, your first sign-in with Google, Microsoft or the server's own SSO removes it, and with it the account's passkeys, two-factor authentication and connected MCP clients. It also signs the account out everywhere else, and a page tells you. Signing in with a project's own SSO removes nothing.
 
 ### Add a passkey
 
@@ -110,7 +110,7 @@ The link works once, for 15 minutes, and a newer link replaces it. You can open 
 
 ### Turn on two-factor authentication
 
-Two-factor authentication applies when you sign in with your password or an emailed link. It turns on only once your second step works, so it never asks for a step you do not have.
+Two-factor authentication applies when you sign in with your password or an emailed link. It turns on only once your second step works, so it never asks for a step you do not have. On OneUptime Cloud, single sign-on asks for it too, once for each provider that signs you in.
 
 :::steps
 ### Choose your second step
@@ -144,12 +144,12 @@ If you have no backup codes yet, OneUptime then shows them once, and you are sig
 
 On a server that requires single sign-on, you sign in only through your organization's identity provider, such as Okta or Microsoft Entra ID, and OneUptime sets no password, passkey or two-factor authentication for you. **User Profile** then has no **Security** section, and its **Overview** names your provider under **Single Sign-On**. Change your password and your second step with your identity provider. Anything you set up before stays saved: it works again only if the server stops requiring single sign-on, unless a server admin clears it, and you are emailed if they do. Master admins keep their own **Security** settings.
 
-The same happens when every project you belong to requires single sign-on and has **Manage Sign-In with SSO** on. Your password still signs you in to OneUptime, but every project asks for SSO, so OneUptime sets no new password, passkey or second step for you:
+The same happens when every project you belong to requires single sign-on and has **Manage Sign-In with SSO** on. A password you already have still signs you in to OneUptime, but every project asks for SSO, so OneUptime sets no new password, passkey or second step for you:
 
 - **A project that does not**: as soon as you are a member of, or invited to, a project that does not require SSO, or does not have **Manage Sign-In with SSO** on, your **Security** section comes back. **Overview** then names those projects under **Single Sign-On**, as the reason your settings are yours. Leaving that project takes them away again.
 - **Projects with different providers**: if all your projects manage sign-in, each with its own identity provider, **Overview** names every provider.
-- **Master admins** always keep their own **Security** settings.
-- **What you set up before** stays saved. A server admin can clear it, and so can an owner of every project you belong to; you are emailed when they do.
+- **Master admins** always keep their own **Security** settings, with one exception: on a server that cannot send email, if you were made a master admin after signing up, your first sign-in with the server's own SSO removes what you had set up. Set a new password then: it is your way in when the provider is not working.
+- **What you set up before** stays saved, except on a server that cannot send email: there, your first sign-in with the server's own SSO, Google or Microsoft removes it, because somebody else could have set it up. A server admin can clear it, and so can an owner of every project you belong to; you are emailed when they do.
 
 ### Confirm it's you
 
@@ -165,7 +165,7 @@ Some changes ask you to confirm it's you first, even though you are signed in, s
 
 Once you have confirmed, you are not asked again for 10 minutes in that browser. Five wrong attempts sign that browser out, but never lock your account: sign in again and try once more. OneUptime emails you when this happens, and whenever a backup code confirms it's you.
 
-On a self-hosted server, master admins confirm it's them in the same way before they change how someone else signs in, delete someone else's account, make someone a master admin, change the server's single sign-on providers or email settings, have people added to teams without an invitation, or create a master API key or turn it back on. The master API key cannot make these changes.
+On a self-hosted server, master admins confirm it's them in the same way before they change how someone else signs in, delete someone else's account, make someone a master admin, change the server's single sign-on providers or email settings, have people added to teams without an invitation, get the invitation link of someone who has no password yet, or create a master API key or turn it back on. The master API key cannot make these changes.
 
 Signing in again counts only when your identity provider says you signed in after OneUptime sent you to it. If the provider signs you in with a session it already has, without asking for your password, that confirms nothing: sign out of the provider first, then click **Sign In Again**. Where your server lets you sign in with an emailed link, **Sign In Another Way** does that instead. What OneUptime asks each provider for, and what an administrator can change when signing in again does not confirm:
 
@@ -224,7 +224,7 @@ That address already has a OneUptime account, so signing up created and changed 
 :::
 
 :::details My email address has not changed
-Your address changes only once you open the link OneUptime sent to the new address. The link works for 24 hours: once it has expired, your profile says so, and **Send Link Again** sends a new one. If another account already uses that address, the email sent there says so, and your address stays as it is.
+Your address changes only once you open the link OneUptime sent to the new address, and only in a browser where you are signed in to your account. The link works for 24 hours: once it has expired, your profile says so, and **Send Link Again** sends a new one. If another account already uses that address, the email sent there says so, and your address stays as it is.
 :::
 
 :::details I got an email saying my email address was changed
@@ -236,11 +236,11 @@ When someone signs in with nothing but your password, from a device or a country
 :::
 
 :::details I lost my authenticator app
-At the second step of signing in, choose **Lost access to your authenticator?** and enter one of your backup codes. Then open **Security → Two-factor authentication** and add your new app. Without backup codes, ask an administrator of your OneUptime installation to reset two-factor authentication on your account. If you are the only one, see [Let a master admin back in](/docs/self-hosted/hardening#let-a-master-admin-back-in).
+At the second step of signing in, choose **Lost access to your authenticator?** and enter one of your backup codes. Then open **Security → Two-factor authentication** and add your new app. Without backup codes, ask an administrator of your OneUptime installation to reset two-factor authentication on your account. If you are the only one, see [Let a master admin back in](/docs/self-hosted/hardening#let-a-master-admin-back-in). On OneUptime Cloud, write to support@oneuptime.com instead, or, where SSO manages your sign-in, ask a Project Owner to clear your sign-in settings.
 :::
 
 :::details Signing in asks me to wait before I try another code
-After five wrong codes in a row, each next code waits before it is checked: one minute, then two, then four, and so on, up to an hour. OneUptime counts wrong codes for your account wherever they are entered, emails you when the waits begin, and starts counting again when you get a code right. Wait and try again, sign in with a security key, or choose **Lost access to your authenticator?** and enter a backup code. If you did not enter those codes, someone knows your password or can read your email, and the email OneUptime sent you says which. If they can read your email, first change your email account's password and remove any forwarding you did not set up: a new OneUptime password alone does not stop them asking for another sign-in link. Then reset your password with **Forgot password?** on the sign-in page, which ends the wait and any sign-in link already sent.
+After five wrong codes in a row, each next code waits before it is checked: one minute, then two, then four, and so on, up to an hour. OneUptime counts wrong codes for your account wherever they are entered, emails you when the waits begin, and starts counting again when you get a code right. Wait and try again, sign in with a security key, or choose **Lost access to your authenticator?** and enter a backup code. If you did not enter those codes, someone knows your password, can read your email or, on OneUptime Cloud, signed in as you through a project's single sign-on, and the email OneUptime sent you says which. If they can read your email, first change your email account's password and remove any forwarding you did not set up: a new OneUptime password alone does not stop them asking for another sign-in link. Then reset your password with **Forgot password?** on the sign-in page, which ends the wait and any sign-in link already sent. On OneUptime Cloud, no project's single sign-on then signs you in until you confirm it again from your email: if they came that way, tell an admin of that project too.
 :::
 
 :::details Times in the dashboard are an hour off

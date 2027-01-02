@@ -9,6 +9,8 @@ use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::{compatible, secondary};
+use ou_telemetry::kept_times::keep_fixed_times;
+use serde_json::json;
 use tower::ServiceExt;
 
 const PROJECT: &str = "17019000-1111-4111-8111-111111111111";
@@ -16,6 +18,7 @@ const PROJECT: &str = "17019000-1111-4111-8111-111111111111";
 #[tokio::test]
 async fn a_text_cut_in_an_emoji_and_a_number_past_any_double_are_taken(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    keep_fixed_times();
     let (mut state, store, stored, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("key", PROJECT, "a-key"));
     let pipeline = Pipeline::in_memory()?;
@@ -127,6 +130,50 @@ async fn a_text_cut_in_an_emoji_and_a_number_past_any_double_are_taken(
             "{path}: {rows:?}"
         );
         stored.clear();
+    }
+    Ok(())
+}
+
+/// serde_json reads the text under this key as JSON of its own, whose values nobody counted: a
+/// short body of them could use up the server's memory.
+#[tokio::test]
+async fn json_that_hides_its_values_from_the_count_is_refused(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const KEY: &str = "$serde_json::private::RawValue";
+    let (state, store, stored, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("key", PROJECT, "a-key"));
+    let app = compatible::router(state.clone()).merge(secondary::router(state));
+    let exception = r#"{"exception":{"values":[{"type":"Error","value":"No stock"}]}}"#;
+    for (path, table, body) in [
+        ("/sentry/api/1/store/", "ExceptionItemV3", exception),
+        (
+            "/datadog/api/v2/logs",
+            "LogItemV3",
+            r#"[{"message":"No stock"}]"#,
+        ),
+        (
+            "/change-events/v1/ingest",
+            "ChangeEventV1",
+            r#"{"title":"No stock","service":"api"}"#,
+        ),
+    ] {
+        for (body, is_taken) in [
+            (body.to_string(), true),
+            (json!({ KEY: body }).to_string(), false),
+        ] {
+            let request = Request::post(path)
+                .header("x-oneuptime-token", "a-key")
+                .header("content-type", "application/json")
+                .body(Body::from(body))?;
+            let response = app.clone().oneshot(request).await?;
+            let status = response.status();
+            let answer = response.into_body().collect().await?.to_bytes();
+            assert_eq!(status.is_success(), is_taken, "{path}: {status} {answer:?}");
+            assert_eq!(status.is_client_error(), !is_taken, "{path}: {status}");
+            let rows = stored.rows_for_table(table);
+            assert_eq!(rows.is_empty(), !is_taken, "{path}: {rows:?}");
+            stored.clear();
+        }
     }
     Ok(())
 }

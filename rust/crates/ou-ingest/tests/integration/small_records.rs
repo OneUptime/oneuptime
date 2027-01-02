@@ -25,7 +25,7 @@ pub(crate) struct Records {
 
 impl Records {
     /// A list of objects without a field.
-    fn list(&self) -> String {
+    pub(crate) fn list(&self) -> String {
         format!("[{{}}{}]", ",{}".repeat(self.objects - 1))
     }
 
@@ -56,11 +56,26 @@ fn metrics(records: &Records) -> [Sent; 6] {
     ]
 }
 
-fn traces(records: &Records) -> [Sent; 2] {
-    let traces = format!("[{}]", records.list()).into_bytes();
+fn traces(records: &Records) -> [Sent; 4] {
+    let json = |traces: String| {
+        sent(
+            "/datadog/v0.3/traces",
+            JSON,
+            traces.into_bytes(),
+            "SpanItemV3",
+        )
+    };
+    // A tag holds a list as text. What is in its one entry is never looked at.
+    let in_a_tag = |name: &str| {
+        let list = format!(r#"[{{"x":{}}}]"#, records.list());
+        let span = json!({ "trace_id": 1, "span_id": 2, "name": "web", "meta": { name: list } });
+        json(json!([[span]]).to_string())
+    };
     let of_the_agent = records.messages(5);
     [
-        sent("/datadog/v0.3/traces", JSON, traces, "SpanItemV3"),
+        json(format!("[{}]", records.list())),
+        in_a_tag("events"),
+        in_a_tag("_dd.span_links"),
         sent(
             "/datadog/api/v0.2/traces",
             PROTOBUF,
@@ -229,6 +244,82 @@ async fn a_request_of_many_small_records_is_held_to_a_limit() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A delivery of Firehose's is counted before it is read, whatever its records hold: its id may be
+/// any JSON, and a record may say nothing. One of thousands of lines is no more than usual.
+#[tokio::test]
+async fn a_firehose_delivery_is_held_to_a_limit_before_it_is_read() -> TestResult {
+    let many = MANY.list();
+    let line = json!({ "data": BASE64_STD.encode("order 7 is paid") });
+    let usual = json!({
+        "requestId": "delivery-1",
+        "timestamp": 1_766_500_000_000_u64,
+        "records": vec![line; 10_000],
+    });
+    for (delivery, expected) in [
+        (usual.to_string(), (StatusCode::OK, 10_000)),
+        (
+            format!(r#"{{"requestId":{many},"records":[]}}"#),
+            (StatusCode::PAYLOAD_TOO_LARGE, 0),
+        ),
+        (
+            format!(r#"{{"requestId":"delivery-1","records":{many}}}"#),
+            (StatusCode::PAYLOAD_TOO_LARGE, 0),
+        ),
+    ] {
+        let begin: String = delivery.chars().take(40).collect();
+        let uri = "/aws-firehose/v1/logs";
+        let request = sent(uri, JSON, delivery.into_bytes(), "LogItemV3");
+        let (status, answer, rows) = answer(request).await?;
+        assert_eq!((status, rows), expected, "{begin}: {answer}");
+        let is_told = answer.contains(" MB once its records are unpacked");
+        assert_eq!(is_told, !status.is_success(), "{begin}: {answer}");
+    }
+    Ok(())
+}
+
+/// A record or a profile that breaks off is left out, but it was unpacked until there. That counts
+/// toward what its request may come to, or a small one could hold thousands of them.
+#[tokio::test]
+async fn packed_parts_that_break_off_count_too() -> TestResult {
+    let broken = |mebibytes: usize| -> std::io::Result<String> {
+        let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+        packed.write_all(&vec![0; mebibytes * 1024 * 1024])?;
+        let packed = packed.finish()?;
+        // Without the checksum at its end.
+        Ok(BASE64_STD.encode(&packed[..packed.len() - 8]))
+    };
+    let delivery = |parts: &[&str]| {
+        let records: Vec<_> = parts.iter().map(|part| json!({ "data": part })).collect();
+        let body = json!({ "requestId": "delivery-1", "records": records }).to_string();
+        sent("/aws-firehose/v1/logs", JSON, body.into(), "LogItemV3")
+    };
+    let push = |parts: &[&str]| {
+        let samples: Vec<_> = parts
+            .iter()
+            .map(|part| json!({ "rawProfile": part }))
+            .collect();
+        let body = json!({ "series": [{ "labels": [], "samples": samples }] }).to_string();
+        let uri = "/pyroscope/push.v1.PusherService/Push";
+        sent(uri, JSON, body.into(), "ProfileItemV3")
+    };
+    let whole = BASE64_STD.encode("main;handle 5");
+    let (record, profile) = (broken(7)?, broken(30)?);
+    let mut answers = Vec::new();
+    for request in [
+        delivery(&[&record, &whole]),
+        push(&[&profile, &whole]),
+        delivery(&[&record, &record, &record, &record, &record, &whole]),
+        push(&[&profile, &profile, &profile, &whole]),
+    ] {
+        let (status, _, rows) = answer(request).await?;
+        answers.push((status, rows > 0));
+    }
+    let stored = (StatusCode::OK, true);
+    let refused = (StatusCode::PAYLOAD_TOO_LARGE, false);
+    assert_eq!(answers, [stored, stored, refused, refused]);
     Ok(())
 }
 

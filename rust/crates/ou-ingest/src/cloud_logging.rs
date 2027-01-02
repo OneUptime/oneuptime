@@ -8,6 +8,7 @@ use crate::otlp_fields::{
     push_fields, scalar_value, severity_from_word, stated_unix_nano, text_attributes,
     MAX_FIELD_LEVELS,
 };
+use crate::wire::read_json;
 use ou_config::js_json;
 use ou_telemetry::discovery::cloud_monitored::{google_region, MonitoredResource};
 use ou_telemetry::otlp_codec::{
@@ -44,9 +45,10 @@ pub(crate) fn read_message(
     connection_id: &str,
     now_ns: u64,
 ) -> Result<(OtlpLogsRequest, EntryOrigin), UnpackedTooLarge> {
-    let entry: Value = js_json::from_str(message.text).unwrap_or(Value::Null);
+    let mut unpacked = Unpacked::default();
+    let entry = read_json(message.text.as_bytes(), &mut unpacked)?.unwrap_or_default();
     let payload = entry["jsonPayload"].as_object();
-    Unpacked::default().add(payload.map_or(0, names_bytes))?;
+    unpacked.add(payload.map_or(0, names_bytes))?;
     let labels = labels_of(&entry["resource"]["labels"]);
     let origin = origin_of(text_of(&entry["logName"]), &labels);
     let kind = text_of(&entry["resource"]["type"]);

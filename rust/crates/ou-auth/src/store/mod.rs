@@ -210,6 +210,18 @@ impl std::fmt::Debug for UserRecord {
 }
 
 impl UserRecord {
+    /// Whether somebody chose its password, rather than OneUptime, whose nobody knows.
+    pub(crate) fn has_chosen_password(&self) -> bool {
+        !self.password_hash.is_empty() && !self.is_password_generated
+    }
+
+    /// Whether its address counts as verified from the start although nobody has proved it
+    /// ([`IdentityStore::is_address_unproved`]), as the account of a sign-up does on a server
+    /// that cannot email it a link. Not the first admin's, who had the server's setup token.
+    pub(crate) fn starts_with_unproved_address(&self) -> bool {
+        self.is_email_verified && self.has_chosen_password() && !self.is_master_admin
+    }
+
     /// How its person reads a time in an email that is written in English.
     pub fn email_reader(&self) -> EmailReader<'_> {
         EmailReader {

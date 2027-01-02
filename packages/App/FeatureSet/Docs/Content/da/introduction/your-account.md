@@ -42,7 +42,7 @@ Klik på dit billede øverst til højre, og vælg **Brugerprofil**. Siden **Over
 
 Klik på **Rediger Bruger**, og ret det, du har brug for:
 
-- **E-mail**: den adresse, du logger ind med. Hvis du ændrer den, sender OneUptime et link til den nye adresse, og din adresse ændres, når du åbner det. Indtil da logger du ind med den nuværende, og **Annuller ændring** stopper ændringen. En hovedadministrators egen adresse ændres med det samme. Udløber linket, sender **Send link igen** et nyt. Hver gang din adresse ændres, sender OneUptime en e-mail til den adresse, du havde.
+- **E-mail**: den adresse, du logger ind med. Hvis du ændrer den, sender OneUptime et link til den nye adresse, og din adresse ændres, når du åbner det i en browser, hvor du er logget ind. Indtil da logger du ind med den nuværende, og **Annuller ændring** stopper ændringen. En hovedadministrators egen adresse ændres med det samme. Udløber linket, sender **Send link igen** et nyt. Hver gang din adresse ændres, sender OneUptime en e-mail til den adresse, du havde.
 - **Fulde navn**: det navn, dit team ser overalt i OneUptime.
 - **Tidszone**: den tidszone, dashboardet viser og læser tider i, og den, der bruges til tiderne i notifikationer til dig.
 - **Tidsformat**: **12 timer** (5.14 PM) eller **24 timer** (17.14), for alle tider, dashboardet viser, også i diagrammerne, og for tiderne i notifikationer til dig. **Automatisk (fra din browser)**, standardvalget, følger din browser i dashboardet, og notifikationer bruger så 12 timer, bortset fra de to, der altid har skrevet deres tider med 24 timer: påmindelsen om en vagt og et trin i en sikkerhedssag, der ikke længere holder.
@@ -81,7 +81,7 @@ En ny adgangskode logger alle enheder ud af din konto, og ethvert nulstillingsli
 
 Alle sider, der angiver en adgangskode, kræver det samme: tilmelding, nulstillingslinket fra **Glemt adgangskode?**, denne side og en serveradministrators **Angiv adgangskode**. En adgangskode, du har angivet før denne regel, virker fortsat, indtil du ændrer den.
 
-Indtil en ny kontos adresse er bekræftet, kan ingen logge ind med dens adgangskode. Logger du først ind på en anden måde, f.eks. med Google, Microsoft, SSO eller et login-link, bekræfter det din adresse og fjerner adgangskoden, fordi en anden kan have valgt den. OneUptime sender dig en e-mail, når det sker, og med **Glemt adgangskode?** angiver du en ny.
+Indtil en ny kontos adresse er bekræftet, kan ingen logge ind med dens adgangskode. I den browser, du tilmeldte dig i, bekræfter linket i e-mailen fra OneUptime den med det samme. I alle andre browsere beder siden om den adgangskode, du valgte: indtast den, eller klik på **Bekræft uden adgangskode**, som fjerner den. Logger du først ind på en anden måde, f.eks. med Google, Microsoft, SSO eller et login-link, bekræfter det din adresse og fjerner også adgangskoden, fordi en anden kan have valgt den. OneUptime sender dig en e-mail, når det sker, og med **Glemt adgangskode?** angiver du en ny. På en server, der ikke kan sende e-mail, virker adgangskoden med det samme. Dér fjernes den, første gang du logger ind med Google, Microsoft eller serverens egen SSO, og med den kontoens adgangsnøgler, tofaktorgodkendelse og forbundne MCP-klienter. Kontoen logges også ud alle andre steder, og en side fortæller dig det. Et login med et projekts egen SSO fjerner intet.
 
 ### Tilføj en adgangsnøgle
 
@@ -110,7 +110,7 @@ Linket virker én gang, i 15 minutter, og et nyere link erstatter det. Du kan å
 
 ### Slå tofaktorgodkendelse til
 
-Tofaktorgodkendelse gælder, når du logger ind med din adgangskode eller et link i en e-mail. Den slås først til, når dit andet trin virker, så den beder aldrig om et trin, du ikke har.
+Tofaktorgodkendelse gælder, når du logger ind med din adgangskode eller et link i en e-mail. Den slås først til, når dit andet trin virker, så den beder aldrig om et trin, du ikke har. På OneUptime Cloud beder også single sign-on om den, én gang for hver udbyder, der logger dig ind.
 
 :::steps
 ### Vælg dit andet trin
@@ -144,12 +144,12 @@ Har du endnu ingen backupkoder, viser OneUptime dem derefter én gang, og du er 
 
 På en server, der kræver single sign-on, logger du kun ind gennem din organisations identitetsudbyder, fx Okta eller Microsoft Entra ID, og OneUptime opsætter ingen adgangskode, adgangsnøgle eller tofaktorgodkendelse for dig. **Brugerprofil** har så ingen sektion **Sikkerhed**, og dens **Oversigt** nævner din udbyder under **Single sign-on**. Skift din adgangskode og dit andet trin hos din identitetsudbyder. Det, du har opsat før, forbliver gemt: Det virker først igen, hvis serveren holder op med at kræve single sign-on, medmindre en serveradministrator rydder det, og så får du en e-mail. Hovedadministratorer beholder deres egne indstillinger under **Sikkerhed**.
 
-Det samme sker, når alle de projekter, du hører til, kræver single sign-on og har **Styr login med SSO** slået til. Din adgangskode logger dig stadig ind i OneUptime, men alle projekter beder om SSO, så OneUptime opsætter ingen ny adgangskode, adgangsnøgle eller andet trin for dig:
+Det samme sker, når alle de projekter, du hører til, kræver single sign-on og har **Styr login med SSO** slået til. En adgangskode, du allerede har, logger dig stadig ind i OneUptime, men alle projekter beder om SSO, så OneUptime opsætter ingen ny adgangskode, adgangsnøgle eller andet trin for dig:
 
 - **Et projekt, der ikke gør det**: Så snart du er medlem af eller inviteret til et projekt, der ikke kræver SSO eller ikke har **Styr login med SSO** slået til, kommer din sektion **Sikkerhed** tilbage. **Oversigt** nævner så de projekter under **Single sign-on** som grunden til, at dine indstillinger er dine egne. Forlader du det projekt, mister du dem igen.
 - **Projekter med forskellige udbydere**: Styrer alle dine projekter login, hver med sin egen identitetsudbyder, nævner **Oversigt** hver udbyder.
-- **Hovedadministratorer** beholder altid deres egne indstillinger under **Sikkerhed**.
-- **Det, du har opsat før**, forbliver gemt. En serveradministrator kan rydde det, og det kan en ejer af alle de projekter, du hører til, også; du får en e-mail, når det sker.
+- **Hovedadministratorer** beholder altid deres egne indstillinger under **Sikkerhed**, med én undtagelse: Er du på en server, der ikke kan sende e-mail, blevet hovedadministrator efter din tilmelding, fjerner dit første login med serverens egen SSO det, du havde opsat. Angiv så en ny adgangskode: Den er din vej ind, når udbyderen ikke virker.
+- **Det, du har opsat før**, forbliver gemt, undtagen på en server, der ikke kan sende e-mail: Dér fjerner dit første login med serverens egen SSO, Google eller Microsoft det, fordi en anden kan have opsat det. En serveradministrator kan rydde det, og det kan en ejer af alle de projekter, du hører til, også; du får en e-mail, når det sker.
 
 ### Bekræft, at det er dig
 
@@ -165,7 +165,7 @@ Dialogen **Bekræft, at det er dig** beder om din adgangskode og, mens tofaktorg
 
 Når du har bekræftet, bliver du ikke spurgt igen i 10 minutter i den browser. Fem forkerte forsøg logger den browser ud, men låser aldrig din konto: Log ind igen, og prøv en gang til. OneUptime sender dig en e-mail, når det sker, og hver gang en backupkode bekræfter, at det er dig.
 
-På en selvhostet server bekræfter hovedadministratorer på samme måde, at det er dem, før de ændrer, hvordan en anden logger ind, sletter en andens konto, gør nogen til hovedadministrator, ændrer serverens single sign-on-udbydere eller e-mailindstillinger, lader folk blive føjet til teams uden invitation eller opretter en master-API-nøgle eller slår den til igen. Master-API-nøglen kan ikke foretage disse ændringer.
+På en selvhostet server bekræfter hovedadministratorer på samme måde, at det er dem, før de ændrer, hvordan en anden logger ind, sletter en andens konto, gør nogen til hovedadministrator, ændrer serverens single sign-on-udbydere eller e-mailindstillinger, lader folk blive føjet til teams uden invitation, henter invitationslinket til en person, der endnu ikke har en adgangskode, eller opretter en master-API-nøgle eller slår den til igen. Master-API-nøglen kan ikke foretage disse ændringer.
 
 At logge ind igen tæller kun, når din identitetsudbyder siger, at du loggede ind, efter at OneUptime sendte dig derhen. Logger udbyderen dig ind med en session, den allerede har, uden at bede om din adgangskode, bekræfter det intet: Log først ud hos udbyderen, og klik så på **Log ind igen**. Hvor din server lader dig logge ind med et link sendt på e-mail, gør **Log ind på en anden måde** det i stedet. Hvad OneUptime beder hver udbyder om, og hvad en administrator kan ændre, når et nyt login ikke bekræfter noget:
 
@@ -224,7 +224,7 @@ Den adresse har allerede en OneUptime-konto, så tilmeldingen oprettede og ændr
 :::
 
 :::details Min e-mailadresse er ikke ændret
-Din adresse ændres først, når du åbner linket, som OneUptime sendte til den nye adresse. Linket virker i 24 timer: Er det udløbet, står det på din profil, og **Send link igen** sender et nyt. Bruger en anden konto allerede den adresse, står det i e-mailen dertil, og din adresse forbliver, som den er.
+Din adresse ændres først, når du åbner linket, som OneUptime sendte til den nye adresse, og kun i en browser, hvor du er logget ind på din konto. Linket virker i 24 timer: Er det udløbet, står det på din profil, og **Send link igen** sender et nyt. Bruger en anden konto allerede den adresse, står det i e-mailen dertil, og din adresse forbliver, som den er.
 :::
 
 :::details Jeg fik en e-mail om, at min e-mailadresse er ændret
@@ -236,11 +236,11 @@ Når nogen logger ind med din adgangskode alene, fra en enhed eller et land, din
 :::
 
 :::details Jeg har mistet min godkendelsesapp
-Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto. Er du den eneste, så se [Luk en masteradministrator ind igen](/docs/self-hosted/hardening#luk-en-masteradministrator-ind-igen).
+Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto. Er du den eneste, så se [Luk en masteradministrator ind igen](/docs/self-hosted/hardening#luk-en-masteradministrator-ind-igen). På OneUptime Cloud skriver du i stedet til support@oneuptime.com, eller du beder, hvis SSO styrer dit login, en Projektejer om at rydde dine loginindstillinger.
 :::
 
 :::details Login beder mig vente, før jeg prøver en ny kode
-Efter fem forkerte koder i træk venter hver næste kode, før den bliver tjekket: et minut, så to, så fire og så videre, op til en time. OneUptime tæller forkerte koder for din konto, uanset hvor de indtastes, sender dig en e-mail, når ventetiderne begynder, og tæller forfra, når du indtaster en rigtig kode. Vent og prøv igen, log ind med en sikkerhedsnøgle, eller vælg **Mistet adgangen til din godkendelsesapp?** og indtast en backupkode. Hvis det ikke var dig, der indtastede de koder, kender nogen din adgangskode eller kan læse din e-mail, og den e-mail, OneUptime har sendt dig, fortæller hvilket af delene. Hvis de kan læse din e-mail, skal du først ændre adgangskoden til din e-mailkonto og fjerne enhver videresendelse, du ikke selv har sat op: en ny OneUptime-adgangskode alene forhindrer dem ikke i at bede om et nyt login-link. Nulstil derefter din adgangskode med **Glemt adgangskode?** på loginsiden, hvilket afslutter ventetiden og ugyldiggør ethvert login-link, der allerede er sendt.
+Efter fem forkerte koder i træk venter hver næste kode, før den bliver tjekket: et minut, så to, så fire og så videre, op til en time. OneUptime tæller forkerte koder for din konto, uanset hvor de indtastes, sender dig en e-mail, når ventetiderne begynder, og tæller forfra, når du indtaster en rigtig kode. Vent og prøv igen, log ind med en sikkerhedsnøgle, eller vælg **Mistet adgangen til din godkendelsesapp?** og indtast en backupkode. Hvis det ikke var dig, der indtastede de koder, kender nogen din adgangskode, kan læse din e-mail eller er på OneUptime Cloud logget ind som dig via et projekts single sign-on, og den e-mail, OneUptime har sendt dig, fortæller hvilket af delene. Hvis de kan læse din e-mail, skal du først ændre adgangskoden til din e-mailkonto og fjerne enhver videresendelse, du ikke selv har sat op: en ny OneUptime-adgangskode alene forhindrer dem ikke i at bede om et nyt login-link. Nulstil derefter din adgangskode med **Glemt adgangskode?** på loginsiden, hvilket afslutter ventetiden og ugyldiggør ethvert login-link, der allerede er sendt. På OneUptime Cloud logger intet projekts single sign-on dig derefter ind, før du bekræfter det igen fra din e-mail: kom de den vej, så sig det også til en administrator af projektet.
 :::
 
 :::details Tiderne i dashboardet er en time forkerte

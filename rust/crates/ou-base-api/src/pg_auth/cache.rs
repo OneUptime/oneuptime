@@ -3,10 +3,13 @@
 
 use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_db_pg::DbError;
+use ou_runtime::faults::caught;
+use ou_runtime::requests::spawn;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// A bounded map whose entries run out (`InMemoryTTLCache`): an entry is served until the
 /// moment its lifetime ends, and a full cache drops its oldest entry for a new one.
@@ -172,10 +175,11 @@ struct Flight<V> {
 
 /// A cache whose misses are read once however many ask together, and whose reads count only
 /// while nothing forgot their key meanwhile: what a read started before a change found is
-/// never kept after it (Node's lookups, each kept only while still the current one).
+/// never kept after it (Node's lookups, each kept only while still the current one). A read goes
+/// on to its end when whoever asked for it has left.
 pub(crate) struct LoadingCache<V> {
-    cache: Mutex<TtlCache<V>>,
-    flights: Mutex<HashMap<String, Flight<V>>>,
+    cache: Arc<Mutex<TtlCache<V>>>,
+    flights: Arc<Mutex<HashMap<String, Flight<V>>>>,
     next_flight: AtomicU64,
 }
 
@@ -188,8 +192,8 @@ impl<V> std::fmt::Debug for LoadingCache<V> {
 impl<V: Clone + Send + Sync + 'static> LoadingCache<V> {
     pub(crate) fn new(max_entries: usize) -> Self {
         Self {
-            cache: Mutex::new(TtlCache::new(max_entries)),
-            flights: Mutex::new(HashMap::new()),
+            cache: Arc::new(Mutex::new(TtlCache::new(max_entries))),
+            flights: Arc::default(),
             next_flight: AtomicU64::new(0),
         }
     }
@@ -200,8 +204,8 @@ impl<V: Clone + Send + Sync + 'static> LoadingCache<V> {
         &self,
         key: &str,
         tag: &str,
-        now_ms: impl Fn() -> i64,
-        ttl_ms: impl Fn(&V) -> Option<i64>,
+        now_ms: impl Fn() -> i64 + Send + 'static,
+        ttl_ms: impl Fn(&V) -> Option<i64> + Send + 'static,
         load: F,
     ) -> Result<V, DbError>
     where
@@ -210,13 +214,16 @@ impl<V: Clone + Send + Sync + 'static> LoadingCache<V> {
         if let Some(value) = self.cache.lock().get(key, now_ms()) {
             return Ok(value);
         }
-        let (id, shared) = {
+        let shared = {
             let mut flights = self.flights.lock();
             match flights.get(key) {
-                Some(flight) => (flight.id, flight.load.clone()),
+                Some(flight) => flight.load.clone(),
                 None => {
                     let id = self.next_flight.fetch_add(1, Ordering::Relaxed);
-                    let shared = load.boxed().shared();
+                    let shared = self
+                        .to_its_end(id, key.to_string(), now_ms, ttl_ms, load)
+                        .boxed()
+                        .shared();
                     flights.insert(
                         key.to_string(),
                         Flight {
@@ -225,21 +232,41 @@ impl<V: Clone + Send + Sync + 'static> LoadingCache<V> {
                             load: shared.clone(),
                         },
                     );
-                    (id, shared)
+                    // Only those who wait for it would move it on: once they left, it would stop
+                    // where it is, with the connection to PostgreSQL it has.
+                    spawn(shared.clone());
+                    shared
                 }
             }
         };
-        let result = shared.await;
-        let mut flights = self.flights.lock();
-        if flights.get(key).is_some_and(|flight| flight.id == id) {
-            flights.remove(key);
-            if let Ok(value) = &result {
-                if let Some(ttl) = ttl_ms(value) {
-                    self.cache.lock().set(key, value.clone(), ttl, now_ms());
+        shared.await
+    }
+
+    /// The read `id` of `key` by `load`, which ends the flight and keeps what it found.
+    fn to_its_end(
+        &self,
+        id: u64,
+        key: String,
+        now_ms: impl Fn() -> i64 + Send + 'static,
+        ttl_ms: impl Fn(&V) -> Option<i64> + Send + 'static,
+        load: impl Future<Output = Result<V, DbError>> + Send + 'static,
+    ) -> impl Future<Output = Result<V, DbError>> + Send + 'static {
+        let (cache, flights) = (Arc::clone(&self.cache), Arc::clone(&self.flights));
+        async move {
+            let result = caught(load)
+                .await
+                .unwrap_or_else(|panicked| Err(DbError::Database(panicked.to_string())));
+            let mut flights = flights.lock();
+            if flights.get(&key).is_some_and(|flight| flight.id == id) {
+                flights.remove(&key);
+                if let Ok(value) = &result {
+                    if let Some(ttl) = ttl_ms(value) {
+                        cache.lock().set(&key, value.clone(), ttl, now_ms());
+                    }
                 }
             }
+            result
         }
-        result
     }
 
     /// What is kept under `key` and not run out, and who asked for a read of it under way.
@@ -287,7 +314,6 @@ impl<V: Clone + Send + Sync + 'static> LoadingCache<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::oneshot;
 
@@ -457,6 +483,63 @@ mod tests {
         assert!(finished(failed).await?.is_err());
         assert_eq!(cache.known("unkept", 0), (None, None));
         assert_eq!(cache.known("failed", 0), (None, None));
+        Ok(())
+    }
+
+    /// Whoever asked may be gone before the answer: a client that hung up, a limit that ran out.
+    #[tokio::test]
+    async fn a_read_whose_asker_left_still_ends() -> TestResult {
+        let cache = Arc::new(LoadingCache::new(10));
+        let becomes = async |key: &'static str, known: (Option<u32>, Option<String>)| {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while cache.known(key, 0) != known {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .map_err(|_| format!("{key} is {:?}", cache.known(key, 0)))
+        };
+        let leaves = async |reading: tokio::task::JoinHandle<Result<u32, DbError>>| {
+            reading.abort();
+            reading.await.is_err_and(|left| left.is_cancelled())
+        };
+
+        // What it found is kept for the next to ask.
+        let (send, kept) = read_under_way(&cache, "kept", Some(1_000)).await?;
+        assert!(leaves(kept).await);
+        send.send(7).map_err(|_| "the read was dropped")?;
+        becomes("kept", (Some(7), None)).await?;
+
+        // Nobody asks again: nothing of it stays, whatever became of it.
+        let (send, unkept) = read_under_way(&cache, "unkept", None).await?;
+        assert!(leaves(unkept).await);
+        send.send(2).map_err(|_| "the read was dropped")?;
+        becomes("unkept", (None, None)).await?;
+        let (send, failed) = read_under_way(&cache, "failed", Some(1_000)).await?;
+        assert!(leaves(failed).await);
+        drop(send);
+        becomes("failed", (None, None)).await?;
+
+        // One that was forgotten meanwhile is not kept either.
+        let (send, overtaken) = read_under_way(&cache, "overtaken", Some(1_000)).await?;
+        assert!(leaves(overtaken).await);
+        cache.put("overtaken", 9, 1_000, 0);
+        send.send(1).map_err(|_| "the read was dropped")?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(cache.known("overtaken", 0), (Some(9), None));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_read_that_panics_fails_and_is_read_again() -> TestResult {
+        let cache = LoadingCache::new(10);
+        async fn bug() -> Result<u32, DbError> {
+            std::panic::resume_unwind(Box::new("a bug"))
+        }
+        let failed = cache.get_or_load("key", "", now, |_| Some(1_000), bug());
+        assert!(failed.await.is_err());
+        let found = cache.get_or_load("key", "", now, |_| Some(1_000), async { Ok(4) });
+        assert_eq!(found.await?, 4);
         Ok(())
     }
 

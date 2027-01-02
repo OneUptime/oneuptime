@@ -516,7 +516,7 @@ async fn one_uploaded_certificate_that_cannot_be_written_keeps_the_rest_on_disk_
         [
             "Could not write custom certs for domain: ../escape.acme.com",
             "its domain \"../escape.acme.com\" cannot name a file",
-            "Custom certificate or key is missing for domain: nokey.acme.com"
+            "Not writing the uploaded certificate of nokey.acme.com: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with."
         ]
     );
     Ok(())
@@ -1612,6 +1612,57 @@ impl Installation {
         .await?;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_decrypted_keeps_no_other_certificate_off_disk() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let installation = Installation::new(pool.clone()).await?;
+    for domain in ["broken.acme.com", "status.acme.com"] {
+        installation
+            .uploaded(CustomDomainKind::StatusPage, domain)
+            .await?;
+    }
+    installation.lets_encrypt(0, "broken-le.acme.com").await?;
+    installation.lets_encrypt(1, "le.acme.com").await?;
+    for (table, domain, key) in [
+        ("StatusPageDomain", "fullDomain", "customCertificateKey"),
+        ("AcmeCertificate", "domain", "certificateKey"),
+    ] {
+        let sql =
+            format!("UPDATE \"{table}\" SET \"{key}\" = $1 WHERE \"{domain}\" LIKE 'broken%'");
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(format!("{}\u{1}", ou_crypto::ENCRYPTED_VALUE_PREFIX))
+            .execute(&pool)
+            .await?;
+    }
+    let ingress = Ingress::new()?;
+    let from_database =
+        ingress.copies_from_database(Arc::new(installation.rows()), primary_env(HOST));
+    for job in [Job::Uploaded, Job::LetsEncrypt] {
+        assert_eq!(from_database.run_once(job).await, Ok(()), "{job:?}");
+        assert!(from_database.has_copied(job), "{job:?}");
+    }
+    assert_eq!(
+        ingress.files_in("StatusPageCerts"),
+        [
+            "le.acme.com.crt",
+            "le.acme.com.key",
+            "status.acme.com.crt",
+            "status.acme.com.key"
+        ]
+    );
+    let unreadable = |certificate: &str| {
+        format!("Not writing the {certificate}: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with.")
+    };
+    assert_eq!(
+        ingress.said(LogLevel::Error),
+        [
+            unreadable("uploaded certificate of broken.acme.com"),
+            unreadable("Let's Encrypt certificate of broken-le.acme.com"),
+        ]
+    );
+    Ok(())
 }
 
 #[tokio::test]

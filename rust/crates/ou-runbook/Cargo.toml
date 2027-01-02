@@ -34,7 +34,7 @@ ou-crypto.workspace = true
 ou-database-agent.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
-ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.2.0", path = "../ou-log-redaction" }
 ou-jobs.workspace = true
 # What keeps a global Runner's JavaScript steps apart: the programs' paths, the steps' users and
 # the exit codes the Runner reads (the programs themselves are oneuptime-runner's).
@@ -42,13 +42,13 @@ ou-js-step-sandbox.workspace = true
 ou-kubectl-policy.workspace = true
 ou-markdown.workspace = true
 ou-resource-policy.workspace = true
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks" }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-security.workspace = true
 ou-telemetry.workspace = true
 ou-wire.workspace = true
-ou-workers = { version = "19.1.0", path = "../ou-workers" }
+ou-workers = { version = "19.2.0", path = "../ou-workers" }
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
@@ -70,7 +70,7 @@ uuid.workspace = true
 [dev-dependencies]
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-cache = { workspace = true, features = ["testing"] }
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks", features = ["testing"] }
 futures.workspace = true
 ou-code-host = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
@@ -80,7 +80,7 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # A server that keeps who calls it.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # A mail server that keeps what it is handed, and what runs the jobs that tell people.
-ou-notifications = { version = "19.1.0", path = "../ou-notifications", features = ["testkit"] }
+ou-notifications = { version = "19.2.0", path = "../ou-notifications", features = ["testkit"] }
 ou-runbook = { path = ".", features = ["testkit"] }
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-security = { workspace = true, features = ["testkit"] }
@@ -95,4 +95,4 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tower.workspace = true
-ou-workers = { version = "19.1.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.2.0", path = "../ou-workers", features = ["testkit"] }

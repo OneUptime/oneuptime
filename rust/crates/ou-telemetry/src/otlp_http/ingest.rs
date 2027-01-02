@@ -2,11 +2,15 @@ use super::request_rows::RequestRows;
 use super::whole_request::{Sent, WholeRequest};
 use super::*;
 use crate::host_readings::batch_arrival_time;
+use crate::inventory::openstack::notifications::Importance;
+use crate::kept_names::kept_name;
+use crate::kept_times::{is_point_left_out, kept_unix_nano, say_left_out};
 use crate::long_readings::{times_read_by, RulesTurn, TO_COMPILE};
 use crate::named_logs::complete_network_event;
 use crate::otlp_codec::{retention_date, LogItemV3};
 use crate::pipelines::{bytes_of_attributes, bytes_of_log, bytes_of_span};
 use crate::syslog_raw_copies;
+use ou_db_ch::change_events::is_change_event_time_kept;
 use ou_security::log_parsers::log_line::{
     NETWORK_DEVICE_ID_ATTRIBUTE, NETWORK_DEVICE_NAME_ATTRIBUTE,
 };
@@ -244,7 +248,7 @@ impl OtlpIngestService {
         now: DateTime<Utc>,
     ) -> Result<(), IngestProcessError> {
         let row = build_change_event_db_row(change, project_id, entity, retention_days, None, now);
-        let mut rows = RequestRows::new(self, project_id, now, 0);
+        let mut rows = RequestRows::few(self, project_id, now);
         rows.add(TABLE_CHANGE_EVENT_V1, &row)?;
         rows.finish(&ScrubSidecars::default()).await
     }
@@ -376,7 +380,8 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
+        let mut rows =
+            RequestRows::of_request(self, &authorized.policy, now, req.bytes_of_rows?).await?;
 
         // Fail-closed: load scrub rules BEFORE accepting any log rows.
         let scrub_rules =
@@ -439,7 +444,7 @@ impl OtlpIngestService {
                     // run BEFORE drop filters, scrub rules, and pipelines (Node parity).
                     let openstack_event = apply_special_log_parsers(
                         &mut row,
-                        crate::otlp_codec::storable_unix_nano(rec.time_unix_nano).is_some(),
+                        kept_unix_nano(rec.time_unix_nano, now).is_some(),
                     );
 
                     // The inventories read every record an agent's snapshot sends, before
@@ -479,6 +484,13 @@ impl OtlpIngestService {
                         let at = i64::try_from(row.time_unix_nano)
                             .map(DateTime::<Utc>::from_timestamp_nanos)
                             .unwrap_or(now);
+                        // Its change event may be of another day than its log.
+                        let time = event.time.unwrap_or(at);
+                        if event.importance == Importance::Change
+                            && is_change_event_time_kept(time, now)
+                        {
+                            rows.add_day(TABLE_CHANGE_EVENT_V1, time);
+                        }
                         openstack_events.push(cloud_id, &row.attributes, event, at);
                     }
                     // Which device a syslog line is from was looked up before the rules read it.
@@ -592,9 +604,11 @@ impl OtlpIngestService {
                             rows.add_exception(exc, fps, stored_only, log_bytes(shared, rec));
                         }
                     }
+                    drop(pre_scrub);
                     meter.record_row(metered, None, &row);
                     stats.accepted_rows += 1;
                     rows.add(TABLE_LOG_V3, &row)?;
+                    drop(row);
                     rows.store_part().await?;
                 }
             }
@@ -676,7 +690,8 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
+        let mut rows =
+            RequestRows::of_request(self, &authorized.policy, now, req.bytes_of_rows?).await?;
 
         // Fail-closed: load trace scrub rules BEFORE accepting any spans.
         let scrub_rules =
@@ -787,23 +802,30 @@ impl OtlpIngestService {
                         row.retention_date = format_retention_date(now, row_retention);
                     }
 
-                    let extracted = extract_exceptions_with_fingerprints_from_span(
+                    let exceptions = extract_exceptions_with_fingerprints_from_span(
                         &row,
                         Some(&pre_scrub_events),
                         &self.encryption_secret,
                         now,
                         row_retention,
                     );
-                    // The span and its exceptions each have a copy of its attributes.
-                    let exception_bytes = span_bytes(shared, sp) / (1 + extracted.len());
-                    for (exc, fps) in extracted {
+                    let reported = pre_scrub_events
+                        .iter()
+                        .filter(|e| is_reported_exception_event(e));
+                    let bytes = span_bytes(shared, sp);
+                    let exception_bytes = (bytes.all - bytes.largest) / reported.count().max(1);
+                    for (exc, fps) in exceptions {
                         meter.record_row(metered, None, &exc);
                         stats.exception_rows += 1;
                         rows.add_exception(exc, fps, Vec::new(), exception_bytes);
+                        rows.store_part().await?;
+                        rows.next_record().await;
                     }
+                    drop(pre_scrub_events);
                     meter.record_row(metered, None, &row);
                     stats.accepted_rows += 1;
                     rows.add(TABLE_SPAN_V3, &row)?;
+                    drop(row);
                     rows.store_part().await?;
                 }
             }
@@ -1027,7 +1049,9 @@ impl OtlpIngestService {
         let now = Utc::now();
         let heartbeat_arrival = batch_arrival_time(received_at, now);
         let mut stats = IngestResultStats::default();
-        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
+        let mut too_old = 0;
+        let mut rows =
+            RequestRows::of_request(self, &authorized.policy, now, req.bytes_of_rows?).await?;
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
@@ -1197,22 +1221,30 @@ impl OtlpIngestService {
                     };
 
                     // Node stored a metric under its name in lower case, whatever case it
-                    // was sent in.
-                    let metric_name = m.name.to_lowercase();
+                    // was sent in. The catalog, the rules and the points all have what is kept
+                    // of a long one.
+                    let metric_name = kept_name(&m.name.to_lowercase()).to_string();
                     // The unit its values are in, where its scraper says another or none.
                     let scope_name = sm.scope.as_ref().map(|scope| scope.name.as_str());
                     let unit = inventory::storage_array::stored_unit(
                         &metric_name,
                         stored_unit(scope_name, &metric_name, Some(m.unit.as_str())),
                     );
-                    let number_points = m.data.number_points();
+                    let is_too_old = |time: u64| is_point_left_out(time, now);
+                    let taken_at = m.data.times_unix_nano().into_iter();
+                    let old_points = taken_at.filter(|time| is_too_old(*time)).count();
+                    stats.dropped_rows += old_points;
+                    too_old += old_points;
+                    let number_points = m.data.number_points().iter();
+                    let mut number_points =
+                        number_points.filter(|point| !is_too_old(point.time_unix_nano));
                     let iot_fleet_id =
                         iot_fleet_id.filter(|_| inventory::iot::is_snapshot_metric(&metric_name));
                     let points = metric_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
-                    for (index, mut raw_row) in points.enumerate() {
+                    for mut raw_row in points {
                         rows.next_record().await;
-                        // One row is made of each point, in their order.
-                        let point = number_points.get(index);
+                        // One row is made of each point that is not left out, in their order.
+                        let point = number_points.next();
                         let is_left_out =
                             large_cloud
                                 .as_ref()
@@ -1265,6 +1297,7 @@ impl OtlpIngestService {
                         meter.record_row(metered, Some(&row.name), &row);
                         stats.accepted_rows += 1;
                         rows.add(TABLE_METRIC_V3, &row)?;
+                        drop(row);
                         rows.store_part().await?;
                     }
                 }
@@ -1273,6 +1306,7 @@ impl OtlpIngestService {
 
         let catalog_metrics: Vec<MetricTypeEntry> = catalog_map.into_values().collect();
         rows.finish(&ScrubSidecars::default()).await?;
+        say_left_out(project_id, "metric points", too_old);
 
         self.flush_metric_sidecars(
             authorized,
@@ -1363,7 +1397,7 @@ impl OtlpIngestService {
             return;
         }
         let stored: Result<(), IngestProcessError> = async {
-            let mut rows = RequestRows::new(self, project_id, Utc::now(), 0);
+            let mut rows = RequestRows::few(self, project_id, Utc::now());
             for row in &points {
                 rows.add(TABLE_METRIC_V3, row)?;
             }
@@ -1426,7 +1460,8 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
+        let mut rows =
+            RequestRows::of_request(self, &authorized.policy, now, req.bytes_of_rows?).await?;
         let stored_stacks = &self.service_resolver.stored_stacks;
         let mut stacks = stored_stacks.of_request();
 

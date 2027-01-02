@@ -146,6 +146,8 @@ In **Utenti**, apri il menu della riga della persona, **⋯**, e fai clic su **R
 
 Se il tuo ruolo rimuove persone solo da alcuni team, come quelli di cui sei proprietario, **Rimuovi dal progetto** è bloccato per chi è anche in un team da cui non puoi rimuoverlo, e nomina i team che lo tengono nel progetto, quelli che puoi vedere. Rimuovere più persone insieme lo lascia fuori, e lo dice.
 
+Dove il single sign-on o SCIM aggiunge da solo persone al progetto, una persona il cui ultimo team [blocca un'autorizzazione](/docs/permissions/index#concedere-e-bloccare) non può abbandonarlo da sé, perché tornerebbe senza il blocco: deve toglierla dal team qualcuno che ha quell'autorizzazione, come un Proprietario del progetto.
+
 Rimuovere qualcuno lo toglie da ogni team del progetto. Perde subito l'accesso, anche se ha una sessione aperta, viene tolto dalle pianificazioni di reperibilità e dalle regole di escalation e smette di ricevere le notifiche del progetto. Il suo account OneUptime non viene eliminato, e puoi invitarlo di nuovo. [Utenti, team e autorizzazioni](/docs/permissions/index#utenti) elenca tutto ciò che l'uscita da un progetto porta con sé.
 
 ## Altri modi per entrare

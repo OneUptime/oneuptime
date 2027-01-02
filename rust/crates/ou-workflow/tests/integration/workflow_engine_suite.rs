@@ -2481,6 +2481,66 @@ async fn a_trigger_whose_read_runs_out_of_time_ends_the_run_as_timed_out() -> Te
     Ok(())
 }
 
+/// Somebody who may run a workflow sees of its record what the workflow was made to pass on. The
+/// Dashboard sends the trigger's settings back with a run by hand, and a run may say others.
+#[tokio::test]
+async fn a_run_by_hand_passes_on_the_fields_its_trigger_names_and_no_others() -> TestResult {
+    const MONITOR: &str = "00000000-0000-4000-8000-000000000001";
+    const KEY: &str = "00000000-0000-4000-8000-00000000cafe";
+    let on_monitor = |trigger_id: &str, settings: Value| {
+        let mut trigger = node("t", trigger_id, settings);
+        trigger.is_trigger = true;
+        let mut workflow = workflow(trigger_id, vec![trigger], Vec::new());
+        workflow.trigger_id = Some(trigger_id.to_string());
+        workflow
+    };
+    let (mut engine, _) = engine_with(vec![
+        on_monitor("monitor-on-create", json!({ "select": { "name": true } })),
+        on_monitor("monitor-on-delete", json!({})),
+    ]);
+    let monitors = InMemoryBaseModelStore::default();
+    let monitor = Map::from_iter([
+        ("name".to_string(), json!("Checkout")),
+        ("incomingRequestSecretKey".to_string(), json!(KEY)),
+    ]);
+    monitors.seed_record("Monitor", "project", MONITOR, monitor, false);
+    engine.model_store = Arc::new(monitors);
+
+    let its_name = json!({ "_id": MONITOR, "name": "Checkout" });
+    let its_id = json!({ "_id": MONITOR });
+    for (trigger_id, select, passed_on) in [
+        ("monitor-on-create", json!({ "name": true }), &its_name),
+        (
+            "monitor-on-create",
+            json!({ "incomingRequestSecretKey": true }),
+            &its_name,
+        ),
+        (
+            "monitor-on-create",
+            json!("{\"incomingRequestSecretKey\": true}"),
+            &its_name,
+        ),
+        (
+            "monitor-on-delete",
+            json!({ "incomingRequestSecretKey": true }),
+            &its_id,
+        ),
+    ] {
+        let mut run = request(trigger_id);
+        run.data = json!({ "_id": MONITOR, "select": select, "listen-on": select }).into();
+        let log = engine.execute(run).await?;
+        assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);
+        let trace = serde_json::to_value(&log.step_trace)?;
+        assert_eq!(
+            trace["steps"][0]["returnValues"]["model"], *passed_on,
+            "{trigger_id} with {select}: {trace}"
+        );
+        assert!(!log.logs.contains(KEY), "{}", log.logs);
+        assert!(!trace.to_string().contains(KEY), "{trace}");
+    }
+    Ok(())
+}
+
 /// A JSON argument whose text does not read as JSON stops the run before its
 /// step starts, as Node's `getComponentArguments` stops it: the trace ends on
 /// that step, failed, and a sensitive argument's text is never said.

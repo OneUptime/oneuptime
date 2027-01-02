@@ -28,6 +28,7 @@ use ou_telemetry::auth::{
 };
 use ou_telemetry::exception::extract_exceptions_from_span;
 use ou_telemetry::ingest_refusals::count_budget_refusal;
+use ou_telemetry::kept_times::{kept_unix_nano, say_left_out};
 use ou_telemetry::key_refusals::RefusedKey;
 use ou_telemetry::otlp_codec::{
     log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, AnyValue, KeyValue,
@@ -42,6 +43,7 @@ use ou_telemetry::pipelines::is_reserved_metric_name;
 use ou_telemetry::resource_entities::{attribute_texts, extract_resource_entity_keys};
 use ou_telemetry::span_repair::{apply_span_repairs, repair_request};
 use ou_telemetry::special_logs::apply_special_log_parsers;
+use ou_telemetry::wal_writer::WalWriterError;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -335,6 +337,9 @@ fn map_ingest_process_error(err: IngestProcessError) -> Response {
                 SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
             )
         }
+        IngestProcessError::Wal(WalWriterError::TooManyPastDays(e)) => {
+            crate::wire::too_many_past_days(&e)
+        }
         IngestProcessError::Wal(e) => json_error_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
             e.to_string(),
@@ -420,7 +425,8 @@ pub fn materialize_otlp_logs_to_json(
             for record in &sl.log_records {
                 let mut row =
                     log_record_to_row(record, effective_res.as_ref(), sl.scope.as_ref(), &ctx);
-                apply_special_log_parsers(&mut row, record.time_unix_nano > 0);
+                let has_time = kept_unix_nano(record.time_unix_nano, now).is_some();
+                apply_special_log_parsers(&mut row, has_time);
                 if let Ok(val) = serde_json::to_value(&row) {
                     out.push(val);
                 }
@@ -468,7 +474,7 @@ pub fn materialize_otlp_traces_to_json(
 }
 
 /// Materializes an [`OtlpMetricsRequest`] into ClickHouse `MetricItemV3` JSON rows. The names
-/// OneUptime keeps for metrics of its own are left out.
+/// OneUptime keeps for metrics of its own are left out, and so are points for their time.
 pub fn materialize_otlp_metrics_to_json(
     project_id: &str,
     req: &OtlpMetricsRequest,
@@ -477,6 +483,7 @@ pub fn materialize_otlp_metrics_to_json(
     now: DateTime<Utc>,
 ) -> Vec<Value> {
     let mut out = Vec::new();
+    let mut too_old = 0;
     for rm in &req.resource_metrics {
         let effective_res =
             ensure_service_resource(rm.resource.as_ref(), pinned_service, header_service);
@@ -487,6 +494,7 @@ pub fn materialize_otlp_metrics_to_json(
                     continue;
                 }
                 let rows = metric_to_rows(metric, effective_res.as_ref(), sm.scope.as_ref(), &ctx);
+                too_old += metric.data.point_count().saturating_sub(rows.len());
                 for row in rows {
                     if let Ok(val) = serde_json::to_value(&row) {
                         out.push(val);
@@ -495,6 +503,7 @@ pub fn materialize_otlp_metrics_to_json(
             }
         }
     }
+    say_left_out(project_id, "metric points", too_old);
     out
 }
 
@@ -847,9 +856,9 @@ mod tests {
         CodecError, InstrumentationScope, OtlpProfile, OtlpProfileSample, ProfilesDictionary,
         ResourceProfiles, ScopeProfiles,
     };
+    use ou_telemetry::past_days::TooManyPastDays;
     use ou_telemetry::pipelines::ScrubRulesUnreadableError;
     use ou_telemetry::service_resolution::ServiceResolutionError;
-    use ou_telemetry::wal_writer::WalWriterError;
     use std::future::ready;
 
     struct StubGate {
@@ -988,7 +997,7 @@ mod tests {
             count_unanswered_batch(Some(&daily_gate), "p1", "src", BudgetSignal::Metrics, 10).await;
         assert!(dropped.is_none());
 
-        // map_ingest_process_error covers all 4 variants
+        // map_ingest_process_error covers every variant
         assert_eq!(
             map_ingest_process_error(IngestProcessError::Decode(CodecError::UnexpectedEof))
                 .status(),
@@ -1013,6 +1022,11 @@ mod tests {
             .status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+        let days = WalWriterError::TooManyPastDays(TooManyPastDays { seconds: 7 });
+        let refused = map_ingest_process_error(IngestProcessError::Wal(days));
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        let seconds = refused.headers().get(header::RETRY_AFTER);
+        assert_eq!(seconds, Some(&HeaderValue::from(7)));
         assert_eq!(
             map_ingest_process_error(IngestProcessError::ServiceUnresolved(
                 ServiceResolutionError::Store("err".to_string())

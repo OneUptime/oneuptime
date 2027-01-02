@@ -116,7 +116,7 @@ A private incident is on no status page and tells no subscriber (see [Keeping an
 - **In Slack and Microsoft Teams**, a 📣 or 📢 on a message in its channel saves the message as a private note, and the confirmation says why.
 - **Through the API, workflows and OneUptime AI**, a public note on it is refused with the same sentence, and a state change sent with one is refused whole, so the state does not change. An SLA rule's public note reminders wait until it is public again; its private reminders are posted as usual.
 
-Public notes posted before the incident was made private stay. You can still read, edit and delete them, but nothing offers to tell subscribers about them. Make the incident public again, and they show on its status pages again, and new public notes can be added. Incident episodes work the same way.
+Public notes posted before the incident was made private stay. You can still read, edit and delete them, but nothing offers to tell subscribers about them. Make the incident public again and turn **Visible on Status Page** on, and they show on its status pages again, and new public notes can be added. Incident episodes work the same way.
 
 ## Attachments on notes
 

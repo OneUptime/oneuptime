@@ -435,7 +435,7 @@ impl PgProbeWorkStore {
                  WHERE r."_id" = "pending"."_id"
                  RETURNING r."_id"
                )
-               SELECT {row} AS "row", {login} AS "beside"
+               SELECT r."_id", {row} AS "row", {login} AS "beside"
                FROM "pending" r
                INNER JOIN "claimed" ON "claimed"."_id" = r."_id"
                ORDER BY r."createdAt" ASC"#
@@ -447,8 +447,7 @@ impl PgProbeWorkStore {
             .fetch_all(&self.pool)
             .await?;
         let mut tests = Vec::with_capacity(claimed.len());
-        for row in &claimed {
-            let (test, mut login) = row_and_beside(row)?;
+        for (test, mut login) in claimed.iter().filter_map(row_and_beside) {
             if login.is_null() {
                 let id = test["_id"].as_str().and_then(parse_uuid);
                 self.fail_host_test_without_credentials(id).await?;

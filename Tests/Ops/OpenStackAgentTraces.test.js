@@ -191,7 +191,7 @@ describe("with Docker", () => {
     expect(COLLECTOR.read_only).toBe(true);
     expect(COLLECTOR.cap_drop).toEqual(["ALL"]);
     expect(COLLECTOR.cap_add).toBeUndefined();
-    expect(COLLECTOR.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(COLLECTOR.security_opt).toEqual(["no-new-privileges=true"]);
     expect(COLLECTOR.user).toBeUndefined();
   });
 

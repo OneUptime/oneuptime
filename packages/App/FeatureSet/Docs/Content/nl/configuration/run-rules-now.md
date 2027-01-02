@@ -24,12 +24,12 @@ Regels die een actie uitvoeren in plaats van een resource te beschrijven (**Bere
 
 ## Voordat u begint
 
-Om een regel uit te voeren hebt u de machtiging nodig om de regel te bewerken **en** om de resources te bewerken die hij wijzigt: een labelregel voor monitoren vereist bijvoorbeeld zowel de bewerkingsmachtiging voor labelregels van monitoren als die voor monitoren. Eigenaarsregels vereisen ook de machtiging om eigenaren toe te voegen. Monitorregels op een statuspagina of een SLO vereisen alleen de machtiging om de regel te bewerken.
+Om een regel uit te voeren hebt u de machtiging nodig om de regel te bewerken **en** om de resources te lezen en te bewerken die hij wijzigt: een labelregel voor monitoren vereist bijvoorbeeld de machtiging om labelregels van monitoren te bewerken en die om monitoren te lezen en te bewerken. Eigenaarsregels vereisen ook de machtiging om eigenaren toe te voegen. Monitorregels op een statuspagina of een SLO vereisen alleen de machtiging om de regel te bewerken.
 
 > [!IMPORTANT]
 > Een machtiging die beperkt is tot bepaalde labels, of tot resources waarvan u eigenaar bent, is niet genoeg: een uitvoering kan elke resource in het project wijzigen. Blokkeerlijsten van teams gelden zoals overal, en een blokkering die tot enkele labels is beperkt, telt ook mee: een uitvoering zou de resources met die labels wijzigen, dus een blokkering met labels op het bewerken van de resources die een regel wijzigt, weigert de uitvoering.
 
-De regels van een netwerk vragen hetzelfde wanneer u ze uitvoert op de apparaten die u al hebt. **Nu uitvoeren** van een regel voor sitetoewijzing of apparaatlabels vereist de machtiging om de regel te bewerken en **Edit Network Device**. **Proefrun** en **Regel uitvoeren** van een regel voor automatisch importeren vereisen de machtiging om de regel te bewerken, **Create Network Device** en, als de regel een monitorsjabloon heeft, **Create Monitor**. Elke machtiging moet het hele project bereiken. Zie [Automatisch importeren met regels voor automatisch importeren](/docs/monitor/network-device-monitor#automatisch-importeren-met-auto-importregels).
+De regels van een netwerk vragen hetzelfde wanneer u ze uitvoert op de apparaten die u al hebt. **Nu uitvoeren** van een regel voor sitetoewijzing of apparaatlabels vereist de machtiging om de regel te bewerken, **Read Network Device** en **Edit Network Device**. **Proefrun** en **Regel uitvoeren** van een regel voor automatisch importeren vereisen de machtiging om de regel te bewerken, **Create Network Device** en, als de regel een monitorsjabloon heeft, **Create Monitor**. Elke machtiging moet het hele project bereiken. Zie [Automatisch importeren met regels voor automatisch importeren](/docs/monitor/network-device-monitor#automatisch-importeren-met-auto-importregels).
 
 ## Eén regel uitvoeren
 

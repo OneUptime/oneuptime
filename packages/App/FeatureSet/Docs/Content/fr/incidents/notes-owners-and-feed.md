@@ -116,7 +116,7 @@ Un incident privé ne figure sur aucune page de statut et ne prévient aucun abo
 - **Dans Slack et Microsoft Teams**, un 📣 ou 📢 sur un message de son canal enregistre le message en note privée, et la confirmation dit pourquoi.
 - **Via l'API, les flux de travail et OneUptime AI**, une note publique sur lui est refusée avec la même phrase, et un changement d'état envoyé avec une note publique est refusé en bloc : l'état ne change donc pas. Les rappels de notes publiques d'une règle de SLA attendent qu'il redevienne public ; ses rappels privés sont publiés comme d'habitude.
 
-Les notes publiques publiées avant que l'incident devienne privé restent. Vous pouvez toujours les lire, les modifier et les supprimer, mais rien ne propose d'en informer les abonnés. Rendez l'incident de nouveau public : elles réapparaissent sur ses pages de statut, et de nouvelles notes publiques peuvent être ajoutées. Les épisodes d'incident fonctionnent de la même façon.
+Les notes publiques publiées avant que l'incident devienne privé restent. Vous pouvez toujours les lire, les modifier et les supprimer, mais rien ne propose d'en informer les abonnés. Rendez l'incident de nouveau public et activez **Visible sur la page de statut** : elles réapparaissent sur ses pages de statut, et de nouvelles notes publiques peuvent être ajoutées. Les épisodes d'incident fonctionnent de la même façon.
 
 ## Pièces jointes des notes
 

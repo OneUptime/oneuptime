@@ -976,6 +976,7 @@ async fn an_mcp_proxy_call_is_handed_its_own_projects_server_only() -> TestResul
         ]),
         oauth: None,
         secret_values: vec!["t-1".to_string()],
+        stdio: None,
         is_enabled: true,
     };
     let own = server(operator.project_id);

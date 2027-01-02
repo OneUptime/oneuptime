@@ -301,6 +301,53 @@ async fn a_record_is_added_with_a_part_of_the_parent_it_names() -> TestResult {
     scene.is_refused(owner, &AN_ATTEMPT, data).await
 }
 
+/// An ID that holds a second one is the one its value says, which is stored, whatever type the
+/// request or its `data` says it is.
+#[tokio::test]
+async fn a_part_is_the_one_the_value_of_its_id_says() -> TestResult {
+    let Some(scene) = Scene::new().await? else {
+        return Ok(());
+    };
+    let program = scene.program(&["ProjectAdmin"]).await?;
+    let types = [None, Some("MonitorSteps"), Some("Recurring")];
+    for kind in KINDS {
+        let (parent, other) = (scene.parent(kind).await?, scene.parent(kind).await?);
+        let refused = json!({ "error": kind.refusal });
+        for caller in [&scene.owner, &program] {
+            for (body_is, data_is) in types.iter().flat_map(|body| types.map(|data| (body, data))) {
+                for relation in [format!("{}Id", kind.part), kind.part.to_string()] {
+                    let mut data = scene.data(kind, &parent, &parent.part).await?;
+                    data.as_object_mut()
+                        .ok_or("no object")?
+                        .remove(&format!("{}Id", kind.part));
+                    data[&relation] = json!({
+                        "_type": "ObjectID", "_id": parent.part, "value": other.part,
+                    });
+                    if let Some(data_is) = data_is {
+                        data["_type"] = json!(data_is);
+                    }
+                    let mut body = json!({ "data": data });
+                    if let Some(body_is) = body_is {
+                        body["_type"] = json!(body_is);
+                    }
+                    let before = scene.stored(kind).await?;
+                    let answer = scene
+                        .server
+                        .ask(caller, Method::POST, kind.path, body.clone())
+                        .await?;
+                    assert_eq!(scene.stored(kind).await?, before, "{body} {answer:?}");
+                    assert_eq!(
+                        answer,
+                        (StatusCode::UNPROCESSABLE_ENTITY, refused.clone()),
+                        "{body}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_grant_reaches_the_parts_of_the_parents_it_reaches() -> TestResult {
     let Some(scene) = Scene::new().await? else {

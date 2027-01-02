@@ -79,6 +79,7 @@ const MAY_END_WELL: &[(&str, &str)] = &[
         "Microsoft Teams app is not configured",
     ),
     ("OnCallDuty:DeleteOldTimeLogs", "billing is off"),
+    ("ProjectSsoConsents:CarryOver", "billing is off"),
     ("SelfHeartbeat:Send", "SELF_HEARTBEAT_URL is not set"),
 ];
 

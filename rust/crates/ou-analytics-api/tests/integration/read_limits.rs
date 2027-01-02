@@ -354,8 +354,25 @@ async fn how_often_a_metric_is_sent_is_read_within_a_budget() -> TestResult {
     Ok(())
 }
 
+/// What a reader looks for in the rows, and not each page for itself.
+const FILTERED_BY: [&str; 12] = [
+    "attributes",
+    "body",
+    "message",
+    "traceId",
+    "spanId",
+    "sessionId",
+    "profileId",
+    "fingerprint",
+    "functionName",
+    "match(",
+    "LIKE",
+    "position",
+];
+
 /// Every statement that the pages send ClickHouse names the services that their reader is limited
-/// to, or the one that is kept from them, also where the request asks for another.
+/// to, or the one that is kept from them, also where the request asks for another. It does so
+/// before it says what the reader looks for.
 #[tokio::test]
 async fn every_read_of_the_pages_keeps_to_the_services_its_reader_may_read() -> TestResult {
     let mine = "33333333-3333-4000-8000-000000000002";
@@ -376,6 +393,7 @@ async fn every_read_of_the_pages_keeps_to_the_services_its_reader_may_read() -> 
         .collect();
 
     let mut unlimited = Vec::new();
+    let mut named_late = Vec::new();
     for (limit, of) in [
         (("x-ou-readable-ids", mine), format!("IN ['{mine}']")),
         (
@@ -388,12 +406,20 @@ async fn every_read_of_the_pages_keeps_to_the_services_its_reader_may_read() -> 
         for asked in &reads {
             let (_, _, statements) = read(&mock, &router, &headers, asked.clone()).await?;
             for statement in statements.iter().map(|raw| inlined_statement(raw)) {
-                if !statement.contains(&of) && !statement.contains(NO_RESOURCE_ID) {
-                    unlimited.push(format!("{} with {limit:?}: {statement}", asked.0));
+                let Some((before, _)) = statement.split_once(&of) else {
+                    if !statement.contains(NO_RESOURCE_ID) {
+                        unlimited.push(format!("{} with {limit:?}: {statement}", asked.0));
+                    }
+                    continue;
+                };
+                let (_, asked_before) = before.rsplit_once(" WHERE ").ok_or("no conditions")?;
+                if FILTERED_BY.iter().any(|by| asked_before.contains(by)) {
+                    named_late.push(format!("{} with {limit:?}: {statement}", asked.0));
                 }
             }
         }
     }
     assert!(unlimited.is_empty(), "{}", unlimited.join("\n\n"));
+    assert!(named_late.is_empty(), "{}", named_late.join("\n\n"));
     Ok(())
 }

@@ -29,6 +29,7 @@ use ou_telemetry::telemetry_config::{TelemetryConfigKind, TelemetryConfigVersion
 use ou_telemetry::ttl_cache::ManualClock;
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use ou_testkit::TestPgDatabase;
+use ou_wire::SERDE_JSON_KEY;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -355,6 +356,26 @@ async fn a_projects_enabled_log_rules_are_read_in_the_lists_order() -> TestResul
     Ok(())
 }
 
+/// The keys of a rule are saved as JSON, in which a person may give any name: also the one that
+/// serde_json keeps for itself.
+#[tokio::test]
+async fn a_rule_is_read_whatever_names_its_json_has() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let row = RuleRow {
+        attribute_keys: Some(json!({ SERDE_JSON_KEY: 5 })),
+        ..RuleRow::of("email", "email")
+    };
+    insert(&db.pool, "LogScrubRule", &db.project_id, &row).await?;
+    let (store, _) = store_on(&db.pool, local(), &ManualClock::new());
+    assert_eq!(
+        store.load_log_scrub_rules(&db.project_id).await?,
+        [rule(&row, ScrubPatternType::Email, ScrubFieldsTarget::Both)]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_projects_trace_rules_read_their_scope_as_saved() -> TestResult {
     let Some(db) = db().await? else {
@@ -558,6 +579,55 @@ async fn telemetry_is_not_stored_without_the_rules_its_project_is_known_to_have(
     let said = logged.with("were held back");
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("this batch is not stored without them, and is tried again (1 more batches were held back for their trace scrub rules since the last report) error="), "{}", said[0]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn telemetry_is_not_stored_while_more_rules_are_on_than_are_read() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let project = db.project_id.as_str();
+    let (store, versions) = store_on(&db.pool, local(), &ManualClock::new());
+    for (table, kind) in [
+        ("LogScrubRule", TelemetryConfigKind::LogScrubRules),
+        ("TraceScrubRule", TelemetryConfigKind::TraceScrubRules),
+    ] {
+        let read = || async {
+            let changed = [project.to_string()];
+            versions.changed(kind, &changed).await;
+            match kind {
+                TelemetryConfigKind::LogScrubRules => store.load_log_scrub_rules(project).await,
+                _ => store.load_trace_scrub_rules(project).await,
+            }
+        };
+        let last = RuleRow {
+            sort_order: 1,
+            ..RuleRow::of("last", "email")
+        };
+        insert(&db.pool, table, project, &last).await?;
+        assert_eq!(names(&read().await?), ["last"]);
+
+        // As many as are read, before it in the list.
+        let sql = format!(
+            r#"INSERT INTO "{table}" (version, "projectId", name, "patternType") SELECT 1, $1::uuid, 'rule', 'ssn' FROM generate_series(1, 10000)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project)
+            .execute(&db.pool)
+            .await?;
+        // It would be stored without one of them, also where fewer were read before.
+        assert!(read().await.is_err(), "{table}");
+
+        let one_off = format!(
+            r#"UPDATE "{table}" SET "isEnabled" = false WHERE "_id" = (SELECT "_id" FROM "{table}" WHERE name = 'rule' LIMIT 1)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(one_off))
+            .execute(&db.pool)
+            .await?;
+        let rules = read().await?;
+        assert_eq!((rules.len(), names(&rules)[9_999]), (10_000, "last"));
+    }
     Ok(())
 }
 

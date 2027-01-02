@@ -25,7 +25,8 @@ use std::sync::{Arc, LazyLock};
 /// TypeScript test holds this list to). Were it ever unreadable, every rule with conditions
 /// would be refused.
 static FIELDS_BY_RULE: LazyLock<BTreeMap<&str, Vec<&str>>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("rule_criteria_fields_by_model.json")).unwrap_or_default()
+    serde_json::borrowed_from_str(include_str!("rule_criteria_fields_by_model.json"))
+        .unwrap_or_default()
 });
 
 /// The conditions on who owns a record, which no column of the rule holds

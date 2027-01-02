@@ -3,18 +3,20 @@
 use super::deserializer::*;
 use super::*;
 use crate::insert_partitions::{
-    slice_ndjson_by_partition, split_ndjson_by_partition_halves, table_rows_partition,
-    MERGEABLE_MAX_PARTITIONS, SLICE_MAX_PARTITIONS,
+    day_column, first_recent_day, slice_ndjson_by_partition, split_ndjson_by_partition_halves,
+    table_rows_partition, MERGEABLE_MAX_PARTITIONS, SLICE_MAX_PARTITIONS,
 };
 use crate::insert_refusals::{of_kept_rows, unreadable_value};
 use crate::telemetry_writer::ROWS_REFUSED;
 use crate::wal::{LocalDiskWal, WalRecord};
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::turns::out_of_the_way;
-use ou_wire::ndjson_rows;
+use ou_wire::{ndjson_rows, text_of_row};
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::future::Future;
 use std::ops::Range;
 use std::pin::Pin;
@@ -64,9 +66,20 @@ pub(super) struct MergedWalBatch {
     pub(super) record_ranges: Vec<Range<usize>>,
     pub(super) source_records: usize,
     pub(super) rows: usize,
-    /// True when this batch came from a wide-span backfill (> `MERGEABLE_MAX_PARTITIONS`) and
-    /// must be written synchronously without coalescing with normal records (#21223).
+    /// True when this batch is of a backfill ([`take_histories`], or a record that spans more than
+    /// `MERGEABLE_MAX_PARTITIONS`): it must be written synchronously, without normal records in it
+    /// (#21223).
     pub(super) isolated_by_partition: bool,
+}
+
+impl MergedWalBatch {
+    /// Its rows as the log keeps them, to be sent again.
+    fn into_record(self) -> WalRecord {
+        WalRecord {
+            table: self.table,
+            payload: self.payload,
+        }
+    }
 }
 
 /// `payload` in pieces of at most `max_rows` rows each, in order: itself
@@ -92,6 +105,97 @@ pub(super) fn split_ndjson_rows(payload: Vec<u8>, max_rows: usize) -> Vec<(Vec<u
         pieces.push((piece, in_piece));
     }
     pieces
+}
+
+/// The rows of a table that are of no more days long past than this, in a segment, are written with
+/// its others: a few devices were out of reach for some weeks. Those of more days are a history.
+const FEW_PAST_DAYS: usize = 30;
+
+/// Takes the histories out of `records`, those of a segment: the rows of a table that are of many
+/// days long past, whoever sent them. ClickHouse writes a part for each of their days, which takes
+/// seconds. So they are written after the others, and those of a day together, in batches of at
+/// most [`MERGEABLE_MAX_PARTITIONS`] days, or of fewer where `holds` says that ClickHouse did not
+/// get through so many.
+pub(super) fn take_histories(
+    records: &mut [WalRecord],
+    now: DateTime<Utc>,
+    max_batch_bytes: usize,
+    max_batch_rows: usize,
+    holds: &HashMap<WalRows, WalTableHold>,
+) -> Vec<MergedWalBatch> {
+    let recent = first_recent_day(now);
+    let mut histories = Vec::new();
+    let tables: BTreeSet<String> = records.iter().map(|record| record.table.clone()).collect();
+    for table in tables {
+        let Some(column) = day_column(&table) else {
+            continue;
+        };
+        let past_day = |row: &[u8]| {
+            let time = text_of_row(row, column)?;
+            let day = time.get(..recent.len())?;
+            (day < recent.as_str()).then(|| day.to_string())
+        };
+        let of_table = |record: &WalRecord| record.table == table && !record.payload.is_empty();
+        let rows = records.iter().filter(|record| of_table(record));
+        let rows = rows.flat_map(|record| ndjson_rows(&record.payload));
+        let days: HashSet<String> = rows.filter_map(past_day).collect();
+        // What is left of a history that is on hold stays one, however few its days are.
+        let hold = holds.get(&WalRows::of_a_history(&table));
+        if days.len() <= hold.map_or(FEW_PAST_DAYS, |_| 0) {
+            continue;
+        }
+        let days_at_once = hold.map_or(MERGEABLE_MAX_PARTITIONS, WalTableHold::days_at_once);
+
+        let mut by_day: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        // A record counts with what is left of it, if anything is.
+        let mut whole_records = 0;
+        for record in records.iter_mut().filter(|record| of_table(record)) {
+            let mut others = Vec::new();
+            for row in ndjson_rows(&record.payload) {
+                let rows = match past_day(row) {
+                    Some(day) => by_day.entry(day).or_default(),
+                    None => &mut others,
+                };
+                rows.extend_from_slice(row);
+                rows.push(b'\n');
+            }
+            whole_records += usize::from(others.is_empty());
+            record.payload = others;
+        }
+
+        let mut batches: Vec<MergedWalBatch> = Vec::new();
+        let mut days_in_last = 0;
+        for (payload, rows) in by_day
+            .into_values()
+            .flat_map(|of_day| split_ndjson_rows(of_day, max_batch_rows))
+        {
+            match batches.last_mut() {
+                Some(last)
+                    if days_in_last < days_at_once
+                        && last.payload.len().saturating_add(payload.len()) <= max_batch_bytes
+                        && last.rows.saturating_add(rows) <= max_batch_rows =>
+                {
+                    last.payload.extend_from_slice(&payload);
+                    last.rows += rows;
+                    days_in_last += 1;
+                }
+                _ => {
+                    batches.push(MergedWalBatch {
+                        table: table.clone(),
+                        payload,
+                        // By the day, they are no longer those of one record after the other.
+                        record_ranges: Vec::new(),
+                        source_records: std::mem::take(&mut whole_records),
+                        rows,
+                        isolated_by_partition: true,
+                    });
+                    days_in_last = 1;
+                }
+            }
+        }
+        histories.append(&mut batches);
+    }
+    histories
 }
 
 pub(super) fn coalesce_segment_records_by_table(
@@ -468,13 +572,77 @@ pub(super) enum RecordDelivery {
     },
 }
 
-/// Per-table backoff state tracked across WAL drains so a table ClickHouse
+/// The rows of a table that are written, and held back, by themselves: those of a history
+/// (`take_histories`), which are much work for ClickHouse, or the others.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WalRows {
+    table: String,
+    are_of_a_history: bool,
+}
+
+impl WalRows {
+    /// The rows of `table` that are of no history.
+    pub fn of_now(table: &str) -> Self {
+        Self {
+            table: table.to_string(),
+            are_of_a_history: false,
+        }
+    }
+
+    pub(super) fn of_a_history(table: &str) -> Self {
+        Self {
+            table: table.to_string(),
+            are_of_a_history: true,
+        }
+    }
+
+    /// Whether these rows wait while `holds` says that of rows: a history waits for the others of
+    /// its table too, as ClickHouse would not take it then. They do not wait for it.
+    fn wait_for(&self, holds: impl Fn(&Self) -> bool) -> bool {
+        holds(self) || (self.are_of_a_history && holds(&Self::of_now(&self.table)))
+    }
+}
+
+impl fmt::Display for WalRows {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let of = if self.are_of_a_history {
+            " (history)"
+        } else {
+            ""
+        };
+        write!(f, "{}{of}", self.table)
+    }
+}
+
+/// Backoff state of a table's rows tracked across WAL drains so a table ClickHouse
 /// transiently refuses does not hold up inserts into healthy tables (#21747).
 #[derive(Debug, Clone)]
 pub struct WalTableHold {
     pub consecutive_failures: u32,
     pub retry_after: Instant,
     pub last_error: String,
+    /// How many of the failures were of inserts that ClickHouse had begun.
+    begun: u32,
+}
+
+impl WalTableHold {
+    /// How many days of a history go into one insert. After two that ClickHouse did not get
+    /// through, half as many: the second is the same as the first, as ClickHouse knows an insert
+    /// again that it has stored although no answer came, but not a part of one.
+    fn days_at_once(&self) -> usize {
+        let days = MERGEABLE_MAX_PARTITIONS.checked_shr(self.begun / 2);
+        days.unwrap_or_default().max(1)
+    }
+}
+
+/// Whether ClickHouse had begun the insert that failed with `err`, rather than that it could not
+/// be reached: one of fewer rows may get through.
+fn had_begun(err: &ClickHouseError) -> bool {
+    match err {
+        ClickHouseError::Timeout(_) => true,
+        ClickHouseError::Http(said) => clickhouse_error_code_and_type(said).is_some(),
+        _ => false,
+    }
 }
 
 /// Outcome of a WAL flush pass that continues draining healthy tables in later
@@ -513,10 +681,12 @@ impl ClickHouseClient {
                 )
             };
             let Some(slices) = out_of_the_way(chunk.len(), slice).await else {
-                return self.insert_through(writer, table, chunk).await;
+                return self
+                    .insert_through(writer, table, chunk, isolated_by_partition)
+                    .await;
             };
             for slice in slices {
-                self.insert_through(writer, table, &slice).await?;
+                self.insert_through(writer, table, &slice, true).await?;
             }
             return Ok(());
         }
@@ -534,8 +704,9 @@ impl ClickHouseClient {
         writer: &TelemetryWriterClient,
         table: &str,
         rows: &[u8],
+        are_of_a_history: bool,
     ) -> Result<(), ClickHouseError> {
-        writer.insert(table, rows).await?;
+        writer.insert(table, rows, are_of_a_history).await?;
         let tell = || self.notify_insert_accepted(table, rows);
         out_of_the_way(rows.len(), tell).await;
         Ok(())
@@ -893,10 +1064,11 @@ impl ClickHouseClient {
     /// Tables present in `holds` whose `retry_after` has not yet elapsed, or tables
     /// that fail transiently in an earlier segment of this pass, keep their records
     /// in place while healthy tables across all remaining segments drain and compact.
+    /// A history is held by itself: the other rows of its table are written all the same.
     pub async fn flush_wal_with_holds(
         &self,
         wal: &LocalDiskWal,
-        holds: &mut HashMap<String, WalTableHold>,
+        holds: &mut HashMap<WalRows, WalTableHold>,
         base_backoff: Duration,
         max_backoff: Duration,
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
@@ -917,14 +1089,15 @@ impl ClickHouseClient {
         let semaphore = Arc::new(Semaphore::new(max_concurrent));
 
         let mut report = WalFlushReport::default();
-        let mut held_in_pass: HashSet<String> = HashSet::new();
-        let mut skipped_by_backoff: HashSet<String> = HashSet::new();
-        let mut attempted_tables: HashSet<String> = HashSet::new();
-        let mut failed_tables: HashMap<String, String> = HashMap::new();
+        let mut held_in_pass: HashSet<WalRows> = HashSet::new();
+        let mut skipped_by_backoff: HashSet<WalRows> = HashSet::new();
+        let mut written: HashSet<WalRows> = HashSet::new();
+        // The first error of each, and whether ClickHouse had begun one of its inserts.
+        let mut failed: HashMap<WalRows, (String, bool)> = HashMap::new();
         let mut first_held_error: Option<ClickHouseError> = None;
 
         for seg_id in segments {
-            let records = wal.read_sealed_segment(seg_id).await?;
+            let mut records = wal.read_sealed_segment(seg_id).await?;
             if records.is_empty() {
                 if wal.compact_sealed_segment(seg_id).await? {
                     report.compacted_segments += 1;
@@ -933,23 +1106,43 @@ impl ClickHouseClient {
             }
 
             let bytes = records.iter().map(|record| record.payload.len()).sum();
-            let coalesce =
-                || coalesce_segment_records_by_table(records, max_batch_bytes, max_batch_rows);
-            let per_table = out_of_the_way(bytes, coalesce).await;
-            if per_table.is_empty() {
+            let coalesce = || {
+                let now = Utc::now();
+                let mut histories =
+                    take_histories(&mut records, now, max_batch_bytes, max_batch_rows, holds);
+                let mut to_write = Vec::new();
+                let per_table =
+                    coalesce_segment_records_by_table(records, max_batch_bytes, max_batch_rows);
+                for (table, batches) in per_table {
+                    let (wide, others): (Vec<_>, Vec<_>) = batches
+                        .into_iter()
+                        .partition(|batch| batch.isolated_by_partition);
+                    histories.extend(wide);
+                    if !others.is_empty() {
+                        to_write.push((WalRows::of_now(&table), others));
+                    }
+                }
+                let histories = histories.into_iter();
+                to_write.extend(
+                    histories.map(|batch| (WalRows::of_a_history(&batch.table), vec![batch])),
+                );
+                to_write
+            };
+            let to_write = out_of_the_way(bytes, coalesce).await;
+            if to_write.is_empty() {
                 if wal.compact_sealed_segment(seg_id).await? {
                     report.compacted_segments += 1;
                 }
                 continue;
             }
-            let held: usize = per_table
+            let held: usize = to_write
                 .iter()
                 .flat_map(|(_, batches)| batches)
                 .map(|batch| batch.payload.len())
                 .sum();
 
             type TableFlushResult = (
-                String,
+                WalRows,
                 usize,
                 usize,
                 usize,
@@ -961,25 +1154,30 @@ impl ClickHouseClient {
 
             let now = Instant::now();
             let mut remaining = Vec::new();
-            let mut futures: Vec<TableFlushFuture<'_>> = Vec::with_capacity(per_table.len());
+            // The rows that were not taken: no more of them are tried in this segment.
+            let refusing: Mutex<HashSet<WalRows>> = Mutex::default();
+            let mut futures: Vec<TableFlushFuture<'_>> = Vec::with_capacity(to_write.len());
+            let mut of_histories: Vec<TableFlushFuture<'_>> = Vec::new();
 
-            for (table, batches) in per_table {
-                let backed_off = holds.get(&table).is_some_and(|hold| now < hold.retry_after);
-                if held_in_pass.contains(&table) || backed_off {
+            for (rows, batches) in to_write {
+                let is_backed_off =
+                    |rows: &WalRows| holds.get(rows).is_some_and(|hold| now < hold.retry_after);
+                let backed_off = rows.wait_for(is_backed_off);
+                if rows.wait_for(|rows| held_in_pass.contains(rows)) || backed_off {
                     if backed_off {
-                        skipped_by_backoff.insert(table);
+                        skipped_by_backoff.insert(rows);
                     }
-                    for batch in batches {
-                        remaining.push(WalRecord {
-                            table: batch.table,
-                            payload: batch.payload,
-                        });
-                    }
+                    remaining.extend(batches.into_iter().map(MergedWalBatch::into_record));
                     continue;
                 }
-                attempted_tables.insert(table.clone());
                 let sem = Arc::clone(&semaphore);
-                futures.push(Box::pin(async move {
+                let refusing = &refusing;
+                let round = if rows.are_of_a_history {
+                    &mut of_histories
+                } else {
+                    &mut futures
+                };
+                round.push(Box::pin(async move {
                     let mut flushed_recs = 0usize;
                     let mut inserts_done = 0usize;
                     let mut storage_refused_recs = 0usize;
@@ -990,15 +1188,16 @@ impl ClickHouseClient {
                     let mut iter = batches.into_iter();
                     for batch in iter.by_ref() {
                         let Ok(_permit) = sem.acquire().await else {
-                            unsent.push(WalRecord {
-                                table: batch.table,
-                                payload: batch.payload,
-                            });
+                            unsent.push(batch.into_record());
                             first_err = Some(ClickHouseError::Protocol(
                                 "WAL flush semaphore closed".to_string(),
                             ));
                             break;
                         };
+                        if rows.wait_for(|rows| refusing.lock().contains(rows)) {
+                            unsent.push(batch.into_record());
+                            break;
+                        }
                         let source_records = batch.source_records;
                         let flushing =
                             FlushedBatch::start(&batch.table, batch.rows, batch.payload.len());
@@ -1026,6 +1225,7 @@ impl ClickHouseClient {
                                     row_data_rejected_recs.saturating_add(row_data_rejected);
                             }
                             Err((unsent_recs, err)) => {
+                                refusing.lock().insert(rows.clone());
                                 unsent.extend(unsent_recs);
                                 first_err = Some(err);
                                 break;
@@ -1033,17 +1233,10 @@ impl ClickHouseClient {
                         }
                     }
 
-                    if first_err.is_some() {
-                        for rem in iter {
-                            unsent.push(WalRecord {
-                                table: rem.table,
-                                payload: rem.payload,
-                            });
-                        }
-                    }
+                    unsent.extend(iter.map(MergedWalBatch::into_record));
 
                     (
-                        table,
+                        rows,
                         flushed_recs,
                         inserts_done,
                         storage_refused_recs,
@@ -1054,11 +1247,12 @@ impl ClickHouseClient {
                 }));
             }
 
-            let outcomes = join_all_futures(futures).await;
+            let mut outcomes = join_all_futures(futures).await;
+            outcomes.extend(join_all_futures(of_histories).await);
             let mut segment_dead_lettered = 0usize;
             let mut segment_storage_refused = 0usize;
             for (
-                table,
+                rows,
                 flushed_recs,
                 inserts_done,
                 storage_refused_recs,
@@ -1081,16 +1275,19 @@ impl ClickHouseClient {
                 segment_dead_lettered = segment_dead_lettered.saturating_add(dlq_recs);
                 segment_storage_refused =
                     segment_storage_refused.saturating_add(storage_refused_recs);
-                remaining.extend(unsent);
                 if let Some(err) = err {
-                    held_in_pass.insert(table.clone());
-                    failed_tables
-                        .entry(table)
-                        .or_insert_with(|| err.to_string());
+                    held_in_pass.insert(rows.clone());
+                    let (_, begun) = failed
+                        .entry(rows)
+                        .or_insert_with(|| (err.to_string(), false));
+                    *begun |= had_begun(&err);
                     if first_held_error.is_none() {
                         first_held_error = Some(err);
                     }
+                } else if unsent.is_empty() {
+                    written.insert(rows);
                 }
+                remaining.extend(unsent);
             }
             // What was dead-lettered of the segment was received from about when it was begun.
             if segment_dead_lettered > 0 {
@@ -1127,26 +1324,24 @@ impl ClickHouseClient {
             }
         }
 
-        for table in &attempted_tables {
-            if !failed_tables.contains_key(table) {
-                holds.remove(table);
-            }
-        }
+        holds.retain(|rows, _| failed.contains_key(rows) || !written.contains(rows));
         let now = Instant::now();
-        for (table, last_error) in failed_tables {
-            let entry = holds.entry(table).or_insert(WalTableHold {
+        for (rows, (last_error, begun)) in failed {
+            let entry = holds.entry(rows).or_insert(WalTableHold {
                 consecutive_failures: 0,
                 retry_after: now,
                 last_error: String::new(),
+                begun: 0,
             });
             entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+            entry.begun = entry.begun.saturating_add(u32::from(begun));
             let delay = table_hold_backoff(base_backoff, max_backoff, entry.consecutive_failures);
             entry.retry_after = now + delay;
             entry.last_error = last_error;
         }
 
-        let mut held_tables: Vec<String> =
-            held_in_pass.union(&skipped_by_backoff).cloned().collect();
+        let held = held_in_pass.union(&skipped_by_backoff);
+        let mut held_tables: Vec<String> = held.map(WalRows::to_string).collect();
         held_tables.sort();
 
         Ok(WalFlushOutcome {

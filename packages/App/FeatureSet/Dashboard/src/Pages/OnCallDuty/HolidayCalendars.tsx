@@ -1,4 +1,5 @@
 import PageComponentProps from "../PageComponentProps";
+import { getHolidayCalendarLock } from "../../Components/OnCallPolicy/HolidayCalendar/HolidayCalendarLock";
 import {
   HolidayCalendarLinkHealth,
   getHolidayCalendarLinkHealth,
@@ -20,6 +21,7 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
+import { ModelAction } from "Common/UI/Utils/PermissionGate";
 import {
   getGlobalTranslator,
   translationKey,
@@ -49,6 +51,10 @@ import React, {
  * Adding one asks for its name; its link, under More fields, makes it follow
  * a public holiday calendar (read at once, then every day). Its page lists
  * its holidays, and takes more typed in.
+ *
+ * Every team's schedules can follow a calendar, so adding and deleting one is
+ * locked, saying why, for somebody whose permission covers only some
+ * schedules (HolidayCalendarLock).
  */
 
 // Built once: BasicForm folds the fields next to each other that carry it.
@@ -65,6 +71,11 @@ const HolidayCalendars: FunctionComponent<
   const translator: Translator = useTranslator();
   const [refreshToggle, setRefreshToggle] = useState<string>("");
 
+  const deleteLock: string | undefined = getHolidayCalendarLock(
+    new HolidayCalendar(),
+    ModelAction.Delete,
+  );
+
   return (
     <Fragment>
       <ModelTable<HolidayCalendar>
@@ -75,9 +86,16 @@ const HolidayCalendars: FunctionComponent<
         singularName="Holiday Calendar"
         pluralName="Holiday Calendars"
         isDeleteable={true}
+        getDeleteDisabledReason={(): string | undefined => {
+          return deleteLock;
+        }}
         // Created here; its name and description are edited on its own page.
         isEditable={false}
         isCreateable={true}
+        createDisabledReason={getHolidayCalendarLock(
+          new HolidayCalendar(),
+          ModelAction.Create,
+        )}
         isViewable={true}
         viewPageRoute={Navigation.getCurrentRoute()}
         showRefreshButton={true}

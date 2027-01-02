@@ -295,8 +295,8 @@ async fn chosen_provider(
         .and_then(|text| Uuid::parse_str(text).ok())
         .ok_or_else(not_available)?;
     match store.llm_provider_owner(id).await? {
-        Some((_, true)) => Ok(id),
-        Some((Some(owner), false)) if owner == project_id => Ok(id),
+        Some((None, true)) => Ok(id),
+        Some((Some(owner), _)) if owner == project_id => Ok(id),
         _ => Err(not_available()),
     }
 }

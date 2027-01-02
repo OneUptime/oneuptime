@@ -4,8 +4,9 @@
 //! filter takes goes through [`filter_condition`], so a count never says something else than
 //! the filter does.
 
+use crate::telemetry_api::Filters;
 use ou_db_ch::statement::ParamOptions;
-use ou_db_ch::{attribute_value, Statement};
+use ou_db_ch::{attribute_value, not_by_index, text_of_row, Statement};
 use ou_schema_ir::{ChColumnDescriptor, ChTableDescriptor};
 use ou_telemetry::pipelines::{CompiledFilter, FilterComparison, FilterOp};
 use std::collections::BTreeMap;
@@ -56,6 +57,9 @@ fn push_column_text(statement: &mut Statement, column: &ChColumnDescriptor) {
             statement.push_sql("arrayStringConcat(arrayMap(x -> toString(x), ");
             statement.push_identifier(column.key);
             statement.push_sql("), ',')");
+        }
+        _ if column.is_low_cardinality => {
+            statement.append(&text_of_row(column, None));
         }
         _ => {
             statement.push_sql("toString(");
@@ -124,7 +128,7 @@ fn push_comparison(
             statement.push_sql("match(");
             push_field_text(statement, field, columns);
             statement.push_sql(", ");
-            statement.push_text_param(pattern, ParamOptions::plain());
+            statement.push_regex_param(pattern, ParamOptions::plain());
             statement.push_sql(")");
         }
         FilterOp::In(values) => {
@@ -140,6 +144,21 @@ fn push_comparison(
             push_field_text(statement, field, columns);
             statement.push_sql(")");
         }
+    }
+}
+
+/// Whether any condition of `filter` searches a text.
+fn searches_a_text(filter: &CompiledFilter) -> bool {
+    match filter {
+        CompiledFilter::AlwaysTrue | CompiledFilter::AlwaysFalse => false,
+        CompiledFilter::Comparison(comparison) => matches!(
+            comparison.op,
+            FilterOp::LikeSubstring(_) | FilterOp::LikeRegex(..)
+        ),
+        CompiledFilter::And(left, right) | CompiledFilter::Or(left, right) => {
+            searches_a_text(left) || searches_a_text(right)
+        }
+        CompiledFilter::Not(inner) => searches_a_text(inner),
     }
 }
 
@@ -183,6 +202,32 @@ pub fn filter_condition(table: &'static ChTableDescriptor, filter: &CompiledFilt
     statement
 }
 
+/// Adds the same to what a request asks of rows, each of the conditions that `AND` joins where it
+/// belongs there, and those that search a text kept from the indexes.
+pub(crate) fn push_filter_conditions(
+    filters: &mut Filters,
+    table: &'static ChTableDescriptor,
+    filter: &CompiledFilter,
+) {
+    let columns = filter_row_columns(table);
+    let mut joined = vec![filter];
+    while let Some(condition) = joined.pop() {
+        if let CompiledFilter::And(left, right) = condition {
+            joined.extend([right.as_ref(), left.as_ref()]);
+            continue;
+        }
+        if searches_a_text(condition) {
+            let mut searched = Statement::new();
+            push_filter(&mut searched, condition, &columns);
+            filters.searches.push_sql(" AND ");
+            filters.searches.append(&not_by_index(&searched, None));
+        } else {
+            filters.values.push_sql(" AND ");
+            push_filter(&mut filters.values, condition, &columns);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,8 +251,8 @@ mod tests {
         );
         assert!(attribute.contains(" = "), "{attribute}");
         let column = filter_condition(logs, &compile_filter("severityText != 'DEBUG'", false));
-        assert!(column.sql.starts_with("(toString({p"), "{}", column.sql);
-        assert!(column.sql.contains(" != "), "{}", column.sql);
+        assert!(column.sql.starts_with("(CAST({p"), "{}", column.sql);
+        assert!(column.sql.contains(", 'String') != "), "{}", column.sql);
         assert!(column.params.values().any(|value| value == "severityText"));
         // A column that may hold no value is read as the attribute in its place.
         let nullable = sql("body = 'x'");
@@ -223,6 +268,25 @@ mod tests {
             compile_filter("body ! 'x'", false),
             CompiledFilter::AlwaysFalse
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn each_condition_of_a_query_has_its_turn_among_those_of_a_request() -> Result<(), String> {
+        let logs = find_ch_table("LogItemV3").ok_or("no LogItemV3")?;
+        let query = "(NOT body LIKE 'x' AND user = 'a') AND (severityText = 'b' OR body LIKE '%y')";
+        let mut filters = Filters::default();
+        push_filter_conditions(&mut filters, logs, &compile_filter(query, false));
+        let (values, searches) = (filters.values.sql, filters.searches.sql);
+        assert!(values.starts_with(" AND (if(mapContains("), "{values}");
+        assert_eq!(values.matches(" AND ").count(), 1, "{values}");
+        assert!(
+            searches.starts_with(" AND bitOr((NOT (position"),
+            "{searches}"
+        );
+        assert!(searches.contains(" AND bitOr(((CAST("), "{searches}");
+        assert!(searches.contains(" OR match("), "{searches}");
+        assert_eq!(searches.matches(", ignore(").count(), 2, "{searches}");
         Ok(())
     }
 

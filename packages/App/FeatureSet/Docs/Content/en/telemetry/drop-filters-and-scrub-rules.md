@@ -26,6 +26,7 @@ flowchart TB
 - **They act on new records only.** A rule you create or change applies to records that arrive a few seconds later. Records already stored are not changed.
 - **A dropped record is gone.** No search, chart, monitor or recording rule ever sees it, and no exception is made from it. On OneUptime Cloud, it is not billed either.
 - **Each list runs in order.** Drag the rows of a list to change the order. Only enabled filters and rules run.
+- **A list has room for 10,000 enabled filters or rules, 8 MB in all.** OneUptime refuses to save or turn on more until you turn off or delete some.
 
 Log drop filters and scrub rules apply to logs from OpenTelemetry, syslog, Fluent Bit and Fluentd alike. They apply to the logs OneUptime keeps of [SNMP traps](/docs/monitor/network-device-monitor) too. [Log Pipelines](/docs/telemetry/log-pipelines) explains the step after them.
 

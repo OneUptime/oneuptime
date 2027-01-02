@@ -36,11 +36,11 @@ ou-i18n.workspace = true
 ou-ical.workspace = true
 ou-jobs.workspace = true
 ou-kubernetes.workspace = true
-ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.2.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
-ou-notifications = { version = "19.1.0", path = "../ou-notifications" }
-ou-realtime = { version = "19.1.0", path = "../ou-realtime" }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks" }
+ou-notifications = { version = "19.2.0", path = "../ou-notifications" }
+ou-realtime = { version = "19.2.0", path = "../ou-realtime" }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
@@ -77,9 +77,9 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # An outbound proxy, and tests run again in a child process behind it.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # What a test seeds and reads to see that a new resource took its project's rules.
-ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.2.0", path = "../ou-model-hooks", features = ["testing"] }
 # A stand-in for the providers of SMS and calls.
-ou-notifications = { version = "19.1.0", path = "../ou-notifications", features = ["testkit"] }
+ou-notifications = { version = "19.2.0", path = "../ou-notifications", features = ["testkit"] }
 ou-testkit.workspace = true
 # The certificates the served-certificate job reads are made as its tests run,
 # and served by a TLS server of the test's own.

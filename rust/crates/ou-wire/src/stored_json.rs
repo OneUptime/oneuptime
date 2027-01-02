@@ -1,14 +1,15 @@
-//! JSON the server stores: made so that PostgreSQL takes it, and read back however deep it nests.
+//! JSON the server stores: made so that PostgreSQL takes it, and read back whatever it holds.
 //!
 //! serde_json reads 127 levels and refuses the next. A request's body may use nearly all of
 //! them and is then stored inside something else (a queue job's payload, a row): a document
 //! written without complaint that could never be read again. Node had no such limit, and what
-//! it stored may nest deeper still.
+//! it stored may nest deeper still. There is also a key that serde_json keeps for itself
+//! ([`SERDE_JSON_KEY`]), and people may give any name to what they save.
 
 use serde::de::{
     DeserializeOwned, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
 };
-use serde_json::{Map, Number, Value};
+use serde_json::{ordinary_key, Map, Number, Value};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -16,16 +17,14 @@ use std::fmt;
 /// `null`. Twice what a request can send, and little enough for any thread's stack.
 pub const STORED_JSON_LEVELS: usize = 256;
 
-/// How serde_json words its own limit.
-const RECURSION_LIMIT: &str = "recursion limit exceeded";
+/// The key that serde_json keeps for itself (`RawValue`). Where it is the first of an object, a
+/// `Value` is not read as the object: the text under it is read as a document of its own in the
+/// object's place, and anything else under it fails the whole document.
+pub use serde_json::RAW_VALUE_KEY as SERDE_JSON_KEY;
 
 /// Reads `text`, JSON the server stored: fails only where it is no JSON, and never for how
-/// deep it nests ([`STORED_JSON_LEVELS`]).
+/// deep it nests ([`STORED_JSON_LEVELS`]) or for a key in it ([`SERDE_JSON_KEY`]).
 pub fn read_stored_json(text: &str) -> Result<Value, serde_json::Error> {
-    match serde_json::from_str(text) {
-        Err(err) if err.to_string().starts_with(RECURSION_LIMIT) => {}
-        read => return read,
-    }
     let mut json = serde_json::Deserializer::from_str(text);
     // `Levels` keeps the limit in its place: past it nothing is read into, and serde_json
     // skips a value without recursing.
@@ -33,6 +32,29 @@ pub fn read_stored_json(text: &str) -> Result<Value, serde_json::Error> {
     let value = Levels(STORED_JSON_LEVELS).deserialize(&mut json)?;
     json.end()?;
     Ok(value)
+}
+
+/// Whether lists and objects nest more than `levels` deep in `value`.
+pub fn nests_deeper_than(value: &Value, levels: usize) -> bool {
+    let inside = |left: usize| move |value: &Value| nests_deeper_than(value, left);
+    match (value, levels.checked_sub(1)) {
+        (Value::Array(_) | Value::Object(_), None) => true,
+        (Value::Array(items), Some(left)) => items.iter().any(inside(left)),
+        (Value::Object(fields), Some(left)) => fields.values().any(inside(left)),
+        _ => false,
+    }
+}
+
+/// Whether an object in `value` has the key that serde_json keeps for itself
+/// ([`SERDE_JSON_KEY`]): whoever reads it with serde_json itself reads something else, or nothing.
+pub fn has_serde_json_key(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(has_serde_json_key),
+        Value::Object(fields) => {
+            fields.contains_key(SERDE_JSON_KEY) || fields.values().any(has_serde_json_key)
+        }
+        _ => false,
+    }
 }
 
 /// A row that a query answered as JSON, as its record reads it, moments after the year 9999
@@ -150,9 +172,10 @@ fn stripped_nul(value: &Value) -> Value {
 }
 
 /// `value` as a `jsonb` column stores it (`toStorableJson`): every text and every key
-/// [`storable_text`]. A key that was sent so wins over one that only becomes it.
+/// [`storable_text`], and [`SERDE_JSON_KEY`] by the name that it is read by, since sqlx reads the
+/// column with serde_json itself. A key that was sent so wins over one that only becomes it.
 pub fn storable_json(value: &Value) -> Cow<'_, Value> {
-    if is_storable(value) {
+    if is_storable(value) && !has_serde_json_key(value) {
         Cow::Borrowed(value)
     } else {
         Cow::Owned(made_storable(value))
@@ -177,7 +200,11 @@ fn made_storable(value: &Value) -> Value {
         Value::Object(fields) => {
             let mut stored = Map::new();
             for (key, value) in fields {
-                let name = storable_text(key);
+                let name = if key == SERDE_JSON_KEY {
+                    Cow::Owned(ordinary_key(key.clone()))
+                } else {
+                    storable_text(key)
+                };
                 let gives_way = matches!(name, Cow::Owned(_)) && fields.contains_key(&*name);
                 if !gives_way && !stored.contains_key(&*name) {
                     stored.insert(name.into_owned(), made_storable(value));
@@ -250,7 +277,7 @@ impl<'de> Visitor<'de> for Levels {
         };
         let mut entries = Map::new();
         while let Some(key) = object.next_key::<String>()? {
-            entries.insert(key, object.next_value_seed(Self(left))?);
+            entries.insert(ordinary_key(key), object.next_value_seed(Self(left))?);
         }
         Ok(Value::Object(entries))
     }
@@ -376,6 +403,49 @@ mod tests {
         Ok(())
     }
 
+    /// serde_json keeps one key for itself. Where it stands first in an object, `Value` reads the
+    /// text under it as a document of its own, and refuses the whole for anything else there. Here
+    /// it only loses its `$`.
+    #[test]
+    fn a_key_that_serde_json_keeps_for_itself_is_read_as_any_other() -> TestResult {
+        let ordinary = ordinary_key(SERDE_JSON_KEY.to_string());
+        for under_it in ["5", r#""[1,2]""#, r#""no document""#, r#"{"a":1}"#, "null"] {
+            let object = format!(r#"{{"{SERDE_JSON_KEY}":{under_it},"z":[1]}}"#);
+            for text in [
+                object.clone(),
+                format!("[{object},{object}]"),
+                nested(200, &object),
+            ] {
+                let read = serde_json::to_string(&read_stored_json(&text)?)?;
+                assert_eq!(read, text.replace(SERDE_JSON_KEY, &ordinary));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_serde_json_cannot_read_again_is_told() -> TestResult {
+        let (flat, deep) = (json!([1, {}]), serde_json::from_str(&nested(124, "[]"))?);
+        assert!(!nests_deeper_than(&json!("text"), 0));
+        assert!(nests_deeper_than(&flat, 1) && !nests_deeper_than(&flat, 2));
+        assert!(nests_deeper_than(&deep, 124) && !nests_deeper_than(&deep, 125));
+        let named = |key: &str| json!([{ "a": 1, "z": [{ "a": {}, key: null }] }]);
+        assert!(has_serde_json_key(&named(SERDE_JSON_KEY)));
+        assert!(!has_serde_json_key(&named("$serde_json::private::Number")));
+        Ok(())
+    }
+
+    /// PostgreSQL writes a number with all its digits.
+    #[test]
+    fn the_largest_number_is_read_from_all_its_digits() -> TestResult {
+        for largest in [f64::MAX, f64::MIN] {
+            let digits = format!("{largest}");
+            assert!(digits.len() >= 309, "{digits}");
+            assert_eq!(read_stored_json(&digits)?, json!(largest));
+        }
+        Ok(())
+    }
+
     #[test]
     fn what_nests_deeper_than_is_read_is_null_and_harms_nothing() -> TestResult {
         let read = read_stored_json(&nested(STORED_JSON_LEVELS + 1, "1"))?;
@@ -414,6 +484,22 @@ mod tests {
         let plain = json!({ "a": ["\u{FFFD}", 1.5, { "b": null }] });
         assert!(matches!(storable_json(&plain), Cow::Borrowed(_)));
         assert!(matches!(storable_text("plain"), Cow::Borrowed(_)));
+    }
+
+    /// What a row holds is read by sqlx too, with serde_json itself. That reads the text under this
+    /// key as JSON of its own: as many levels deep again, and not at all where it is none.
+    #[test]
+    fn serde_jsons_own_key_is_stored_and_read_as_any_other() -> TestResult {
+        let sent = json!({ "a": [{ SERDE_JSON_KEY: "[1", "b": 2 }] });
+        let stored = storable_json(&sent);
+        assert!(!stored.to_string().contains(SERDE_JSON_KEY), "{stored}");
+        let texts = |value: &Value| value["a"][0].as_object().map(Map::len);
+        assert_eq!(texts(&stored), Some(2));
+        for levels in [0, 200] {
+            let read = read_stored_json(&nested(levels, &sent.to_string()))?;
+            assert_eq!(inside(&read, levels), Some(&*stored), "{levels} levels");
+        }
+        Ok(())
     }
 
     #[test]

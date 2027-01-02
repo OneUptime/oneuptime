@@ -1,4 +1,5 @@
 use super::*;
+use ou_ai::code_connect::{adds_only_with_labels, CODE_CONNECT_LABELS_MESSAGE};
 
 // ============================================================================
 // IPWhitelistAPI & CustomFieldDefinitionAPI
@@ -57,12 +58,10 @@ pub(super) async fn handle_option_usage(
         ));
     }
     // What editing the project's fields of this kind takes: a credential that
-    // may make changes and, but for a master admin, a grant to update them,
-    // on the plan an update needs.
+    // may make changes and, but for a master admin, a grant to update them
+    // that no team blocks, on the plan an update needs.
     assert_credential_can_write(&props)?;
-    if !props.is_root && !props.is_master_admin {
-        check_table_level_permissions(&model, &props, DatabaseRequestType::Update)?;
-    }
+    check_model_permissions(&model, &props, DatabaseRequestType::Update)?;
     let usage = state
         .store
         .get_custom_field_definition(table_path, &id)
@@ -404,10 +403,7 @@ pub(crate) async fn assert_may_finish_github_connect_for_ids(
         .await?
         .ok_or_else(github_connect_refusal)?;
     assert_on_plan(state, &props, PlanType::Growth)?;
-    if !may_add_code_repositories(&props, project_id) {
-        return Err(github_connect_refusal());
-    }
-    Ok(())
+    assert_may_add_code_repositories(&props, project_id)
 }
 
 /// The props of whoever started a connection, read now (Node's
@@ -458,13 +454,22 @@ pub(super) async fn started_by_props(
 pub const GITHUB_CONNECT_PERMISSION_MESSAGE: &str =
     "You do not have permission to add code repositories to this project.";
 
-/// Whether the person may connect a repository to the project: who may add one by hand.
-fn may_add_code_repositories(props: &InteractionProps, project_id: &str) -> bool {
-    holds_any_project_permission(
-        props,
-        project_id,
-        &CODE_REPOSITORY.names(DatabaseRequestType::Create),
-    )
+/// Whoever connects a repository to the project may add one by hand, and not only with some
+/// labels: what is connected carries none ([`adds_only_with_labels`]).
+fn assert_may_add_code_repositories(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    let create = CODE_REPOSITORY.names(DatabaseRequestType::Create);
+    if !holds_any_project_permission(props, project_id, &create) {
+        return Err(github_connect_refusal());
+    }
+    if adds_only_with_labels(props) {
+        return Err(DomainError::NotAuthorized(
+            CODE_CONNECT_LABELS_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// What a project's plan answers when it cannot be read (Node's
@@ -488,9 +493,7 @@ pub(crate) fn assert_may_start_github_connect(
         assert_authenticated_project_member(props, &project_id).map_err(github_connect_refused)?;
     assert_credential_can_write(props).map_err(github_connect_refused)?;
     assert_on_plan(state, props, PlanType::Growth)?;
-    if !may_add_code_repositories(props, &project_id) {
-        return Err(github_connect_refusal());
-    }
+    assert_may_add_code_repositories(props, &project_id)?;
     Ok((project_id, user_id))
 }
 

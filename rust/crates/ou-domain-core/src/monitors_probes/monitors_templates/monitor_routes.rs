@@ -141,7 +141,7 @@ pub(in super::super) fn assert_member_may_change_templates(
     message: &str,
 ) -> Result<(), DomainError> {
     assert_authenticated_project_member(props, project_id)?;
-    refused_as(check_table_level_permissions(&MONITOR, props, op), message)
+    refused_as(check_model_permissions(&MONITOR, props, op), message)
 }
 
 /// A person of the project who may read `model`'s table (Node's

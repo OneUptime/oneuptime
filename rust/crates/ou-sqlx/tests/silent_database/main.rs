@@ -420,3 +420,40 @@ async fn a_connection_can_leave_its_pool_or_be_closed() -> TestResult {
     assert!(matches!(one(&pool).await, Err(sqlx::Error::PoolClosed)));
     Ok(())
 }
+
+/// A pool keeps its connections for as long as the server runs. One that carried a large value
+/// holds no memory for it once it is back.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_in_its_pool_holds_nothing_of_what_it_carried() -> TestResult {
+    // Memory that is taken in such pieces is the system's again as soon as it is freed.
+    const LARGE: usize = 40 * 1024 * 1024;
+    const CONNECTIONS: u32 = 4;
+    let db = or_skip!(TestPgDatabase::create_empty().await?);
+    let holds_now = || {
+        ou_testkit::forget_most_memory()?;
+        ou_testkit::most_memory_kb()
+    };
+    for limit in [None, Some(SOON * 4)] {
+        let options = PgPoolOptions::new().max_connections(CONNECTIONS);
+        let pool = options.answer_within(limit).connect_lazy(db.url())?;
+        let mut lent = Vec::new();
+        for _ in 0..CONNECTIONS {
+            lent.push(pool.acquire().await?);
+        }
+        let before = holds_now()?;
+        for mut connection in lent {
+            let back: String = sqlx::query_scalar("SELECT $1")
+                .bind("x".repeat(LARGE))
+                .fetch_one(&mut *connection)
+                .await?;
+            assert_eq!(back.len(), LARGE);
+        }
+        until(|| async { Ok(pool.num_idle() == CONNECTIONS as usize) }).await?;
+        let grown = holds_now()?.saturating_sub(before) / 1024;
+        assert!(grown < 40, "{limit:?}: {grown} MiB");
+        // They are as good as before.
+        assert_eq!(one(&pool).await?, 1);
+    }
+    Ok(())
+}

@@ -601,6 +601,75 @@ fn a_read_across_projects_keeps_the_projects_that_let_it_through(
     Ok(())
 }
 
+/// A read across projects copies its filter for each of them, and goes through the fields it
+/// selects. What is too long for that is refused before, whoever reads, and a filter by a few
+/// thousand records is not.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_is_too_long_for_many_projects_is_refused_before_it_is_copied(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let id = |number: usize| format!("00000000-0000-4000-8000-{number:012}");
+    let mut member = InteractionProps::for_user(U1, None::<&str>);
+    member.is_multi_tenant_request = true;
+    member.current_plan = Some(PlanType::Enterprise);
+    let access = UserTenantAccessPermission {
+        permissions: vec![UserPermission::allow("ReadProjectIncident")],
+        is_sso_sign_in_awaited: false,
+    };
+    member.user_tenant_access_permission = (0..42)
+        .map(|project| (id(project), access.clone()))
+        .collect();
+    let mut server_admin = member.clone();
+    server_admin.is_master_admin = true;
+    let includes = |column: &str, values: Vec<Value>| {
+        object(json!({ column: { "_type": "Includes", "value": values } }))
+    };
+    let typed_id = |number| json!({ "_type": "ObjectID", "value": id(number) });
+    let of_records = includes("_id", (0..4_000).map(typed_id).collect());
+    let too_long = includes("title", vec![json!({ "a": 0 }); 30_000]);
+    let everything = Map::new();
+    let too_many: Map<String, Value> = (0..50_000)
+        .map(|field| (field.to_string(), json!(true)))
+        .collect();
+    for reader in [&member, &server_admin] {
+        let read = |query, select| {
+            let op = DatabaseRequestType::Read;
+            rbac.check_query_permissions(incident, query, select, None, reader, op, None)
+                .map(|read| read.branches.len())
+        };
+        assert_eq!(read(&of_records, None), Ok(42));
+        let before = ou_testkit::most_memory_kb()?;
+
+        let refused = [read(&too_long, None), read(&everything, Some(&too_many))];
+
+        let taken = ou_testkit::most_memory_kb()? - before;
+        assert!(taken < 50_000, "{taken} kB");
+        let words = "This request is too long to ask of so many projects at once. Filter by fewer values, or ask for one project at a time.";
+        let refusal = || Err(DbError::BadData(words.to_string()));
+        assert_eq!(refused, [refusal(), refusal()]);
+    }
+    // Nor does each project's check go through a filter that none of them can be asked.
+    let fields = vec!["title"; 33];
+    for (filter, words) in [
+        (
+            json!({ "s": { "_type": "MultiSearch", "value": "a", "fields": fields } }),
+            "MultiSearch cannot specify more than 32 fields.",
+        ),
+        (
+            json!({ "madeUp": 0 }),
+            "Invalid column on Incident - madeUp. Column does not exist.",
+        ),
+    ] {
+        let (filter, op) = (object(filter), DatabaseRequestType::Read);
+        let refused =
+            rbac.check_query_permissions(incident, &filter, None, None, &member, op, None);
+        assert_eq!(refused.err(), Some(DbError::BadData(words.to_string())));
+    }
+    Ok(())
+}
+
 /// Someone in two projects, holding `p1` in the one and `p2` in the other.
 fn reader_in_both(p1: Vec<UserPermission>, p2: Vec<UserPermission>) -> InteractionProps {
     let mut props = InteractionProps::for_user(U1, None::<&str>);
@@ -1059,11 +1128,247 @@ fn a_write_reaches_only_the_records_its_read_reaches_too() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// An update reaches the records on which its caller may write each column it sends. A column with
+/// fewer permissions than its table goes by their grants and blocks, which may reach fewer of the
+/// records: whoever edits every runner, and is a Runbook Admin of some, sets the key of those.
+#[test]
+fn a_column_is_written_only_where_its_own_grants_reach() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let checked = |model: &'static str, data: Value, props: &InteractionProps| {
+        let table = find_table(model).ok_or_else(|| DbError::BadData(model.to_string()))?;
+        let checked = rbac.check_update_permission(table, &Map::new(), &object(data), props)?;
+        let branches = checked.branches.into_iter();
+        Ok::<Vec<_>, DbError>(
+            branches
+                .flat_map(|branch| branch.scope_predicates)
+                .collect(),
+        )
+    };
+    let editor = |also: &[UserPermission]| {
+        let everywhere = ["Viewer", "ProjectMember", "EditRunner"].map(UserPermission::allow);
+        user_with_perms(P1, everywhere.iter().chain(also).cloned().collect())
+    };
+    let admin = || UserPermission::allow("RunbookAdmin");
+    let (key, name) = (json!({ "key": "my-key" }), json!({ "name": "Nightly" }));
+
+    let of_payments = || admin().with_labels([L1]);
+    let of_a_team = || {
+        admin()
+            .with_scope(PermissionScope::Owned)
+            .with_team(T1, None::<String>)
+    };
+    let labelled = ScopePredicate::HasAnyLabel {
+        join_table: "RunnerLabel".to_string(),
+        source_fk: "runnerId".to_string(),
+        target_fk: "labelId".to_string(),
+        label_ids: vec![uuid(L1)?],
+    };
+    let owned = ScopePredicate::OwnedByGrant {
+        owner_user_table: "RunnerOwnerUser".to_string(),
+        owner_team_table: "RunnerOwnerTeam".to_string(),
+        fk_column: "runnerId".to_string(),
+        user_id: Some(uuid(U1)?),
+        grant_team_ids: vec![uuid(T1)?],
+    };
+    let blocked_from = |join_table: &str, source_fk: &str| -> Result<_, uuid::Error> {
+        Ok(ScopePredicate::NotHasAnyLabel {
+            join_table: join_table.to_string(),
+            source_fk: source_fk.to_string(),
+            target_fk: "labelId".to_string(),
+            label_ids: vec![uuid(L1)?],
+        })
+    };
+    let either = ScopePredicate::Or(vec![labelled.clone(), owned.clone()]);
+    let not_payments = UserPermission::block("RunbookAdmin").with_labels([L1]);
+    for (grants, reached) in [
+        (vec![admin()], Vec::new()),
+        (vec![of_payments(), admin()], Vec::new()),
+        (vec![of_payments()], vec![labelled.clone()]),
+        (vec![of_a_team()], vec![owned]),
+        (vec![of_payments(), of_a_team()], vec![either]),
+    ] {
+        let props = editor(&grants);
+        assert_eq!(checked("Runner", key.clone(), &props)?, reached);
+        let both = json!({ "key": "my-key", "name": "Nightly" });
+        assert_eq!(checked("Runner", both, &props)?, reached);
+        assert_eq!(checked("Runner", name.clone(), &props)?, Vec::new());
+    }
+    // What holds the table's records already is asked once.
+    let blocked = editor(&[admin(), not_payments]);
+    let but_payments = vec![blocked_from("RunnerLabel", "runnerId")?];
+    for data in [key.clone(), name.clone()] {
+        assert_eq!(checked("Runner", data, &blocked)?, but_payments);
+    }
+    let of_payments_alone = vec![UserPermission::allow("Viewer"), of_payments()];
+    let of_payments_alone = user_with_perms(P1, of_payments_alone);
+    for data in [key.clone(), name.clone()] {
+        assert_eq!(
+            checked("Runner", data, &of_payments_alone)?,
+            vec![labelled.clone()]
+        );
+    }
+
+    // A block of a permission that only the column names keeps the column from those records.
+    let no_runbooks = UserPermission::block("EditRunbook").with_labels([L1]);
+    let props = editor(&[admin(), no_runbooks]);
+    let command = json!({ "buildCommand": "make" });
+    let but_payments = blocked_from("CodeRepositoryLabel", "codeRepositoryId")?;
+    assert_eq!(
+        checked("CodeRepository", command, &props)?,
+        vec![but_payments]
+    );
+    assert_eq!(checked("CodeRepository", name.clone(), &props)?, Vec::new());
+
+    // A kind without labels goes by those of the records it names.
+    let props = editor(&[UserPermission::allow("NetworkAdmin").with_labels([L1])]);
+    let vendor = json!({ "vendor": "Acme" });
+    assert_eq!(checked("NetworkEndpoint", vendor, &props)?.len(), 1);
+    let kind = json!({ "classification": "Printer" });
+    assert_eq!(checked("NetworkEndpoint", kind, &props)?, Vec::new());
+
+    // Nothing holds a server admin, and whoever holds no permission of the column is told so.
+    let mut server_admin = editor(&[of_payments()]);
+    server_admin.is_master_admin = true;
+    assert_eq!(checked("Runner", key.clone(), &server_admin)?, Vec::new());
+    let refused = checked("Runner", key, &editor(&[]));
+    assert!(
+        matches!(&refused, Err(DbError::BadData(words)) if words.starts_with("User is not allowed to update on key column of Runner.")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A key that only those who may change its record read lets whoever has it do something: run a
+/// workflow, report a monitor's checks, answer as a probe. A credential that may only read is not
+/// given one, whoever it acts for. A secret that a permission to read answers, it is answered too.
+#[test]
+fn a_credential_that_may_only_read_gets_no_key_that_only_editors_read(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let mut kept_from_it = std::collections::BTreeSet::new();
+    for table in ou_schema_ir::pg_tables() {
+        for column in table.columns().iter().filter(|each| each.is_kept_secret()) {
+            let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+            let grants = readers.iter().copied().map(UserPermission::allow);
+            let mut props = user_with_perms(P1, grants.collect());
+            let select = object(json!({ column.name: true }));
+            // Of the caller's own records too, where a person's own secrets are read.
+            let read = |props: &InteractionProps| {
+                let held = RbacEngine::held_permissions_for(props, Some(P1));
+                rbac.check_select_permission_inner(table, &select, props, &held, true)
+            };
+            if readers.is_empty() || read(&props).is_err() {
+                continue;
+            }
+            props.is_read_only_credential = true;
+            let what = format!("{}.{}", table.table_name, column.name);
+            let left = rbac.without_unreadable_columns(table, &select, &props);
+            let Err(refused) = read(&props) else {
+                assert_eq!(left, select, "{what}");
+                continue;
+            };
+            assert_eq!(left, Map::new(), "{what}");
+            let why = format!(
+                "A credential that may only read does not get \"{}\" of {}, because whoever has it can do more than read. Connect the AI client again and allow read and write access, or use an API key that may make changes.",
+                column.name, table.plural_name
+            );
+            assert_eq!(refused, DbError::NotAuthorized(why));
+            kept_from_it.insert(what);
+        }
+    }
+    let keys = [
+        "AIAgent.key",
+        "LlmProvider.apiKey",
+        "Monitor.incomingEmailSecretKey",
+        "Monitor.incomingRequestSecretKey",
+        "Monitor.serverMonitorSecretKey",
+        "Probe.key",
+        "Runner.key",
+        "UserPush.deviceToken",
+        "UserTotpAuth.twoFactorOtpUrl",
+        "UserWebhook.secret",
+        "UserWebhook.webhookUrl",
+        "Workflow.incomingEmailSecretKey",
+        "Workflow.webhookSecretKey",
+    ];
+    assert_eq!(kept_from_it, keys.map(str::to_string).into());
+
+    // Nor through a relation, as the device that a person's notification rule names.
+    let rule = ou_schema_ir::find_pg_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+    let device = object(json!({ "userPush": { "deviceName": true, "deviceToken": true } }));
+    for (is_read_only_credential, is_given) in [(false, true), (true, false)] {
+        let mut props = user_with_perms(P1, Vec::new());
+        props.is_read_only_credential = is_read_only_credential;
+        let held = RbacEngine::held_permissions_for(&props, Some(P1));
+        let read = rbac.check_select_permission_inner(rule, &device, &props, &held, true);
+        assert_eq!(read.is_ok(), is_given, "{read:?}");
+        let left = rbac.without_unreadable_columns(rule, &device, &props);
+        let token = &left["userPush"].get("deviceToken");
+        assert_eq!(token.is_some(), is_given, "{left:?}");
+        assert!(left["userPush"].get("deviceName").is_some(), "{left:?}");
+    }
+    Ok(())
+}
+
+/// Comparing a column that is masked when it is read tells what the mask hides, one guess at a
+/// time. So nobody searches or sorts by one but OneUptime itself. Whether it holds anything,
+/// every reader may ask.
+#[test]
+fn a_column_masked_when_it_is_read_is_compared_by_nobody() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
+    let server_admin = InteractionProps::master_admin(Some(U1));
+    let root = InteractionProps::root();
+    for (name, column) in [
+        ("MonitorProbe", "lastMonitoringLog"),
+        ("WorkspaceProjectAuthToken", "miscData"),
+    ] {
+        let table = find_table(name).ok_or(name)?;
+        let read = |query: &Value, sort: &Value, props: &InteractionProps| {
+            let (query, sort) = (object(query.clone()), object(sort.clone()));
+            let op = DatabaseRequestType::Read;
+            rbac.check_query_permissions(table, &query, None, Some(&sort), props, op, None)
+                .map(|_| ())
+        };
+        let (everything, unsorted) = (json!({}), json!({}));
+        let search = json!({ "_type": "Search", "value": "sid=a" });
+        let by_key = json!({ column: { "step": search } });
+        let compared = [
+            by_key.clone(),
+            json!({ column: search }),
+            json!({ column: { "step": { "_type": "NotNull" } } }),
+            json!({ "_any": { "_type": "MultiSearch", "value": "sid=a", "fields": [column] } }),
+            json!({ "_any": { "_type": "FilterGroups", "groups": [by_key] } }),
+        ];
+        let sorted = json!({ column: "ASC" });
+        for props in [&viewer, &server_admin] {
+            let singular = table.singular_name;
+            for query in &compared {
+                let refusal = format!("Cannot query protected column '{column}' on {singular}.");
+                let refusal = Err(DbError::NotAuthorized(refusal));
+                assert_eq!(read(query, &unsorted, props), refusal, "{query}");
+            }
+            let refusal = format!("Cannot sort by protected column '{column}' on {singular}.");
+            let refusal = Err(DbError::NotAuthorized(refusal));
+            assert_eq!(read(&everything, &sorted, props), refusal);
+            for asks in ["IsNull", "NotNull"] {
+                let query = json!({ column: { "_type": asks } });
+                assert_eq!(read(&query, &unsorted, props), Ok(()), "{query}");
+            }
+        }
+        for query in &compared {
+            assert_eq!(read(query, &sorted, &root), Ok(()), "{query}");
+        }
+    }
+    Ok(())
+}
+
 /// A model without labels read through a parent that carries them: a grant on it limited
 /// to labels reaches the rows whose parent carries one of them (Node's `ReadPermission
 /// .getGrantedLabelsCondition`, by the key naming the parent), within the caller's read of
-/// the parent. Through a parent that carries none, it reaches no row: the labels of the
-/// other records the rows name are not weighed.
+/// the parent. Through a parent that carries none, it reaches the rows whose parent names a
+/// labelled record carrying one, or names none.
 #[test]
 fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1110,9 +1415,8 @@ fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
     let scope = rbac.build_record_scope_predicates(note, &props, read, &some_incidents)?;
     assert_eq!(scope, vec![notes_of_labelled, incidents_labelled(L2)?]);
 
-    // The owning teams of a data asset: the asset carries no labels and references no
-    // labelled records, so Node's `ReadPermission.getGrantedLabelsCondition` reaches all rows
-    // (#14487 Finding 2). Same for lookup/state/severity/template tables like `IncidentState`!
+    // The owning teams of a data asset: the asset carries no labels, and goes with the data store
+    // it is in.
     let owners = find_table("DataAssetOwnerTeam").ok_or("DataAssetOwnerTeam")?;
     let assets = HeldPermissions::from_rows(
         &[
@@ -1121,10 +1425,28 @@ fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
         ],
         &[],
     );
+    let of_labelled_stores = ScopePredicate::Or(vec![
+        ScopePredicate::AllColumnsNull(vec!["dataStoreId".to_string()]),
+        ScopePredicate::KeyLinkedToAnyLabel {
+            column: "dataStoreId".to_string(),
+            kinds: vec![LabelJoin {
+                join_table: "DataStoreLabel".to_string(),
+                source_fk: "dataStoreId".to_string(),
+                target_fk: "labelId".to_string(),
+            }],
+            label_ids: vec![uuid(L1)?],
+        },
+    ]);
     assert_eq!(
         rbac.build_record_scope_predicates(owners, &props, read, &assets)?,
-        vec![]
+        vec![ScopePredicate::ParentReadable {
+            child_fk_column: "dataAssetId".to_string(),
+            parent_table: "DataAsset".to_string(),
+            parent_predicates: vec![of_labelled_stores],
+        }]
     );
+    // Lookup, state, severity and template tables are about no labelled record, and a grant limited
+    // to labels reaches all of their rows (#14487 Finding 2).
     for lookup_name in [
         "IncidentState",
         "IncidentSeverity",
@@ -1310,6 +1632,75 @@ fn filters_name_only_columns_the_caller_may_read() -> Result<(), Box<dyn std::er
     );
     let searched = json!({"title": typed("MultiSearch", json!({"fields": ["title"]}))});
     assert!(check(incident, &HeldPermissions::default(), searched).is_err());
+    Ok(())
+}
+
+/// A group of filters holds no groups, and a filter follows three relations. The check says so
+/// itself where it comes to more, before it follows them: a body can nest them as deep as it likes,
+/// and a server admin's is no other. What a filter asks of a column no record has any more, it asks
+/// of nobody, however deep.
+#[test]
+fn filters_nested_too_deep_are_refused_where_they_are_met() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let member = user_with_perms(P1, vec![UserPermission::allow("ProjectMember")]);
+    let mut server_admin = user_with_perms(P1, Vec::new());
+    server_admin.is_master_admin = true;
+    let in_a_group =
+        |filter: Value| json!({ "filterGroups": { "_type": "FilterGroups", "groups": [filter] } });
+    let of_the_monitor = |filter: Value| json!({ "monitors": filter });
+    let refused = |words: &str| Err(DbError::BadData(words.to_string()));
+    let no_groups_in_groups =
+        || refused("FilterGroups cannot be nested inside another FilterGroups or relation filter.");
+    for reader in [&member, &server_admin] {
+        let check = |query: Value| {
+            let read = DatabaseRequestType::Read;
+            rbac.check_query_permissions(incident, &object(query), None, None, reader, read, None)
+                .map(|_| ())
+        };
+        let by_title = json!({ "title": "db" });
+        assert_eq!(check(in_a_group(by_title.clone())), Ok(()));
+        assert_eq!(
+            check(in_a_group(in_a_group(by_title.clone()))),
+            no_groups_in_groups()
+        );
+        // Nothing in the deeper groups is looked at.
+        let secret = json!({ "monitors": { "serverMonitorSecretKey": "key" } });
+        assert_eq!(check(in_a_group(in_a_group(secret))), no_groups_in_groups());
+
+        let creator_of = |relations: &[&str]| {
+            let by_name = json!({ "createdByUser": { "name": "Ada" } });
+            relations
+                .iter()
+                .fold(by_name, |filter, relation| json!({ *relation: filter }))
+        };
+        assert_eq!(check(creator_of(&["project", "monitors"])), Ok(()));
+        assert_eq!(
+            check(creator_of(&["project", "labels", "monitors"])),
+            refused("Filter relation nesting cannot exceed 3 levels (at 'createdByUser').")
+        );
+
+        for of_nobody in [
+            json!({ "deletedByUserId": U1 }),
+            in_a_group(json!({ "deletedByUserId": U1 })),
+            of_the_monitor(json!({ "deletedByUser": { "email": "ada@example.com" } })),
+            of_the_monitor(json!({ "createdByUser": { "deletedByUserId": U1 } })),
+            of_the_monitor(json!({})),
+        ] {
+            assert_eq!(check(of_nobody.clone()), Ok(()), "{of_nobody}");
+        }
+    }
+    // Nor does it ask for the relation that leads there.
+    let reader = HeldPermissions::from_rows(&[UserPermission::allow("ReadProjectIncident")], &[]);
+    let check = |query: Value| {
+        rbac.check_query_columns_permission(incident, &object(query), &member, &reader)
+    };
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    assert!(find_relation(monitor, "createdByUser").is_some());
+    let by_creator = |filter: Value| of_the_monitor(json!({ "createdByUser": filter }));
+    assert!(check(by_creator(json!({ "name": "Ada" }))).is_err());
+    assert_eq!(check(by_creator(json!({ "deletedByUserId": U1 }))), Ok(()));
     Ok(())
 }
 
@@ -1562,6 +1953,51 @@ fn anonymous_401_readonly_422_and_edition_master_admin_rules(
         .check_create_permission(scim, &Map::new(), &root, vec![])
         .is_ok());
 
+    Ok(())
+}
+
+/// A record is deleted by deleting it, which a hook may refuse or ask a confirmation for, and
+/// OneUptime counts its versions: an edit sets neither, whoever makes it and whatever it changes
+/// beside them.
+#[test]
+fn nobody_but_oneuptime_deletes_a_record_by_editing_it() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let admin = InteractionProps::master_admin(Some(U1));
+    let master_key = InteractionProps::master_admin(None::<String>);
+    for (table, name) in [("User", "name"), ("Project", "name"), ("Incident", "title")] {
+        let table = find_table(table).ok_or(table)?;
+        let of = |error: DbError| (error.http_status(), error.to_string());
+        for (column, value) in [
+            ("deletedAt", json!("2026-12-01T00:00:00.000Z")),
+            ("deletedAt", Value::Null),
+            ("version", json!(7)),
+        ] {
+            let edit = object(json!({ name: "Renamed", column: value }));
+            let refusal = (
+                400,
+                format!(
+                    "User is not allowed to update on {column} column of {}. No permission allows it: the column is changed by the server, not by a request.",
+                    table.singular_name
+                ),
+            );
+            for caller in [&admin, &master_key, &owner] {
+                let before_hooks = rbac.check_update_system_columns(table, &edit, caller);
+                assert_eq!(before_hooks.map_err(of), Err(refusal.clone()), "{column}");
+            }
+            for caller in [&admin, &master_key] {
+                let after_hooks = rbac.check_update_permission(table, &Map::new(), &edit, caller);
+                let refused = after_hooks.map(|_| ()).map_err(of);
+                assert_eq!(refused, Err(refusal.clone()), "{column}");
+            }
+            let own = InteractionProps::root();
+            rbac.check_update_system_columns(table, &edit, &own)?;
+            rbac.check_update_permission(table, &Map::new(), &edit, &own)?;
+        }
+        let renamed = object(json!({ name: "Renamed" }));
+        rbac.check_update_system_columns(table, &renamed, &admin)?;
+        rbac.check_update_permission(table, &Map::new(), &renamed, &admin)?;
+    }
     Ok(())
 }
 
@@ -2531,10 +2967,86 @@ fn an_insight_is_read_by_the_labels_of_what_it_is_about() -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// A record that belongs to one without labels goes with the labelled record that one names, on the
+/// record's own permission, and a role that reads both asks for it once.
+#[test]
+fn a_record_goes_with_what_the_unlabelled_one_it_belongs_to_names(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let props = user_with_perms(P1, Vec::new());
+    let scope = |table: &'static str, rows: &[UserPermission]| {
+        let table = find_table(table).ok_or(table)?;
+        let held = HeldPermissions::from_rows(rows, &[]);
+        rbac.build_record_scope_predicates(table, &props, DatabaseRequestType::Read, &held)
+            .map_err(Box::<dyn std::error::Error>::from)
+    };
+    let following = |column: &str, table: &str, parent_predicates| ScopePredicate::ParentReadable {
+        child_fk_column: column.to_string(),
+        parent_table: table.to_string(),
+        parent_predicates,
+    };
+    let of_the_case = |predicates| following("securityCaseId", "SecurityCase", predicates);
+    let incidents = || {
+        vec![LabelJoin {
+            join_table: "IncidentLabel".to_string(),
+            source_fk: "incidentId".to_string(),
+            target_fk: "labelId".to_string(),
+        }]
+    };
+    let none_of_incident = ScopePredicate::AllColumnsNull(vec!["incidentId".to_string()]);
+    let of_no_label = |label: &str| -> Result<ScopePredicate, uuid::Error> {
+        Ok(ScopePredicate::KeyLinkedToNoLabel {
+            column: "incidentId".to_string(),
+            kinds: incidents(),
+            label_ids: vec![uuid(label)?],
+        })
+    };
+    let reads = |permission: &str| UserPermission::allow(permission);
+    let reads_cases = reads("ReadSecurityCase");
+
+    // A block on the notes' own permission: the case's incident carries none of its labels.
+    let blocked = UserPermission::block("ReadSecurityCaseNote").with_labels([L2]);
+    let notes = [reads("ReadSecurityCaseNote"), blocked, reads_cases.clone()];
+    let expected = of_the_case(vec![of_no_label(L2)?]);
+    assert_eq!(scope("SecurityCaseNote", &notes)?, vec![expected.clone()]);
+
+    // A grant: the case's incident carries one, or the case names none.
+    let limited = reads("ReadSecurityCaseNote").with_labels([L1]);
+    let carrying_one = ScopePredicate::KeyLinkedToAnyLabel {
+        column: "incidentId".to_string(),
+        kinds: incidents(),
+        label_ids: vec![uuid(L1)?],
+    };
+    let granted = ScopePredicate::Or(vec![none_of_incident, carrying_one]);
+    assert_eq!(
+        scope("SecurityCaseNote", &[limited, reads_cases])?,
+        vec![of_the_case(vec![granted])]
+    );
+
+    // A role that reads the case and its notes narrows both the same way.
+    let role = [
+        UserPermission::allow("SecurityViewer"),
+        UserPermission::block("SecurityViewer").with_labels([L2]),
+    ];
+    assert_eq!(scope("SecurityCaseNote", &role)?, vec![expected.clone()]);
+
+    // What enforces a block goes with the block's case. A block of no case belongs to the project.
+    let of_a_block = vec![ScopePredicate::Or(vec![
+        ScopePredicate::AllColumnsNull(vec!["securityCaseId".to_string()]),
+        expected,
+    ])];
+    assert_eq!(scope("SecurityBlock", &role)?, of_a_block);
+    let enforcements = scope("SecurityBlockEnforcement", &role)?;
+    let of_the_block = following("securityBlockId", "SecurityBlock", of_a_block);
+    assert!(enforcements.contains(&of_the_block), "{enforcements:?}");
+    Ok(())
+}
+
 /// Announcements, read through the status pages they are on: within the caller's read of
 /// status pages - on one they read, on none their block on reading pages takes away - and
 /// refused without one, as Node's `BasePermission` holds them. A grant on announcements
-/// limited to labels reaches those on a page carrying one.
+/// limited to labels reaches those on a page carrying one. A page that is deleted keeps them from
+/// whoever it did before.
 #[test]
 fn rows_read_through_a_list_of_parents_keep_to_the_parents_read(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2559,6 +3071,14 @@ fn rows_read_through_a_list_of_parents_keep_to_the_parents_read(
             label_ids: vec![uuid(label)?],
         }])
     };
+    let [of_deleted, row, label] =
+        ["ou_deleted_resource_labels", "resource_id", "label_id"].map(str::to_string);
+    let blocked_of_deleted = ScopePredicate::NotHasAnyLabel {
+        join_table: of_deleted.clone(),
+        source_fk: row.clone(),
+        target_fk: label.clone(),
+        label_ids: vec![uuid(L2)?],
+    };
     let reads = || UserPermission::allow("ReadStatusPageAnnouncement");
     let pages = || UserPermission::allow("ReadProjectStatusPage");
     let scope = |rows: Vec<UserPermission>| {
@@ -2570,19 +3090,34 @@ fn rows_read_through_a_list_of_parents_keep_to_the_parents_read(
         scope(vec![reads(), pages().with_labels([L1])])?,
         vec![on(carrying(L1)?, true, true)]
     );
-    let blocked = UserPermission::block("ReadProjectStatusPage").with_labels([L2]);
-    assert_eq!(
-        scope(vec![reads(), pages(), blocked])?,
-        vec![on(carrying(L2)?, false, false)]
-    );
+    for blocked in ["ReadProjectStatusPage", "ReadStatusPageAnnouncement"] {
+        let blocked = UserPermission::block(blocked).with_labels([L2]);
+        assert_eq!(
+            scope(vec![reads(), pages(), blocked])?,
+            vec![on(carrying(L2)?, false, false), blocked_of_deleted.clone()]
+        );
+    }
     assert_eq!(scope(vec![reads(), pages()])?, Vec::new());
-    // The announcements' own grant: the ones on a page carrying the label, and on no page.
+    // The announcements' own grant: the ones on a page carrying the label, and on no page, unless
+    // they were on one that carried others.
     assert_eq!(
         scope(vec![reads().with_labels([L1]), pages()])?,
         vec![ScopePredicate::Or(vec![
             ScopePredicate::And(vec![
                 ScopePredicate::AllColumnsNull(Vec::new()),
                 on(Vec::new(), false, false),
+                ScopePredicate::Or(vec![
+                    ScopePredicate::LinkedToNothing {
+                        join_table: of_deleted.clone(),
+                        source_fk: row.clone(),
+                    },
+                    ScopePredicate::HasAnyLabel {
+                        join_table: of_deleted,
+                        source_fk: row,
+                        target_fk: label,
+                        label_ids: vec![uuid(L1)?],
+                    },
+                ]),
             ]),
             on(carrying(L1)?, true, false),
         ])]

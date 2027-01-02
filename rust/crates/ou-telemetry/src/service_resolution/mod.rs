@@ -43,6 +43,7 @@ use crate::otlp_codec::{AnyValue, KeyValue};
 use crate::retention_edition::RetentionOverrides;
 use crate::telemetry_config::TelemetryConfigVersions;
 use crate::ttl_cache::TtlCache;
+use crate::validation::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
@@ -203,14 +204,16 @@ const AUTO_RESTORE_CHECK_WINDOW_SECONDS: u64 = 600;
 /// `autoRestoreCheckMemo`: this process asks the shared gate at most once a minute a database.
 const AUTO_RESTORE_CHECK_MEMO_TTL: Duration = Duration::from_secs(60);
 
-/// `$2` is the name, and `$3` the same lower-cased here. PostgreSQL lower-cases some letters, as
-/// the `İ`, in another way, and that is the way in which no two services have the same name.
-const FIND_BY_TELEMETRY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("telemetryServiceName") IN (LOWER($2), $3) ORDER BY "createdAt" ASC LIMIT 1"#;
-const FIND_BY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND "telemetryServiceName" IS NULL AND LOWER(name) IN (LOWER($2), $3) ORDER BY "createdAt" ASC LIMIT 1"#;
+/// `$2` is the name as it was sent. PostgreSQL lower-cases it and the row's: some letters, as the
+/// `İ`, it lower-cases in another way than this process, and its way is that in which no two
+/// resources of a project are given the same name. Where two have it all the same, the row is the
+/// one that is spelled so, else the oldest.
+const FIND_BY_TELEMETRY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("telemetryServiceName") = LOWER($2) ORDER BY "telemetryServiceName" = $2 DESC, "createdAt" ASC LIMIT 1"#;
+const FIND_BY_NAME_SQL: &str = r#"SELECT _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND "telemetryServiceName" IS NULL AND LOWER(name) = LOWER($2) ORDER BY name = $2 DESC, "createdAt" ASC LIMIT 1"#;
 /// No row when the service is there already, or when another one has the name.
 const CREATE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, $4, $5, 1, 'System') ON CONFLICT DO NOTHING RETURNING _id::text, "retainTelemetryDataForDays", "telemetryRetentionConfig""#;
 
-const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#;
+const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY name = $2 DESC, "createdAt" ASC LIMIT 1"#;
 const CREATE_LABEL_SQL: &str = r#"INSERT INTO "Label" ("projectId", name, slug, color, version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 1, 'System') RETURNING _id::text"#;
 
 /// Telemetry signal pillar used for per-pillar retention lookup (`TelemetryPillar`).
@@ -298,7 +301,9 @@ fn retention_pillar_default_days(config: Option<&Value>, pillar: TelemetryPillar
 /// 6. `project.defaultTelemetryRetentionInDays`
 /// 7. `HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS` (15)
 ///
-/// Finally clamped to `max_retention_days` when positive.
+/// Finally clamped to `max_retention_days` when positive, and to
+/// [`TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS`]: a longer number saved before it was refused would
+/// add up to a day that no date reaches.
 ///
 /// The resource's and the project's overrides (1 to 5) count only while the Enterprise feature
 /// `telemetry-retention` is active ([`crate::retention_edition`], Node's
@@ -335,10 +340,10 @@ pub fn resolve_telemetry_retention_days(
         .flatten()
         .next()
         .unwrap_or(HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS);
-    match max_retention_days.filter(|&m| m > 0) {
-        Some(max) => resolved.min(max),
-        None => resolved,
-    }
+    max_retention_days
+        .filter(|&most| most > 0)
+        .map_or(resolved, |most| resolved.min(most))
+        .min(TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS)
 }
 
 /// Maps a log severity text/number to Node's `LogSeverity` bucket key for `bySeverity`.
@@ -785,7 +790,7 @@ pub struct ServiceResolution {
     pub telemetry_retention_config: Option<Value>,
 }
 
-/// Why a resource could not be filed under its service.
+/// Why a resource could not be filed under its service, or under its own row.
 #[derive(Debug, Error)]
 pub enum ServiceResolutionError {
     /// The store did not answer. It may the next time, so the telemetry is to be sent again.
@@ -810,8 +815,8 @@ pub struct DatabaseFound {
 #[async_trait]
 pub trait TelemetryServiceStore: Send + Sync {
     /// The project's service named `service_name`, as Node's `findServiceByTelemetryName`
-    /// finds it: the oldest whose telemetry name is that name, case and surrounding white
-    /// space aside, else the oldest with no telemetry name whose name is.
+    /// finds it: one whose telemetry name is that name, case and surrounding white space aside,
+    /// else one with no telemetry name whose name is. Of two, the one spelled so, else the oldest.
     async fn find_service(
         &self,
         project_id: &str,

@@ -325,22 +325,27 @@ impl PgPoolOptions {
         }
     }
 
-    /// sqlx's settings with a test of idle connections that ends, and the limit.
+    /// sqlx's settings with a test of idle connections that ends, and the limit. A connection that
+    /// comes back gives up the memory that a large value took on its way: it may stay open, and
+    /// idle, for long.
     fn settings(self) -> (sqlx_driver::postgres::PgPoolOptions, Option<Duration>) {
+        let options = self.options.after_release(|connection, _| {
+            sqlx_driver::Connection::shrink_buffers(connection);
+            Box::pin(async { Ok(true) })
+        });
         let Some(within) = self.within.filter(|within| !within.is_zero()) else {
-            return (self.options, None);
+            return (options, None);
         };
         let idle = Arc::new(IdleTest {
             time: last_answer_wait(within).min(IDLE_ANSWER_WAIT),
             silent_at: Mutex::new(None),
         });
-        let tested =
-            self.options
-                .test_before_acquire(false)
-                .before_acquire(move |connection, about| {
-                    let idle = Arc::clone(&idle);
-                    Box::pin(async move { Ok(idle.is_well(connection, about.idle_for).await) })
-                });
+        let tested = options
+            .test_before_acquire(false)
+            .before_acquire(move |connection, about| {
+                let idle = Arc::clone(&idle);
+                Box::pin(async move { Ok(idle.is_well(connection, about.idle_for).await) })
+            });
         (tested, Some(within))
     }
 }

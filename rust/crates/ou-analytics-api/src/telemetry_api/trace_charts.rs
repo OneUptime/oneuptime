@@ -86,15 +86,25 @@ pub(super) async fn traces_analytics(
 }
 
 impl SpanChart<'_> {
-    /// Adds the spans the chart is of.
-    fn push_spans(&self, stmt: &mut Statement) -> Result<(), AnalyticsApiError> {
+    /// Adds the spans the chart is of: those with one of `values` in the first field it is split
+    /// by, or with any where there are none.
+    fn push_spans(&self, stmt: &mut Statement, values: &[String]) -> Result<(), AnalyticsApiError> {
         stmt.push_sql(" FROM ");
         stmt.push_identifier(self.client.database());
         stmt.push_sql(".SpanItemV3");
-        append_common_where(stmt, SIG_TRACE, self.req)?;
-        append_resource_dimension_filters(stmt, self.split_by);
-        append_attribute_dimension_filters(stmt, SIG_TRACE, self.split_by);
-        append_trace_filters(stmt, &self.req.body, self.req.hashed_addresses.as_ref())
+        append_common_where(stmt, SIG_TRACE, self.req, |filters| {
+            append_resource_dimension_filters(&mut filters.values, self.split_by);
+            append_trace_filters(filters, &self.req.body, self.req.hashed_addresses.as_ref())?;
+            let stmt = &mut filters.attributes;
+            append_attribute_dimension_filters(stmt, SIG_TRACE, self.split_by);
+            if let Some(field) = self.split_by.first().filter(|_| !values.is_empty()) {
+                stmt.push_sql(" AND ");
+                push_dimension(stmt, SIG_TRACE, field)?;
+                stmt.push_sql(" IN ");
+                stmt.push_text_array_param(values, ParamOptions::plain());
+            }
+            Ok(())
+        })
     }
 
     async fn read(&self, stmt: &Statement) -> Result<Vec<Value>, AnalyticsApiError> {
@@ -119,7 +129,7 @@ impl SpanChart<'_> {
             " AS value, {} AS metricValue, count() AS count",
             self.metric
         ));
-        self.push_spans(&mut stmt)?;
+        self.push_spans(&mut stmt, &[])?;
         // Values with the same number have an order of their own, as many have no error at all: a
         // chart that is read again draws the same ones.
         stmt.push_sql(&format!(
@@ -145,7 +155,7 @@ impl SpanChart<'_> {
         let numbers = TABLE_COLUMNS.map(|(_, name, number)| format!("{number} AS {name}"));
         let mut stmt = Statement::from_sql(format!("SELECT {}", numbers.join(", ")));
         push_split(&mut stmt, SIG_TRACE, self.split_by)?;
-        self.push_spans(&mut stmt)?;
+        self.push_spans(&mut stmt, &[])?;
         let groups = split_names(self.split_by).join(", ");
         stmt.push_sql(&format!(
             " GROUP BY {groups} ORDER BY {}, {groups} LIMIT {}",
@@ -217,13 +227,7 @@ impl SpanChart<'_> {
             self.metric
         ));
         push_split(&mut stmt, SIG_TRACE, self.split_by)?;
-        self.push_spans(&mut stmt)?;
-        if let Some(field) = self.split_by.first().filter(|_| !top.is_empty()) {
-            stmt.push_sql(" AND ");
-            push_dimension(&mut stmt, SIG_TRACE, field)?;
-            stmt.push_sql(" IN ");
-            stmt.push_text_array_param(&top, ParamOptions::plain());
-        }
+        self.push_spans(&mut stmt, &top)?;
         push_newest_points(&mut stmt, split_names(self.split_by));
         let rows = points_as_drawn(self.read(&stmt).await?);
         Ok(rows

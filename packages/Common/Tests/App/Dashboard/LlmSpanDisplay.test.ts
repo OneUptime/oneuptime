@@ -14,7 +14,7 @@ import {
   LlmUserEmailAttributeKeys,
   LlmUserIdAttributeKeys,
 } from "../../../Types/Telemetry/LlmConventions";
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
  * ---------------------------------------------------------------------------
@@ -358,6 +358,41 @@ describe("LlmSpanDisplay and the ingest extractor cannot drift", () => {
     expect(display.userId).toBe("");
     expect(display.userEmail).toBe("");
     expect(display.team).toBe("");
+  });
+});
+
+/*
+ * The Dashboard reads every span somebody opens this way, an AI call or not,
+ * and the keys on it are whatever the sender wrote. None of them may reach
+ * past the span, onto the objects the rest of the page is made of.
+ */
+describe("a span's keys stay on the span", () => {
+  const EVERY_OBJECT: Record<string, unknown> =
+    Object.prototype as unknown as Record<string, unknown>;
+
+  afterEach(() => {
+    delete EVERY_OBJECT["polluted"];
+  });
+
+  test.each([
+    [
+      "a request's span",
+      {
+        "http.request.method": "GET",
+        "gen_ai.tool.call.arguments.__proto__.polluted": "yes",
+      },
+    ],
+    [
+      "an AI call's span",
+      withMarker({
+        "gen_ai.input.messages":
+          '[{"gen_ai.input.messages.__proto__.polluted":"yes"}]',
+      }),
+    ],
+  ])("%s", (_: string, attributes: Attributes) => {
+    parse(attributes);
+
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
   });
 });
 

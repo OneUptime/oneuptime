@@ -6,6 +6,8 @@ use ou_db_pg::testing::until_a_statement_waits;
 use ou_db_pg::DbError;
 use serde_json::{json, Value};
 use sqlx::PgConnection;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::support::{TestResult, World};
@@ -208,5 +210,53 @@ async fn a_request_that_comes_during_the_save_is_the_latest() -> TestResult {
     assert_eq!(saved?, 1);
     assert_eq!(world.latest(&monitors).await?, [seen("down", false)]);
     assert_eq!(world.as_received(&monitors).await?, [request("down")]);
+    Ok(())
+}
+
+/// A request may be 50 MB, and is held several times while it is masked. Saves at the same moment
+/// do that for one of them, and the others are asked to try again.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn large_requests_are_not_written_again_all_at_once() -> TestResult {
+    const MONITORS: usize = 8;
+    let world = Arc::new(ou_testkit::or_skip!(World::new().await?));
+    for (mebibytes, most) in [(0, usize::MAX), (16, 150)] {
+        let mut monitors = Vec::new();
+        for _ in 0..MONITORS {
+            monitors.push(world.add_requested_monitor("up").await?);
+        }
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" =
+                   "incomingMonitorRequestAsReceived" ||
+                   jsonb_build_object('requestBody', repeat('x', $2))
+               WHERE "_id" = ANY($1)"#,
+        )
+        .bind(&monitors)
+        .bind(mebibytes * 1024 * 1024)
+        .execute(&world.pool)
+        .await?;
+        ou_testkit::forget_most_memory()?;
+        let before = ou_testkit::most_memory_kb()?;
+        let saves = monitors.into_iter().map(|monitor| {
+            let world = Arc::clone(&world);
+            tokio::spawn(async move {
+                let (off, owner) = (keeps_content(false), world.as_owner());
+                world.update(MONITOR, &[monitor], off, &owner).await
+            })
+        });
+        let mut saved = 0;
+        for save in saves.collect::<Vec<_>>() {
+            match save.await? {
+                Ok(_) => saved += 1,
+                Err(DbError::ServiceUnavailable(why)) => {
+                    assert!(why.contains("try again"), "{why}")
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let grown = usize::try_from(ou_testkit::most_memory_kb()? - before)? / 1024;
+        assert!(grown < most, "{grown} MiB");
+        assert!(saved > 0 && (mebibytes > 0 || saved == MONITORS), "{saved}");
+    }
     Ok(())
 }

@@ -963,11 +963,15 @@ impl<'a> WorkflowRunState<'a> {
             settings.insert(id.to_string(), value);
         }
         // A trigger's values are handed to it as they came, over its own settings: they are never
-        // read as templates.
+        // read as templates. Which fields of its record it passes on, its own settings say alone:
+        // whoever starts the run may not be allowed to read the others.
         if node.is_trigger {
+            let is_on_a_record = desc.table_name.is_some();
             if let JsValue::Object(values) = std::mem::take(&mut self.req.data) {
                 for (id, value) in values {
-                    settings.insert(id, value);
+                    if !is_on_a_record || !matches!(id.as_str(), "select" | "listen-on") {
+                        settings.insert(id, value);
+                    }
                 }
             }
         }

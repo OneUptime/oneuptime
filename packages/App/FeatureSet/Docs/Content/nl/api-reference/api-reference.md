@@ -305,7 +305,7 @@ Status Page Domain with the same fullDomain already exists.
 
 Naast de melding bevat de weigering een `refusalCode` die zegt wat de waarde heeft, en een `field` dat het veld noemt waarvan de waarde bezet is, zoals `"field": "fullDomain"`. Een waarde van meerdere velden samen komt zonder `field`. Herken de weigering aan de code, niet aan de zin, die anders geformuleerd kan worden:
 
-- `"refusalCode": "value_taken"`: een record in dienst heeft hem. Er is niets geschreven, dus hetzelfde verzoek kan opnieuw worden gestuurd zodra dat record de waarde opgeeft: de Terraform-provider vraagt het tot 30 seconden lang opnieuw.
+- `"refusalCode": "value_taken"`: een record in dienst heeft hem. Er is niets geschreven, dus hetzelfde verzoek kan opnieuw worden gestuurd zodra dat record de waarde opgeeft: de Terraform-provider vraagt het tot 30 seconden lang opnieuw. De code staat ook voor een sleutel die een ander project eerder had, zoals de geheime sleutel van een monitor: kies dan een andere.
 - `"refusalCode": "value_taken_by_archived"`: alleen een gearchiveerd record heeft hem. Haal dat record uit het archief, of kies een andere waarde: het verzoek opnieuw sturen helpt niet, en de Terraform-provider doet dat niet.
 
 Een update die de eigen waarde van een record opnieuw stuurt, in welke hoofdletters ook, is geen wijziging, dus records die eerder een waarde deelden, kunnen nog steeds worden gewijzigd en elk een eigen waarde krijgen.

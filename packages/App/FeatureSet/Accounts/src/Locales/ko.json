@@ -289,7 +289,18 @@
     "continueToSignIn": "로그인으로 계속",
     "linkInvalidTitle": "이 인증 링크는 더 이상 유효하지 않습니다",
     "requestNewLinkDescription": "링크가 만료되었거나 작동하지 않으면 새 링크를 이메일로 보내 드릴 수 있습니다.",
-    "tryAgain": "다시 시도"
+    "tryAgain": "다시 시도",
+    "passwordTitle": "이메일 인증",
+    "passwordDescription": "{{email}}(으)로 가입할 때 선택한 비밀번호를 입력하세요.",
+    "passwordButton": "이메일 인증하기",
+    "wrongPassword": "가입할 때 선택한 비밀번호가 아닙니다. 확인한 후 다시 시도하거나, 비밀번호 없이 이메일을 인증하세요.",
+    "withoutPasswordDescription": "비밀번호를 모르시나요? 비밀번호 없이도 이메일을 인증할 수 있습니다. 그러면 가입할 때 선택한 비밀번호는 더 이상 작동하지 않으며, 그 비밀번호를 아는 다른 사람도 사용할 수 없습니다.",
+    "withoutPasswordButton": "비밀번호 없이 인증",
+    "passwordRemovedDescription": "가입할 때 선택한 비밀번호는 더 이상 작동하지 않습니다.",
+    "choosePasswordButton": "새 비밀번호 선택",
+    "signInNeededTitle": "이메일 주소를 변경하려면 로그인하세요",
+    "signInNeededDescription": "이 링크는 OneUptime 계정의 이메일 주소를 {{email}}(으)로 변경합니다. 본인 계정이라면 이 브라우저에서 현재 이메일 주소로 로그인한 다음 링크를 다시 여세요.",
+    "signInNeededNotYours": "요청하지 않았다면 이 페이지를 닫아도 됩니다. 변경된 것은 없습니다."
   },
   "resendVerificationEmail": {
     "button": "인증 이메일 다시 보내기",

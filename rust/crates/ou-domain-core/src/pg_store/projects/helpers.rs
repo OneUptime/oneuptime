@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 pub(super) const SELECT_PROJECTS: &str = r#"SELECT "_id", "name", "planName", "trialEndsAt",
     "smsOrCallCurrentBalanceInUSDCents", "aiCurrentBalanceInUSDCents",
-    "requireSsoForLogin", "manageSignInWithSso",
+    "requireSsoForLogin", "manageSignInWithSso", "isBlocked",
     "incidentCounter", "alertCounter", "scheduledMaintenanceCounter", "incidentEpisodeCounter",
     "alertEpisodeCounter", "securityCaseCounter",
     "incidentNumberPrefix", "alertNumberPrefix", "scheduledMaintenanceNumberPrefix",
@@ -67,6 +67,7 @@ pub(super) fn project_from(row: &PgRow) -> Result<(Uuid, ProjectRecord), sqlx::E
     project.ai_balance_cents = i64::from(row.try_get::<i32, _>("aiCurrentBalanceInUSDCents")?);
     project.require_sso_for_login = flag(row, "requireSsoForLogin")?;
     project.manage_sign_in_with_sso = flag(row, "manageSignInWithSso")?;
+    project.is_blocked = flag(row, "isBlocked")?;
     let numbering = &mut project.numbering;
     numbering.incident_counter = unsigned(row, "incidentCounter")?;
     numbering.alert_counter = unsigned(row, "alertCounter")?;

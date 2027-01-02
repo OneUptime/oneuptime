@@ -73,21 +73,38 @@ impl RetentionMaximum {
     ///
     /// The refusal, in words for whoever saves the settings.
     pub fn check_config(self, config: &Value) -> Result<(), TelemetryValidationError> {
-        for (pillar, name, finer) in TYPES {
-            let of_type = &config[pillar.config_key()];
-            if let Some(days) = positive_days(&of_type["default"]) {
-                self.check(days, &format!("{name} retention"))?;
-            }
-            let finer = finer.and_then(|key| of_type[key].as_object());
-            for (bucket, days) in finer.into_iter().flatten() {
-                if let Some(days) = positive_days(days) {
-                    let bucket = bucket_name(pillar, bucket);
-                    self.check(days, &format!("{name} ({bucket}) retention"))?;
-                }
+        days_of_config(config)
+            .iter()
+            .try_for_each(|(days, what)| self.check(*days, what))
+    }
+}
+
+/// The first number in `config` (a `telemetryRetentionConfig`) that is more than `most` days, as a
+/// person calls it: a type of telemetry's, a log severity's or a span status's.
+pub fn longer_than(config: &Value, most: i64) -> Option<String> {
+    days_of_config(config)
+        .into_iter()
+        .find_map(|(days, what)| (days > most as f64).then_some(what))
+}
+
+/// Each number of days that `config` (a `telemetryRetentionConfig`) sets, and what a person calls
+/// it.
+fn days_of_config(config: &Value) -> Vec<(f64, String)> {
+    let mut set = Vec::new();
+    for (pillar, name, finer) in TYPES {
+        let of_type = &config[pillar.config_key()];
+        if let Some(days) = positive_days(&of_type["default"]) {
+            set.push((days, format!("{name} retention")));
+        }
+        let finer = finer.and_then(|key| of_type[key].as_object());
+        for (bucket, days) in finer.into_iter().flatten() {
+            if let Some(days) = positive_days(days) {
+                let bucket = bucket_name(pillar, bucket);
+                set.push((days, format!("{name} ({bucket}) retention")));
             }
         }
-        Ok(())
     }
+    set
 }
 
 /// A number of days above 0, also when it is given as text. Anything else sets none.

@@ -24,7 +24,7 @@ use ou_security::disposable_email::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const GOOGLE_CALLBACK: &str = "/api/identity/google/callback";
+pub const GOOGLE_CALLBACK: &str = "/api/identity/google/callback";
 pub const MICROSOFT_CALLBACK: &str = "/api/identity/microsoft/callback";
 const SSO_REQUIRED: &str = "This server requires single sign-on (SSO). Sign in with SSO instead.";
 const TRY_AGAIN: &str =
@@ -80,7 +80,7 @@ impl Providers {
 
     /// Google's answer to the sign-in `started`: an ID token for `email`,
     /// with `claims` over the usual ones.
-    fn google_answers(&self, started: &Started, email: &str, claims: Value) -> TestResult {
+    pub fn google_answers(&self, started: &Started, email: &str, claims: Value) -> TestResult {
         let mut token = json!({
             "iss": "https://accounts.google.com",
             "aud": "google-client",

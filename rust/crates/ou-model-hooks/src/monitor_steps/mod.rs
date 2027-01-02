@@ -7,16 +7,19 @@
 //! the API, Terraform, a workflow, an assistant, an import rule or a template's changes.
 
 mod addresses;
+mod limits;
 pub mod metric_names;
 mod references;
 mod request_body;
 mod rolling_time;
+pub mod telemetry_limits;
 mod values;
 mod windows;
 
 use crate::js;
 use crate::service_references::{create_project, project_to_check_row_in};
 use ou_db_pg::{relation_id, CreateBy, DbError, PgRow, PgService, UpdateBy};
+use ou_wire::{has_serde_json_key, nests_deeper_than, SERDE_JSON_KEY};
 use serde_json::{Map, Value};
 
 const STEPS: &str = "monitorSteps";
@@ -41,6 +44,10 @@ const SYNTHETIC_LISTS: [(&str, &str); 2] = [
     ),
 ];
 
+/// Secrets that the server hands a probe with a step (`PROBE_ONLY_FIELDS` of `MonitorStep.ts`).
+/// They are never the step's own.
+const HANDED_SECRETS: [&str; 2] = ["totpSecrets", "secretValuesToHide"];
+
 const FILTERS: &str = "filters";
 const FILTER_CONDITION: &str = "filterCondition";
 const RECOVERY_FILTERS: &str = "recoveryFilters";
@@ -63,10 +70,30 @@ fn list_in<'a>(object: &'a mut Map<String, Value>, key: &str) -> Option<&'a mut 
     object.get_mut(key)?.as_array_mut()
 }
 
+/// How many levels of lists and objects steps may have: what people make has about twenty. A probe
+/// reads 124 of them, and refuses all the monitors it is handed for one that has more.
+const MAX_LEVELS: usize = 100;
+
+/// Refuses steps that no probe could read, nor with them any other monitor that it is handed.
+fn check_probes_read(steps: &Value) -> Result<(), DbError> {
+    if nests_deeper_than(steps, MAX_LEVELS) {
+        return Err(refused(format!(
+            "Monitor steps can have at most {MAX_LEVELS} levels of lists and objects inside each other, and these have more. Save them with fewer."
+        )));
+    }
+    if has_serde_json_key(steps) {
+        return Err(refused(format!(
+            "Monitor steps cannot have a key named \"{SERDE_JSON_KEY}\". Give it another name."
+        )));
+    }
+    Ok(())
+}
+
 /// Reads steps as they are to be saved: every value in them that is written another way becomes
 /// the one it means. What is no step, criteria or list of filters is refused
-/// (`MonitorSteps.fromJSON`).
+/// (`MonitorSteps.fromJSON`), and what no probe could read.
 pub(crate) fn read_steps(steps: &mut Value) -> Result<(), DbError> {
+    check_probes_read(steps)?;
     let steps = opened(steps, "MonitorSteps")
         .and_then(|steps| list_in(steps, "monitorStepsInstanceArray"))
         .ok_or_else(|| refused("Invalid monitor steps"))?;
@@ -79,6 +106,9 @@ fn read_step(step: &mut Value) -> Result<(), DbError> {
     read_request_type(step)?;
     rolling_time::read_step(step);
     request_body::read_step(step);
+    for handed in HANDED_SECRETS {
+        step.remove(handed);
+    }
     let criteria = step
         .get_mut("monitorCriteria")
         .and_then(|criteria| opened(criteria, "MonitorCriteria"))
@@ -229,11 +259,12 @@ fn check_runs_somewhere(monitor_type: Option<&str>, steps: &Value) -> Result<(),
 }
 
 /// The first value, step by step, that no check could read
-/// (`MonitorStepsValuesUtil.getUnreadableValueError`).
+/// (`MonitorStepsValuesUtil.getUnreadableValueError`), or would not.
 fn unreadable_value(monitor_type: Option<&str>, steps: &Value) -> Option<String> {
     objects_in(steps, "monitorStepsInstanceArray").find_map(|step| {
         rolling_time::step_problem(monitor_type, step)
             .or_else(|| request_body::step_problem(monitor_type, step).map(str::to_string))
+            .or_else(|| telemetry_limits::step_problem(monitor_type, step))
             .or_else(|| {
                 objects_in(step.get("monitorCriteria")?, "monitorCriteriaInstanceArray")
                     .find_map(|criteria| criteria_problem(monitor_type, criteria))
@@ -267,10 +298,14 @@ fn monitor_type_of(row: &PgRow) -> Option<&str> {
     row.get(TYPE).and_then(Value::as_str)
 }
 
-/// Reads the steps a write sends, before anything else reads them.
+/// Reads the steps a write sends, before anything else reads them. Steps that are stored already
+/// are read whatever they ask of a check; those that are written have their limits.
 pub fn read_written_steps(data: &mut PgRow) -> Result<(), DbError> {
     match data.get_mut(STEPS) {
-        Some(steps) if !steps.is_null() => read_steps(steps),
+        Some(steps) if !steps.is_null() => {
+            read_steps(steps)?;
+            limits::check(steps)
+        }
         _ => Ok(()),
     }
 }

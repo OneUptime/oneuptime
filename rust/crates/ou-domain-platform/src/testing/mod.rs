@@ -450,10 +450,7 @@ impl TwinStore {
             .map(uuid)
             .transpose()?;
         let favicon_id = record.favicon_file_id.as_deref().map(uuid).transpose()?;
-        let slug = record
-            .slug
-            .clone()
-            .unwrap_or_else(|| slug_of(&record.name, "status-page"));
+        let slug = slug_of(&record.name, "status-page");
         let master_pw = record
             .has_master_password
             .then(|| "scrypt$seeded-master-password-hash".to_string());

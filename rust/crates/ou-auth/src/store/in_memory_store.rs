@@ -1,6 +1,9 @@
 //! `IdentityStore` trait implementation for [`InMemoryIdentityStore`].
 
-use super::in_memory::{insert_account, write_account, BackupCodeRecord, InMemoryInvitationMeta};
+use super::in_memory::{
+    insert_account, remove_other_ways_in, save_account, write_account, BackupCodeRecord,
+    ConsentRow, InMemoryInvitationMeta,
+};
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
 use crate::crypto_tokens::{
@@ -16,6 +19,7 @@ use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up,
 };
+use crate::sso_consent::{asked_since, AskedConsent, ConsentProvider, ProjectSsoConsent};
 use chrono::Duration as ChronoDuration;
 use uuid::Uuid;
 
@@ -134,19 +138,23 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(is_live)
     }
 
-    async fn upsert_user(&self, mut user: UserRecord) -> Result<UserRecord, AuthError> {
-        user.email = user.email.trim().to_ascii_lowercase();
-        let mut inner = self.inner.write();
-        if inner.is_account_store_down {
-            let refusal = "The account could not be saved.".to_string();
-            return Err(AuthError::ServiceUnavailable(refusal));
-        }
-        inner.users.insert(user.id.clone(), user.clone());
-        Ok(user)
+    async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
+        save_account(&mut self.inner.write(), user)
     }
 
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
         write_account(&mut self.inner.write(), read, changed)
+    }
+
+    async fn update_unproved_user(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        write_account(&mut inner, read, changed)?;
+        inner.unproved_addresses.insert(read.id.clone());
+        Ok(())
     }
 
     async fn set_password_and_end_sessions(
@@ -185,15 +193,54 @@ impl IdentityStore for InMemoryIdentityStore {
         if let Some(token) = &token {
             inner.email_verification_tokens.remove(token);
         }
+        if !read.enable_two_factor_auth && inner.unproved_addresses.remove(&read.id) {
+            remove_other_ways_in(&mut inner, &read.id, None);
+        }
         for session in inner.sessions.values_mut() {
             session.is_revoked |= session.user_id == read.id;
         }
+        inner.end_consents_of(&read.id);
         Ok(true)
     }
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
         let inner = self.inner.read();
         Ok(inner.sessions.values().any(|s| s.user_id == user_id))
+    }
+
+    async fn is_address_unproved(&self, user_id: &str) -> Result<bool, AuthError> {
+        Ok(self.inner.read().unproved_addresses.contains(user_id))
+    }
+
+    async fn note_address_proved(&self, user_id: &str) -> Result<(), AuthError> {
+        self.inner.write().unproved_addresses.remove(user_id);
+        Ok(())
+    }
+
+    async fn give_to_owner_of_address(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        own_app: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        if !inner.unproved_addresses.contains(&read.id) {
+            return Ok(false);
+        }
+        write_account(&mut inner, read, changed)?;
+        inner.unproved_addresses.remove(&read.id);
+        remove_other_ways_in(&mut inner, &read.id, own_app);
+        for session in inner.sessions.values_mut() {
+            session.is_revoked |= session.user_id == read.id;
+        }
+        Ok(true)
+    }
+
+    async fn end_sign_ins_without_sso(&self, user_id: &str) -> Result<(), AuthError> {
+        for session in self.inner.write().sessions.values_mut() {
+            session.is_revoked |= session.user_id == user_id && session.is_global_login;
+        }
+        Ok(())
     }
 
     async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {
@@ -314,6 +361,7 @@ impl IdentityStore for InMemoryIdentityStore {
         user.is_email_verified = true;
         let user = user.clone();
         inner.pending_email_changes.remove(user_id);
+        inner.unproved_addresses.remove(user_id);
         inner.email_verified_events.push(user.id.clone());
         Ok(Some(ConfirmedEmailChange {
             previous_email,
@@ -674,6 +722,17 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(())
     }
 
+    async fn confirm_totp_authenticator(&self, user_id: &str, id: &str) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        let mut apps = inner.totp_authenticators.iter_mut();
+        let Some(app) = apps.find(|app| app.id == id && app.user_id == user_id) else {
+            return Ok(false);
+        };
+        app.is_verified = true;
+        app.otp_url.clear();
+        Ok(true)
+    }
+
     async fn delete_unverified_totp_authenticators(&self, user_id: &str) -> Result<(), AuthError> {
         self.inner
             .write()
@@ -758,12 +817,13 @@ impl IdentityStore for InMemoryIdentityStore {
             .collect())
     }
 
-    async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError> {
-        Ok(self
-            .inner
-            .read()
-            .projects_managing_sign_in_with_sso
-            .contains(&project_id.to_ascii_lowercase()))
+    async fn projects_manage_sign_in(&self, projects: &HashSet<String>) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        let managing = &guard.projects_managing_sign_in_with_sso;
+        let is_managed = projects
+            .iter()
+            .all(|project| managing.contains(&project.to_ascii_lowercase()));
+        Ok(is_managed && projects.iter().any(|project| !guard.is_blocked(project)))
     }
 
     async fn find_user_sso_projects(
@@ -788,6 +848,7 @@ impl IdentityStore for InMemoryIdentityStore {
         }
         let mut projects: Vec<UserSsoProject> = joined
             .into_iter()
+            .filter(|pid| !guard.is_blocked(pid))
             .filter(|pid| {
                 let has_saml = guard
                     .saml_providers
@@ -966,6 +1027,9 @@ impl IdentityStore for InMemoryIdentityStore {
         }
         let mut found = Vec::new();
         for (project, ids) in projects {
+            if guard.is_blocked(&project) {
+                continue;
+            }
             let mut listed = HashSet::new();
             for id in ids {
                 let provider = match protocol {
@@ -1001,10 +1065,11 @@ impl IdentityStore for InMemoryIdentityStore {
         // not a project's.
         let is_project = |owner: &Option<String>| {
             owner.as_ref().is_some_and(|owner| {
-                !guard
-                    .private_resources
-                    .keys()
-                    .any(|(_, id)| id.eq_ignore_ascii_case(owner))
+                !guard.is_blocked(owner)
+                    && !guard
+                        .private_resources
+                        .keys()
+                        .any(|(_, id)| id.eq_ignore_ascii_case(owner))
             })
         };
         let saml = guard
@@ -1072,12 +1137,14 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         owner_id: &str,
     ) -> Result<Vec<SamlProviderConfig>, AuthError> {
-        Ok(self
-            .inner
-            .read()
+        let guard = self.inner.read();
+        let is_listed = |p: &&SamlProviderConfig| {
+            p.owner_id.as_deref() == Some(owner_id) && p.is_enabled && !guard.is_blocked(owner_id)
+        };
+        Ok(guard
             .saml_providers
             .values()
-            .filter(|p| p.owner_id.as_deref() == Some(owner_id) && p.is_enabled)
+            .filter(is_listed)
             .cloned()
             .collect())
     }
@@ -1086,17 +1153,42 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         owner_id: &str,
     ) -> Result<Vec<OidcProviderConfig>, AuthError> {
-        Ok(self
-            .inner
-            .read()
+        let guard = self.inner.read();
+        let is_listed = |p: &&OidcProviderConfig| {
+            p.owner_id.as_deref() == Some(owner_id) && p.is_enabled && !guard.is_blocked(owner_id)
+        };
+        Ok(guard
             .oidc_providers
             .values()
-            .filter(|p| p.owner_id.as_deref() == Some(owner_id) && p.is_enabled)
+            .filter(is_listed)
             .cloned()
             .collect())
     }
 
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {
+        let found = self.find_saml_provider_to_sign_out(id).await?;
+        let guard = self.inner.read();
+        Ok(found.filter(|p| {
+            p.owner_id
+                .as_ref()
+                .is_none_or(|owner| !guard.is_blocked(owner))
+        }))
+    }
+
+    async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
+        let found = self.find_oidc_provider_to_sign_out(id).await?;
+        let guard = self.inner.read();
+        Ok(found.filter(|p| {
+            p.owner_id
+                .as_ref()
+                .is_none_or(|owner| !guard.is_blocked(owner))
+        }))
+    }
+
+    async fn find_saml_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<SamlProviderConfig>, AuthError> {
         let guard = self.inner.read();
         Ok(guard.saml_providers.get(id).cloned().or_else(|| {
             let canonical = Uuid::parse_str(id.trim()).ok()?.to_string();
@@ -1104,7 +1196,10 @@ impl IdentityStore for InMemoryIdentityStore {
         }))
     }
 
-    async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
+    async fn find_oidc_provider_to_sign_out(
+        &self,
+        id: &str,
+    ) -> Result<Option<OidcProviderConfig>, AuthError> {
         let guard = self.inner.read();
         Ok(guard.oidc_providers.get(id).cloned().or_else(|| {
             let canonical = Uuid::parse_str(id.trim()).ok()?.to_string();
@@ -1146,31 +1241,93 @@ impl IdentityStore for InMemoryIdentityStore {
         }
     }
 
-    async fn has_project_sso_consent(
+    async fn find_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<bool, AuthError> {
+        provider: &ConsentProvider,
+    ) -> Result<Option<ProjectSsoConsent>, AuthError> {
         let guard = self.inner.read();
-        Ok(guard
-            .sso_consents
-            .contains(&(project_id.to_string(), user_id.to_string()))
-            && guard
-                .project_members
-                .get(project_id)
-                .is_some_and(|members| members.contains(user_id)))
+        let members = guard.project_members.get(project_id);
+        let is_member = members.is_some_and(|members| members.contains(user_id));
+        let since = asked_since(Utc::now());
+        let holds = |row: &&ConsentRow| {
+            let of = &row.asked;
+            of.project_id == project_id
+                && of.user_id == user_id
+                && of.provider == *provider
+                && (is_member || of.asked_at > since)
+        };
+        let given = guard.sso_consents.iter().filter(holds);
+        let past_second_step = given.filter_map(|row| row.given).max();
+        Ok(
+            past_second_step.map(|is_second_step_passed| ProjectSsoConsent {
+                is_second_step_passed,
+            }),
+        )
     }
 
-    async fn grant_project_sso_consent(
+    async fn ask_project_sso_consent(&self, asked: &AskedConsent) -> Result<(), AuthError> {
+        self.inner.write().sso_consents.push(ConsentRow {
+            asked: asked.clone(),
+            given: None,
+        });
+        Ok(())
+    }
+
+    async fn find_asked_project_sso_consent(
+        &self,
+        token: &str,
+    ) -> Result<Option<AskedConsent>, AuthError> {
+        let guard = self.inner.read();
+        let mut asked = guard.sso_consents.iter().filter(|row| row.given.is_none());
+        let found = asked.find(|row| row.asked.token.eq_ignore_ascii_case(token));
+        Ok(found.map(|row| row.asked.clone()))
+    }
+
+    async fn give_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<(), AuthError> {
-        self.inner
-            .write()
-            .sso_consents
-            .insert((project_id.to_string(), user_id.to_string()));
-        Ok(())
+        provider: &ConsentProvider,
+        is_second_step_passed: bool,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        if !inner.users.contains_key(user_id) {
+            return Ok(false);
+        }
+        let is_for_provider = |row: &ConsentRow| {
+            let of = &row.asked;
+            of.project_id == project_id
+                && of.user_id == user_id
+                && (of.provider.kind, &of.provider.id) == (provider.kind, &provider.id)
+        };
+        let now = Utc::now();
+        if let Some(token) = spends {
+            let is_live = |row: &ConsentRow| {
+                row.given.is_none()
+                    && row.asked.token.eq_ignore_ascii_case(token)
+                    && row.asked.provider.fingerprint == provider.fingerprint
+                    && row.asked.asked_at > asked_since(now)
+            };
+            let mut rows = inner.sso_consents.iter();
+            if !rows.any(|row| is_for_provider(row) && is_live(row)) {
+                return Ok(false);
+            }
+        }
+        inner.sso_consents.retain(|row| !is_for_provider(row));
+        inner.sso_consents.push(ConsentRow {
+            asked: AskedConsent {
+                token: Uuid::new_v4().to_string(),
+                user_id: user_id.to_string(),
+                project_id: project_id.to_string(),
+                provider: provider.clone(),
+                asked_at: now,
+            },
+            given: Some(is_second_step_passed),
+        });
+        Ok(true)
     }
 
     async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError> {

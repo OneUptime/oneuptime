@@ -525,7 +525,7 @@ describe("agents/XcpNgAgent/docker-compose.yml", () => {
     );
     expect(service.read_only).toBe(true);
     expect(service.cap_drop).toEqual(["ALL"]);
-    expect(service.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(service.security_opt).toEqual(["no-new-privileges=true"]);
     expect(service.restart).toBe("unless-stopped");
     expect(service.logging).toEqual({
       driver: "json-file",
@@ -587,7 +587,7 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
     expect(service().read_only).toBe(true);
     expect(service().tmpfs).toEqual(["/tmp"]);
     expect(service().cap_drop).toEqual(["ALL"]);
-    expect(service().security_opt).toEqual(["no-new-privileges:true"]);
+    expect(service().security_opt).toEqual(["no-new-privileges=true"]);
     expect(service().restart).toBe("unless-stopped");
     expect(service()).not.toHaveProperty("ports");
     expect(service()).not.toHaveProperty("env_file");

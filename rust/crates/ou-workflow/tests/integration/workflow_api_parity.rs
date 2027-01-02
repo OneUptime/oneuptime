@@ -195,8 +195,9 @@ async fn public_webhook_refuses_with_nodes_sentences() -> TestResult {
 }
 
 // A run's "request-headers" are Node's req.headers (Node's http IncomingMessage):
-// a repeated header's values joined with ", " ("; " for cookie), set-cookie as a
-// list, only the first of the headers Node holds once, and bytes read as Latin-1.
+// a repeated header's values joined with ", ", set-cookie as a list, only the first
+// of the headers Node holds once, and bytes read as Latin-1. The sender's cookies are
+// left out: they may be the session of somebody who opened the address in a browser.
 // The verification handshakes read their headers from the same object
 // (Common/Server/Utils/WebhookVerification.ts header()).
 #[tokio::test]
@@ -219,7 +220,7 @@ async fn webhook_runs_get_the_headers_node_reads() -> TestResult {
     let job = f.queue.pop_front().ok_or("no run was queued")?;
     let headers = &job.request.data["request-headers"];
     assert_eq!(headers["x-dup"], Value::from("a, b"));
-    assert_eq!(headers["cookie"], Value::from("c1=1; c2=2"));
+    assert!(headers.get("cookie").is_none(), "{headers:?}");
     assert_eq!(headers["set-cookie"], serde_json::json!(["s=1"]));
     assert_eq!(headers["user-agent"], Value::from("first-agent"));
     assert_eq!(headers["x-latin"], Value::from("caf\u{e9}"));
@@ -233,6 +234,7 @@ async fn webhook_runs_get_the_headers_node_reads() -> TestResult {
             .uri("/workflow/trigger/sec-wh")
             .header("x-okta-verification-challenge", "a1")
             .header("x-okta-verification-challenge", "b2")
+            .header(header::COOKIE, "user-token=a-session")
             .body(Body::empty())?,
     )
     .await?;
@@ -240,8 +242,8 @@ async fn webhook_runs_get_the_headers_node_reads() -> TestResult {
     assert_eq!(okta.json()?, serde_json::json!({ "status": "Scheduled" }));
     let job = f.queue.pop_front().ok_or("the GET queued no run")?;
     assert_eq!(
-        job.request.data["request-headers"]["x-okta-verification-challenge"],
-        Value::from("a1, b2")
+        job.request.data["request-headers"],
+        serde_json::json!({ "x-okta-verification-challenge": "a1, b2" })
     );
     Ok(())
 }

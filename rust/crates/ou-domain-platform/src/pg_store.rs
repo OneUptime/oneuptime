@@ -39,6 +39,7 @@ use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
 use ou_db_pg::{AccessChangeRelay, DbError, PlanType, PostgresErrorTranslator, ReadCondition};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_security::page_ip_allowlist_entries;
 use ou_wire::ExceptionCode;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
@@ -373,9 +374,9 @@ const FORM_PROJECT_JOIN: &str = r#"
       AND COALESCE(p."isBlocked", FALSE) = FALSE
 "#;
 
-/// The entries of an `ipWhitelist` column (`getFormIpAllowlistEntries`): one a line,
+/// The entries of a form's `ipWhitelist` column (`getFormIpAllowlistEntries`): one a line,
 /// trimmed, blanks dropped.
-pub(crate) fn ip_allowlist_of(stored: Option<String>) -> Vec<String> {
+fn ip_allowlist_of(stored: Option<String>) -> Vec<String> {
     stored
         .unwrap_or_default()
         .lines()
@@ -482,7 +483,10 @@ impl PgPlatformStore {
             is_public: row.try_get("isPublicStatusPage")?,
             is_archived: row.try_get("isArchived")?,
             is_project_blocked: row.try_get("isProjectBlocked")?,
-            ip_allowlist: ip_allowlist_of(row.try_get("ipWhitelist")?),
+            ip_allowlist: page_ip_allowlist_entries(
+                row.try_get::<Option<&str>, _>("ipWhitelist")?
+                    .unwrap_or_default(),
+            ),
             require_sso_for_login: row.try_get("requireSsoForLogin")?,
             is_search_engine_indexing_enabled: row.try_get("enableSearchEngineIndexing")?,
             master_password,
@@ -1247,6 +1251,7 @@ impl PlatformStore for PgPlatformStore {
         self.pg_list_security_cases(project_id).await
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     async fn upsert_security_case(&self, record: SecurityCaseRecord) -> StoreResult<()> {
         self.pg_upsert_security_case(record).await
     }

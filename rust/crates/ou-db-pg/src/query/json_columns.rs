@@ -117,12 +117,14 @@ impl JsonKey {
                 self.is_empty()
             ),
             Some(ObjectType::InBetween) => self.is_between(asked, binder)?,
-            Some(ObjectType::Search) => self.is_like(&format!("%{}%", literal(value)?), binder),
+            Some(ObjectType::Search) => self.is_like(format!("%{}%", literal(value)?), binder)?,
             Some(ObjectType::NotContains) => {
-                not(&self.is_like(&format!("%{}%", literal(value)?), binder))
+                not(&self.is_like(format!("%{}%", literal(value)?), binder)?)
             }
-            Some(ObjectType::StartsWith) => self.is_like(&format!("{}%", literal(value)?), binder),
-            Some(ObjectType::EndsWith) => self.is_like(&format!("%{}", literal(value)?), binder),
+            Some(ObjectType::StartsWith) => {
+                self.is_like(format!("{}%", literal(value)?), binder)?
+            }
+            Some(ObjectType::EndsWith) => self.is_like(format!("%{}", literal(value)?), binder)?,
             Some(ObjectType::Wildcard) => self.is_like_any(asked, binder)?,
             Some(ObjectType::NotWildcard) => not(&self.is_like_any(asked, binder)?),
             Some(ObjectType::Includes) => return self.is_each(list_of(value)?, " OR ", binder),
@@ -137,9 +139,10 @@ impl JsonKey {
             _ => match asked {
                 Value::Null => self.is_empty(),
                 Value::Array(values) => return self.is_each(values, " OR ", binder),
-                // An object, or a list, that has all of this one in it.
+                // An object, or a list, that has all of this one in it. As text it takes a small
+                // part of the memory, in a read across projects once for each of them.
                 Value::Object(_) => {
-                    let part = binder.push(SqlParam::Json(asked.clone()));
+                    let part = binder.push(SqlParam::Text(asked.to_string()));
                     format!("({} @> CAST({part} AS JSONB))", self.json)
                 }
                 _ => self.is(asked, binder)?,
@@ -186,13 +189,14 @@ impl JsonKey {
 
     /// The key's text matches `pattern`, or for a list the text of one of its values. (Node has
     /// only the JSON of the whole list, of which no value is the start or the end.)
-    fn is_like(&self, pattern: &str, binder: &mut ParamBinder) -> String {
-        let pattern = binder.push(SqlParam::Text(pattern.to_string()));
+    fn is_like(&self, pattern: String, binder: &mut ParamBinder) -> Result<String, DbError> {
+        // The whole value and the entries of a list are looked through one after the other.
+        let pattern = binder.push_pattern(pattern, 2)?;
         let item = binder.next_alias("je");
         let Self { text, json } = self;
-        format!(
+        Ok(format!(
             "({text} ILIKE {pattern} OR (jsonb_typeof({json}) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text({json}) {item}(v) WHERE {item}.v ILIKE {pattern})))"
-        )
+        ))
     }
 
     /// The key's text matches one of the globs of `asked`.
@@ -204,10 +208,10 @@ impl JsonKey {
         if globs.is_empty() {
             globs.push(String::new());
         }
-        let any: Vec<String> = globs
+        let any = globs
             .iter()
-            .map(|glob| self.is_like(&glob_to_like_pattern(glob), binder))
-            .collect();
+            .map(|glob| self.is_like(glob_to_like_pattern(glob), binder))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(format!("({})", any.join(" OR ")))
     }
 
@@ -394,6 +398,28 @@ mod tests {
         Ok(())
     }
 
+    /// In a read across projects, each of them asks for the object, and holds it until it has run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_object_asked_for_takes_no_more_memory_than_its_text() -> TestResult {
+        let owner = json!({"Owner": {"kind": "team"}});
+        let (sql, params) = compiled(owner)?;
+        assert_eq!(sql, "(((c -> CAST($1 AS TEXT)) @> CAST($2 AS JSONB)))");
+        let text = |text: &str| SqlParam::Text(text.to_string());
+        assert_eq!(params, vec![text("Owner"), text(r#"{"kind":"team"}"#)]);
+
+        // A filter may come as text itself, which counts as one value of the request.
+        let teams = vec![r#"{"":0}"#; 14_000].join(",");
+        let filter = json!(format!(r#"{{"Owner":{{"teams":[{teams}]}}}}"#));
+        let before = ou_testkit::most_memory_kb()?;
+        let of_projects = (0..42).map(|_| compiled(filter.clone()));
+        let of_projects = of_projects.collect::<Result<Vec<_>, _>>()?;
+        let taken = ou_testkit::most_memory_kb()? - before;
+        assert_eq!(of_projects.len(), 42);
+        assert!(taken < 50_000, "{taken} kB");
+        Ok(())
+    }
+
     #[test]
     fn a_condition_with_nothing_picked_leaves_out_no_record() -> TestResult {
         for condition in [
@@ -459,6 +485,20 @@ mod tests {
         assert_eq!(
             compiled(json!({"Team": {"_type": "Includes", "value": "Payments"}})),
             refused("Includes operator requires an array.")
+        );
+        // The text looked for, which is compared with the value and with the entries of a list,
+        // and that of several keys together.
+        let search =
+            |characters: usize| json!({"_type": "Search", "value": "a".repeat(characters)});
+        let too_much = || {
+            refused("A query can look for at most 8192 characters in all, counted for each column it looks in. Search for a shorter text, or for fewer at once.")
+        };
+        compiled(json!({"Team": search(4094)}))?;
+        assert_eq!(compiled(json!({"Team": search(4095)})), too_much());
+        compiled(json!({"Region": search(2046), "Team": search(2046)}))?;
+        assert_eq!(
+            compiled(json!({"Region": search(2046), "Team": search(2047)})),
+            too_much()
         );
         Ok(())
     }

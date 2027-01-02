@@ -264,8 +264,15 @@ pub fn decode_dns_response(packet: &[u8]) -> Result<DecodedDnsMessage, DnsWireEr
     })
 }
 
+/// The most bytes that a name takes, with the one before each label and the zero at its end
+/// (RFC 1035, 2.3.4).
+const MAX_DNS_NAME_BYTES: usize = 255;
+
+/// Reads the name at `start`, and where the packet goes on after it. Every record can point to
+/// the same name, so a name is never longer than names are, wherever its labels lie.
 fn read_dns_name(packet: &[u8], start: usize) -> Result<(String, usize), DnsWireError> {
     let mut labels = Vec::new();
+    let mut name_len = 1;
     let mut pos = start;
     let mut end_pos = None;
     let mut jumps = 0usize;
@@ -298,12 +305,22 @@ fn read_dns_name(packet: &[u8], start: usize) -> Result<(String, usize), DnsWire
                 end_pos = Some(pos + 2);
             }
             pos = ptr;
+        } else if len > 63 {
+            return Err(DnsWireError::MalformedPacket(
+                "unknown kind of label".to_string(),
+            ));
         } else {
             let label_len = usize::from(len);
             let label_end = pos + 1 + label_len;
             if label_end > packet.len() {
                 return Err(DnsWireError::MalformedPacket(
                     "label extends past packet".to_string(),
+                ));
+            }
+            name_len += 1 + label_len;
+            if name_len > MAX_DNS_NAME_BYTES {
+                return Err(DnsWireError::MalformedPacket(
+                    "name longer than 255 bytes".to_string(),
                 ));
             }
             labels.push(String::from_utf8_lossy(&packet[pos + 1..label_end]).into_owned());

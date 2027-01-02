@@ -6,11 +6,80 @@ use crate::member_set_up::{accepted_invitations_on, put_in_teams_on};
 use ou_db_pg::hooks::create_limit::{self, CreateLimit};
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_db_pg::{announce_insert, announce_update, announce_upsert};
+use ou_security::page_ip_allowlist_entries;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 use sqlx::PgConnection;
 
+/// Whether the projects `p` of a query, every one somebody is in, manage their sign-in
+/// ([`IdentityStore::projects_manage_sign_in`]).
+const PROJECTS_MANAGE_SIGN_IN: &str = r#"COALESCE(bool_and(COALESCE(p."requireSsoForLogin", false)
+    AND COALESCE(p."manageSignInWithSso", false)) AND bool_or(NOT p."isBlocked"), false)"#;
+
 impl PgIdentityStore {
+    /// The projects' rule in one read: one that no longer exists counts for nothing.
+    pub(super) async fn pg_projects_manage_sign_in(
+        &self,
+        projects: &HashSet<String>,
+    ) -> Result<bool, AuthError> {
+        let projects: Vec<Uuid> = projects.iter().filter_map(|id| id_of(id)).collect();
+        let sql = format!(
+            r#"SELECT {PROJECTS_MANAGE_SIGN_IN} FROM "Project" p
+               WHERE p."_id" = ANY($1) AND p."deletedAt" IS NULL"#
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(projects)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
+    pub(super) async fn pg_find_user_sso_projects(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT DISTINCT p."_id", p."name"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+               WHERE tm."userId" = $1
+                 AND tm."hasAcceptedInvitation" = true
+                 AND tm."deletedAt" IS NULL
+                 AND (
+                   EXISTS (
+                     SELECT 1 FROM "ProjectSSO" s
+                     WHERE s."projectId" = p."_id" AND s."isEnabled" = true AND s."deletedAt" IS NULL
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM "ProjectOIDC" o
+                     WHERE o."projectId" = p."_id" AND o."isEnabled" = true AND o."deletedAt" IS NULL
+                   )
+                 )
+               ORDER BY p."name" ASC
+               LIMIT $2"#,
+        )
+        .bind(user)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let project_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_name = text(&row, "name").map_err(failed)?;
+            out.push(UserSsoProject {
+                project_id: project_id.to_string(),
+                project_name,
+            });
+        }
+        Ok(out)
+    }
+
     pub(super) async fn pg_discover_project_providers(
         &self,
         protocol: DiscoveredProtocol,
@@ -44,7 +113,8 @@ impl PgIdentityStore {
             r#"SELECT p."_id", p."projectId", p."name", p."description",
                o."name" AS "projectName"
                FROM "{table}" p
-               LEFT JOIN "Project" o ON o."_id" = p."projectId" AND o."deletedAt" IS NULL
+               INNER JOIN "Project" o ON o."_id" = p."projectId" AND o."deletedAt" IS NULL
+                 AND o."isBlocked" = false
                WHERE p."projectId" = $1 AND p."isEnabled" = true AND p."deletedAt" IS NULL
                AND p."_id" IN (SELECT j."{column}" FROM "{join}" j WHERE j."domainId" = ANY($2))
                ORDER BY p."createdAt" ASC, p."_id" ASC LIMIT $3"#
@@ -75,10 +145,14 @@ impl PgIdentityStore {
 
     pub(super) async fn pg_has_enabled_project_sso_providers(&self) -> Result<bool, AuthError> {
         sqlx::query_scalar(
-            r#"SELECT EXISTS (SELECT 1 FROM "ProjectSSO"
-                 WHERE "isEnabled" = true AND "deletedAt" IS NULL)
-               OR EXISTS (SELECT 1 FROM "ProjectOIDC"
-                 WHERE "isEnabled" = true AND "deletedAt" IS NULL)"#,
+            r#"SELECT EXISTS (SELECT 1 FROM "ProjectSSO" s
+                 INNER JOIN "Project" p ON p."_id" = s."projectId"
+                 WHERE s."isEnabled" = true AND s."deletedAt" IS NULL
+                   AND p."deletedAt" IS NULL AND p."isBlocked" = false)
+               OR EXISTS (SELECT 1 FROM "ProjectOIDC" o
+                 INNER JOIN "Project" p ON p."_id" = o."projectId"
+                 WHERE o."isEnabled" = true AND o."deletedAt" IS NULL
+                   AND p."deletedAt" IS NULL AND p."isBlocked" = false)"#,
         )
         .fetch_one(&self.pool)
         .await
@@ -166,14 +240,16 @@ impl PgIdentityStore {
     pub(super) async fn pg_list_global_saml_providers(
         &self,
     ) -> Result<Vec<SamlProviderConfig>, AuthError> {
-        self.saml_providers(&[&SAML_TABLES[1]], r#""isEnabled" = true"#, None)
+        let (tables, is_on) = ([&SAML_TABLES[1]], r#""isEnabled" = true"#);
+        self.saml_providers(&tables, ProviderUse::SignIn, is_on, None)
             .await
     }
 
     pub(super) async fn pg_list_global_oidc_providers(
         &self,
     ) -> Result<Vec<OidcProviderConfig>, AuthError> {
-        self.oidc_providers(&[&OIDC_TABLES[1]], r#""isEnabled" = true"#, None)
+        let (tables, is_on) = ([&OIDC_TABLES[1]], r#""isEnabled" = true"#);
+        self.oidc_providers(&tables, ProviderUse::SignIn, is_on, None)
             .await
     }
 
@@ -191,7 +267,7 @@ impl PgIdentityStore {
                 table.owner.unwrap_or("_id")
             );
             found.extend(
-                self.saml_providers(&[table], &condition, Some(owner))
+                self.saml_providers(&[table], ProviderUse::SignIn, &condition, Some(owner))
                     .await?,
             );
         }
@@ -212,7 +288,7 @@ impl PgIdentityStore {
                 table.owner.unwrap_or("_id")
             );
             found.extend(
-                self.oidc_providers(&[table], &condition, Some(owner))
+                self.oidc_providers(&[table], ProviderUse::SignIn, &condition, Some(owner))
                     .await?,
             );
         }
@@ -222,13 +298,14 @@ impl PgIdentityStore {
     pub(super) async fn pg_find_saml_provider(
         &self,
         id: &str,
+        provider_use: ProviderUse,
     ) -> Result<Option<SamlProviderConfig>, AuthError> {
         let Some(id) = id_of(id) else {
             return Ok(None);
         };
         let tables: Vec<&ProviderTable> = SAML_TABLES.iter().collect();
         Ok(self
-            .saml_providers(&tables, r#""_id" = $1"#, Some(id))
+            .saml_providers(&tables, provider_use, r#""_id" = $1"#, Some(id))
             .await?
             .into_iter()
             .next())
@@ -237,13 +314,14 @@ impl PgIdentityStore {
     pub(super) async fn pg_find_oidc_provider(
         &self,
         id: &str,
+        provider_use: ProviderUse,
     ) -> Result<Option<OidcProviderConfig>, AuthError> {
         let Some(id) = id_of(id) else {
             return Ok(None);
         };
         let tables: Vec<&ProviderTable> = OIDC_TABLES.iter().collect();
         Ok(self
-            .oidc_providers(&tables, r#""_id" = $1"#, Some(id))
+            .oidc_providers(&tables, provider_use, r#""_id" = $1"#, Some(id))
             .await?
             .into_iter()
             .next())
@@ -327,60 +405,6 @@ impl PgIdentityStore {
             .get_project_sso_binding(provider_id, user_id)
             .await?
             .is_none_or(|bound| bound == object_id))
-    }
-
-    pub(super) async fn pg_has_project_sso_consent(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<bool, AuthError> {
-        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
-            return Ok(false);
-        };
-        let has_consent: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM "UserProjectSsoConsent" c
-                   WHERE c."projectId" = $1
-                     AND c."userId" = $2
-                     AND c."deletedAt" IS NULL
-                     AND EXISTS (
-                         SELECT 1 FROM "TeamMember" m
-                         WHERE m."projectId" = $1
-                           AND m."userId" = $2
-                           AND m."hasAcceptedInvitation" = true
-                           AND m."deletedAt" IS NULL
-                     )
-               )"#,
-        )
-        .bind(project)
-        .bind(user)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(has_consent)
-    }
-
-    pub(super) async fn pg_grant_project_sso_consent(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<(), AuthError> {
-        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
-            return Ok(());
-        };
-        sqlx::query(
-            r#"INSERT INTO "UserProjectSsoConsent" ("_id", "userId", "projectId", "version",
-               "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, 1, $4, now(), now()) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(user)
-        .bind(project)
-        .bind(SYSTEM_ACTOR)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(())
     }
 
     pub(super) async fn pg_valid_project_teams(
@@ -540,16 +564,16 @@ impl PgIdentityStore {
         let Some(user) = id_of(&user.id) else {
             return Ok(false);
         };
-        sqlx::query_scalar(
-            r#"SELECT COALESCE(bool_and(COALESCE(p."requireSsoForLogin", false)
-                   AND COALESCE(p."manageSignInWithSso", false)), false)
+        let sql = format!(
+            r#"SELECT {PROJECTS_MANAGE_SIGN_IN}
                FROM "TeamMember" m INNER JOIN "Project" p ON p."_id" = m."projectId"
-               WHERE m."userId" = $1 AND m."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
-        )
-        .bind(user)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed)
+               WHERE m."userId" = $1 AND m."deletedAt" IS NULL AND p."deletedAt" IS NULL"#
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(user)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)
     }
 
     pub(super) async fn pg_has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -833,6 +857,15 @@ impl PgIdentityStore {
                 .await?
             }
         };
+        let stored: Option<&str> = row.try_get("ipWhitelist").map_err(failed)?;
+        let stored = stored.unwrap_or_default();
+        // A form's list of blank lines is no list.
+        let is_no_list = kind == PrivateResourceKind::Form && stored.trim().is_empty();
+        let ip_allowlist = if is_no_list {
+            Vec::new()
+        } else {
+            page_ip_allowlist_entries(stored)
+        };
         let logo_url = is_logo_served.then(|| {
             format!(
                 "{}{}/status-page-api/logo/{id}",
@@ -853,15 +886,7 @@ impl PgIdentityStore {
             },
             is_archived,
             has_master_password,
-            ip_allowlist: row
-                .try_get::<Option<String>, _>("ipWhitelist")
-                .map_err(failed)?
-                .unwrap_or_default()
-                .lines()
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .map(ToString::to_string)
-                .collect(),
+            ip_allowlist,
             logo_url,
             smtp_config_id,
         }))

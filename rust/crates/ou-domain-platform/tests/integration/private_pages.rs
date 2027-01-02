@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use crate::common::statements::Statements;
 use crate::common::{
-    api_key_headers, member_headers, resolver, send, send_json, user_headers, HttpResponse,
-    TestResult,
+    api_key_headers, api_key_holding, member_headers, resolver, send, send_json, user_headers,
+    HttpResponse, TestResult,
 };
 use axum::http::{Method, StatusCode};
 use axum::Router;
@@ -981,6 +981,225 @@ async fn requests_to_a_pages_form_are_counted_under_the_form() -> TestResult {
     Ok(())
 }
 
+/// What a page's visitor asks of its forms: for all of them, and everything there is to ask of one.
+fn page_form_requests(page: &str, form: &str) -> Vec<(Method, String)> {
+    let forms = format!("/api/status-page/forms/{page}");
+    let one = format!("{forms}/{form}");
+    let mut requests = vec![(Method::GET, forms), (Method::GET, one.clone())];
+    for part in [
+        "submit",
+        "follow-up",
+        "follow-up/reply",
+        "follow-up/people",
+        "follow-up/stop",
+    ] {
+        requests.push((Method::POST, format!("{one}/{part}")));
+    }
+    requests
+}
+
+/// A form shown on a status page answers that page's own script and no other website's, as on
+/// the form's own link, and refuses the others before a rate limit counts them.
+#[tokio::test]
+async fn a_pages_forms_answer_no_other_website() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (project, form_id, page) = (id(), id(), id());
+    platform.store.seed_form(form(&form_id, &project)).await?;
+    platform
+        .store
+        .seed_status_page(StatusPageRecord {
+            embedded_form_ids: vec![form_id.clone()],
+            ..status_page(&page, &project, true)
+        })
+        .await?;
+    let own = ("host", "status.acme.test");
+    let ask = async |method: &Method, uri: &str, from: &str, headers: &[(&str, &str)]| {
+        let mut sent = headers.to_vec();
+        sent.extend([
+            ("content-type", "application/json"),
+            ("x-forwarded-for", from),
+        ]);
+        let body = (*method == Method::POST).then(|| b"{}".to_vec());
+        send(&platform.router, method.clone(), uri, &sent, body).await
+    };
+    // One visitor after another, so that the form takes each of their requests.
+    let mut visitors = (1..=254).map(|visitor| format!("192.0.2.{visitor}"));
+    for (method, uri) in page_form_requests(&page, &form_id) {
+        for foreign in [
+            ("origin", "https://elsewhere.test"),
+            ("origin", "null"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-site", "same-site"),
+        ] {
+            let refused = ask(&method, &uri, ELSEWHERE, &[own, foreign]).await?;
+            assert_eq!(
+                (refused.status, message(&refused)?.as_str()),
+                (
+                    StatusCode::FORBIDDEN,
+                    "This form can only be used from its own page."
+                ),
+                "{method} {uri} {foreign:?}"
+            );
+        }
+        // The page on a domain of its own, and its preview at the installation's address, also
+        // behind a proxy that names the server and not the address; and who is no browser.
+        for from_the_page in [
+            &[
+                own,
+                ("origin", "https://status.acme.test"),
+                ("sec-fetch-site", "same-origin"),
+            ][..],
+            &[
+                ("host", "oneuptime.com"),
+                ("origin", "https://oneuptime.com"),
+            ][..],
+            &[("host", "app"), ("origin", "https://oneuptime.com")][..],
+            &[own][..],
+            &[][..],
+        ] {
+            let visitor = visitors.next().ok_or("no visitor is left")?;
+            let answer = ask(&method, &uri, &visitor, from_the_page).await?;
+            let refused = [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS];
+            assert!(
+                !refused.contains(&answer.status),
+                "{method} {uri} {from_the_page:?}: {} {}",
+                answer.status,
+                answer.text()?
+            );
+            assert!(
+                method == Method::POST || answer.status == StatusCode::OK,
+                "{uri} {from_the_page:?}: {}",
+                answer.text()?
+            );
+        }
+    }
+    let submit = format!("/api/status-page/forms/{page}/{form_id}/submit");
+    for _ in 0..200 {
+        let refused = ask(
+            &Method::POST,
+            &submit,
+            ELSEWHERE,
+            &[own, ("sec-fetch-site", "cross-site")],
+        )
+        .await?;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    }
+    let counted = ask(&Method::POST, &submit, ELSEWHERE, &[own]).await?;
+    assert_ne!(counted.status, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+/// Another status page is another website too. Opened on its own domain by somebody in the one
+/// network that Acme's page is for, its script reads none of that page's forms, and sends none, nor
+/// does it read one by the form's own link. Each page that a form is on still shows it on its own
+/// domain, and in its preview at the installation's address.
+#[tokio::test]
+async fn a_pages_forms_answer_no_other_status_page() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (acme, form_id) = (id(), id());
+    let on_its_pages = form(&form_id, &acme);
+    let link = format!("/api/form/public/{}", on_its_pages.share_key);
+    platform.store.seed_form(on_its_pages).await?;
+    // A page of `project` for one network, with `forms`: the domain that it is on.
+    let put_up = async |page: &str, project: &str, forms: &[&str]| -> TestResult<String> {
+        let page = StatusPageRecord {
+            embedded_form_ids: forms.iter().map(ToString::to_string).collect(),
+            ip_allowlist: vec!["192.0.2.0/24".to_string()],
+            ..status_page(page, project, true)
+        };
+        let domain = page.domains[0].full_domain.clone();
+        platform.store.seed_status_page(page).await?;
+        Ok(domain)
+    };
+    let (page, second_page, rivals_page) = (id(), id(), id());
+    let own = put_up(&page, &acme, &[&form_id]).await?;
+    let seconds = put_up(&second_page, &acme, &[&form_id]).await?;
+    let rivals = put_up(&rivals_page, &id(), &[]).await?;
+    let shown_there = platform.store.find_status_page(&rivals).await?;
+    assert_eq!(shown_there.map(|page| page.id), Some(rivals_page));
+    // A page shows at no address of the installation's, also where somebody gave it that one.
+    let mut at_our_address = status_page(&id(), &id(), true);
+    at_our_address.domains[0].full_domain = "oneuptime.com".to_string();
+    platform.store.seed_status_page(at_our_address).await?;
+    assert!(platform
+        .store
+        .find_status_page("oneuptime.com")
+        .await?
+        .is_some());
+
+    // As a browser asks on a website at `host`, for one visitor of that network after another, so
+    // that the form takes each of their requests. An old browser does not say who asks in a GET.
+    let mut visitors = (1..=254).map(|visitor| format!("192.0.2.{visitor}"));
+    let mut ask = async |method: &Method, uri: &str, host: &str, is_old: bool| {
+        let visitor = visitors.next().ok_or("no visitor is left")?;
+        let origin = format!("https://{host}");
+        let mut sent = vec![
+            ("host", host),
+            ("content-type", "application/json"),
+            ("x-forwarded-for", visitor.as_str()),
+            ("x-oneuptime-form", "1"),
+        ];
+        if !is_old {
+            sent.push(("sec-fetch-site", "same-origin"));
+        }
+        let mut answers = None;
+        if *method == Method::POST {
+            sent.push(("origin", origin.as_str()));
+            answers = Some(br#"{"data":{"answers":{}}}"#.to_vec());
+        }
+        send(&platform.router, method.clone(), uri, &sent, answers).await
+    };
+    let written_otherwise = format!("{rivals}.:8443");
+    let by_its_link = ["", "/sign-in-state", "/follow-up/mine"];
+    let by_its_link = by_its_link.map(|part| (Method::GET, format!("{link}{part}")));
+    let on_the_page = page_form_requests(&page, &form_id);
+    for (method, uri) in on_the_page.into_iter().chain(by_its_link) {
+        for (host, is_old) in [
+            (&rivals, false),
+            (&rivals, true),
+            (&written_otherwise, false),
+        ] {
+            let refused = ask(&method, &uri, host, is_old).await?;
+            assert_eq!(
+                (refused.status, message(&refused)?.as_str()),
+                (
+                    StatusCode::FORBIDDEN,
+                    "This form can only be used from its own page."
+                ),
+                "{method} {uri} on {host}"
+            );
+        }
+    }
+    for (page, host) in [
+        (&page, own.as_str()),
+        (&second_page, seconds.as_str()),
+        (&page, "oneuptime.com"),
+        (&second_page, "oneuptime.com"),
+    ] {
+        for (method, uri) in page_form_requests(page, &form_id) {
+            let answer = ask(&method, &uri, host, false).await?;
+            let refused = [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS];
+            assert!(
+                !refused.contains(&answer.status)
+                    && (method == Method::POST || answer.status == StatusCode::OK),
+                "{method} {uri} on {host}: {} {}",
+                answer.status,
+                answer.text()?
+            );
+        }
+    }
+    let by_its_link = ask(&Method::GET, &link, "oneuptime.com", false).await?;
+    assert_eq!(
+        by_its_link.status,
+        StatusCode::OK,
+        "{}",
+        by_its_link.text()?
+    );
+    Ok(())
+}
+
 /// A dashboard whose name and description nobody should learn who may not view it.
 async fn seed_dashboard(platform: &Platform, project: &str, changes: Value) -> TestResult<String> {
     let dashboard = id();
@@ -1165,6 +1384,74 @@ async fn a_dashboards_public_link_answers_only_whom_its_sharing_lets_in() -> Tes
         message(&unlocked)?,
         "Master password has not been configured for this dashboard."
     );
+    Ok(())
+}
+
+/// An allow list of blank lines names no address, so it lets nobody in, as the Dashboard says
+/// of one: a list is in force as soon as it holds anything. Cleared, it lets everybody in.
+#[tokio::test]
+async fn an_allow_list_of_blank_lines_lets_nobody_in() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (project, page) = (id(), id());
+    platform
+        .store
+        .seed_status_page(status_page(&page, &project, true))
+        .await?;
+    let dashboard = seed_dashboard(&platform, &project, json!({})).await?;
+    let from = [("x-forwarded-for", ALLOWED)];
+    for (stored, is_in_force) in [
+        (Some("\n"), true),
+        (Some(" \r\n\t\n"), true),
+        (Some(""), false),
+        (None, false),
+    ] {
+        for (table, row) in [("StatusPage", &page), ("Dashboard", &dashboard)] {
+            let sql = format!(r#"UPDATE "{table}" SET "ipWhitelist" = $2 WHERE "_id" = $1::uuid"#);
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(row)
+                .bind(stored)
+                .execute(&pool)
+                .await?;
+        }
+        for (method, uri) in page_reads(&page) {
+            let body = (method == Method::POST).then(|| b"{}".to_vec());
+            let sent = [from[0], ("content-type", "application/json")];
+            let answer = send(&platform.router, method.clone(), &uri, &sent, body).await?;
+            let refused = (answer.status, message(&answer)?);
+            let blocked =
+                format!("Your IP address {ALLOWED} is blocked from accessing this status page.");
+            assert_eq!(
+                refused == (StatusCode::FORBIDDEN, blocked),
+                is_in_force,
+                "{stored:?} {method} {uri}: {refused:?}"
+            );
+            assert!(
+                is_in_force || refused.0 == StatusCode::OK,
+                "{uri}: {refused:?}"
+            );
+        }
+        for (uri, status, says) in dashboard_reads(&platform, &dashboard, &from).await? {
+            let blocked =
+                format!("Your IP address {ALLOWED} is blocked from accessing this dashboard.");
+            assert_eq!(
+                (status, says.as_str()) == (StatusCode::FORBIDDEN, blocked.as_str()),
+                is_in_force,
+                "{stored:?} {uri}: {status} {says}"
+            );
+        }
+        // Nor is the page's head kept for everyone where the page is not.
+        for part in ["seo", "master-page"] {
+            let uri = format!("/api/status-page/{part}/{page}");
+            let head = platform.get(&uri, &from).await?;
+            let kept = head.header("cache-control").unwrap_or_default();
+            assert_eq!(
+                kept.contains("public"),
+                !is_in_force,
+                "{stored:?} {uri}: {kept}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1473,6 +1760,207 @@ async fn a_requests_follow_up_is_for_who_may_read_and_edit_its_record() -> TestR
         )
         .await?;
     assert_eq!(answer.status, StatusCode::NOT_FOUND, "{}", answer.text()?);
+    Ok(())
+}
+
+/// The records a form can create, the column that names each, and its name in the permissions.
+const FOLLOWED: [(&str, &str, &str); 3] = [
+    ("Incident", "incident", "ProjectIncident"),
+    ("Alert", "alert", "Alert"),
+    (
+        "ScheduledMaintenance",
+        "scheduledMaintenance",
+        "ProjectScheduledMaintenance",
+    ),
+];
+
+/// The session of a member of `project` who may edit every record a form can create and write
+/// private notes on it, and holds what `of_notes` makes of the permission to read those notes.
+fn editor<'a>(
+    user: &'a str,
+    project: &'a str,
+    of_notes: impl Fn(String) -> Vec<UserPermission>,
+) -> Vec<(&'a str, &'a str)> {
+    let session = member_headers(user, project, "");
+    let mut permissions = Vec::new();
+    for (kind, _, name) in FOLLOWED {
+        permissions.push(UserPermission::allow(format!("Read{name}")));
+        permissions.push(UserPermission::allow(format!("Edit{name}")));
+        permissions.push(UserPermission::allow(format!("Create{kind}InternalNote")));
+        permissions.extend(of_notes(format!("Read{kind}InternalNote")));
+    }
+    let held = UserTenantAccessPermission {
+        permissions,
+        is_sso_sign_in_awaited: false,
+    };
+    resolver().set_user_tenant_permissions(user, project, held, Vec::new());
+    session
+}
+
+/// That somebody is of the project opens no follow-up of its records, whichever a request
+/// created: a member's or a key's permissions have to open the record and its private notes, not
+/// those of other records alone, and who changes it is a person who may edit the record. The
+/// request's own ID opens it to nobody.
+#[tokio::test]
+async fn being_of_the_project_opens_no_follow_up_of_its_records() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (project, other_project, form_id) = (id(), id(), id());
+    platform.store.seed_form(form(&form_id, &project)).await?;
+    let (label, other_label) = (id(), id());
+    for (label, name) in [(&label, "Team A"), (&other_label, "Team B")] {
+        let row = json!({ "_id": label, "projectId": project, "name": name, "color": "#000000" });
+        platform.store.seed_row("Label", row).await?;
+    }
+    let on = |label: &str, read: UserPermission| {
+        read.with_scope(PermissionScope::Labels)
+            .with_labels([label.to_string()])
+    };
+
+    let [owner, viewer, no_notes, its_notes, other_notes, no_notes_of_it] = [(); 6].map(|()| id());
+    let owner = user_headers(&owner, &project);
+    let viewer = member_headers(&viewer, &project, "Viewer");
+    let no_notes = editor(&no_notes, &project, |_| Vec::new());
+    let its_notes = editor(&its_notes, &project, |read| {
+        vec![on(&label, UserPermission::allow(read))]
+    });
+    let other_notes = editor(&other_notes, &project, |read| {
+        vec![on(&other_label, UserPermission::allow(read))]
+    });
+    let no_notes_of_it = editor(&no_notes_of_it, &project, |read| {
+        let blocked = on(&label, UserPermission::block(read.as_str()));
+        vec![UserPermission::allow(read), blocked]
+    });
+    let of_labels = vec![UserPermission::allow("ReadProjectLabel")];
+    let label_key = api_key_holding(&project, &id(), of_labels, false);
+    let bare_key = api_key_holding(&project, &id(), Vec::new(), false);
+    let foreign_key = api_key_headers(&other_project);
+
+    let mut let_through = Vec::new();
+    for (kind, column, _) in FOLLOWED {
+        let (state, severity, record, submission) = (id(), id(), id(), id());
+        let named = |id: &str| {
+            json!({
+                "_id": id, "projectId": project, "name": "First", "color": "#ef4444", "order": 1,
+            })
+        };
+        let mut row = Map::from_iter([
+            ("_id".to_string(), json!(record)),
+            ("projectId".to_string(), json!(project)),
+            ("title".to_string(), json!("Another customer's invoice")),
+            (format!("current{kind}StateId"), json!(state)),
+        ]);
+        let states = format!("{kind}State");
+        platform.store.seed_row(&states, named(&state)).await?;
+        if kind == "ScheduledMaintenance" {
+            let now = Utc::now();
+            row.insert("startsAt".to_string(), json!(now));
+            row.insert("endsAt".to_string(), json!(now + Duration::hours(1)));
+        } else {
+            let severities = format!("{kind}Severity");
+            platform
+                .store
+                .seed_row(&severities, named(&severity))
+                .await?;
+            row.insert(format!("{column}SeverityId"), json!(severity));
+        }
+        platform.store.seed_row(kind, Value::Object(row)).await?;
+        let row = json!({ format!("{column}Id"): record, "labelId": label });
+        platform
+            .store
+            .seed_row(&format!("{kind}Label"), row)
+            .await?;
+        let row = json!({
+            "_id": submission, "projectId": project, "formId": form_id, "targetType": kind,
+            format!("{column}Id"): record, "submitterEmail": "customer@elsewhere.test",
+        });
+        platform.store.seed_row("FormSubmission", row).await?;
+
+        let of_record = format!("/api/form-follow-up/{kind}/{record}");
+        let of_request = format!("/api/form-follow-up/{kind}/{submission}");
+        let kim = json!({ "email": "kim@elsewhere.test" });
+        let added = platform
+            .post(&format!("{of_record}/people"), &owner, &kim)
+            .await?;
+        assert_eq!(added.status, StatusCode::OK, "{kind}: {}", added.text()?);
+        let view = added.json()?;
+        assert_eq!(view["submitterEmail"], "customer@elsewhere.test");
+        let people = view["people"].as_array().into_iter().flatten();
+        let kim = people
+            .filter(|person| person["email"] == "kim@elsewhere.test")
+            .find_map(|person| person["id"].as_str())
+            .ok_or("Kim does not follow the request")?;
+        let changes = [
+            (
+                "reply".to_string(),
+                json!({ "message": "Nothing happened" }),
+            ),
+            (
+                "people".to_string(),
+                json!({ "email": "mallory@elsewhere.test" }),
+            ),
+            (format!("people/{kim}/remove"), json!({})),
+        ];
+
+        let stored = async || -> TestResult<Vec<Value>> {
+            let notes = format!("{kind}InternalNote");
+            let mut rows = Vec::new();
+            for table in ["FormSubmissionFollower", "FormSubmissionMessage", &notes] {
+                let of_table = format!(r#"SELECT to_jsonb(r) FROM "{table}" r ORDER BY r."_id""#);
+                let of_table = sqlx::query_scalar(sqlx::AssertSqlSafe(of_table));
+                rows.extend(of_table.fetch_all(&pool).await?);
+            }
+            Ok(rows)
+        };
+        let before = stored().await?;
+        for (who, headers, follow_up, may_read) in [
+            ("a visitor", &Vec::new(), &of_record, false),
+            ("another project's key", &foreign_key, &of_record, false),
+            ("a key that reads labels", &label_key, &of_record, false),
+            ("a key without permissions", &bare_key, &of_record, false),
+            ("who reads no notes", &no_notes, &of_record, false),
+            ("who reads another label's", &other_notes, &of_record, false),
+            (
+                "who reads all but its label's",
+                &no_notes_of_it,
+                &of_record,
+                false,
+            ),
+            ("a viewer", &viewer, &of_record, true),
+            ("the owner, by the request", &owner, &of_request, false),
+        ] {
+            let read = platform.get(follow_up, headers).await?;
+            let said = read.text()?;
+            let is_read = read.status == StatusCode::OK;
+            if (is_read, said.contains("elsewhere.test")) != (may_read, may_read) {
+                let_through.push(format!("{kind}, {who}: {said}"));
+            }
+            for (change, body) in &changes {
+                let path = format!("{follow_up}/{change}");
+                let refused = platform.post(&path, headers, body).await?;
+                let said = refused.text()?;
+                if !refused.status.is_client_error() || said.contains("elsewhere.test") {
+                    let_through.push(format!("{kind}, {who}: {change}: {said}"));
+                }
+            }
+        }
+        if stored().await? != before {
+            let_through.push(format!("{kind}: a follow-up was changed"));
+            continue;
+        }
+        // Who reads the notes of its label, and edits it, is one of those it is for.
+        let opened = platform.get(&of_record, &its_notes).await?;
+        let said = opened.text()?;
+        assert_eq!(opened.status, StatusCode::OK, "{kind}: {said}");
+        assert_eq!(opened.json()?["canReply"], json!(true), "{kind}: {said}");
+        for (change, body) in &changes {
+            let path = format!("{of_record}/{change}");
+            let changed = platform.post(&path, &its_notes, body).await?;
+            let said = changed.text()?;
+            assert_eq!(changed.status, StatusCode::OK, "{kind}, {change}: {said}");
+        }
+    }
+    assert!(let_through.is_empty(), "{let_through:#?}");
     Ok(())
 }
 

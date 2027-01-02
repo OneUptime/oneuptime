@@ -136,12 +136,12 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
                 MetricPoint {
                     timestamp: ts.clone(),
                     value: 10.0,
-                    attributes: BTreeMap::from([("host".to_string(), "h1".to_string())]),
+                    attributes: BTreeMap::from([("host".to_string(), "h1".to_string())]).into(),
                 },
                 MetricPoint {
                     timestamp: ts.clone(),
                     value: 20.0,
-                    attributes: BTreeMap::from([("host".to_string(), "h2".to_string())]),
+                    attributes: BTreeMap::from([("host".to_string(), "h2".to_string())]).into(),
                 },
             ],
         },
@@ -151,7 +151,7 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
             points: vec![MetricPoint {
                 timestamp: ts,
                 value: 2.0,
-                attributes: BTreeMap::new(),
+                attributes: Default::default(),
             }],
         },
     ];

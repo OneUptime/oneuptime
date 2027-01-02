@@ -908,4 +908,35 @@ fn the_days_a_project_keeps_telemetry_are_whole_and_within_what_is_allowed() {
     ] {
         assert_eq!(saved(column, &given), Err(why.to_string()), "{column}: {given}");
     }
+
+    let by_type = "telemetryRetentionConfig";
+    for config in [
+        json!({ "logs": { "default": 3650, "bySeverity": { "Error": 3650 } } }),
+        json!({ "logs": { "default": 0 }, "metrics": { "default": null }, "traces": {} }),
+        json!({}),
+        Value::Null,
+    ] {
+        assert_eq!(saved(by_type, &config), Ok(config.clone()), "{config}");
+    }
+    for (config, what) in [
+        (
+            json!({ "metrics": { "default": 1_000_000_000 } }),
+            "Metrics retention",
+        ),
+        (
+            json!({ "profiles": { "default": 3651 } }),
+            "Profiles retention",
+        ),
+        (
+            json!({ "logs": { "default": 7, "bySeverity": { "Error": 3651 } } }),
+            "Logs (Error) retention",
+        ),
+        (
+            json!({ "traces": { "byStatus": { "2": i64::MAX } } }),
+            "Traces (Error) retention",
+        ),
+    ] {
+        let why = format!("{what} can be at most 3,650 days.");
+        assert_eq!(saved(by_type, &config), Err(why), "{config}");
+    }
 }

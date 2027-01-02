@@ -17,7 +17,9 @@
 
 use crate::criteria::stored_id;
 use crate::monitor_keys::KeySecrets;
+use crate::probe_secrets::value_references_secrets;
 use ou_config::js::utf16_len;
+use ou_db_pg::{one_of_many, StoredJson};
 use ou_domain_core::network_sites::{
     parse_snmp_auth_protocol, parse_snmp_priv_protocol, parse_snmp_security_level,
 };
@@ -193,6 +195,18 @@ impl SnmpV3Login {
     }
 }
 
+/// The texts that a probe reads in `snmpV3Auth`.
+const SNMP_V3_AUTH_TEXTS: [&str; 8] = [
+    "username",
+    "securityLevel",
+    "authProtocol",
+    "authKey",
+    "privProtocol",
+    "privKey",
+    "contextName",
+    "engineId",
+];
+
 /// Assembles the `snmpV3Auth` JSON object expected by probes (`buildSnmpV3Auth`).
 pub fn build_snmp_v3_auth(carrier: &SnmpCredentialCarrier) -> Option<Value> {
     if let Some(username) = carrier
@@ -243,15 +257,18 @@ pub fn build_snmp_v3_auth(carrier: &SnmpCredentialCarrier) -> Option<Value> {
         return Some(Value::Object(obj));
     }
 
-    carrier
-        .legacy_snmp_v3_auth
-        .as_ref()
-        .filter(|v| {
-            v.get("username")
-                .and_then(Value::as_str)
-                .is_some_and(|u| !u.trim().is_empty())
-        })
-        .cloned()
+    let login = carrier.legacy_snmp_v3_auth.as_ref().filter(|v| {
+        v.get("username")
+            .and_then(Value::as_str)
+            .is_some_and(|u| !u.trim().is_empty())
+    })?;
+    // No more of it than a probe reads: one that was sent a name or a value that it cannot read
+    // would read nothing that comes with it, which may be other projects'.
+    let texts = SNMP_V3_AUTH_TEXTS.iter().filter_map(|name| {
+        let text = login.get(*name).filter(|value| value.is_string())?;
+        Some(((*name).to_string(), text.clone()))
+    });
+    Some(Value::Object(texts.collect()))
 }
 
 /// How a probe reads `device` over SNMP with the credentials in `carrier`: the `snmpMonitor` of
@@ -319,8 +336,8 @@ impl SnmpDevice {
     /// Reads a row of `"NetworkDevice"` that has the columns of [`load_snmp_devices`].
     pub fn from_row(row: &PgRow, secrets: &KeySecrets) -> Result<Self, sqlx::Error> {
         let legacy_snmp_v3_auth = row
-            .try_get::<Option<Value>, _>("snmpV3Auth")?
-            .map(|stored| secrets.reveal_json("NetworkDevice", "snmpV3Auth", &stored));
+            .try_get::<Option<StoredJson>, _>("snmpV3Auth")?
+            .map(|stored| secrets.reveal_json("NetworkDevice", "snmpV3Auth", &stored.0));
         Ok(Self {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
@@ -358,7 +375,8 @@ impl SnmpDevice {
     }
 }
 
-/// Reads the network devices `ids` as [`SnmpDevice`]s, by id; one that is deleted is left out.
+/// Reads the network devices `ids` as [`SnmpDevice`]s, by id. One that is deleted is left out, and
+/// so is one whose row cannot be read, which is logged: the others are not its project's alone.
 pub async fn load_snmp_devices(
     pool: &PgPool,
     secrets: &KeySecrets,
@@ -385,9 +403,11 @@ async fn read_snmp_devices(
     .bind(ids)
     .fetch_all(conn)
     .await?;
-    rows.iter()
-        .map(|row| SnmpDevice::from_row(row, secrets).map(|device| (device.id, device)))
-        .collect()
+    let devices = rows.iter().filter_map(|row| {
+        let id = row.try_get("_id").ok();
+        one_of_many("network device", id, SnmpDevice::from_row(row, secrets))
+    });
+    Ok(devices.map(|device| (device.id, device)).collect())
 }
 
 /// What a batch of devices may inherit credentials from.
@@ -610,48 +630,81 @@ pub async fn hydrate_network_device_monitors(
     key_secrets: &KeySecrets,
     monitors: &mut [Value],
 ) -> Result<(), sqlx::Error> {
-    if devices_checked_by(monitors).is_empty() {
+    let ids: HashSet<Uuid> = monitors
+        .iter_mut()
+        .flat_map(|monitor| devices_of_steps(network_device_steps(monitor)))
+        .collect();
+    if ids.is_empty() {
         return Ok(());
     }
     let mut conn = pool.acquire().await?;
-    hydrate_network_device_monitors_on(&mut conn, key_secrets, monitors).await
-}
-
-/// The network devices that the steps of `monitors` check.
-fn devices_checked_by(monitors: &mut [Value]) -> HashSet<Uuid> {
-    monitors
-        .iter_mut()
-        .flat_map(|monitor| network_device_steps(monitor).iter())
-        .filter_map(device_of_step)
-        .collect()
-}
-
-/// [`hydrate_network_device_monitors`] on a connection that the caller has.
-pub(crate) async fn hydrate_network_device_monitors_on(
-    conn: &mut PgConnection,
-    key_secrets: &KeySecrets,
-    monitors: &mut [Value],
-) -> Result<(), sqlx::Error> {
-    let device_ids: Vec<Uuid> = devices_checked_by(monitors).into_iter().collect();
-    if device_ids.is_empty() {
-        return Ok(());
+    let devices = CheckedDevices::read(&mut conn, key_secrets, ids).await?;
+    for monitor in monitors {
+        devices.put_into(monitor);
     }
-    let devices = read_snmp_devices(&mut *conn, key_secrets, &device_ids).await?;
-    let (site_ids, profile_ids) = inherited_by(devices.values());
-    let inherited =
-        InheritedSnmpCredentials::read(conn, key_secrets, site_ids, profile_ids).await?;
+    Ok(())
+}
 
-    for monitor in monitors.iter_mut() {
+/// The network devices that `steps` of Network Device monitors check.
+pub(crate) fn devices_of_steps(steps: &[Value]) -> impl Iterator<Item = Uuid> + '_ {
+    steps.iter().filter_map(device_of_step)
+}
+
+/// Network devices that monitors check, and what they may inherit credentials from.
+#[derive(Debug, Default)]
+pub(crate) struct CheckedDevices {
+    devices: HashMap<Uuid, SnmpDevice>,
+    inherited: InheritedSnmpCredentials,
+}
+
+impl CheckedDevices {
+    /// Reads the devices `ids`.
+    pub(crate) async fn read(
+        conn: &mut PgConnection,
+        key_secrets: &KeySecrets,
+        ids: HashSet<Uuid>,
+    ) -> Result<Self, sqlx::Error> {
+        if ids.is_empty() {
+            return Ok(Self::default());
+        }
+        let ids: Vec<Uuid> = ids.into_iter().collect();
+        let devices = read_snmp_devices(&mut *conn, key_secrets, &ids).await?;
+        let (site_ids, profile_ids) = inherited_by(devices.values());
+        let inherited =
+            InheritedSnmpCredentials::read(conn, key_secrets, site_ids, profile_ids).await?;
+        Ok(Self { devices, inherited })
+    }
+
+    /// Whether the address or a credential of one of them names a secret of its monitor.
+    pub(crate) fn name_secrets(&self) -> bool {
+        self.devices
+            .values()
+            .any(|device| value_references_secrets(&self.read_with(device, Vec::new(), false)))
+    }
+
+    /// The `snmpMonitor` of a step that checks `device`.
+    fn read_with(&self, device: &SnmpDevice, oids: Vec<Value>, monitor_interfaces: bool) -> Value {
+        // A device without usable credentials is asked with what it has, so the probe says
+        // what the device answers to that.
+        let credentials = self
+            .inherited
+            .credentials_of(device)
+            .unwrap_or_else(|| device.own_credentials.clone());
+        build_snmp_monitor_config(device, &credentials, oids, monitor_interfaces)
+    }
+
+    /// Does what [`hydrate_network_device_monitors`] does for one monitor or monitor test, whose
+    /// devices these are.
+    pub(crate) fn put_into(&self, monitor: &mut Value) {
         let monitor_project_id =
             stored_id(monitor.get("projectId")).and_then(|id| Uuid::parse_str(&id).ok());
         for step in network_device_steps(monitor) {
-            let Some(device) =
-                device_of_step(step)
-                    .and_then(|id| devices.get(&id))
-                    .filter(|device| {
-                        !device.hostname.is_empty()
-                            && monitor_project_id.is_none_or(|id| id == device.project_id)
-                    })
+            let Some(device) = device_of_step(step)
+                .and_then(|id| self.devices.get(&id))
+                .filter(|device| {
+                    !device.hostname.is_empty()
+                        && monitor_project_id.is_none_or(|id| id == device.project_id)
+                })
             else {
                 continue;
             };
@@ -663,19 +716,12 @@ pub(crate) async fn hydrate_network_device_monitors_on(
                 .unwrap_or_default();
             let monitor_interfaces =
                 asked.and_then(|asked| asked.get("monitorInterfaces")) != Some(&Value::Bool(false));
-            // A device without usable credentials is asked with what it has, so the probe says
-            // what the device answers to that.
-            let credentials = inherited
-                .credentials_of(device)
-                .unwrap_or_else(|| device.own_credentials.clone());
-            let config = build_snmp_monitor_config(device, &credentials, oids, monitor_interfaces);
+            let config = self.read_with(device, oids, monitor_interfaces);
             if let Some(data) = step.get_mut("value").and_then(Value::as_object_mut) {
                 data.insert("snmpMonitor".to_string(), config);
             }
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
