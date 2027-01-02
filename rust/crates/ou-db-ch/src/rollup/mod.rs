@@ -17,6 +17,7 @@ use crate::statement::{
     ParamOptions, Statement,
 };
 use chrono::{DateTime, DurationRound, TimeDelta, Timelike, Utc};
+use ou_config::each_once;
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -507,15 +508,9 @@ fn extract_string_values_from_eq_or_includes(val: &Value) -> Option<Vec<String>>
                 if s.is_empty() {
                     return None;
                 }
-                if !out.iter().any(|x| x == s) {
-                    out.push(s.to_string());
-                }
+                out.push(s.to_string());
             }
-            if out.is_empty() {
-                None
-            } else {
-                Some(out)
-            }
+            (!out.is_empty()).then(|| each_once(out))
         }
         _ => None,
     }
@@ -526,15 +521,10 @@ fn extract_entity_keys_from_attr(
     attr_val: &Value,
     derive: fn(&str, &str) -> String,
 ) -> Option<Vec<String>> {
-    let vals = extract_string_values_from_eq_or_includes(attr_val)?;
-    let mut keys = Vec::with_capacity(vals.len());
-    for v in vals {
-        let k = derive(project_id, &v);
-        if !keys.contains(&k) {
-            keys.push(k);
-        }
-    }
-    Some(keys)
+    let values = extract_string_values_from_eq_or_includes(attr_val)?;
+    Some(each_once(
+        values.iter().map(|value| derive(project_id, value)),
+    ))
 }
 
 fn resolve_entity_mv_spec(

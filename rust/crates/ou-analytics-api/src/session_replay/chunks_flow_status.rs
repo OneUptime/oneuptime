@@ -57,23 +57,21 @@ pub(crate) async fn rum_replay_chunks(
         .filter(|a| !a.is_empty())
         .ok_or_else(|| AnalyticsApiError::BadData("chunkIndexes is required".into()))?;
 
-    let mut chunk_indexes: Vec<u32> = Vec::with_capacity(raw_indexes.len());
+    let mut chunk_indexes: BTreeSet<u32> = BTreeSet::new();
     for item in raw_indexes {
         let Some(idx) = item.as_u64().and_then(|v| u32::try_from(v).ok()) else {
             return Err(AnalyticsApiError::BadData(
                 "chunkIndexes must contain only non-negative integers".into(),
             ));
         };
-        if !chunk_indexes.contains(&idx) {
-            chunk_indexes.push(idx);
-        }
+        chunk_indexes.insert(idx);
     }
     if chunk_indexes.len() > MAX_SESSION_REPLAY_CHUNKS_PER_READ {
         return Err(AnalyticsApiError::BadData(format!(
             "A maximum of {MAX_SESSION_REPLAY_CHUNKS_PER_READ} chunks may be requested at a time."
         )));
     }
-    chunk_indexes.sort_unstable();
+    let chunk_indexes: Vec<u32> = chunk_indexes.into_iter().collect();
 
     let requested = read_optional_object_id(&body, "rumApplicationId")?;
     let application = reader

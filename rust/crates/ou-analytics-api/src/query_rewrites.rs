@@ -11,6 +11,7 @@
 use crate::audit_log_access::interaction_props_for_caller;
 use crate::scope::CallerContext;
 use crate::AnalyticsApiError;
+use ou_config::each_once;
 use ou_databases::endpoint::parse_endpoint as parse_database_endpoint;
 use ou_db_ch::{
     compute_entity_key, key_for_host, key_for_k8s_cluster, ParamOptions, Statement,
@@ -253,14 +254,8 @@ pub fn parse_resource_filter_selections(raw: Option<&Value>) -> BTreeMap<String,
             Value::String(s) if !s.trim().is_empty() => vec![s.trim().to_string()],
             _ => Vec::new(),
         };
-        let mut deduped = Vec::new();
-        for id in ids {
-            if !deduped.contains(&id) {
-                deduped.push(id);
-            }
-        }
-        if !deduped.is_empty() {
-            out.insert(facet_key.clone(), deduped);
+        if !ids.is_empty() {
+            out.insert(facet_key.clone(), each_once(ids));
         }
     }
     out
@@ -1072,6 +1067,18 @@ mod tests {
     use super::*;
     use ou_db_ch::StatementGenerator;
     use ou_schema_ir::find_ch_table;
+
+    /// A request has room for a hundred thousand of them.
+    #[test]
+    fn each_resource_of_a_long_selection_is_kept_once_in_a_moment() {
+        let hosts: Vec<String> = (0..50_000).map(|host| format!("host-{host:05}")).collect();
+        let twice = [&hosts[..], &hosts].concat();
+        let started = std::time::Instant::now();
+        let selected = parse_resource_filter_selections(Some(&json!({ "hostId": twice })));
+        let took = started.elapsed();
+        assert_eq!(selected.get("hostId"), Some(&hosts));
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    }
 
     #[test]
     fn watchlist_entity_and_source_normalization_matches_ou_security() {

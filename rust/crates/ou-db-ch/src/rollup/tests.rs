@@ -70,6 +70,19 @@ fn equality_values_are_read_as_the_router_reads_them() {
     );
 }
 
+/// Every chart of a metric reads its filters so, before anything is asked of ClickHouse.
+#[test]
+fn many_values_are_read_in_a_time_in_line_with_their_number() {
+    let hosts: Vec<String> = (0..400_000).map(|n| format!("host-{n}")).collect();
+    let twice: Vec<&String> = hosts.iter().chain(&hosts).collect();
+    let filter = json!({"_type": "Includes", "value": twice});
+    let started = std::time::Instant::now();
+    assert!(extract_string_values_from_eq_or_includes(&filter) == Some(hosts.clone()));
+    let keys = extract_entity_keys_from_attr("p1", &filter, key_for_host);
+    assert_eq!(keys.map(|keys| keys.len()), Some(hosts.len()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
+}
+
 #[test]
 fn an_entity_view_is_chosen_only_for_one_entity() {
     let service_keys = vec!["svc-key".to_string()];

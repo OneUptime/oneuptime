@@ -228,6 +228,50 @@ fn header_parsing_auth_modes_and_conflict_checks() -> Result<(), Box<dyn std::er
     Ok(())
 }
 
+/// A project may have thousands of services, and a request has room to name a hundred thousand: each
+/// is looked up among those its caller may read, which are not gathered again for it.
+#[test]
+fn the_services_a_request_names_are_looked_up_in_a_moment() {
+    let services = |name: &str| -> Vec<String> {
+        let numbers = 0..10_000;
+        numbers.map(|number| format!("{name}-{number}")).collect()
+    };
+    let (own, blocked, unknown) = (services("SVC"), services("secret"), services("other"));
+    let named = [&own[..], &blocked, &unknown, &own, &blocked].concat();
+    let in_lower_case =
+        |ids: &[String]| -> Vec<String> { ids.iter().map(|id| id.to_lowercase()).collect() };
+    let started = std::time::Instant::now();
+    let limited = TelemetryReadScope {
+        readable_ids: Some([&blocked[..], &own].concat()),
+        blocked_ids: blocked.clone(),
+    };
+    assert_eq!(limited.filter_readable_ids(&named), in_lower_case(&own));
+    let wide = TelemetryReadScope {
+        readable_ids: None,
+        blocked_ids: blocked,
+    };
+    let but_blocked = in_lower_case(&[&own[..], &unknown].concat());
+    assert_eq!(wide.filter_readable_ids(&named), but_blocked);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+}
+
+/// Each column that a query compares is looked at once, however many it names. One that the table
+/// does not have is refused once the query is written.
+#[test]
+fn the_many_columns_of_a_query_are_checked_in_a_moment() -> Result<(), Box<dyn std::error::Error>> {
+    let table = find_ch_table("LogItemV3").ok_or("no table of logs")?;
+    let columns = (0..80_000).map(|number| (format!("column{number:05}"), json!("x")));
+    let mut query: Map<String, Value> = columns.collect();
+    let caller = CallerContext::project_owner("t-1", "u-1");
+    let started = std::time::Instant::now();
+    authorize_and_scope_query(&caller, table, OperationKind::Read, &mut query, &[])?;
+    let took = started.elapsed();
+    assert_eq!(query["projectId"], json!("t-1"));
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    Ok(())
+}
+
 #[test]
 fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
 ) -> Result<(), Box<dyn std::error::Error>> {

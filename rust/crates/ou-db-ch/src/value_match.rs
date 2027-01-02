@@ -8,6 +8,7 @@ use crate::statement::{
     escape_ilike_pattern, format_clickhouse_datetime64, ChParamType, ParamOptions, Statement,
 };
 use chrono::Utc;
+use ou_config::each_once;
 use std::net::IpAddr;
 
 /// What stands for any text in a value.
@@ -193,13 +194,11 @@ pub fn on_watchlist(expression: &Statement, watchlist: &Watchlist<'_>) -> Statem
     let canonical = canonical_ip_or_lower_sql(expression);
     let mut parts = Vec::new();
     if !watchlist.exact_values.is_empty() {
-        let mut normalized_exact: Vec<String> = Vec::with_capacity(watchlist.exact_values.len());
-        for value in watchlist.exact_values {
-            let entry = canonical_ip_literal(value).unwrap_or_else(|| value.clone());
-            if !normalized_exact.contains(&entry) {
-                normalized_exact.push(entry);
-            }
-        }
+        let normalized = watchlist
+            .exact_values
+            .iter()
+            .map(|value| canonical_ip_literal(value).unwrap_or_else(|| value.clone()));
+        let normalized_exact = each_once(normalized);
         let mut part = canonical.clone();
         part.push_sql(" IN ");
         part.push_hex_set_param(&normalized_exact);

@@ -7,6 +7,7 @@ mod snapped_cache;
 pub use snapped_cache::{SnappedWindowBucket, SnappedWindowCache, MIN_AGGREGATE_CACHE_TTL_SECS};
 
 use http::HeaderMap;
+use ou_config::each_once;
 use ou_db_ch::{ParamOptions, Statement, QUERY_OR_GROUPS_KEY};
 use ou_db_pg::table_permission::{
     column_query_refusal, column_select_refusal, column_sort_refusal, column_who_may,
@@ -705,15 +706,19 @@ impl TelemetryReadScope {
 
     /// Intersects `ids` with this scope.
     pub fn filter_readable_ids(&self, ids: &[String]) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut seen = BTreeSet::new();
-        for id in ids {
-            let norm = Self::normalize_id(id);
-            if self.is_readable(&norm) && seen.insert(norm.clone()) {
-                out.push(norm);
-            }
-        }
-        out
+        let blocked: BTreeSet<String> = self.normalized_blocked_ids().into_iter().collect();
+        let readable: Option<BTreeSet<String>> = self
+            .normalized_readable_ids()
+            .map(|ids| ids.into_iter().collect());
+        let is_readable = |id: &String| {
+            let readable = readable.as_ref();
+            !blocked.contains(id) && readable.is_none_or(|readable| readable.contains(id))
+        };
+        each_once(
+            ids.iter()
+                .map(|id| Self::normalize_id(id))
+                .filter(is_readable),
+        )
     }
 
     /// Intersects two scopes (`TelemetryReadScopeUtil.getScopeOfBoth`).
@@ -1612,12 +1617,8 @@ pub fn authorize_and_scope_query_with_columns(
 
     // Extract all columns compared by `query` (including `MultiSearch.fields`) BEFORE
     // mutating `query` with tenant/scope predicates so no caller can bypass column RBAC.
-    let mut merged_query_cols: Vec<String> = checked.query.to_vec();
-    for col in extract_query_columns(query) {
-        if !merged_query_cols.contains(&col) {
-            merged_query_cols.push(col);
-        }
-    }
+    let compared = checked.query.iter().cloned();
+    let merged_query_cols = each_once(compared.chain(extract_query_columns(query)));
     let checked = CheckedColumns {
         query: &merged_query_cols,
         select: checked.select,

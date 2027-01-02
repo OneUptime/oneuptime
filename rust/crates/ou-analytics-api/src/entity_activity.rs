@@ -3,6 +3,7 @@
 //! page's entity panel shows, and what OneUptime AI answers `security_entity_activity` with.
 
 use chrono::{DateTime, NaiveDateTime, Utc};
+use ou_config::each_once;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseError, ParamOptions,
     QuerySettings, Statement,
@@ -61,14 +62,10 @@ pub async fn observable_activity(
     (start, end): (DateTime<Utc>, DateTime<Utc>),
     services: &TelemetryServiceFilter,
 ) -> Result<Vec<ObservableActivity>, ClickHouseError> {
-    let mut wanted: Vec<String> = Vec::new();
-    for value in values {
-        let value = value.trim();
-        if !value.is_empty() && !wanted.iter().any(|known| known == value) {
-            wanted.push(value.to_string());
-        }
-    }
+    let named = values.iter().map(|value| value.trim());
+    let mut wanted = each_once(named.filter(|value| !value.is_empty()));
     wanted.truncate(OBSERVABLE_ACTIVITY_MAX_VALUES);
+    let wanted: Vec<String> = wanted.into_iter().map(ToString::to_string).collect();
     if wanted.is_empty() || services.denies_all() {
         return Ok(Vec::new());
     }
