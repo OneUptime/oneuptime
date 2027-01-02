@@ -59,6 +59,25 @@ async fn an_invitation_is_sent_again_to_the_address_that_was_invited() -> TestRe
     Ok(())
 }
 
+/// Somebody the project invited by their address and then added to another team, picked from its
+/// people, is sent that team's invitation at the address the project knows too.
+#[tokio::test]
+async fn an_invitation_to_another_team_is_sent_again_to_the_address_that_was_invited() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    let hugo = acme.account("Hugo", false).await?;
+    acme.invite(Whom::Named("hugo@example.com")).await?;
+    acme.email().await?;
+    acme.name(hugo, "Hugo.elsewhere").await?;
+    let another = acme.invite(Whom::Picked(hugo)).await?;
+    let sent = json!({ "teamMemberId": another, "email": "hugo@example.com", "sent": true });
+    let answer = acme.resend(&acme.olive, another).await?;
+    assert_eq!(answer, (StatusCode::OK, sent));
+    assert_eq!(acme.email().await?.to, "hugo@example.com");
+    Ok(())
+}
+
 /// Whoever may invite somebody to that team sends it again: with the permission to invite, but
 /// not to a team that may do more than they may; and a master admin, who works in no project.
 #[tokio::test]

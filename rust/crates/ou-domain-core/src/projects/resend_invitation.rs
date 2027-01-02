@@ -68,7 +68,8 @@ pub(super) async fn resend_invitation(
     let account = account.ok_or_else(not_invited)?;
     // The address the project invited, as their row shows it. Where their account has moved to
     // since is not the project's to learn.
-    let email = [&member.email, &account.email]
+    let invited = invited_address(pool, &member_id).await?.unwrap_or_default();
+    let email = [&invited, &account.email]
         .into_iter()
         .map(|address| address.trim().to_ascii_lowercase())
         .find(|address| is_valid_email_address(address))
@@ -104,6 +105,29 @@ fn answer(team_member_id: &str, email: &str) -> Response {
         "email": email,
         "sent": true,
     }))
+}
+
+/// The address the project invited them at: with the invitation `team_member_id`, or else with the
+/// newest of its others that has one. Somebody picked from its people is invited to one more team
+/// without an address.
+async fn invited_address(
+    pool: &PgPool,
+    team_member_id: &str,
+) -> Result<Option<String>, DomainError> {
+    sqlx::query_scalar(
+        r#"SELECT invitation."inviteeEmail"
+           FROM "TeamMember" this
+           JOIN "TeamMember" invitation ON invitation."projectId" = this."projectId"
+             AND invitation."userId" = this."userId"
+           WHERE this."_id" = $1::uuid AND invitation."deletedAt" IS NULL
+             AND btrim(invitation."inviteeEmail") <> ''
+           ORDER BY invitation."_id" = this."_id" DESC, invitation."createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(team_member_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| DomainError::Internal(error.to_string()))
 }
 
 /// Whoever sends an invitation again may make it: they may add people to that team, and could
