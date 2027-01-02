@@ -435,7 +435,7 @@ impl LogQLParser<'_> {
                 others.push(self.parse_label_filter_primary()?);
                 continue;
             }
-            if let Ok(next_ident) = self.p.parse_ident() {
+            if let Some(next_ident) = self.p.next_ident() {
                 let is_kw = next_ident.eq_ignore_ascii_case("or")
                     || next_ident.eq_ignore_ascii_case("and")
                     || next_ident.eq_ignore_ascii_case("offset")

@@ -1016,7 +1016,7 @@ impl<'a> PromParser<'a> {
     fn parse_at_modifier(&mut self) -> Result<AtModifier, String> {
         self.skip_ws();
         let saved = self.pos;
-        if let Ok(ident) = self.parse_ident() {
+        if let Some(ident) = self.next_ident() {
             if ident.eq_ignore_ascii_case("start") && self.consume_str("(") {
                 if !self.consume_str(")") {
                     return Err("expected ')' after '@ start('".to_string());
@@ -1029,10 +1029,8 @@ impl<'a> PromParser<'a> {
                 }
                 return Ok(AtModifier::End);
             }
-            self.pos = saved;
-        } else {
-            self.pos = saved;
         }
+        self.pos = saved;
 
         let sign = if self.consume_str("-") {
             -1.0
@@ -1090,7 +1088,7 @@ impl<'a> PromParser<'a> {
 
     pub(super) fn try_parse_grouping(&mut self) -> Result<Option<Grouping>, String> {
         let saved = self.pos;
-        let Ok(kw) = self.parse_ident() else {
+        let Some(kw) = self.next_ident() else {
             self.pos = saved;
             return Ok(None);
         };
@@ -1174,6 +1172,13 @@ impl<'a> PromParser<'a> {
     }
 
     pub(super) fn parse_ident(&mut self) -> Result<String, String> {
+        let ident = self.next_ident();
+        ident.ok_or_else(|| format!("expected identifier at {:?}", self.rest()))
+    }
+
+    /// The name that comes next, where there may be another thing as well: the refusal of
+    /// [`Self::parse_ident`] repeats the rest of the query, however long it is.
+    pub(super) fn next_ident(&mut self) -> Option<String> {
         self.skip_ws();
         let start = self.pos;
         while let Some(ch) = self.rest().chars().next() {
@@ -1183,10 +1188,7 @@ impl<'a> PromParser<'a> {
                 break;
             }
         }
-        if self.pos == start {
-            return Err(format!("expected identifier at {:?}", self.rest()));
-        }
-        Ok(self.src[start..self.pos].to_string())
+        (self.pos > start).then(|| self.src[start..self.pos].to_string())
     }
 
     pub(super) fn parse_number_f64(&mut self) -> Result<f64, String> {

@@ -27,6 +27,7 @@ mod insights;
 mod logql_counts;
 mod logql_levels;
 mod logs_context;
+mod long_queries;
 mod metric_names;
 mod nested_input;
 mod network_traffic;
