@@ -150,7 +150,7 @@ impl PgPlatformStore {
         // 5. Scheduled maintenances
         let scheduled_maintenances = if show_maintenances {
             let since = now - Duration::days(i64::from(maintenance_history_days));
-            self.load_status_page_maintenances(project_id, page_id, now, since, &monitor_ids)
+            self.load_status_page_maintenances(project_id, page_id, now, since)
                 .await?
         } else {
             Vec::new()
@@ -373,23 +373,17 @@ impl PgPlatformStore {
                LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId"
                WHERE i."projectId" = $1
                  AND i."deletedAt" IS NULL
-                 AND COALESCE(i."isVisibleOnStatusPage", true) = true
+                 AND i."isVisibleOnStatusPage" = true
                  AND COALESCE(i."isPrivate", false) = false
                  AND (i."declaredAt" >= $2 OR COALESCE(st."isResolvedState", false) = false)
-                 AND (
-                     EXISTS (
-                         SELECT 1 FROM "IncidentStatusPage" isp
-                         WHERE isp."incidentId" = i."_id" AND isp."statusPageId" = $3
-                     )
-                     OR (
-                         NOT $4
-                         AND NOT i."isScopedToStatusPages"
-                         AND EXISTS (
-                             SELECT 1 FROM "IncidentMonitor" im
-                             WHERE im."incidentId" = i."_id" AND im."monitorId" = ANY($5)
-                         )
-                     )
+                 AND EXISTS (
+                     SELECT 1 FROM "IncidentMonitor" im
+                     WHERE im."incidentId" = i."_id" AND im."monitorId" = ANY($5)
                  )
+                 AND CASE WHEN i."isScopedToStatusPages" THEN EXISTS (
+                     SELECT 1 FROM "IncidentStatusPage" isp
+                     WHERE isp."incidentId" = i."_id" AND isp."statusPageId" = $3
+                 ) ELSE NOT $4 END
                ORDER BY i."declaredAt" DESC, i."_id" DESC"#,
         )
         .bind(project_id)
@@ -458,23 +452,16 @@ impl PgPlatformStore {
                        ON inc."_id" = iem."incidentId" AND inc."deletedAt" IS NULL
                      WHERE iem."incidentEpisodeId" = e."_id"
                        AND iem."deletedAt" IS NULL
-                       AND COALESCE(inc."isVisibleOnStatusPage", true) = true
+                       AND inc."isVisibleOnStatusPage" = true
                        AND COALESCE(inc."isPrivate", false) = false
-                       AND (
-                           EXISTS (
-                               SELECT 1 FROM "IncidentStatusPage" isp
-                               WHERE isp."incidentId" = inc."_id" AND isp."statusPageId" = $3
-                           )
-                           OR (
-                               NOT $4
-                               AND NOT inc."isScopedToStatusPages"
-                               AND EXISTS (
-                                   SELECT 1 FROM "IncidentMonitor" im
-                                   WHERE im."incidentId" = inc."_id"
-                                     AND im."monitorId" = ANY($5)
-                               )
-                           )
+                       AND EXISTS (
+                           SELECT 1 FROM "IncidentMonitor" im
+                           WHERE im."incidentId" = inc."_id" AND im."monitorId" = ANY($5)
                        )
+                       AND CASE WHEN inc."isScopedToStatusPages" THEN EXISTS (
+                           SELECT 1 FROM "IncidentStatusPage" isp
+                           WHERE isp."incidentId" = inc."_id" AND isp."statusPageId" = $3
+                       ) ELSE NOT $4 END
                  )
                ORDER BY COALESCE(e."declaredAt", e."createdAt") DESC, e."_id" DESC"#,
         )
@@ -520,7 +507,6 @@ impl PgPlatformStore {
         page_id: Uuid,
         now: DateTime<Utc>,
         since: DateTime<Utc>,
-        monitor_ids: &[Uuid],
     ) -> StoreResult<Vec<Value>> {
         let rows = sqlx::query(
             r#"SELECT m."_id", m."title", m."description", m."startsAt", m."endsAt",
@@ -531,20 +517,12 @@ impl PgPlatformStore {
                  ON st."_id" = m."currentScheduledMaintenanceStateId"
                WHERE m."projectId" = $1
                  AND m."deletedAt" IS NULL
-                 AND COALESCE(m."isVisibleOnStatusPage", true) = true
+                 AND m."isVisibleOnStatusPage" = true
                  AND (m."publishOnStatusPageAt" IS NULL OR m."publishOnStatusPageAt" <= $2)
                  AND (m."endsAt" >= $3 OR COALESCE(st."isEndedState", false) = false)
-                 AND (
-                     EXISTS (
-                         SELECT 1 FROM "ScheduledMaintenanceStatusPage" smsp
-                         WHERE smsp."scheduledMaintenanceId" = m."_id"
-                           AND smsp."statusPageId" = $4
-                     )
-                     OR EXISTS (
-                         SELECT 1 FROM "ScheduledMaintenanceMonitor" smm
-                         WHERE smm."scheduledMaintenanceId" = m."_id"
-                           AND smm."monitorId" = ANY($5)
-                     )
+                 AND EXISTS (
+                     SELECT 1 FROM "ScheduledMaintenanceStatusPage" smsp
+                     WHERE smsp."scheduledMaintenanceId" = m."_id" AND smsp."statusPageId" = $4
                  )
                ORDER BY m."startsAt" DESC, m."_id" DESC"#,
         )
@@ -552,7 +530,6 @@ impl PgPlatformStore {
         .bind(now)
         .bind(since)
         .bind(page_id)
-        .bind(monitor_ids)
         .fetch_all(self.pool())
         .await
         .map_err(failed)?;

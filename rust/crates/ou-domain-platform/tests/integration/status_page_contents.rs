@@ -1625,6 +1625,107 @@ async fn a_private_incident_brings_no_episode_onto_a_page() -> TestResult {
     .await
 }
 
+/// An incident is on a page that shows what it is about, when its own switch says so: one whose
+/// switch was never set is hidden, as Node read it, and one that is limited to the page still has
+/// to be about something on it. The page's lists, its overview and the incident's own link agree,
+/// and so do the episodes that hold them.
+#[tokio::test]
+async fn an_incident_is_on_a_page_by_its_switch_and_by_what_it_is_about() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let world = seed_announcements(&store).await?;
+        let pool = store.pool().ok_or("a database")?;
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showIncidentsOnStatusPage" = TRUE, "showEpisodesOnStatusPage" = TRUE
+               WHERE _id = $1"#,
+        )
+        .bind(Uuid::parse_str(&world.page)?)
+        .execute(pool)
+        .await?;
+        let (open, severity, printer) = (new_id(), new_id(), new_id());
+        let state = json!({
+            "_id": open, "projectId": world.project, "name": "Investigating",
+            "color": "#e74c3c", "order": 1, "isCreatedState": true, "isResolvedState": false,
+        });
+        store.seed_row("IncidentState", state).await?;
+        let major = json!({
+            "_id": severity, "projectId": world.project, "name": "Major",
+            "color": "#e67e22", "order": 1,
+        });
+        store.seed_row("IncidentSeverity", major).await?;
+        let not_on_the_page = json!({
+            "_id": printer, "projectId": world.project, "name": "Office printer",
+            "monitorType": "Manual", "currentMonitorStatusId": world.operational,
+        });
+        store.seed_row("Monitor", not_on_the_page).await?;
+
+        for (title, switch, is_limited, monitor, is_shown) in [
+            ("Nobody said", Value::Null, false, &world.monitor, false),
+            ("Said no", json!(false), false, &world.monitor, false),
+            ("Paper jam", json!(true), true, &printer, false),
+            ("Checkout is slow", json!(true), true, &world.monitor, true),
+            ("Checkout is down", json!(true), false, &world.monitor, true),
+        ] {
+            let (incident, episode) = (new_id(), new_id());
+            let declared = json!({
+                "_id": incident, "projectId": world.project, "title": title,
+                "currentIncidentStateId": open, "incidentSeverityId": severity,
+                "isPrivate": false, "isVisibleOnStatusPage": switch,
+                "isScopedToStatusPages": is_limited, "declaredAt": iso(world.now),
+            });
+            store.seed_row("Incident", declared).await?;
+            let on = json!({ "incidentId": incident, "monitorId": monitor });
+            store.seed_row("IncidentMonitor", on).await?;
+            if is_limited {
+                let to = json!({ "incidentId": incident, "statusPageId": world.page });
+                store.seed_row("IncidentStatusPage", to).await?;
+            }
+            let grouped = json!({
+                "_id": episode, "projectId": world.project, "title": format!("{title} again"),
+                "currentIncidentStateId": open, "incidentSeverityId": severity,
+                "isVisibleOnStatusPage": true, "isPrivate": false, "declaredAt": iso(world.now),
+            });
+            store.seed_row("IncidentEpisode", grouped).await?;
+            let member = json!({
+                "projectId": world.project, "incidentEpisodeId": episode, "incidentId": incident,
+            });
+            store.seed_row("IncidentEpisodeMember", member).await?;
+
+            let page = &world.page;
+            for (route, shown, id) in [
+                (format!("overview/{page}"), "activeIncidents", &incident),
+                (format!("incidents/{page}"), "incidents", &incident),
+                (
+                    format!("incidents/{page}/{incident}"),
+                    "incidents",
+                    &incident,
+                ),
+                (format!("overview/{page}"), "activeEpisodes", &episode),
+                (format!("episodes/{page}"), "episodes", &episode),
+            ] {
+                let uri = format!("/api/status-page/{route}");
+                let answer = send(&router, Method::POST, &uri, &[], None).await?.json()?;
+                let rows = answer[shown].as_array().ok_or("no list")?;
+                let is_listed = rows.iter().any(|row| row["_id"] == **id);
+                assert_eq!(is_listed, is_shown, "{title}: {shown} of {route}");
+            }
+            // So does the older reader of a page's contents.
+            let content = store.status_page_content(&world.page).await?;
+            for (rows, id) in [
+                (&content.incidents, &incident),
+                (&content.episodes, &episode),
+            ] {
+                let is_listed = rows.iter().any(|row| row["_id"] == **id);
+                assert_eq!(is_listed, is_shown, "{title}");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// The days a page's list of episodes reaches back are about what is over. An episode that is
 /// still open is listed however old its incidents are, with them, as the overview shows it. Node
 /// left it out.
