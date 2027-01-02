@@ -3,6 +3,7 @@
 use super::engine_ids::ENGINE_IDS;
 use super::fibre_channel::read_fibre_channel_ports;
 use super::hardware_identity::add_what_its_maker_keeps;
+use super::limits::{tables_to_walk, AnswersRead};
 use super::transceivers::read_optics;
 use super::*;
 use crate::monitors::step_limits::{MAX_TYPE_RETRIES, MAX_TYPE_TIMEOUT_MS};
@@ -663,42 +664,6 @@ impl SnmpPollConfig {
             })
             .unwrap_or_default();
 
-        let tables = value
-            .get("tables")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        let key = item.get("key").and_then(Value::as_str)?.trim().to_string();
-                        if key.is_empty() {
-                            return None;
-                        }
-                        let oids = |field: &str| -> Vec<String> {
-                            let oids = item.get(field).and_then(Value::as_array);
-                            oids.into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str)
-                                .map(|s| s.trim().trim_start_matches('.').to_string())
-                                .filter(|s| !s.is_empty())
-                                .collect()
-                        };
-                        let max_rows = item
-                            .get("maxRows")
-                            .and_then(Value::as_u64)
-                            .and_then(|n| usize::try_from(n).ok())
-                            .filter(|&n| n > 0)
-                            .unwrap_or(200);
-                        Some(SnmpPollTable {
-                            key,
-                            column_oids: oids("columnOids"),
-                            label_oids: oids("labelOids"),
-                            max_rows,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
         let (v3_auth, config_error) = match value.get("snmpV3Auth") {
             Some(v) if !v.is_null() => match parse_snmp_v3_auth(v) {
                 Ok(auth) => (auth, None),
@@ -728,7 +693,7 @@ impl SnmpPollConfig {
             monitor_interfaces,
             collect_transceivers,
             collect_endpoints,
-            tables,
+            tables: tables_to_walk(value),
             read_system_info: true,
             get_chunk_size: crate::config::DEFAULT_SNMP_GET_CHUNK_SIZE,
             inventory_cache_key: None,
@@ -933,6 +898,7 @@ pub(crate) struct SnmpSession {
     v3_engine_time: i64,
     /// How many times a question is sent again while no answer comes.
     pub(super) retries: u32,
+    answers_read: AnswersRead,
 }
 
 impl std::fmt::Debug for SnmpSession {
@@ -998,6 +964,7 @@ impl SnmpSession {
             v3_engine_boots: 0,
             v3_engine_time: 0,
             retries: 0,
+            answers_read: AnswersRead::default(),
         })
     }
 
@@ -1254,7 +1221,9 @@ impl SnmpSession {
         timeout: Duration,
     ) -> Result<SnmpMessage, (String, bool)> {
         let answer = self.ask(pdu_tag, non_rep, max_rep, oids, timeout);
-        unreadable::attempt("The device", answer).await
+        let answer = unreadable::attempt("The device", answer).await?;
+        self.answers_read.take(&answer, timeout).await?;
+        Ok(answer)
     }
 
     /// Reads these objects, at most `at_once` of them with a request.
@@ -1313,7 +1282,9 @@ impl SnmpSession {
                 return Err((cause, false));
             }
         }
-        let place = |varbind: &SnmpVarbind| oids.iter().position(|oid| *oid == varbind.oid);
+        let places = oids.iter().enumerate().rev().map(|(at, oid)| (oid, at));
+        let places: HashMap<&String, usize> = places.collect();
+        let place = |varbind: &SnmpVarbind| places.get(&varbind.oid).copied();
         read.sort_by_cached_key(|varbind| place(varbind).unwrap_or(usize::MAX));
         Ok(read)
     }
@@ -1581,9 +1552,12 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
     GLOBAL_SNMP_INVENTORY_CACHE.record(device, &sys, inventory);
 
     let total = u32::try_from(attempts.len()).unwrap_or(u32::MAX);
+    let took = overall_start
+        .elapsed()
+        .saturating_sub(session.answers_read.waited);
     SnmpMonitorResponse {
         is_online: true,
-        response_time_in_ms: overall_start.elapsed().as_secs_f64() * 1000.0,
+        response_time_in_ms: took.as_secs_f64() * 1000.0,
         failure_cause: String::new(),
         oid_responses,
         is_timeout: Some(false),
@@ -1615,16 +1589,19 @@ fn whole<T>(table: &str, read: Result<T, (String, bool)>) -> Option<T> {
     }
 }
 
-fn collect_query_oids(config: &SnmpPollConfig) -> (Vec<String>, BTreeMap<String, String>) {
+pub(super) fn collect_query_oids(
+    config: &SnmpPollConfig,
+) -> (Vec<String>, BTreeMap<String, String>) {
     let mut query_oids: Vec<String> = Vec::new();
+    let mut known: BTreeSet<&str> = BTreeSet::new();
     let mut name_by_oid: BTreeMap<String, String> = BTreeMap::new();
     for entry in &config.oids {
-        let clean = entry.oid.trim().trim_start_matches('.').to_string();
-        if !clean.is_empty() && !query_oids.contains(&clean) {
-            query_oids.push(clean.clone());
+        let clean = entry.oid.trim().trim_start_matches('.');
+        if !clean.is_empty() && known.insert(clean) {
+            query_oids.push(clean.to_string());
         }
         if let Some(ref name) = entry.name {
-            name_by_oid.insert(clean, name.clone());
+            name_by_oid.insert(clean.to_string(), name.clone());
         }
     }
     (query_oids, name_by_oid)
@@ -1818,14 +1795,13 @@ pub(super) fn build_oid_responses(
     if config.oids.is_empty() {
         return Vec::new();
     }
-    let requested_set: Vec<String> = config
-        .oids
-        .iter()
-        .map(|o| o.oid.trim().trim_start_matches('.').to_string())
-        .collect();
+    let requested = config.oids.iter();
+    let requested = requested.map(|o| o.oid.trim().trim_start_matches('.'));
+    let mut requested: BTreeSet<&str> = requested.collect();
     varbinds
         .iter()
-        .filter(|vb| requested_set.contains(&vb.oid))
+        // The first answer to each: a device may name one object any number of times.
+        .filter(|vb| requested.remove(vb.oid.as_str()))
         .map(|vb| SnmpOidResponse {
             oid: vb.oid.clone(),
             name: name_by_oid.get(&vb.oid).cloned(),
@@ -1955,20 +1931,18 @@ async fn read_names_by_index(
     label_oids: &[String],
     rows: &mut [SnmpTableResultRow],
 ) {
-    let names: Vec<(usize, &String, String)> = rows
-        .iter()
-        .enumerate()
-        .flat_map(|(at, row)| {
-            let name_of_row = move |oid| (at, oid, format!("{oid}.{}", row.index));
-            label_oids.iter().map(name_of_row)
-        })
+    let names: Vec<(usize, &String)> = (0..rows.len())
+        .flat_map(|at| label_oids.iter().map(move |oid| (at, oid)))
         .collect();
     for chunk in names.chunks(config.get_chunk_size.max(1)) {
-        let asked: Vec<String> = chunk.iter().map(|(_, _, oid)| oid.clone()).collect();
+        let asked: Vec<String> = chunk
+            .iter()
+            .map(|(at, label_oid)| format!("{label_oid}.{}", rows[*at].index))
+            .collect();
         let Ok(read) = session.get_scalars(&asked, config.timeout).await else {
             return;
         };
-        for (at, label_oid, oid) in chunk {
+        for ((at, label_oid), oid) in chunk.iter().zip(&asked) {
             if let Some(name) = read.iter().find(|varbind| varbind.oid == *oid) {
                 let name = name.polled_value();
                 rows[*at].values.insert((*label_oid).clone(), name);

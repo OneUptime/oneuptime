@@ -107,8 +107,19 @@ fn snmp_answer(tree: &[SnmpVarbind], request: &SnmpMessage) -> Option<Vec<u8>> {
                 1
             };
             let is_next = |held: &&SnmpVarbind| compare_oid_str(&held.oid, from).is_gt();
-            let mut next: Vec<SnmpVarbind> =
-                tree.iter().filter(is_next).take(count).cloned().collect();
+            // As many as fit into one datagram (RFC 3416 4.2.3).
+            let mut room = 60_000_usize;
+            let fits = |held: &&SnmpVarbind| {
+                let size = match &held.value {
+                    SnmpValue::OctetString(text) => text.len(),
+                    _ => 8,
+                };
+                let left = room.checked_sub(size + held.oid.len());
+                room = left.unwrap_or_default();
+                left.is_some()
+            };
+            let next = tree.iter().filter(is_next).take(count).take_while(fits);
+            let mut next: Vec<SnmpVarbind> = next.cloned().collect();
             if next.is_empty() {
                 next.push(SnmpVarbind {
                     oid: from.to_string(),

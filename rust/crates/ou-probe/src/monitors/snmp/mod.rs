@@ -18,6 +18,9 @@ mod engine_ids;
 mod fibre_channel;
 mod hardware_identity;
 mod inventory_and_walk;
+#[cfg(test)]
+mod limit_tests;
+mod limits;
 mod port_names;
 #[cfg(test)]
 mod refused_object_tests;
@@ -64,7 +67,7 @@ use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
