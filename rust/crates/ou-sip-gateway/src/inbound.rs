@@ -1670,6 +1670,42 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
+    /// A port nobody can be answered at.
+    #[tokio::test]
+    async fn a_request_from_port_0_is_answered_to_nobody() -> Result<(), GatewayError> {
+        let server = SipInboundServer::new(SipInboundServerConfig {
+            listen_host: Some("127.0.0.1".to_string()),
+            listen_port: 0,
+            transport: SipInboundTransportMode::Udp,
+            local_ip: None,
+            allowed_ips: vec!["127.0.0.1".to_string()],
+            incoming_call_webhook_url: "http://127.0.0.1:1/voice".to_string(),
+            gateway_secret: None,
+            outbound_sip: None,
+            rtp_port_min: None,
+            rtp_port_max: None,
+            srtp_mode: None,
+            frame_interval_ms: None,
+            tts: Arc::default(),
+        });
+        let (port, _) = server.start().await?;
+        let peer = SocketAddr::from(([127, 0, 0, 1], 0));
+        let mut asked = parse_sip_message(b"OPTIONS sip:a@b SIP/2.0\r\nVia: SIP/2.0/UDP h;rport")?;
+        asked.came_from(peer);
+        let sender = PacketSender::Udp {
+            inner: Arc::downgrade(&server.inner),
+            peer,
+            station: None,
+        };
+        let id = RequestId::of(&asked);
+        let inner = Arc::clone(&server.inner);
+        InboundInner::handle_sip_message(inner, asked, "127.0.0.1".into(), "UDP", port, sender)
+            .await;
+        assert!(server.inner.given.to(&id).is_some());
+        server.stop().await;
+        Ok(())
+    }
+
     #[test]
     fn action_arrays() {
         assert_eq!(

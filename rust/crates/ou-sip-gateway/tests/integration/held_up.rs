@@ -1,5 +1,5 @@
-//! A telephone system that confirms nothing or that does not read what it is answered holds nobody
-//! up: the gateway answers the others, and stops when it is told to.
+//! A telephone system that says what is no SIP, that confirms nothing or that does not read what it
+//! is answered holds nobody up: the gateway answers the others, and stops when it is told to.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -101,6 +101,33 @@ async fn answers(gateway: SocketAddr, call_id: &str) -> Result<bool, TestError> 
 
 fn is_answer_to(message: &SipMessage, call_id: &str) -> bool {
     message.is_response && message.header("call-id") == Some(call_id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_no_sip_ends_neither_the_listener_nor_a_connection() -> TestResult {
+    let (gateway, over_udp, over_tcp) = gateway(TIMERS).await?;
+    let no_sip: [&[u8]; 5] = [
+        b"\0\xff\xfe\r\n\r\n",
+        b"HELLO\r\n\r\n",
+        b"SIP/2.0 \xe2\x82\xac00 OK\r\nl: 0\r\n\r\n",
+        b"INVITE sip:a@b SIP/3.0\r\nVia\r\n: \r\n\r\n",
+        b"OPTIONS sip:a@b SIP/2.0\r\nVia: \xc3\r\nCSeq: \xc3\r\nl:\r\n\r\n",
+    ];
+    let system = udp().await?;
+    let mut connection = TcpStream::connect(over_tcp).await?;
+    for (number, message) in no_sip.into_iter().enumerate() {
+        system.send_to(message, over_udp).await?;
+        let id = format!("udp-{number}");
+        assert!(answers(over_udp, &id).await?, "{id}");
+
+        let id = format!("tcp-{number}");
+        connection.write_all(message).await?;
+        connection.write_all(&request("OPTIONS", &id)).await?;
+        let answer = hears(&mut connection, |message| is_answer_to(message, &id)).await?;
+        assert_eq!(answer.code(), 200, "{id}");
+    }
+    gateway.stop().await;
+    Ok(())
 }
 
 /// Each refusal waits for its confirmation, up to half a minute.
