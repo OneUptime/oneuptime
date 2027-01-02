@@ -1685,6 +1685,134 @@ describe("what the nightly run does with the issues", () => {
     ).toBe(false);
   });
 
+  test("opens issues without an assignee and warns once when GitHub rejects the login", () => {
+    const { gh: baseGh, calls } = fakeGh(
+      [],
+      [{ name: "bug" }, { name: "security" }, { name: "p0" }],
+    );
+    const warnings = [];
+    const gh = (args) => {
+      if (args[0] === "issue" && args[1] === "create" && args.includes("--assignee")) {
+        const error = new Error("Command failed: gh issue create");
+        error.stderr =
+          "Could not resolve to a User with the login of 'gone-user'.";
+        throw error;
+      }
+      return baseGh(args);
+    };
+
+    const actions = V.syncIssues({
+      groups,
+      release: "16.0.0",
+      publishedAt: PUBLISHED,
+      today: TODAY,
+      gh,
+      assignee: "gone-user",
+      onWarning: (line) => {
+        warnings.push(line);
+      },
+    });
+
+    const creates = calls.filter((args) => {
+      return args[0] === "issue" && args[1] === "create";
+    });
+    expect(creates).toHaveLength(2);
+    for (const create of creates) {
+      expect(create).not.toContain("--assignee");
+      expect(create).toEqual(expect.arrayContaining(["--label", "p0"]));
+    }
+    expect(actions.map((action) => {
+      return action.url;
+    })).toEqual([
+      "https://github.com/OneUptime/oneuptime/issues/100",
+      "https://github.com/OneUptime/oneuptime/issues/100",
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("VULNERABILITY_ISSUE_ASSIGNEE");
+    expect(warnings[0]).toContain("gone-user");
+  });
+
+  test("marks a triage-only issue unchanged when only its rejected assignee was missing", () => {
+    const current = V.renderIssue(groups[0], {
+      release: "16.0.0",
+      today: TODAY,
+      issueUrl: "https://github.com/OneUptime/oneuptime/issues/5",
+    });
+    const calls = [];
+    const warnings = [];
+    const gh = (args) => {
+      calls.push(args);
+      if (args[0] === "issue" && args[1] === "list") {
+        return JSON.stringify([
+          {
+            number: 5,
+            state: "OPEN",
+            title: current.title,
+            body: current.body,
+            url: "https://github.com/OneUptime/oneuptime/issues/5",
+            labels: [{ name: "security" }, { name: "p0" }],
+            assignees: [],
+          },
+        ]);
+      }
+      if (args[0] === "issue" && args[1] === "edit") {
+        const error = new Error("'gone-user' not found");
+        throw error;
+      }
+      return "";
+    };
+
+    const actions = V.syncIssues({
+      groups: [groups[0]],
+      release: "16.0.0",
+      publishedAt: PUBLISHED,
+      today: TODAY,
+      gh,
+      assignee: "gone-user",
+      onWarning: (line) => {
+        warnings.push(line);
+      },
+    });
+
+    expect(actions[0].type).toBe("unchanged");
+    expect(
+      calls.filter((args) => {
+        return args[0] === "issue" && args[1] === "edit";
+      }),
+    ).toHaveLength(1);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("VULNERABILITY_ISSUE_ASSIGNEE");
+  });
+
+  test("rethrows unrelated gh failures even when an assignee is set", () => {
+    const { gh: baseGh } = fakeGh(
+      [],
+      [{ name: "bug" }, { name: "security" }, { name: "p0" }],
+    );
+    const warnings = [];
+    const gh = (args) => {
+      if (args[0] === "issue" && args[1] === "create") {
+        throw new Error("HTTP 502: Bad Gateway");
+      }
+      return baseGh(args);
+    };
+
+    expect(() => {
+      return V.syncIssues({
+        groups: [groups[0]],
+        release: "16.0.0",
+        publishedAt: PUBLISHED,
+        today: TODAY,
+        gh,
+        assignee: "octocat",
+        onWarning: (line) => {
+          warnings.push(line);
+        },
+      });
+    }).toThrow("HTTP 502: Bad Gateway");
+    expect(warnings).toHaveLength(0);
+  });
+
   test("gives an open issue whose text is current only the priority and owner it lacks", () => {
     const current = V.renderIssue(groups[0], {
       release: "16.0.0",

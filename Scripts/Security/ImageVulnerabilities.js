@@ -2325,6 +2325,23 @@ function ensureLabels(gh, names) {
  * its priority label and the assignee, and an open one it finds without
  * them gets them (missingTriage).
  */
+const ASSIGNEE_ENV_VARIABLE = "VULNERABILITY_ISSUE_ASSIGNEE";
+
+function isAssigneeRejected(error, assignee) {
+  if (!assignee || !error) {
+    return false;
+  }
+  const detail =
+    `${error.stderr || ""}\n${error.message || ""}`.toLowerCase();
+  const login = assignee.toLowerCase();
+  return (
+    detail.includes("assignee") ||
+    detail.includes(`could not resolve to a user with the login of '${login}'`) ||
+    detail.includes(`'${login}' not found`) ||
+    (detail.includes(login) && detail.includes("not found"))
+  );
+}
+
 function syncIssues({
   groups,
   failing = [],
@@ -2340,6 +2357,9 @@ function syncIssues({
   maxNew = MAX_NEW_ISSUES,
   runUrl = "",
   assignee = "",
+  onWarning = (line) => {
+    process.stdout.write(`${line}\n`);
+  },
 }) {
   const issues = listIssues(gh);
   const actions = planIssues({
@@ -2364,6 +2384,29 @@ function syncIssues({
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "vulnerability-issues-"),
   );
+  let assigneeRejected = false;
+  const runWithAssigneeFallback = (
+    effectiveAssignee,
+    run,
+    onRejectedWithoutAssignee,
+  ) => {
+    try {
+      return run(effectiveAssignee);
+    } catch (error) {
+      if (
+        !effectiveAssignee ||
+        assigneeRejected ||
+        !isAssigneeRejected(error, effectiveAssignee)
+      ) {
+        throw error;
+      }
+      assigneeRejected = true;
+      onWarning(
+        `::warning title=Vulnerability Re-scan::Could not assign issues to "${effectiveAssignee}" (from repository variable ${ASSIGNEE_ENV_VARIABLE}); continuing without an assignee. Update ${ASSIGNEE_ENV_VARIABLE} to a valid GitHub login.`,
+      );
+      return onRejectedWithoutAssignee();
+    }
+  };
 
   try {
     const labelsNeeded = actions.flatMap((action) => {
@@ -2396,17 +2439,21 @@ function syncIssues({
             : rendered.body;
         action.title = rendered.title;
         const triage = action.triage || { label: null, assignee: null };
-        const triageArgs =
-          action.type === "create"
-            ? [
-                "--label",
-                triage.label,
-                ...(triage.assignee ? ["--assignee", triage.assignee] : []),
-              ]
-            : [
-                ...(triage.label ? ["--add-label", triage.label] : []),
-                ...(triage.assignee ? ["--add-assignee", triage.assignee] : []),
-              ];
+        const effectiveAssignee = assigneeRejected ? null : triage.assignee;
+        const triageArgsFor = (selectedAssignee) => {
+          if (action.type === "create") {
+            return [
+              "--label",
+              triage.label,
+              ...(selectedAssignee ? ["--assignee", selectedAssignee] : []),
+            ];
+          }
+          return [
+            ...(triage.label ? ["--add-label", triage.label] : []),
+            ...(selectedAssignee ? ["--add-assignee", selectedAssignee] : []),
+          ];
+        };
+        const triageArgs = triageArgsFor(effectiveAssignee);
         const textUnchanged =
           action.type === "update" &&
           action.issue.title === rendered.title &&
@@ -2423,38 +2470,75 @@ function syncIssues({
         if (textUnchanged) {
           // Only its priority or owner is missing: leave the text be.
           action.type = "triage";
-          gh(["issue", "edit", String(action.issue.number), ...triageArgs]);
+          runWithAssigneeFallback(
+            effectiveAssignee,
+            (selectedAssignee) => {
+              gh([
+                "issue",
+                "edit",
+                String(action.issue.number),
+                ...triageArgsFor(selectedAssignee),
+              ]);
+            },
+            () => {
+              const fallbackArgs = triageArgsFor(null);
+              if (fallbackArgs.length === 0) {
+                action.type = "unchanged";
+                return;
+              }
+              gh([
+                "issue",
+                "edit",
+                String(action.issue.number),
+                ...fallbackArgs,
+              ]);
+            },
+          );
           return;
         }
 
         const bodyFile = path.join(directory, `issue-${index}.md`);
         fs.writeFileSync(bodyFile, body);
         if (action.type === "create") {
-          action.url = String(
+          const createWithAssignee = (selectedAssignee) => {
+            return String(
+              gh([
+                "issue",
+                "create",
+                "--title",
+                rendered.title,
+                "--body-file",
+                bodyFile,
+                ...ISSUE_LABELS.flatMap((label) => {
+                  return ["--label", label];
+                }),
+                ...triageArgsFor(selectedAssignee),
+              ]) || "",
+            ).trim();
+          };
+          action.url = runWithAssigneeFallback(
+            effectiveAssignee,
+            createWithAssignee,
+            () => {
+              return createWithAssignee(null);
+            },
+          );
+        } else {
+          const editWithAssignee = (selectedAssignee) => {
             gh([
               "issue",
-              "create",
+              "edit",
+              String(action.issue.number),
               "--title",
               rendered.title,
               "--body-file",
               bodyFile,
-              ...ISSUE_LABELS.flatMap((label) => {
-                return ["--label", label];
-              }),
-              ...triageArgs,
-            ]) || "",
-          ).trim();
-        } else {
-          gh([
-            "issue",
-            "edit",
-            String(action.issue.number),
-            "--title",
-            rendered.title,
-            "--body-file",
-            bodyFile,
-            ...triageArgs,
-          ]);
+              ...triageArgsFor(selectedAssignee),
+            ]);
+          };
+          runWithAssigneeFallback(effectiveAssignee, editWithAssignee, () => {
+            editWithAssignee(null);
+          });
         }
       } else if (action.type === "close" && !dryRun) {
         const why =
@@ -2729,6 +2813,9 @@ function main(
     maxNew: options.maxNew === undefined ? MAX_NEW_ISSUES : options.maxNew,
     runUrl: options.runUrl || "",
     assignee: options.assignee || "",
+    onWarning: (line) => {
+      out.write(`${line}\n`);
+    },
   });
   const summary = renderSync(actions, {
     release: options.release,
