@@ -1065,6 +1065,10 @@ mod coverage_tests {
             DEFAULT_STATUS_PAGE_HISTORY_IN_DAYS
         );
         assert_eq!(status_page_history_in_days(Some(7)), 7);
+        assert_eq!(
+            status_page_history_in_days(Some(i32::MAX)),
+            MAX_STATUS_PAGE_HISTORY_IN_DAYS
+        );
 
         assert_eq!(
             IncidentDisplayMode::from_switches(true, true, true),
