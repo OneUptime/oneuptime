@@ -244,6 +244,19 @@ fn a_body_of_more_matches_than_are_hidden_one_by_one_is_hidden_whole() {
     assert_eq!(left, SCRUB_REDACTED_TEXT);
 }
 
+/// A pattern may have to read a body to its end after each match, to know that no longer one is
+/// there: a body of many is not read so often.
+#[test]
+fn a_body_that_is_read_again_after_each_match_is_hidden_whole() {
+    let rules = rules("one", "#.*!|#");
+    assert_eq!(
+        left_of_a_body("#1, #2 and #3", &rules),
+        "#1, #2 and #3".replace('#', SCRUB_REDACTED_TEXT)
+    );
+    let left = left_of_a_body(&"#".repeat(16_000), &rules);
+    assert!(left == SCRUB_REDACTED_TEXT, "{} bytes", left.len());
+}
+
 /// The rule of a pattern that does not run hides what it reads whole.
 #[test]
 fn the_patterns_of_a_projects_rules_take_memory_up_to_a_size() -> Result<(), String> {
