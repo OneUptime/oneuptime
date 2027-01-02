@@ -2460,6 +2460,50 @@ async fn on_call_feeds_show_each_schedules_shifts_to_come_from_its_layers() -> T
     Ok(())
 }
 
+/// Somebody who has not said their name is named by their address in their own feed alone. What a
+/// whole schedule or project shares, a room's display for one, does not show it to whoever reads
+/// it. On PostgreSQL.
+#[tokio::test]
+async fn a_shared_on_call_feed_never_shows_an_address() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let user = oncall_member(&pool, project, "", None).await?;
+    let address: String = sqlx::query_scalar(r#"SELECT "email" FROM "User" WHERE "_id" = $1"#)
+        .bind(user)
+        .fetch_one(&pool)
+        .await?;
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    let since = now - Duration::days(30);
+    let (primary, _) = schedule_with_layer(&pool, project, "Primary", since, &[user]).await?;
+    let router = common::router(feeds_on(&pool, now));
+    let (person, tenant) = (user.to_string(), project.to_string());
+    let auth = user_headers(&person, &tenant);
+    for (publish, shows_the_address) in [
+        ("feed/rotate".to_string(), true),
+        (format!("schedule-feed/{primary}/publish"), false),
+        ("project-feed/publish".to_string(), false),
+    ] {
+        let uri = format!("/api/on-call-calendar/{publish}");
+        let published = send_json(&router, Method::POST, &uri, &auth, &json!({})).await?;
+        let answer = send(&router, Method::GET, &feed_path(&published)?, &[], None).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{publish}");
+        let calendar = ics_unfold(&answer.text()?);
+        let words = description_of(&event_of(&calendar, &shift_uid(primary, now))?)?;
+        let who = if shows_the_address {
+            address.as_str()
+        } else {
+            "Unnamed user"
+        };
+        assert!(
+            words.starts_with(&format!("Who: {who}\n")),
+            "{publish}: {words}"
+        );
+        assert_eq!(calendar.contains(&address), shows_the_address, "{publish}");
+    }
+    Ok(())
+}
+
 /// Cover for somebody's turn on one schedule is in the feeds of that schedule: the one who covers
 /// has it in theirs, for it alone, and the one away keeps their turn on their other schedule. On
 /// PostgreSQL.
